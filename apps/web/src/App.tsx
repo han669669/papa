@@ -126,18 +126,28 @@ export function App() {
     pushAudit("product.create", name);
   }
 
+  function isValidHttpUrl(raw: string): boolean {
+    try {
+      const parsed = new URL(raw);
+      return parsed.protocol === "https:" || parsed.protocol === "http:";
+    } catch {
+      return false;
+    }
+  }
+
   function handleAddFact(e: FormEvent) {
     e.preventDefault();
     const claim = factClaim.trim();
     if (claim.length < 3 || !factBrandId) return;
-    const url = factUrl.trim() || undefined;
+    const rawUrl = factUrl.trim();
+    const verified = rawUrl.length > 0 && isValidHttpUrl(rawUrl);
     setFacts((prev) => [
-      { id: `f-${Date.now()}`, brandId: factBrandId, claim, sourceUrl: url, verified: Boolean(url) },
+      { id: `f-${Date.now()}`, brandId: factBrandId, claim, sourceUrl: verified ? rawUrl : undefined, verified },
       ...prev,
     ]);
     setFactClaim("");
     setFactUrl("");
-    pushAudit("brand_fact.add", url ? "verified claim" : "unverified claim");
+    pushAudit("brand_fact.add", verified ? "verified claim" : "unverified claim");
   }
 
   function handleSaveKey(provider: ProviderName, raw: string, clear: () => void) {
