@@ -67,14 +67,15 @@ export function createApp(config: AppConfig) {
   app.post("/mcp", async (c) => {
     const origin = new URL(c.req.url).origin;
     const challenge = `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`;
-    const authHeader = c.req.header("authorization");
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    const authHeader = c.req.header("authorization") ?? "";
+    const match = /^bearer\s+(\S+)$/i.exec(authHeader.trim());
+    if (!match) {
       c.header("WWW-Authenticate", challenge);
       return c.json({ error: "unauthorized", message: "Bearer access token required." }, 401);
     }
 
-    const token = authHeader.slice("Bearer ".length).trim();
-    const verified = token ? await verifyToken(token) : null;
+    const token = match[1]!;
+    const verified = await verifyToken(token);
     if (!verified) {
       c.header("WWW-Authenticate", `${challenge}, error="invalid_token"`);
       return c.json({ error: "invalid_token", message: "Access token verification failed." }, 401);
