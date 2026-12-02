@@ -55,6 +55,7 @@ CREATE INDEX IF NOT EXISTS idx_creative_batches_org_id ON creative_batches (org_
 CREATE INDEX IF NOT EXISTS idx_creative_batches_org_brand ON creative_batches (org_id, brand_id);
 CREATE INDEX IF NOT EXISTS idx_creatives_org_id ON creatives (org_id);
 CREATE INDEX IF NOT EXISTS idx_creatives_org_batch ON creatives (org_id, batch_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_creatives_one_final_per_batch ON creatives (org_id, batch_id) WHERE stage = 'final';
 CREATE INDEX IF NOT EXISTS idx_jobs_org_id ON jobs (org_id);
 CREATE INDEX IF NOT EXISTS idx_jobs_org_target ON jobs (org_id, target_id);
 
