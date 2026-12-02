@@ -149,6 +149,29 @@ export const ResearchQueryInputSchema = z.object({
 });
 export type ResearchQueryInput = z.infer<typeof ResearchQueryInputSchema>;
 
+export const CreateShareLinkInputSchema = z.object({
+  batchId: z.string().uuid(),
+  label: z.string().trim().min(2).max(120),
+  expiresInHours: z.number().int().min(1).max(720).default(168),
+});
+export type CreateShareLinkInput = z.infer<typeof CreateShareLinkInputSchema>;
+
+export const CreateExportInputSchema = z.object({
+  scope: z.enum(["org_snapshot", "batch_pack"]),
+  batchId: z.string().uuid().optional(),
+});
+export type CreateExportInput = z.infer<typeof CreateExportInputSchema>;
+
+export const DeleteOrgInputSchema = z.object({
+  confirmSlug: z
+    .string()
+    .trim()
+    .min(2)
+    .max(64)
+    .regex(/^[a-z0-9-]+$/),
+});
+export type DeleteOrgInput = z.infer<typeof DeleteOrgInputSchema>;
+
 export function deriveQaStatus(defects: QaDefect[]): QaStatus {
   return defects.some((d) => d.severity === "critical") ? "fail" : "pass";
 }

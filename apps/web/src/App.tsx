@@ -10,7 +10,21 @@ import {
 } from "@papa/domain";
 import { PAPA_TOKENS } from "@papa/ui";
 
-type TabId = "studio" | "brands" | "byok" | "grants" | "audit";
+type TabId = "studio" | "brands" | "shares" | "byok" | "grants" | "audit";
+
+interface ShareItem {
+  id: string;
+  label: string;
+  status: "active" | "revoked";
+  reviewPath: string;
+}
+
+interface ExportItem {
+  id: string;
+  scope: "org_snapshot" | "batch_pack";
+  status: "completed";
+  createdAt: string;
+}
 
 interface CreativeItem {
   id: string;
@@ -125,6 +139,9 @@ export function App() {
   const [audits, setAudits] = useState<AuditItem[]>([
     { id: "a-1", action: "org.ready", target: "a11-dev (BYOK mode)", at: "Just now" },
   ]);
+  const [shares, setShares] = useState<ShareItem[]>([]);
+  const [shareLabel, setShareLabel] = useState("");
+  const [exportsList, setExportsList] = useState<ExportItem[]>([]);
 
   const [brandName, setBrandName] = useState("");
   const [productName, setProductName] = useState("");
@@ -191,6 +208,37 @@ export function App() {
       ...prev.map((c) => (c.id === item.id ? { ...c, promoted: true } : c)),
     ]);
     pushAudit("creative.promote_final", `${item.title} (${finalItem.width}x${finalItem.height})`);
+  }
+
+  function handleCreateShare(e: FormEvent) {
+    e.preventDefault();
+    const label = shareLabel.trim();
+    if (label.length < 2) return;
+    const item: ShareItem = {
+      id: `sh-${Date.now()}`,
+      label,
+      status: "active",
+      reviewPath: `/r/papa_sh_${Math.random().toString(36).slice(2, 12)}`,
+    };
+    setShares((prev) => [item, ...prev]);
+    setShareLabel("");
+    pushAudit("share.create", label);
+  }
+
+  function handleRevokeShare(id: string) {
+    setShares((prev) => prev.map((s) => (s.id === id ? { ...s, status: "revoked" } : s)));
+    pushAudit("share.revoke", id);
+  }
+
+  function handleCreateExport(scope: "org_snapshot" | "batch_pack") {
+    const item: ExportItem = {
+      id: `exp-${Date.now()}`,
+      scope,
+      status: "completed",
+      createdAt: new Date().toLocaleTimeString(),
+    };
+    setExportsList((prev) => [item, ...prev]);
+    pushAudit("export.create", scope);
   }
 
   function handleAddBrand(e: FormEvent) {
@@ -330,7 +378,7 @@ export function App() {
           <div style={{ display: "flex", alignItems: "baseline", gap: "10px", flexWrap: "wrap" }}>
             <strong style={{ fontSize: "1.3rem", letterSpacing: "-0.02em" }}>Papa.</strong>
             <span style={{ color: PAPA_TOKENS.colors.mutedInk, fontSize: "0.9rem" }}>
-              Phase 3 Workspace
+              Phase 4 Workspace
             </span>
           </div>
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", fontSize: "0.82rem" }}>
@@ -365,6 +413,7 @@ export function App() {
             [
               ["studio", "Creative Studio"],
               ["brands", "Brands & Truth"],
+              ["shares", "Shares & Exports"],
               ["byok", "BYOK Vault"],
               ["grants", "Agent Grants"],
               ["audit", "Audit Log"],
@@ -683,6 +732,110 @@ export function App() {
                         {f.claim}
                       </div>
                     ))}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {tab === "shares" && (
+          <section style={{ display: "grid", gap: "16px" }}>
+            <form onSubmit={handleCreateShare} style={{ ...cardStyle, display: "grid", gap: "10px" }}>
+              <h2 style={{ margin: 0, fontSize: "1.05rem" }}>Client-Safe Review Links</h2>
+              <p style={{ margin: 0, color: PAPA_TOKENS.colors.mutedInk, fontSize: "0.88rem" }}>
+                Share links expose only approved batch titles and creative statuses — never internal prompts, BYOK keys, or audit logs.
+              </p>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                <input
+                  id="share-label"
+                  name="shareLabel"
+                  aria-label="Share link label"
+                  placeholder="Review round label (e.g. Client Review #1)"
+                  value={shareLabel}
+                  onChange={(e) => setShareLabel(e.target.value)}
+                  style={{ ...inputStyle, flex: "1 1 220px", minWidth: 0 }}
+                />
+                <button type="submit" style={primaryBtnStyle}>
+                  Create Review Link
+                </button>
+              </div>
+              {shares.map((s) => (
+                <div
+                  key={s.id}
+                  style={{
+                    borderTop: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                    paddingTop: "10px",
+                    display: "flex",
+                    flexWrap: "wrap",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "8px",
+                  }}
+                >
+                  <div style={{ minWidth: 0, overflowWrap: "anywhere" }}>
+                    <strong>{s.label}</strong>{" "}
+                    <span style={{ fontSize: "0.82rem", color: PAPA_TOKENS.colors.mutedInk }}>
+                      ({s.status}) · {s.reviewPath}
+                    </span>
+                  </div>
+                  {s.status === "active" && (
+                    <button
+                      type="button"
+                      onClick={() => handleRevokeShare(s.id)}
+                      style={{
+                        background: "transparent",
+                        border: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                        borderRadius: "6px",
+                        padding: "4px 10px",
+                        cursor: "pointer",
+                        color: PAPA_TOKENS.colors.deepInk,
+                      }}
+                    >
+                      Revoke
+                    </button>
+                  )}
+                </div>
+              ))}
+            </form>
+
+            <div style={{ ...cardStyle, display: "grid", gap: "10px" }}>
+              <h2 style={{ margin: 0, fontSize: "1.05rem" }}>Workspace Exports</h2>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                <button type="button" onClick={() => handleCreateExport("org_snapshot")} style={primaryBtnStyle}>
+                  Export Org Snapshot
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCreateExport("batch_pack")}
+                  style={{
+                    background: "transparent",
+                    border: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                    borderRadius: "8px",
+                    padding: "8px 14px",
+                    cursor: "pointer",
+                    color: PAPA_TOKENS.colors.deepInk,
+                  }}
+                >
+                  Export Batch Pack
+                </button>
+              </div>
+              {exportsList.map((ex) => (
+                <div
+                  key={ex.id}
+                  style={{
+                    borderTop: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                    paddingTop: "8px",
+                    display: "flex",
+                    flexWrap: "wrap",
+                    justifyContent: "space-between",
+                    gap: "6px 12px",
+                    fontSize: "0.86rem",
+                  }}
+                >
+                  <span>{ex.scope}</span>
+                  <span style={{ color: PAPA_TOKENS.colors.mutedInk }}>
+                    {ex.status} · {ex.createdAt}
+                  </span>
                 </div>
               ))}
             </div>

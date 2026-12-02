@@ -75,10 +75,14 @@ def apca_contrast_lc(text_rgb: tuple[int, int, int], bg_rgb: tuple[int, int, int
 
 def check_headline_zone_contrast(
     path: str,
-    text_rgb: tuple[int, int, int] = (25, 27, 25),
+    text_rgb: tuple[int, int, int] | None = None,
     zone: str = "top",
 ) -> dict[str, Any]:
-    """Verify APCA Lc >= 40.0 legibility across a 2x4 sub-grid of the headline safe band."""
+    """Verify APCA Lc >= 40.0 legibility across a 2x4 sub-grid of the headline safe band.
+
+    When text_rgb is omitted, checks both dark ink (25, 27, 25) and light ink (250, 250, 248)
+    and returns the higher worst-case contrast so both light-on-dark and dark-on-light headlines pass.
+    """
     width, height = verify_four_by_five(path)
     if zone not in ("top", "bottom"):
         raise Refused(f"Unsupported headline zone: {zone!r}")
@@ -92,21 +96,25 @@ def check_headline_zone_contrast(
     band = arr[y0:y1, x0:x1]
     mean_rgb = tuple(int(round(float(v))) for v in band.mean(axis=(0, 1)))
 
-    # Evaluate worst-case APCA contrast across a 2x4 grid so a dark patch is never masked by bright surroundings
+    # Evaluate worst-case APCA contrast across a 2x4 grid so a low-contrast patch is never masked
+    candidates = [text_rgb] if text_rgb is not None else [(25, 27, 25), (250, 250, 248)]
     rows = np.array_split(band, 2, axis=0)
-    cell_lcs: list[float] = []
-    for row in rows:
-        for cell in np.array_split(row, 4, axis=1):
-            cell_rgb = tuple(int(round(float(v))) for v in cell.mean(axis=(0, 1)))
-            cell_lcs.append(apca_contrast_lc(text_rgb, cell_rgb))
-    min_lc = min(cell_lcs) if cell_lcs else apca_contrast_lc(text_rgb, mean_rgb)
+    cell_rgbs = [
+        tuple(int(round(float(v))) for v in cell.mean(axis=(0, 1)))
+        for row in rows
+        for cell in np.array_split(row, 4, axis=1)
+    ]
+    best_min_lc = max(
+        (min(apca_contrast_lc(ink, c_rgb) for c_rgb in cell_rgbs) if cell_rgbs else apca_contrast_lc(ink, mean_rgb))
+        for ink in candidates
+    )
 
     return {
         "ok": True,
         "zone": zone,
         "avg_bg_rgb": list(mean_rgb),
-        "apca_lc": min_lc,
-        "passes_lc40": min_lc >= 40.0,
+        "apca_lc": best_min_lc,
+        "passes_lc40": best_min_lc >= 40.0,
     }
 
 
@@ -164,11 +172,14 @@ def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any
                 return {"ok": True, "key": key, "width": width, "height": height, "aspect": "4:5"}
 
             if action == "check_headline_contrast":
-                raw_rgb = event.get("text_rgb", [25, 27, 25])
-                if not isinstance(raw_rgb, list) or len(raw_rgb) != 3:
-                    raise Refused("text_rgb must be a 3-element RGB list.")
+                raw_rgb = event.get("text_rgb")
+                parsed_rgb: tuple[int, int, int] | None = None
+                if raw_rgb is not None:
+                    if not isinstance(raw_rgb, list) or len(raw_rgb) != 3:
+                        raise Refused("text_rgb must be a 3-element RGB list.")
+                    parsed_rgb = (int(raw_rgb[0]), int(raw_rgb[1]), int(raw_rgb[2]))
                 zone = str(event.get("zone", "top"))
-                res = check_headline_zone_contrast(src, (int(raw_rgb[0]), int(raw_rgb[1]), int(raw_rgb[2])), zone)
+                res = check_headline_zone_contrast(src, parsed_rgb, zone)
                 return {**res, "key": key}
 
             if action == "photo_finish_s3":

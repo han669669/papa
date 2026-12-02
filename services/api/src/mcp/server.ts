@@ -3,6 +3,7 @@ import {
   CreateBatchInputSchema,
   CreateBrandInputSchema,
   CreateProductInputSchema,
+  CreateShareLinkInputSchema,
   RecordQaResultInputSchema,
   SetApprovalInputSchema,
 } from "@papa/domain";
@@ -186,6 +187,39 @@ const MCP_TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "share_links_list",
+    description: "List client-safe revocable review links in the active organisation (never returns raw tokens).",
+    inputSchema: {
+      type: "object",
+      properties: { batchId: { type: "string" } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "share_link_create",
+    description: "Create a revocable client-safe review link for a batch (raw token returned once).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        batchId: { type: "string" },
+        label: { type: "string" },
+        expiresInHours: { type: "number" },
+      },
+      required: ["batchId", "label"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "share_link_revoke",
+    description: "Immediately revoke a client review share link.",
+    inputSchema: {
+      type: "object",
+      properties: { shareId: { type: "string" } },
+      required: ["shareId"],
+      additionalProperties: false,
+    },
+  },
 ] as const;
 
 function textResult(id: string | number | null, data: unknown) {
@@ -363,6 +397,27 @@ export async function handleMcpMessage(
       const result = await ctx.store.promoteToFinal(ctx.orgId, ctx.actorSub, creativeId);
       if (!result.ok) return rpcError(id, -32002, result.reason);
       return textResult(id, { creative: result.finalCreative });
+    }
+    if (name === "share_links_list") {
+      const batchId = typeof args.batchId === "string" ? args.batchId : undefined;
+      if (batchId && !UUID_RE.test(batchId)) return rpcError(id, -32602, "batchId must be a valid UUID.");
+      return textResult(id, { shares: await ctx.store.listShareLinks(ctx.orgId, batchId) });
+    }
+    if (name === "share_link_create") {
+      if (isReadOnly) return rpcError(id, -32001, "Agent grant is read-only.");
+      const parsed = CreateShareLinkInputSchema.safeParse(args);
+      if (!parsed.success) return rpcError(id, -32602, parsed.error.issues[0]?.message ?? "Invalid arguments.");
+      const created = await ctx.store.createShareLink(ctx.orgId, ctx.actorSub, parsed.data);
+      if (!created) return rpcError(id, -32602, "Batch not found in active organisation.");
+      return textResult(id, { share: created.share, token: created.rawToken, reviewPath: `/r/${created.rawToken}` });
+    }
+    if (name === "share_link_revoke") {
+      if (isReadOnly) return rpcError(id, -32001, "Agent grant is read-only.");
+      const shareId = typeof args.shareId === "string" ? args.shareId : "";
+      if (!UUID_RE.test(shareId)) return rpcError(id, -32602, "shareId must be a valid UUID.");
+      const share = await ctx.store.revokeShareLink(ctx.orgId, ctx.actorSub, shareId);
+      if (!share) return rpcError(id, -32602, "Share link not found in active organisation.");
+      return textResult(id, { share });
     }
 
     return rpcError(id, -32602, `Unknown tool: ${String(name ?? "")}`);
