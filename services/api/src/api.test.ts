@@ -100,6 +100,13 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(orgRes.status).toBe(201);
     const { org } = (await orgRes.json()) as { org: { id: string } };
 
+    const dupOrgRes = await app.request("https://api.example.test/v1/orgs", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer owner-token" },
+      body: JSON.stringify({ name: "Acme Studio 2", slug: "acme-studio" }),
+    });
+    expect(dupOrgRes.status).toBe(409);
+
     // Add a client_reviewer member to verify RBAC
     await store.addMembershipForTest({
       orgId: org.id,

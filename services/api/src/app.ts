@@ -12,7 +12,7 @@ import {
   StoreByokKeyInputSchema,
 } from "@papa/domain";
 import { handleMcpMessage } from "./mcp/server.js";
-import type { PapaStore } from "./store/repository.js";
+import { SlugConflictError, type PapaStore } from "./store/repository.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -21,6 +21,7 @@ export type TokenVerifier = (token: string) => Promise<VerifiedToken | null>;
 export type OrgGrantAuthorizer = (
   claims: VerifiedToken,
   requestedOrgId?: string,
+  requestedGrantHint?: string,
 ) => Promise<{ orgId: string; grantId: string; scopeMode: string } | null>;
 
 export interface AppConfig {
@@ -63,11 +64,12 @@ function buildGrantAuthorizer(config: AppConfig): OrgGrantAuthorizer {
     return async () => null;
   }
   const store = config.store;
-  return async (claims, requestedOrgId) => {
+  return async (claims, requestedOrgId, requestedGrantHint) => {
     if (!requestedOrgId || !UUID_RE.test(requestedOrgId)) return null;
     const membership = await store.getMembership(requestedOrgId, claims.sub);
     if (!membership || membership.status !== "active") return null;
-    const grant = await store.findActiveAgentGrant(requestedOrgId, claims.clientId);
+    const grantKey = requestedGrantHint || claims.clientId;
+    const grant = await store.findActiveAgentGrant(requestedOrgId, grantKey);
     if (!grant) return null;
     return { orgId: requestedOrgId, grantId: grant.id, scopeMode: grant.scopeMode };
   };
@@ -126,7 +128,8 @@ export function createApp(config: AppConfig) {
     }
 
     const requestedOrgId = c.req.header("x-papa-org-id");
-    const grant = await authorizeOrgGrant(verified, requestedOrgId);
+    const requestedGrantHint = c.req.header("x-papa-grant-id") ?? c.req.header("x-papa-client-id");
+    const grant = await authorizeOrgGrant(verified, requestedOrgId, requestedGrantHint);
     if (!grant) {
       return c.json(
         { error: "forbidden", message: "Active organisation membership and agent grant required." },
@@ -183,8 +186,19 @@ export function createApp(config: AppConfig) {
     if (!store) return c.json({ error: "service_unavailable" }, 503);
     const parsed = CreateOrgInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
-    const org = await store.createOrg(user.sub, user.email ?? `${user.sub}@users.invalid`, parsed.data);
-    return c.json({ org }, 201);
+    try {
+      const org = await store.createOrg(user.sub, user.email ?? `${user.sub}@users.invalid`, parsed.data);
+      return c.json({ org }, 201);
+    } catch (err: unknown) {
+      const pgCode =
+        typeof err === "object" && err !== null && "code" in err
+          ? String((err as { code?: unknown }).code)
+          : undefined;
+      if (err instanceof SlugConflictError || pgCode === "23505") {
+        return c.json({ error: "slug_conflict", message: `Organisation slug '${parsed.data.slug}' is already taken.` }, 409);
+      }
+      throw err;
+    }
   });
 
   app.get("/v1/orgs/:orgId/brands", async (c) => {

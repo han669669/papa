@@ -102,6 +102,13 @@ export interface AuditEventRecord {
   createdAt: string;
 }
 
+export class SlugConflictError extends Error {
+  constructor(slug: string) {
+    super(`Organisation slug already exists: ${slug}`);
+    this.name = "SlugConflictError";
+  }
+}
+
 export interface PapaStore {
   getMembership(orgId: string, userSub: string): Promise<MembershipRecord | null>;
   listUserOrgs(userSub: string): Promise<OrgRecord[]>;
@@ -174,6 +181,11 @@ export class MemoryPapaStore implements PapaStore {
   }
 
   async createOrg(ownerSub: string, ownerEmail: string, input: CreateOrgInput): Promise<OrgRecord> {
+    for (const existing of this.orgs.values()) {
+      if (existing.slug === input.slug) {
+        throw new SlugConflictError(input.slug);
+      }
+    }
     const id = randomUUID();
     const now = new Date().toISOString();
     const org = { id, name: input.name, slug: input.slug, planTier: "byok", status: "active", createdAt: now };
