@@ -79,7 +79,12 @@ export type AddBrandFactInput = z.infer<typeof AddBrandFactInputSchema>;
 
 export const StoreByokKeyInputSchema = z.object({
   provider: ProviderNameSchema,
-  apiKey: z.string().trim().min(8).max(512),
+  apiKey: z
+    .string()
+    .trim()
+    .min(8)
+    .max(512)
+    .regex(/^[\x21-\x7e]+$/, "API key must contain printable ASCII characters with no whitespace or control characters."),
 });
 export type StoreByokKeyInput = z.infer<typeof StoreByokKeyInputSchema>;
 

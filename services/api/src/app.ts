@@ -436,8 +436,12 @@ export function createApp(config: AppConfig) {
     if (!apiKey) {
       return c.json({ error: "byok_key_missing", message: "Configure a Parallel BYOK API key first." }, 400);
     }
-    const response = await parallelClient.search(apiKey, parsed.data.query, parsed.data.maxResults);
-    return c.json(response);
+    try {
+      const response = await parallelClient.search(apiKey, parsed.data.query, parsed.data.maxResults);
+      return c.json(response);
+    } catch {
+      return c.json({ error: "provider_error", message: "Parallel search request failed." }, 502);
+    }
   });
 
   return app;
