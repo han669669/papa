@@ -277,6 +277,7 @@ export class PapaStack extends Stack {
         DB_SECRET_ARN: dbSecretArn,
         DB_NAME: "papa",
         MEDIA_BUCKET: mediaBucket.bucketName,
+        BYOK_KMS_KEY_ARN: dataKey.keyArn,
       },
       bundling: {
         format: lambdaNode.OutputFormat.ESM,
@@ -288,9 +289,21 @@ export class PapaStack extends Stack {
 
     grantDataApi(apiFunction);
     mediaBucket.grantReadWrite(apiFunction, "obj/*");
+    dataKey.grantEncryptDecrypt(apiFunction);
 
     const httpApi = new apigwv2.HttpApi(this, "HttpApi", {
       apiName: `papa-${props.stage}-api`,
+      corsPreflight: {
+        allowOrigins: isProd ? ["https://app.heypapa.pro"] : ["*"],
+        allowMethods: [
+          apigwv2.CorsHttpMethod.GET,
+          apigwv2.CorsHttpMethod.POST,
+          apigwv2.CorsHttpMethod.PUT,
+          apigwv2.CorsHttpMethod.DELETE,
+          apigwv2.CorsHttpMethod.OPTIONS,
+        ],
+        allowHeaders: ["authorization", "content-type", "x-papa-org-id"],
+      },
       defaultIntegration: new integrations.HttpLambdaIntegration("ApiIntegration", apiFunction),
     });
 

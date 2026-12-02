@@ -1,7 +1,208 @@
+import { useState, type FormEvent } from "react";
+import { OUTPUT_TARGETS, type ProviderName } from "@papa/domain";
 import { PAPA_TOKENS } from "@papa/ui";
-import { OUTPUT_TARGETS } from "@papa/domain";
+
+type TabId = "brands" | "byok" | "grants" | "audit";
+
+interface BrandItem {
+  id: string;
+  name: string;
+  slug: string;
+}
+
+interface ProductItem {
+  id: string;
+  brandId: string;
+  name: string;
+  productUrl?: string;
+}
+
+interface FactItem {
+  id: string;
+  brandId: string;
+  claim: string;
+  sourceUrl?: string;
+  verified: boolean;
+}
+
+interface ByokItem {
+  provider: ProviderName;
+  keyHint: string;
+  updatedAt: string;
+}
+
+interface GrantItem {
+  id: string;
+  clientIdUrl: string;
+  scopeMode: "owner_equivalent" | "read_only";
+  status: "active" | "revoked";
+}
+
+interface AuditItem {
+  id: string;
+  action: string;
+  target: string;
+  at: string;
+}
+
+function slugify(input: string): string {
+  return input
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+function maskKey(raw: string): string {
+  const trimmed = raw.trim();
+  return `••••${trimmed.length >= 4 ? trimmed.slice(-4) : "****"}`;
+}
 
 export function App() {
+  const [tab, setTab] = useState<TabId>("brands");
+  const [brands, setBrands] = useState<BrandItem[]>([
+    { id: "b-1", name: "Kopi Lab", slug: "kopi-lab" },
+  ]);
+  const [products, setProducts] = useState<ProductItem[]>([
+    { id: "p-1", brandId: "b-1", name: "Cold Brew Concentrate", productUrl: "https://example.com/cold-brew" },
+  ]);
+  const [facts, setFacts] = useState<FactItem[]>([
+    {
+      id: "f-1",
+      brandId: "b-1",
+      claim: "Steeped 18 hours in small batches with single-origin Arabica.",
+      sourceUrl: "https://example.com/cold-brew",
+      verified: true,
+    },
+  ]);
+  const [byok, setByok] = useState<ByokItem[]>([]);
+  const [grants, setGrants] = useState<GrantItem[]>([
+    {
+      id: "g-1",
+      clientIdUrl: "https://claude.ai/oauth/client.json",
+      scopeMode: "owner_equivalent",
+      status: "active",
+    },
+  ]);
+  const [audits, setAudits] = useState<AuditItem[]>([
+    { id: "a-1", action: "org.ready", target: "a11-dev (BYOK mode)", at: "Just now" },
+  ]);
+
+  const [brandName, setBrandName] = useState("");
+  const [productName, setProductName] = useState("");
+  const [productBrandId, setProductBrandId] = useState("b-1");
+  const [factClaim, setFactClaim] = useState("");
+  const [factUrl, setFactUrl] = useState("");
+  const [parallelKeyInput, setParallelKeyInput] = useState("");
+  const [falKeyInput, setFalKeyInput] = useState("");
+  const [grantUrl, setGrantUrl] = useState("");
+  const [grantScope, setGrantScope] = useState<"owner_equivalent" | "read_only">("owner_equivalent");
+
+  function pushAudit(action: string, target: string) {
+    setAudits((prev) => [{ id: `a-${Date.now()}`, action, target, at: new Date().toLocaleTimeString() }, ...prev]);
+  }
+
+  function handleAddBrand(e: FormEvent) {
+    e.preventDefault();
+    const name = brandName.trim();
+    if (name.length < 2) return;
+    const id = `b-${Date.now()}`;
+    const slug = slugify(name) || id;
+    setBrands((prev) => [{ id, name, slug }, ...prev]);
+    setProductBrandId(id);
+    setBrandName("");
+    pushAudit("brand.create", `${name} (${slug})`);
+  }
+
+  function handleAddProduct(e: FormEvent) {
+    e.preventDefault();
+    const name = productName.trim();
+    if (name.length < 2 || !productBrandId) return;
+    const id = `p-${Date.now()}`;
+    setProducts((prev) => [{ id, brandId: productBrandId, name }, ...prev]);
+    setProductName("");
+    pushAudit("product.create", name);
+  }
+
+  function handleAddFact(e: FormEvent) {
+    e.preventDefault();
+    const claim = factClaim.trim();
+    if (claim.length < 3 || !productBrandId) return;
+    const url = factUrl.trim() || undefined;
+    setFacts((prev) => [
+      { id: `f-${Date.now()}`, brandId: productBrandId, claim, sourceUrl: url, verified: Boolean(url) },
+      ...prev,
+    ]);
+    setFactClaim("");
+    setFactUrl("");
+    pushAudit("brand_fact.add", url ? "verified claim" : "unverified claim");
+  }
+
+  function handleSaveKey(provider: ProviderName, raw: string, clear: () => void) {
+    const trimmed = raw.trim();
+    if (trimmed.length < 8) return;
+    const hint = maskKey(trimmed);
+    const updatedAt = new Date().toLocaleTimeString();
+    setByok((prev) => [
+      { provider, keyHint: hint, updatedAt },
+      ...prev.filter((item) => item.provider !== provider),
+    ]);
+    clear();
+    pushAudit("byok.store", `${provider} (${hint})`);
+  }
+
+  function handleDeleteKey(provider: ProviderName) {
+    setByok((prev) => prev.filter((item) => item.provider !== provider));
+    pushAudit("byok.delete", provider);
+  }
+
+  function handleAddGrant(e: FormEvent) {
+    e.preventDefault();
+    const url = grantUrl.trim();
+    if (!url.startsWith("https://")) return;
+    setGrants((prev) => [
+      { id: `g-${Date.now()}`, clientIdUrl: url, scopeMode: grantScope, status: "active" },
+      ...prev,
+    ]);
+    setGrantUrl("");
+    pushAudit("agent_grant.create", `${url} (${grantScope})`);
+  }
+
+  function handleRevokeGrant(id: string) {
+    setGrants((prev) => prev.map((g) => (g.id === id ? { ...g, status: "revoked" } : g)));
+    pushAudit("agent_grant.revoke", id);
+  }
+
+  const cardStyle = {
+    background: PAPA_TOKENS.colors.surface,
+    border: `1px solid ${PAPA_TOKENS.colors.stone}`,
+    borderRadius: "12px",
+    padding: "18px",
+  };
+
+  const inputStyle = {
+    width: "100%",
+    padding: "9px 11px",
+    borderRadius: "8px",
+    border: `1px solid ${PAPA_TOKENS.colors.stone}`,
+    background: PAPA_TOKENS.colors.surface,
+    color: PAPA_TOKENS.colors.deepInk,
+    fontFamily: PAPA_TOKENS.typography.fontFamily,
+    fontSize: "0.92rem",
+  };
+
+  const primaryBtnStyle = {
+    background: PAPA_TOKENS.colors.signalCobalt,
+    color: "#FFFFFF",
+    border: "none",
+    borderRadius: "8px",
+    padding: "9px 14px",
+    fontWeight: 600,
+    fontSize: "0.9rem",
+    cursor: "pointer",
+    fontFamily: PAPA_TOKENS.typography.fontFamily,
+  };
+
   return (
     <div
       style={{
@@ -9,41 +210,407 @@ export function App() {
         background: PAPA_TOKENS.colors.warmChalk,
         color: PAPA_TOKENS.colors.deepInk,
         fontFamily: PAPA_TOKENS.typography.fontFamily,
-        padding: "3rem 1.5rem",
+        padding: "24px 16px 40px",
       }}
     >
-      <main style={{ maxWidth: 880, margin: "0 auto" }}>
-        <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <strong style={{ fontSize: "1.25rem", letterSpacing: "-0.02em" }}>Papa.</strong>
-          <span
-            style={{
-              fontSize: "0.875rem",
-              padding: "0.25rem 0.75rem",
-              borderRadius: 999,
-              border: `1px solid ${PAPA_TOKENS.colors.stone}`,
-            }}
-          >
-            Phase 1 Workspace Shell
-          </span>
-        </header>
-
-        <section
+      <div style={{ maxWidth: "960px", margin: "0 auto", display: "grid", gap: "18px" }}>
+        <header
           style={{
-            marginTop: "2.5rem",
-            background: PAPA_TOKENS.colors.surface,
-            border: `1px solid ${PAPA_TOKENS.colors.stone}`,
-            borderRadius: 12,
-            padding: "2rem",
+            display: "flex",
+            flexWrap: "wrap",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "12px",
+            borderBottom: `1px solid ${PAPA_TOKENS.colors.stone}`,
+            paddingBottom: "14px",
           }}
         >
-          <h1 style={{ marginTop: 0 }}>Creative Production Workspace</h1>
-          <p style={{ color: PAPA_TOKENS.colors.mutedInk }}>
-            Multi-tenant workspace for WILD and HEADLINE 4:5 static ad production. Draft target:{" "}
-            {OUTPUT_TARGETS.draft.width} × {OUTPUT_TARGETS.draft.height}. Final target:{" "}
-            {OUTPUT_TARGETS.final.width} × {OUTPUT_TARGETS.final.height}.
-          </p>
-        </section>
-      </main>
+          <div style={{ display: "flex", alignItems: "baseline", gap: "10px", flexWrap: "wrap" }}>
+            <strong style={{ fontSize: "1.3rem", letterSpacing: "-0.02em" }}>Papa.</strong>
+            <span style={{ color: PAPA_TOKENS.colors.mutedInk, fontSize: "0.9rem" }}>
+              Phase 2 Workspace
+            </span>
+          </div>
+          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", fontSize: "0.82rem" }}>
+            <span
+              style={{
+                background: PAPA_TOKENS.colors.surface,
+                border: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                borderRadius: "999px",
+                padding: "4px 10px",
+                color: PAPA_TOKENS.colors.mutedInk,
+              }}
+            >
+              BYOK Mode (Zero Billing Friction)
+            </span>
+            <span
+              style={{
+                background: PAPA_TOKENS.colors.surface,
+                border: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                borderRadius: "999px",
+                padding: "4px 10px",
+                color: PAPA_TOKENS.colors.mutedInk,
+              }}
+            >
+              Draft {OUTPUT_TARGETS.draft.width} × {OUTPUT_TARGETS.draft.height} · Final{" "}
+              {OUTPUT_TARGETS.final.width} × {OUTPUT_TARGETS.final.height}
+            </span>
+          </div>
+        </header>
+
+        <nav style={{ display: "flex", gap: "8px", flexWrap: "wrap" }} aria-label="Workspace sections">
+          {(
+            [
+              ["brands", "Brands & Truth"],
+              ["byok", "BYOK Vault"],
+              ["grants", "Agent Grants"],
+              ["audit", "Audit Log"],
+            ] as const
+          ).map(([id, label]) => {
+            const active = tab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setTab(id)}
+                style={{
+                  padding: "8px 14px",
+                  borderRadius: "8px",
+                  border: `1px solid ${active ? PAPA_TOKENS.colors.signalCobalt : PAPA_TOKENS.colors.stone}`,
+                  background: active ? PAPA_TOKENS.colors.signalCobalt : PAPA_TOKENS.colors.surface,
+                  color: active ? "#FFFFFF" : PAPA_TOKENS.colors.deepInk,
+                  fontWeight: 600,
+                  fontSize: "0.9rem",
+                  cursor: "pointer",
+                  fontFamily: PAPA_TOKENS.typography.fontFamily,
+                }}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </nav>
+
+        {tab === "brands" && (
+          <section style={{ display: "grid", gap: "16px" }}>
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+                gap: "16px",
+              }}
+            >
+              <form onSubmit={handleAddBrand} style={{ ...cardStyle, display: "grid", gap: "10px" }}>
+                <h2 style={{ margin: 0, fontSize: "1.05rem" }}>Add Brand</h2>
+                <input
+                  aria-label="Brand name"
+                  placeholder="Brand name (e.g. Matcha Works)"
+                  value={brandName}
+                  onChange={(e) => setBrandName(e.target.value)}
+                  style={inputStyle}
+                />
+                <button type="submit" style={primaryBtnStyle}>
+                  Create Brand
+                </button>
+              </form>
+
+              <form onSubmit={handleAddProduct} style={{ ...cardStyle, display: "grid", gap: "10px" }}>
+                <h2 style={{ margin: 0, fontSize: "1.05rem" }}>Add Product</h2>
+                <select
+                  aria-label="Product brand"
+                  value={productBrandId}
+                  onChange={(e) => setProductBrandId(e.target.value)}
+                  style={inputStyle}
+                >
+                  {brands.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  aria-label="Product name"
+                  placeholder="Product name (e.g. Ceremonial Tin 30g)"
+                  value={productName}
+                  onChange={(e) => setProductName(e.target.value)}
+                  style={inputStyle}
+                />
+                <button type="submit" style={primaryBtnStyle}>
+                  Create Product
+                </button>
+              </form>
+            </div>
+
+            <form onSubmit={handleAddFact} style={{ ...cardStyle, display: "grid", gap: "10px" }}>
+              <h2 style={{ margin: 0, fontSize: "1.05rem" }}>Record Brand Truth Fact</h2>
+              <input
+                aria-label="Fact claim"
+                placeholder="Verified claim (e.g. Zero added sugar, stone-ground in Uji)"
+                value={factClaim}
+                onChange={(e) => setFactClaim(e.target.value)}
+                style={inputStyle}
+              />
+              <input
+                aria-label="Source URL"
+                placeholder="Source URL (required for Verified status)"
+                value={factUrl}
+                onChange={(e) => setFactUrl(e.target.value)}
+                style={inputStyle}
+              />
+              <div>
+                <button type="submit" style={primaryBtnStyle}>
+                  Save Fact
+                </button>
+              </div>
+            </form>
+
+            <div style={{ ...cardStyle, display: "grid", gap: "12px" }}>
+              <h2 style={{ margin: 0, fontSize: "1.05rem" }}>
+                Active Registry ({brands.length} brands · {products.length} products · {facts.length} facts)
+              </h2>
+              {brands.map((b) => (
+                <div
+                  key={b.id}
+                  style={{
+                    borderTop: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                    paddingTop: "10px",
+                    display: "grid",
+                    gap: "6px",
+                  }}
+                >
+                  <div>
+                    <strong>{b.name}</strong>{" "}
+                    <span style={{ color: PAPA_TOKENS.colors.mutedInk, fontSize: "0.85rem" }}>
+                      /{b.slug}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: "0.88rem", color: PAPA_TOKENS.colors.mutedInk }}>
+                    Products:{" "}
+                    {products
+                      .filter((p) => p.brandId === b.id)
+                      .map((p) => p.name)
+                      .join(", ") || "None yet"}
+                  </div>
+                  {facts
+                    .filter((f) => f.brandId === b.id)
+                    .map((f) => (
+                      <div key={f.id} style={{ fontSize: "0.86rem" }}>
+                        <span
+                          style={{
+                            fontWeight: 600,
+                            color: f.verified ? PAPA_TOKENS.colors.signalCobalt : PAPA_TOKENS.colors.mutedInk,
+                            marginRight: "6px",
+                          }}
+                        >
+                          [{f.verified ? "Verified" : "Unverified"}]
+                        </span>
+                        {f.claim}
+                      </div>
+                    ))}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {tab === "byok" && (
+          <section style={{ display: "grid", gap: "16px" }}>
+            <div style={cardStyle}>
+              <h2 style={{ margin: "0 0 6px", fontSize: "1.05rem" }}>Write-Only BYOK Provider Vault</h2>
+              <p style={{ margin: "0 0 14px", color: PAPA_TOKENS.colors.mutedInk, fontSize: "0.9rem" }}>
+                Keys are envelope-encrypted with AWS KMS bound to your organisation ID. Raw keys are never
+                returned to the browser or MCP agents.
+              </p>
+
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+                  gap: "14px",
+                }}
+              >
+                <div style={{ display: "grid", gap: "8px" }}>
+                  <label htmlFor="parallel-key" style={{ fontWeight: 600, fontSize: "0.9rem" }}>
+                    Parallel API Key (Research)
+                  </label>
+                  <input
+                    id="parallel-key"
+                    type="password"
+                    placeholder="Paste Parallel API key"
+                    value={parallelKeyInput}
+                    onChange={(e) => setParallelKeyInput(e.target.value)}
+                    style={inputStyle}
+                  />
+                  <button
+                    type="button"
+                    style={primaryBtnStyle}
+                    onClick={() => handleSaveKey("parallel", parallelKeyInput, () => setParallelKeyInput(""))}
+                  >
+                    Save Parallel Key
+                  </button>
+                </div>
+
+                <div style={{ display: "grid", gap: "8px" }}>
+                  <label htmlFor="fal-key" style={{ fontWeight: 600, fontSize: "0.9rem" }}>
+                    fal.ai API Key (Image Generation)
+                  </label>
+                  <input
+                    id="fal-key"
+                    type="password"
+                    placeholder="Paste fal.ai API key"
+                    value={falKeyInput}
+                    onChange={(e) => setFalKeyInput(e.target.value)}
+                    style={inputStyle}
+                  />
+                  <button
+                    type="button"
+                    style={primaryBtnStyle}
+                    onClick={() => handleSaveKey("fal", falKeyInput, () => setFalKeyInput(""))}
+                  >
+                    Save fal.ai Key
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div style={{ ...cardStyle, display: "grid", gap: "10px" }}>
+              <h3 style={{ margin: 0, fontSize: "1rem" }}>Configured Keys</h3>
+              {byok.length === 0 ? (
+                <p style={{ margin: 0, color: PAPA_TOKENS.colors.mutedInk, fontSize: "0.9rem" }}>
+                  No provider keys configured yet.
+                </p>
+              ) : (
+                byok.map((k) => (
+                  <div
+                    key={k.provider}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: "10px",
+                      borderTop: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                      paddingTop: "10px",
+                    }}
+                  >
+                    <div>
+                      <strong>{k.provider}</strong>{" "}
+                      <span style={{ color: PAPA_TOKENS.colors.mutedInk }}>{k.keyHint}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteKey(k.provider)}
+                      style={{
+                        background: "transparent",
+                        border: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                        borderRadius: "6px",
+                        padding: "5px 10px",
+                        cursor: "pointer",
+                        color: PAPA_TOKENS.colors.deepInk,
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+        )}
+
+        {tab === "grants" && (
+          <section style={{ display: "grid", gap: "16px" }}>
+            <form onSubmit={handleAddGrant} style={{ ...cardStyle, display: "grid", gap: "10px" }}>
+              <h2 style={{ margin: 0, fontSize: "1.05rem" }}>Authorise Remote MCP Agent</h2>
+              <input
+                aria-label="Client ID URL"
+                placeholder="https://client.example.com/oauth/client.json"
+                value={grantUrl}
+                onChange={(e) => setGrantUrl(e.target.value)}
+                style={inputStyle}
+              />
+              <select
+                aria-label="Grant scope"
+                value={grantScope}
+                onChange={(e) => setGrantScope(e.target.value as "owner_equivalent" | "read_only")}
+                style={inputStyle}
+              >
+                <option value="owner_equivalent">owner_equivalent (single-org full production)</option>
+                <option value="read_only">read_only (inspect brands & facts only)</option>
+              </select>
+              <div>
+                <button type="submit" style={primaryBtnStyle}>
+                  Approve Agent Grant
+                </button>
+              </div>
+            </form>
+
+            <div style={{ ...cardStyle, display: "grid", gap: "10px" }}>
+              <h3 style={{ margin: 0, fontSize: "1rem" }}>Active & Revoked Grants</h3>
+              {grants.map((g) => (
+                <div
+                  key={g.id}
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "10px",
+                    borderTop: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                    paddingTop: "10px",
+                  }}
+                >
+                  <div style={{ wordBreak: "break-all" }}>
+                    <strong>{g.clientIdUrl}</strong>
+                    <div style={{ fontSize: "0.84rem", color: PAPA_TOKENS.colors.mutedInk }}>
+                      {g.scopeMode} · {g.status}
+                    </div>
+                  </div>
+                  {g.status === "active" && (
+                    <button
+                      type="button"
+                      onClick={() => handleRevokeGrant(g.id)}
+                      style={{
+                        background: "transparent",
+                        border: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                        borderRadius: "6px",
+                        padding: "5px 10px",
+                        cursor: "pointer",
+                        color: PAPA_TOKENS.colors.deepInk,
+                      }}
+                    >
+                      Revoke
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {tab === "audit" && (
+          <section style={{ ...cardStyle, display: "grid", gap: "10px" }}>
+            <h2 style={{ margin: 0, fontSize: "1.05rem" }}>Organisation Audit Trail</h2>
+            {audits.map((a) => (
+              <div
+                key={a.id}
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  gap: "12px",
+                  borderTop: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                  paddingTop: "8px",
+                  fontSize: "0.9rem",
+                }}
+              >
+                <div>
+                  <strong>{a.action}</strong> — {a.target}
+                </div>
+                <span style={{ color: PAPA_TOKENS.colors.mutedInk }}>{a.at}</span>
+              </div>
+            ))}
+          </section>
+        )}
+      </div>
     </div>
   );
 }

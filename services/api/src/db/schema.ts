@@ -1,13 +1,29 @@
-import { pgTable, uuid, text, timestamp, jsonb } from "drizzle-orm/pg-core";
+import { boolean, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 export const organisations = pgTable("organisations", {
   id: uuid("id").defaultRandom().primaryKey(),
   name: text("name").notNull(),
   slug: text("slug").notNull().unique(),
-  planTier: text("plan_tier").notNull().default("solo"),
+  planTier: text("plan_tier").notNull().default("byok"),
   status: text("status").notNull().default("active"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
+
+export const orgMemberships = pgTable(
+  "org_memberships",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organisations.id, { onDelete: "cascade" }),
+    userSub: text("user_sub").notNull(),
+    email: text("email").notNull(),
+    role: text("role").notNull().default("member"),
+    status: text("status").notNull().default("active"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [uniqueIndex("uq_org_memberships_org_user").on(t.orgId, t.userSub)],
+);
 
 export const brands = pgTable("brands", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -19,6 +35,57 @@ export const brands = pgTable("brands", {
   status: text("status").notNull().default("active"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
+
+export const brandProducts = pgTable("brand_products", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  orgId: uuid("org_id")
+    .notNull()
+    .references(() => organisations.id, { onDelete: "cascade" }),
+  brandId: uuid("brand_id")
+    .notNull()
+    .references(() => brands.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  slug: text("slug").notNull(),
+  productUrl: text("product_url"),
+  summary: text("summary").notNull().default(""),
+  status: text("status").notNull().default("active"),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const brandFacts = pgTable("brand_facts", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  orgId: uuid("org_id")
+    .notNull()
+    .references(() => organisations.id, { onDelete: "cascade" }),
+  brandId: uuid("brand_id")
+    .notNull()
+    .references(() => brands.id, { onDelete: "cascade" }),
+  productId: uuid("product_id").references(() => brandProducts.id, { onDelete: "set null" }),
+  claim: text("claim").notNull(),
+  sourceUrl: text("source_url"),
+  sourceQuote: text("source_quote"),
+  verified: boolean("verified").notNull().default(false),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const providerCredentials = pgTable(
+  "provider_credentials",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organisations.id, { onDelete: "cascade" }),
+    provider: text("provider").notNull(),
+    encryptedKeyB64: text("encrypted_key_b64").notNull(),
+    encryptedDataKeyB64: text("encrypted_data_key_b64").notNull(),
+    ivB64: text("iv_b64").notNull(),
+    authTagB64: text("auth_tag_b64").notNull(),
+    keyHint: text("key_hint").notNull(),
+    status: text("status").notNull().default("active"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [uniqueIndex("uq_provider_credentials_org_provider").on(t.orgId, t.provider)],
+);
 
 export const agentGrants = pgTable("agent_grants", {
   id: uuid("id").defaultRandom().primaryKey(),

@@ -32,26 +32,67 @@ export type ApprovalState = z.infer<typeof ApprovalStateSchema>;
 export const QaStatusSchema = z.enum(["pending", "pass", "fail"]);
 export type QaStatus = z.infer<typeof QaStatusSchema>;
 
-export const AssetStageSchema = z.enum(["draft", "final", "repair"]);
-export type AssetStage = z.infer<typeof AssetStageSchema>;
-
-export const AgentScopeModeSchema = z.enum(["owner_equivalent", "restricted"]);
-export type AgentScopeMode = z.infer<typeof AgentScopeModeSchema>;
-
-export const ActorSchema = z.object({
-  orgId: z.string().uuid(),
-  userId: z.string().uuid().optional(),
-  agentGrantId: z.string().uuid().optional(),
-  role: OrgRoleSchema,
-  agentScope: AgentScopeModeSchema.optional(),
-});
-export type Actor = z.infer<typeof ActorSchema>;
+export const ProviderNameSchema = z.enum(["parallel", "fal"]);
+export type ProviderName = z.infer<typeof ProviderNameSchema>;
 
 export const OUTPUT_TARGETS = {
   draft: { width: 1024, height: 1280, aspectRatio: "4:5" },
   final: { width: 1536, height: 1920, aspectRatio: "4:5" },
 } as const;
 
+export const SlugSchema = z
+  .string()
+  .min(2)
+  .max(64)
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "Slug must be lowercase alphanumeric with hyphens.");
+
+export const CreateOrgInputSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  slug: SlugSchema,
+});
+export type CreateOrgInput = z.infer<typeof CreateOrgInputSchema>;
+
+export const CreateBrandInputSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  slug: SlugSchema,
+});
+export type CreateBrandInput = z.infer<typeof CreateBrandInputSchema>;
+
+export const CreateProductInputSchema = z.object({
+  brandId: z.string().uuid(),
+  name: z.string().trim().min(2).max(120),
+  slug: SlugSchema,
+  productUrl: z.string().url().optional(),
+  summary: z.string().trim().max(500).default(""),
+});
+export type CreateProductInput = z.infer<typeof CreateProductInputSchema>;
+
+export const AddBrandFactInputSchema = z.object({
+  brandId: z.string().uuid(),
+  productId: z.string().uuid().optional(),
+  claim: z.string().trim().min(3).max(500),
+  sourceUrl: z.string().url().optional(),
+  sourceQuote: z.string().trim().max(500).optional(),
+  verified: z.boolean().default(false),
+});
+export type AddBrandFactInput = z.infer<typeof AddBrandFactInputSchema>;
+
+export const StoreByokKeyInputSchema = z.object({
+  provider: ProviderNameSchema,
+  apiKey: z.string().trim().min(8).max(512),
+});
+export type StoreByokKeyInput = z.infer<typeof StoreByokKeyInputSchema>;
+
+export const CreateAgentGrantInputSchema = z.object({
+  clientIdUrl: z.string().url(),
+  scopeMode: z.enum(["owner_equivalent", "read_only"]).default("owner_equivalent"),
+});
+export type CreateAgentGrantInput = z.infer<typeof CreateAgentGrantInputSchema>;
+
+/**
+ * Final promotion requires passing QA and explicit approval in addition to production readiness.
+ * Critical QA defects always block final eligibility.
+ */
 export function canPromoteToFinal(params: {
   productionState: ProductionState;
   qaStatus: QaStatus;
@@ -62,4 +103,12 @@ export function canPromoteToFinal(params: {
     params.qaStatus === "pass" &&
     params.approvalState === "approved"
   );
+}
+
+export function canManageSecretsAndGrants(role: OrgRole): boolean {
+  return role === "owner" || role === "admin";
+}
+
+export function canEditWorkspaceEntities(role: OrgRole): boolean {
+  return role === "owner" || role === "admin" || role === "member";
 }
