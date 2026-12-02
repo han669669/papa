@@ -46,6 +46,9 @@ async function defaultFetchImageBytes(url: string): Promise<{ bytes: Uint8Array;
 }
 
 export async function processRenderMessage(deps: RenderWorkerDeps, msg: RenderQueueMessage): Promise<void> {
+  const claimed = await deps.store.claimRenderJob(msg.orgId, msg.jobId);
+  if (!claimed) return;
+
   const record = await deps.store.getCreativeWithBatch(msg.orgId, msg.creativeId);
   if (!record) return;
 
@@ -56,8 +59,12 @@ export async function processRenderMessage(deps: RenderWorkerDeps, msg: RenderQu
   }
 
   try {
+    const headlineNote =
+      record.creative.treatment === "headline" && record.batch.headline
+        ? ` Include clean, high-contrast editorial headline text: "${record.batch.headline}"${record.batch.subline ? ` with subline "${record.batch.subline}"` : ""}.`
+        : "";
     const rendered = await deps.falClient.renderFourByFive(falKey, {
-      prompt: record.batch.prompt,
+      prompt: `${record.batch.prompt}${headlineNote}`,
       stage: record.creative.stage,
     });
     const { bytes, contentType } = await deps.fetchImageBytes(rendered.imageUrl);

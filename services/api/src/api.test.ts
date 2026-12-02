@@ -530,36 +530,41 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(queueRes.status).toBe(202);
     expect(enqueued).toHaveLength(1);
 
-    // Run render worker end-to-end with mocked fal, S3, and Python pixels
+    // Run render worker end-to-end with mocked fal, S3, and Python pixels (and verify redelivery is idempotent)
     const uploadedKeys: string[] = [];
     const pixelActions: string[] = [];
-    await processRenderMessage(
-      {
-        store,
-        falClient: {
-          async renderFourByFive(apiKey, req) {
-            expect(apiKey).toBe("fal_live_secret_12345678");
-            expect(req.stage).toBe("draft");
-            return { imageUrl: "https://cdn.example.test/draft.png", width: 1024, height: 1280, stage: req.stage };
-          },
-        },
-        fetchImageBytes: async () => ({ bytes: new Uint8Array([137, 80, 78, 71]), contentType: "image/png" }),
-        uploadMedia: async (key) => {
-          uploadedKeys.push(key);
-        },
-        invokePixels: async (payload) => {
-          pixelActions.push(String(payload.action));
-          if (payload.action === "check_headline_contrast") return { ok: true, apca_lc: 81.2, passes_lc40: true };
-          return { ok: true };
+    let falCalls = 0;
+    const workerDeps = {
+      store,
+      falClient: {
+        async renderFourByFive(apiKey: string, req: { prompt: string; stage: "draft" | "final" }) {
+          falCalls += 1;
+          expect(apiKey).toBe("fal_live_secret_12345678");
+          expect(req.stage).toBe("draft");
+          expect(req.prompt).toContain("Freshly roasted.");
+          return { imageUrl: "https://cdn.example.test/draft.png", width: 1024, height: 1280, stage: req.stage };
         },
       },
-      enqueued[0]!,
-    );
+      fetchImageBytes: async () => ({ bytes: new Uint8Array([137, 80, 78, 71]), contentType: "image/png" }),
+      uploadMedia: async (key: string) => {
+        uploadedKeys.push(key);
+      },
+      invokePixels: async (payload: Record<string, unknown>) => {
+        pixelActions.push(String(payload.action));
+        if (payload.action === "check_headline_contrast") return { ok: true, apca_lc: 81.2, passes_lc40: true };
+        return { ok: true };
+      },
+    };
+    await processRenderMessage(workerDeps, enqueued[0]!);
+    // Redelivered SQS message must be a no-op (zero extra fal.ai charges)
+    await processRenderMessage(workerDeps, enqueued[0]!);
+    expect(falCalls).toBe(1);
     expect(uploadedKeys).toHaveLength(1);
     expect(pixelActions).toEqual(["verify_s3_4x5", "photo_finish_s3", "check_headline_contrast"]);
     const updatedCreatives = await store.listCreatives(org.id, batch.id);
     expect(updatedCreatives[0]?.mediaKey).toMatch(/^obj\/[a-f0-9-]+\.png$/);
     expect(updatedCreatives[0]?.qaStatus).toBe("pass");
+    expect(updatedCreatives[0]?.approvalState).toBe("pending");
 
     // Revocable client-safe share link exposes batch title/headline/creatives but NEVER internal prompt or secrets
     const shareRes = await app.request(`https://api.example.test/v1/orgs/${org.id}/shares`, {

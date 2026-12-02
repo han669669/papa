@@ -276,6 +276,7 @@ export interface PapaStore {
     creativeId: string,
   ): Promise<{ creative: CreativeRecord; batch: CreativeBatchRecord } | null>;
   queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | null>;
+  claimRenderJob(orgId: string, jobId: string): Promise<boolean>;
   completeRenderJob(
     orgId: string,
     jobId: string,
@@ -718,6 +719,13 @@ export class MemoryPapaStore implements PapaStore {
     return job;
   }
 
+  async claimRenderJob(orgId: string, jobId: string): Promise<boolean> {
+    const job = this.jobsList.find((j) => j.orgId === orgId && j.id === jobId);
+    if (!job || job.status !== "queued") return false;
+    job.status = "running";
+    return true;
+  }
+
   async completeRenderJob(
     orgId: string,
     jobId: string,
@@ -732,6 +740,8 @@ export class MemoryPapaStore implements PapaStore {
     if (creative) {
       creative.mediaKey = mediaKey;
       creative.productionState = "review_ready";
+      creative.approvalState = "pending";
+      creative.approvalNote = null;
       creative.qaDefects = qaDefects;
       creative.qaStatus = qaStatus;
       creative.updatedAt = new Date().toISOString();
@@ -846,17 +856,19 @@ export class MemoryPapaStore implements PapaStore {
   }
 
   async createExport(orgId: string, actorSub: string, input: CreateExportInput): Promise<ExportRequestRecord | null> {
+    let scopedBatchId: string | null = null;
     if (input.scope === "batch_pack") {
       if (!input.batchId) return null;
       const batch = this.batches.find((b) => b.orgId === orgId && b.id === input.batchId);
       if (!batch) return null;
+      scopedBatchId = batch.id;
     }
     const now = new Date().toISOString();
     const rec: ExportRequestRecord = {
       id: randomUUID(),
       orgId,
       scope: input.scope,
-      batchId: input.batchId ?? null,
+      batchId: scopedBatchId,
       status: "completed",
       artifactKey: `obj/${randomUUID()}.json`,
       createdAt: now,
@@ -1700,6 +1712,17 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
+  async claimRenderJob(orgId: string, jobId: string): Promise<boolean> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const rows = await tx
+        .update(jobs)
+        .set({ status: "running", updatedAt: new Date() })
+        .where(and(eq(jobs.orgId, orgId), eq(jobs.id, jobId), eq(jobs.status, "queued")))
+        .returning({ id: jobs.id });
+      return rows.length > 0;
+    });
+  }
+
   async completeRenderJob(
     orgId: string,
     jobId: string,
@@ -1716,7 +1739,15 @@ export class PgPapaStore implements PapaStore {
         .where(and(eq(jobs.orgId, orgId), eq(jobs.id, jobId)));
       await tx
         .update(creatives)
-        .set({ mediaKey, productionState: "review_ready", qaDefects, qaStatus, updatedAt: now })
+        .set({
+          mediaKey,
+          productionState: "review_ready",
+          approvalState: "pending",
+          approvalNote: null,
+          qaDefects,
+          qaStatus,
+          updatedAt: now,
+        })
         .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)));
       await tx.insert(auditEvents).values({
         orgId,
@@ -1925,6 +1956,7 @@ export class PgPapaStore implements PapaStore {
 
   async createExport(orgId: string, actorSub: string, input: CreateExportInput): Promise<ExportRequestRecord | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
+      let scopedBatchId: string | null = null;
       if (input.scope === "batch_pack") {
         if (!input.batchId) return null;
         const [batch] = await tx
@@ -1933,6 +1965,7 @@ export class PgPapaStore implements PapaStore {
           .where(and(eq(creativeBatches.orgId, orgId), eq(creativeBatches.id, input.batchId)))
           .limit(1);
         if (!batch) return null;
+        scopedBatchId = batch.id;
       }
       const now = new Date();
       const [row] = await tx
@@ -1940,7 +1973,7 @@ export class PgPapaStore implements PapaStore {
         .values({
           orgId,
           scope: input.scope,
-          batchId: input.batchId ?? null,
+          batchId: scopedBatchId,
           status: "completed",
           artifactKey: `obj/${randomUUID()}.json`,
           completedAt: now,
