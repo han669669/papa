@@ -23,6 +23,7 @@ interface CreativeItem {
   qaStatus: QaStatus;
   approvalState: ApprovalState;
   apcaLc?: number;
+  promoted?: boolean;
 }
 
 interface BrandItem {
@@ -173,7 +174,7 @@ export function App() {
   }
 
   function handlePromoteFinal(item: CreativeItem) {
-    if (!canPromoteToFinal(item) || item.stage !== "draft") return;
+    if (!canPromoteToFinal(item) || item.stage !== "draft" || item.promoted) return;
     const finalItem: CreativeItem = {
       ...item,
       id: `c-${Date.now()}`,
@@ -183,8 +184,12 @@ export function App() {
       productionState: "completed",
       approvalState: "approved",
       qaStatus: "pass",
+      promoted: true,
     };
-    setCreatives((prev) => [finalItem, ...prev]);
+    setCreatives((prev) => [
+      finalItem,
+      ...prev.map((c) => (c.id === item.id ? { ...c, promoted: true } : c)),
+    ]);
     pushAudit("creative.promote_final", `${item.title} (${finalItem.width}x${finalItem.height})`);
   }
 
@@ -433,7 +438,7 @@ export function App() {
                 Creatives ({creatives.length})
               </h2>
               {creatives.map((c) => {
-                const eligible = c.stage === "draft" && canPromoteToFinal(c);
+                const eligible = c.stage === "draft" && !c.promoted && canPromoteToFinal(c);
                 return (
                   <div
                     key={c.id}
