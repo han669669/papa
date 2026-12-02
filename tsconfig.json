@@ -1,0 +1,9 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./packages/domain" },
+    { "path": "./packages/ui" },
+    { "path": "./services/api" },
+    { "path": "./infra" }
+  ]
+}

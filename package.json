@@ -1,0 +1,32 @@
+{
+  "name": "papa",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*",
+    "services/api",
+    "infra"
+  ],
+  "scripts": {
+    "lint": "eslint .",
+    "typecheck": "tsc -b",
+    "test": "vitest run",
+    "build": "npm run build -w @papa/domain && npm run build -w @papa/ui && npm run build -w @papa/marketing && npm run build -w @papa/web",
+    "synth": "npm run synth -w @papa/infra",
+    "check:public": "node scripts/check-public-repo.mjs",
+    "check": "npm run lint && npm run typecheck && npm test && npm run build && npm run synth && npm run check:public"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.24.0",
+    "@types/node": "^22.15.0",
+    "eslint": "^9.24.0",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.30.0",
+    "vitest": "^3.1.1"
+  }
+}

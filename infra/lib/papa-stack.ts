@@ -1,0 +1,300 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { CfnOutput, Duration, RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
+import * as apigwv2 from "aws-cdk-lib/aws-apigatewayv2";
+import * as integrations from "aws-cdk-lib/aws-apigatewayv2-integrations";
+import * as cognito from "aws-cdk-lib/aws-cognito";
+import * as ec2 from "aws-cdk-lib/aws-ec2";
+import * as ecrAssets from "aws-cdk-lib/aws-ecr-assets";
+import * as iam from "aws-cdk-lib/aws-iam";
+import * as kms from "aws-cdk-lib/aws-kms";
+import * as lambda from "aws-cdk-lib/aws-lambda";
+import * as lambdaNode from "aws-cdk-lib/aws-lambda-nodejs";
+import * as logs from "aws-cdk-lib/aws-logs";
+import * as rds from "aws-cdk-lib/aws-rds";
+import * as s3 from "aws-cdk-lib/aws-s3";
+import * as cr from "aws-cdk-lib/custom-resources";
+import type { Construct } from "constructs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, "../..");
+
+export interface PapaStackProps extends StackProps {
+  stage: "dev" | "prod";
+}
+
+export class PapaStack extends Stack {
+  constructor(scope: Construct, id: string, props: PapaStackProps) {
+    super(scope, id, props);
+
+    const isProd = props.stage === "prod";
+    const removalPolicy = isProd ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY;
+    const logRetention = isProd ? logs.RetentionDays.THREE_MONTHS : logs.RetentionDays.ONE_MONTH;
+
+    // 1. Customer-managed KMS key for S3 media SSE-KMS and BYOK envelope encryption.
+    const dataKey = new kms.Key(this, "DataKey", {
+      description: `Papa (${props.stage}) KMS key for S3 media and BYOK envelope encryption`,
+      enableKeyRotation: true,
+      removalPolicy,
+    });
+
+    // 2. Private S3 bucket for opaque-key customer media (SSE-KMS).
+    const mediaBucket = new s3.Bucket(this, "MediaBucket", {
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      encryption: s3.BucketEncryption.KMS,
+      encryptionKey: dataKey,
+      bucketKeyEnabled: true,
+      enforceSSL: true,
+      objectOwnership: s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
+      versioned: isProd,
+      removalPolicy,
+      autoDeleteObjects: !isProd,
+    });
+
+    // 3 & 4. Aurora PostgreSQL 17.11 Serverless v2 with RDS Data API.
+    // On AWS Free plan (`dev`), Aurora requires `withExpressConfiguration: true` (which provisions its own writer).
+    // In `prod`, we use a full VPC-isolated DatabaseCluster with custom KMS encryption and deletion protection.
+    let dbClusterArn: string;
+    let dbSecretArn: string;
+    let grantDataApi: (grantee: iam.IGrantable) => void;
+
+    if (!isProd) {
+      // CloudFormation's AWS::RDS::DBCluster handler returns RDS 500 with WithExpressConfiguration in ap-southeast-2,
+      // while the RDS CreateDBCluster API succeeds in ~15s on AWS Free plan. Manage it declaratively via AwsCustomResource.
+      const clusterId = `papa-${props.stage}-db`;
+      const expressCluster = new cr.AwsCustomResource(this, "Database", {
+        onCreate: {
+          service: "RDS",
+          action: "createDBCluster",
+          parameters: {
+            DBClusterIdentifier: clusterId,
+            Engine: "aurora-postgresql",
+            WithExpressConfiguration: true,
+          },
+          physicalResourceId: cr.PhysicalResourceId.fromResponse("DBCluster.DBClusterArn"),
+          outputPaths: [
+            "DBCluster.DBClusterArn",
+            "DBCluster.DbClusterResourceId",
+            "DBCluster.Endpoint",
+          ],
+        },
+        onDelete: {
+          service: "RDS",
+          action: "deleteDBCluster",
+          parameters: {
+            DBClusterIdentifier: clusterId,
+            SkipFinalSnapshot: true,
+          },
+          ignoreErrorCodesMatching: "DBClusterNotFoundFault|InvalidDBClusterStateFault",
+        },
+        policy: cr.AwsCustomResourcePolicy.fromStatements([
+          new iam.PolicyStatement({
+            actions: [
+              "rds:CreateDBCluster",
+              "rds:CreateDBInstance",
+              "rds:DeleteDBCluster",
+              "rds:DeleteDBInstance",
+              "rds:DescribeDBClusters",
+              "rds:EnableInternetAccessGateway",
+              "ec2:DescribeAvailabilityZones",
+              "iam:CreateServiceLinkedRole",
+            ],
+            resources: ["*"],
+          }),
+        ]),
+      });
+
+      dbClusterArn = expressCluster.getResponseField("DBCluster.DBClusterArn");
+      const dbResourceId = expressCluster.getResponseField("DBCluster.DbClusterResourceId");
+      dbSecretArn = "";
+      grantDataApi = (grantee: iam.IGrantable) => {
+        grantee.grantPrincipal.addToPrincipalPolicy(
+          new iam.PolicyStatement({
+            actions: [
+              "rds-data:BatchExecuteStatement",
+              "rds-data:BeginTransaction",
+              "rds-data:CommitTransaction",
+              "rds-data:ExecuteStatement",
+              "rds-data:RollbackTransaction",
+            ],
+            resources: [dbClusterArn],
+          }),
+        );
+        grantee.grantPrincipal.addToPrincipalPolicy(
+          new iam.PolicyStatement({
+            actions: ["rds-db:connect"],
+            resources: [
+              this.formatArn({
+                service: "rds-db",
+                resource: "dbuser",
+                resourceName: `${dbResourceId}/*`,
+              }),
+            ],
+          }),
+        );
+      };
+    } else {
+      const vpc = new ec2.Vpc(this, "Vpc", {
+        maxAzs: 2,
+        natGateways: 0,
+        subnetConfiguration: [
+          {
+            name: "Isolated",
+            subnetType: ec2.SubnetType.PRIVATE_ISOLATED,
+            cidrMask: 24,
+          },
+        ],
+      });
+
+      const dbCluster = new rds.DatabaseCluster(this, "Database", {
+        engine: rds.DatabaseClusterEngine.auroraPostgres({
+          version: rds.AuroraPostgresEngineVersion.of("17.11", "17"),
+        }),
+        defaultDatabaseName: "papa",
+        credentials: rds.Credentials.fromGeneratedSecret("papa_admin"),
+        enableDataApi: true,
+        storageEncrypted: true,
+        storageEncryptionKey: dataKey,
+        serverlessV2MinCapacity: 0,
+        serverlessV2MaxCapacity: 8,
+        serverlessV2AutoPauseDuration: Duration.minutes(5),
+        writer: rds.ClusterInstance.serverlessV2("Writer"),
+        vpc,
+        vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
+        deletionProtection: true,
+        removalPolicy,
+      });
+
+      dbClusterArn = dbCluster.clusterArn;
+      dbSecretArn = dbCluster.secret!.secretArn;
+      grantDataApi = (grantee: iam.IGrantable) => {
+        dbCluster.grantDataApiAccess(grantee);
+      };
+    }
+
+    // 5. Cognito Essentials User Pool (OAuth 2.1 PKCE + ready for CIMD policies).
+    const userPool = new cognito.UserPool(this, "UserPool", {
+      featurePlan: cognito.FeaturePlan.ESSENTIALS,
+      selfSignUpEnabled: true,
+      signInAliases: { email: true },
+      signInCaseSensitive: false,
+      passwordPolicy: {
+        minLength: 12,
+        requireLowercase: true,
+        requireUppercase: true,
+        requireDigits: true,
+        requireSymbols: false,
+      },
+      mfa: cognito.Mfa.OPTIONAL,
+      mfaSecondFactor: { otp: true, sms: false },
+      accountRecovery: cognito.AccountRecovery.EMAIL_ONLY,
+      deletionProtection: isProd,
+      removalPolicy,
+    });
+
+    const orgScope = new cognito.ResourceServerScope({
+      scopeName: "org",
+      scopeDescription: "Organisation-scoped Papa. workspace and MCP access",
+    });
+
+    const resourceServer = userPool.addResourceServer("PapaResourceServer", {
+      identifier: "papa",
+      scopes: [orgScope],
+    });
+
+    const webClient = userPool.addClient("WebAppClient", {
+      generateSecret: false,
+      authFlows: { userSrp: true },
+      oAuth: {
+        flows: { authorizationCodeGrant: true },
+        scopes: [
+          cognito.OAuthScope.OPENID,
+          cognito.OAuthScope.EMAIL,
+          cognito.OAuthScope.resourceServer(resourceServer, orgScope),
+        ],
+        callbackUrls: isProd
+          ? ["https://app.heypapa.pro/auth/callback"]
+          : ["http://localhost:5173/auth/callback"],
+        logoutUrls: isProd
+          ? ["https://app.heypapa.pro/"]
+          : ["http://localhost:5173/"],
+      },
+    });
+
+    // 6. API + MCP Lambda on Node.js 26 ARM64 (outside VPC; accesses Aurora via RDS Data API).
+    const apiLogGroup = new logs.LogGroup(this, "ApiLogs", {
+      retention: logRetention,
+      removalPolicy,
+    });
+
+    const cognitoIssuer = `https://cognito-idp.${this.region}.amazonaws.com/${userPool.userPoolId}`;
+
+    const apiFunction = new lambdaNode.NodejsFunction(this, "ApiFunction", {
+      entry: path.join(REPO_ROOT, "services/api/src/lambda.ts"),
+      depsLockFilePath: path.join(REPO_ROOT, "package-lock.json"),
+      runtime: lambda.Runtime.NODEJS_26_X,
+      architecture: lambda.Architecture.ARM_64,
+      memorySize: 512,
+      timeout: Duration.seconds(30),
+      logGroup: apiLogGroup,
+      environment: {
+        PAPA_STAGE: props.stage,
+        COGNITO_ISSUER: cognitoIssuer,
+        DB_CLUSTER_ARN: dbClusterArn,
+        DB_SECRET_ARN: dbSecretArn,
+        DB_NAME: "papa",
+        MEDIA_BUCKET: mediaBucket.bucketName,
+      },
+      bundling: {
+        format: lambdaNode.OutputFormat.ESM,
+        target: "node22",
+        mainFields: ["module", "main"],
+        sourceMap: true,
+      },
+    });
+
+    grantDataApi(apiFunction);
+    mediaBucket.grantReadWrite(apiFunction, "obj/*");
+
+    const httpApi = new apigwv2.HttpApi(this, "HttpApi", {
+      apiName: `papa-${props.stage}-api`,
+      defaultIntegration: new integrations.HttpLambdaIntegration("ApiIntegration", apiFunction),
+    });
+
+    // 7. Python 3.13 container Lambda for deterministic pixel processing (S3 obj/* only).
+    const pixelLogGroup = new logs.LogGroup(this, "PixelLogs", {
+      retention: logRetention,
+      removalPolicy,
+    });
+
+    const pixelFunction = new lambda.DockerImageFunction(this, "PixelFunction", {
+      code: lambda.DockerImageCode.fromImageAsset(path.join(REPO_ROOT, "services/pixels"), {
+        platform: ecrAssets.Platform.LINUX_AMD64,
+      }),
+      architecture: lambda.Architecture.X86_64,
+      memorySize: 1536,
+      timeout: Duration.minutes(1),
+      retryAttempts: 0,
+      logGroup: pixelLogGroup,
+      environment: {
+        MEDIA_BUCKET: mediaBucket.bucketName,
+      },
+    });
+
+    pixelFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["s3:GetObject", "s3:PutObject"],
+        resources: [mediaBucket.arnForObjects("obj/*")],
+      }),
+    );
+    dataKey.grantEncryptDecrypt(pixelFunction);
+
+    new CfnOutput(this, "ApiUrl", { value: httpApi.apiEndpoint });
+    new CfnOutput(this, "UserPoolId", { value: userPool.userPoolId });
+    new CfnOutput(this, "WebClientId", { value: webClient.userPoolClientId });
+    new CfnOutput(this, "DbClusterArn", { value: dbClusterArn });
+    new CfnOutput(this, "DbSecretArn", { value: dbSecretArn });
+    new CfnOutput(this, "MediaBucketName", { value: mediaBucket.bucketName });
+    new CfnOutput(this, "PixelFunctionName", { value: pixelFunction.functionName });
+  }
+}
