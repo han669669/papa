@@ -46,6 +46,9 @@ CREATE INDEX IF NOT EXISTS idx_brands_org_id ON brands (org_id);
 CREATE INDEX IF NOT EXISTS idx_agent_grants_org_id ON agent_grants (org_id);
 CREATE INDEX IF NOT EXISTS idx_audit_events_org_id ON audit_events (org_id);
 
+ALTER TABLE organisations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE organisations FORCE ROW LEVEL SECURITY;
+
 ALTER TABLE brands ENABLE ROW LEVEL SECURITY;
 ALTER TABLE brands FORCE ROW LEVEL SECURITY;
 
@@ -58,7 +61,15 @@ ALTER TABLE audit_events FORCE ROW LEVEL SECURITY;
 DO $$
 BEGIN
   IF NOT EXISTS (
-    SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'brands' AND policyname = 'brands_tenant_isolation'
+    SELECT 1 FROM pg_policies WHERE schemaname = current_schema() AND tablename = 'organisations' AND policyname = 'organisations_tenant_isolation'
+  ) THEN
+    CREATE POLICY organisations_tenant_isolation ON organisations
+      USING (id = NULLIF(current_setting('app.org_id', true), '')::uuid)
+      WITH CHECK (id = NULLIF(current_setting('app.org_id', true), '')::uuid);
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies WHERE schemaname = current_schema() AND tablename = 'brands' AND policyname = 'brands_tenant_isolation'
   ) THEN
     CREATE POLICY brands_tenant_isolation ON brands
       USING (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid)
@@ -66,7 +77,7 @@ BEGIN
   END IF;
 
   IF NOT EXISTS (
-    SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'agent_grants' AND policyname = 'agent_grants_tenant_isolation'
+    SELECT 1 FROM pg_policies WHERE schemaname = current_schema() AND tablename = 'agent_grants' AND policyname = 'agent_grants_tenant_isolation'
   ) THEN
     CREATE POLICY agent_grants_tenant_isolation ON agent_grants
       USING (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid)
@@ -74,7 +85,7 @@ BEGIN
   END IF;
 
   IF NOT EXISTS (
-    SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'audit_events' AND policyname = 'audit_events_tenant_isolation'
+    SELECT 1 FROM pg_policies WHERE schemaname = current_schema() AND tablename = 'audit_events' AND policyname = 'audit_events_tenant_isolation'
   ) THEN
     CREATE POLICY audit_events_tenant_isolation ON audit_events
       USING (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid)
