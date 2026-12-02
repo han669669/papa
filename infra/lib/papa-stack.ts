@@ -1,6 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CfnOutput, Duration, RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
+import { ArnFormat, CfnOutput, Duration, RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
 import * as apigwv2 from "aws-cdk-lib/aws-apigatewayv2";
 import * as integrations from "aws-cdk-lib/aws-apigatewayv2-integrations";
 import * as cognito from "aws-cdk-lib/aws-cognito";
@@ -13,6 +13,7 @@ import * as lambdaNode from "aws-cdk-lib/aws-lambda-nodejs";
 import * as logs from "aws-cdk-lib/aws-logs";
 import * as rds from "aws-cdk-lib/aws-rds";
 import * as s3 from "aws-cdk-lib/aws-s3";
+import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
 import * as cr from "aws-cdk-lib/custom-resources";
 import type { Construct } from "constructs";
 
@@ -131,10 +132,26 @@ export class PapaStack extends Stack {
       });
       writerCleanup.node.addDependency(expressCluster);
 
-      dbClusterArn = expressCluster.getResponseField("DBCluster.DBClusterArn");
-      const dbResourceId = expressCluster.getResponseField("DBCluster.DbClusterResourceId");
-      dbSecretArn = "";
+      const devDbSecret = new secretsmanager.Secret(this, "DevAppDbSecret", {
+        description: "RDS Data API credentials for Papa a11-dev papa_app (NOBYPASSRLS) role",
+        generateSecretString: {
+          secretStringTemplate: JSON.stringify({ username: "papa_app" }),
+          generateStringKey: "password",
+          excludePunctuation: true,
+          passwordLength: 32,
+        },
+        removalPolicy,
+      });
+
+      dbClusterArn = this.formatArn({
+        service: "rds",
+        resource: "cluster",
+        resourceName: clusterId,
+        arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+      });
+      dbSecretArn = devDbSecret.secretArn;
       grantDataApi = (grantee: iam.IGrantable) => {
+        devDbSecret.grantRead(grantee);
         grantee.grantPrincipal.addToPrincipalPolicy(
           new iam.PolicyStatement({
             actions: [
@@ -145,18 +162,6 @@ export class PapaStack extends Stack {
               "rds-data:RollbackTransaction",
             ],
             resources: [dbClusterArn],
-          }),
-        );
-        grantee.grantPrincipal.addToPrincipalPolicy(
-          new iam.PolicyStatement({
-            actions: ["rds-db:connect"],
-            resources: [
-              this.formatArn({
-                service: "rds-db",
-                resource: "dbuser",
-                resourceName: `${dbResourceId}/*`,
-              }),
-            ],
           }),
         );
       };
