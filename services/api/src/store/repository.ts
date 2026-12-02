@@ -1714,10 +1714,17 @@ export class PgPapaStore implements PapaStore {
 
   async claimRenderJob(orgId: string, jobId: string): Promise<boolean> {
     return withTenantTx(this.db, orgId, async (tx) => {
+      const staleCutoff = new Date(Date.now() - 120_000);
       const rows = await tx
         .update(jobs)
         .set({ status: "running", updatedAt: new Date() })
-        .where(and(eq(jobs.orgId, orgId), eq(jobs.id, jobId), eq(jobs.status, "queued")))
+        .where(
+          and(
+            eq(jobs.orgId, orgId),
+            eq(jobs.id, jobId),
+            sql`(${jobs.status} = 'queued' OR (${jobs.status} = 'running' AND ${jobs.updatedAt} < ${staleCutoff}))`,
+          ),
+        )
         .returning({ id: jobs.id });
       return rows.length > 0;
     });
