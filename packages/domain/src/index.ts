@@ -107,16 +107,26 @@ export const QaDefectSchema = z.object({
 });
 export type QaDefect = z.infer<typeof QaDefectSchema>;
 
-export const CreateBatchInputSchema = z.object({
-  brandId: z.string().uuid(),
-  productId: z.string().uuid(),
-  treatment: TreatmentSchema,
-  title: z.string().trim().min(2).max(140),
-  headline: z.string().trim().max(120).optional(),
-  subline: z.string().trim().max(200).optional(),
-  prompt: z.string().trim().min(10).max(2000),
-  verifiedFactIds: z.array(z.string().uuid()).default([]),
-});
+export const CreateBatchInputSchema = z
+  .object({
+    brandId: z.string().uuid(),
+    productId: z.string().uuid(),
+    treatment: TreatmentSchema,
+    title: z.string().trim().min(2).max(140),
+    headline: z.string().trim().max(120).optional(),
+    subline: z.string().trim().max(200).optional(),
+    prompt: z.string().trim().min(10).max(2000),
+    verifiedFactIds: z.array(z.string().uuid()).default([]),
+  })
+  .superRefine((val, ctx) => {
+    if (val.treatment === "headline" && (!val.headline || val.headline.trim().length < 2)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["headline"],
+        message: "HEADLINE batches require non-empty headline copy (at least 2 characters).",
+      });
+    }
+  });
 export type CreateBatchInput = z.infer<typeof CreateBatchInputSchema>;
 
 export const RecordQaResultInputSchema = z.object({
