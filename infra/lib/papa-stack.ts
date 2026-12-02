@@ -104,6 +104,33 @@ export class PapaStack extends Stack {
         ]),
       });
 
+      // Delete the Express-provisioned writer instance first on stack teardown so cluster deletion succeeds cleanly.
+      const writerCleanup = new cr.AwsCustomResource(this, "DatabaseWriterCleanup", {
+        onCreate: {
+          service: "RDS",
+          action: "describeDBClusters",
+          parameters: { DBClusterIdentifier: clusterId },
+          physicalResourceId: cr.PhysicalResourceId.of(`${clusterId}-writer-cleanup`),
+          outputPaths: ["DBClusters.0.DBClusterIdentifier"],
+        },
+        onDelete: {
+          service: "RDS",
+          action: "deleteDBInstance",
+          parameters: {
+            DBInstanceIdentifier: `${clusterId}-instance-1`,
+            SkipFinalSnapshot: true,
+          },
+          ignoreErrorCodesMatching: "DBInstanceNotFound|InvalidDBInstanceState",
+        },
+        policy: cr.AwsCustomResourcePolicy.fromStatements([
+          new iam.PolicyStatement({
+            actions: ["rds:DescribeDBClusters", "rds:DeleteDBInstance"],
+            resources: ["*"],
+          }),
+        ]),
+      });
+      writerCleanup.node.addDependency(expressCluster);
+
       dbClusterArn = expressCluster.getResponseField("DBCluster.DBClusterArn");
       const dbResourceId = expressCluster.getResponseField("DBCluster.DbClusterResourceId");
       dbSecretArn = "";
@@ -192,6 +219,11 @@ export class PapaStack extends Stack {
       removalPolicy,
     });
 
+    const cognitoDomainPrefix = `papa-${props.stage}-a11studio`;
+    userPool.addDomain("CognitoDomain", {
+      cognitoDomain: { domainPrefix: cognitoDomainPrefix },
+    });
+
     const orgScope = new cognito.ResourceServerScope({
       scopeName: "org",
       scopeDescription: "Organisation-scoped Papa. workspace and MCP access",
@@ -240,6 +272,7 @@ export class PapaStack extends Stack {
       environment: {
         PAPA_STAGE: props.stage,
         COGNITO_ISSUER: cognitoIssuer,
+        COGNITO_USER_POOL_ID: userPool.userPoolId,
         DB_CLUSTER_ARN: dbClusterArn,
         DB_SECRET_ARN: dbSecretArn,
         DB_NAME: "papa",

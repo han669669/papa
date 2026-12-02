@@ -24,18 +24,6 @@ export class PapaGithubDeployStack extends Stack {
       clientIds: ["sts.amazonaws.com"],
     });
 
-    const cdkAssumePolicy = new iam.PolicyStatement({
-      actions: ["sts:AssumeRole"],
-      resources: [
-        this.formatArn({
-          service: "iam",
-          region: "",
-          resource: "role",
-          resourceName: "cdk-hnb659fds-*",
-        }),
-      ],
-    });
-
     const devRole = new iam.Role(this, "DevDeployRole", {
       description: "GitHub Actions deploy role for Papa a11-dev (develop branch only).",
       maxSessionDuration: Duration.hours(1),
@@ -46,7 +34,20 @@ export class PapaGithubDeployStack extends Stack {
         },
       }),
     });
-    devRole.addToPolicy(cdkAssumePolicy);
+    // Isolated CDK bootstrap qualifier so develop workflows cannot assume production deploy roles.
+    devRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ["sts:AssumeRole"],
+        resources: [
+          this.formatArn({
+            service: "iam",
+            region: "",
+            resource: "role",
+            resourceName: "cdk-papadev-*",
+          }),
+        ],
+      }),
+    );
 
     const prodRole = new iam.Role(this, "ProdDeployRole", {
       description: "GitHub Actions deploy role for Papa a11-prod (production environment only).",
@@ -58,7 +59,19 @@ export class PapaGithubDeployStack extends Stack {
         },
       }),
     });
-    prodRole.addToPolicy(cdkAssumePolicy);
+    prodRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ["sts:AssumeRole"],
+        resources: [
+          this.formatArn({
+            service: "iam",
+            region: "",
+            resource: "role",
+            resourceName: "cdk-papaprod-*",
+          }),
+        ],
+      }),
+    );
 
     new CfnOutput(this, "DevDeployRoleArn", { value: devRole.roleArn });
     new CfnOutput(this, "ProdDeployRoleArn", { value: prodRole.roleArn });
