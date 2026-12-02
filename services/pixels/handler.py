@@ -37,7 +37,11 @@ def verify_four_by_five(path: str) -> tuple[int, int]:
     if size <= 0 or size > MAX_BYTES:
         raise Refused(f"Image byte size {size} exceeds limit {MAX_BYTES}.")
     with Image.open(path, formats=FORMATS) as img:
+        if getattr(img, "is_animated", False) or getattr(img, "n_frames", 1) > 1:
+            raise Refused("Animated images are not supported; Papa. produces static ads only.")
         width, height = img.size
+    if width * height > Image.MAX_IMAGE_PIXELS:
+        raise Refused(f"Image has {width * height} pixels; exceeds limit {Image.MAX_IMAGE_PIXELS}.")
     if abs(width * 5 - height * 4) > 4:
         raise Refused(f"Image is {width}x{height}; Papa. requires 4:5 static outputs.")
     return width, height
