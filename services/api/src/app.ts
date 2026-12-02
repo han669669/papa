@@ -21,7 +21,6 @@ export type TokenVerifier = (token: string) => Promise<VerifiedToken | null>;
 export type OrgGrantAuthorizer = (
   claims: VerifiedToken,
   requestedOrgId?: string,
-  requestedGrantHint?: string,
 ) => Promise<{ orgId: string; grantId: string; scopeMode: string } | null>;
 
 export interface AppConfig {
@@ -64,14 +63,15 @@ function buildGrantAuthorizer(config: AppConfig): OrgGrantAuthorizer {
     return async () => null;
   }
   const store = config.store;
-  return async (claims, requestedOrgId, requestedGrantHint) => {
+  return async (claims, requestedOrgId) => {
     if (!requestedOrgId || !UUID_RE.test(requestedOrgId)) return null;
     const membership = await store.getMembership(requestedOrgId, claims.sub);
     if (!membership || membership.status !== "active") return null;
-    const grantKey = requestedGrantHint || claims.clientId;
-    const grant = await store.findActiveAgentGrant(requestedOrgId, grantKey);
+    const grant = await store.findActiveAgentGrant(requestedOrgId, claims.clientId);
     if (!grant) return null;
-    return { orgId: requestedOrgId, grantId: grant.id, scopeMode: grant.scopeMode };
+    // Never allow a read-only org member (e.g. client_reviewer) to escalate via an owner_equivalent grant.
+    const effectiveScope = canEditWorkspaceEntities(membership.role) ? grant.scopeMode : "read_only";
+    return { orgId: requestedOrgId, grantId: grant.id, scopeMode: effectiveScope };
   };
 }
 
@@ -128,8 +128,7 @@ export function createApp(config: AppConfig) {
     }
 
     const requestedOrgId = c.req.header("x-papa-org-id");
-    const requestedGrantHint = c.req.header("x-papa-grant-id") ?? c.req.header("x-papa-client-id");
-    const grant = await authorizeOrgGrant(verified, requestedOrgId, requestedGrantHint);
+    const grant = await authorizeOrgGrant(verified, requestedOrgId);
     if (!grant) {
       return c.json(
         { error: "forbidden", message: "Active organisation membership and agent grant required." },

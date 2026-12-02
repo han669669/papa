@@ -84,7 +84,7 @@ export const StoreByokKeyInputSchema = z.object({
 export type StoreByokKeyInput = z.infer<typeof StoreByokKeyInputSchema>;
 
 export const CreateAgentGrantInputSchema = z.object({
-  clientIdUrl: z.string().url(),
+  clientIdUrl: z.string().trim().min(3).max(256),
   scopeMode: z.enum(["owner_equivalent", "read_only"]).default("owner_equivalent"),
 });
 export type CreateAgentGrantInput = z.infer<typeof CreateAgentGrantInputSchema>;
