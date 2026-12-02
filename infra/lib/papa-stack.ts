@@ -85,7 +85,7 @@ export class PapaStack extends Stack {
             DBClusterIdentifier: clusterId,
             SkipFinalSnapshot: true,
           },
-          ignoreErrorCodesMatching: "DBClusterNotFoundFault|InvalidDBClusterStateFault",
+          ignoreErrorCodesMatching: "DBClusterNotFoundFault",
         },
         policy: cr.AwsCustomResourcePolicy.fromStatements([
           new iam.PolicyStatement({
