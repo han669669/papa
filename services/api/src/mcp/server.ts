@@ -237,6 +237,7 @@ export async function handleMcpMessage(
       return textResult(id, { fact });
     }
     if (name === "byok_status") {
+      if (isReadOnly) return rpcError(id, -32001, "Agent grant is read-only; BYOK vault status requires owner_equivalent grant.");
       return textResult(id, { providers: await ctx.store.listByokKeys(ctx.orgId) });
     }
 
