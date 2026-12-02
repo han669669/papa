@@ -126,6 +126,8 @@ ALTER TABLE agent_grants FORCE ROW LEVEL SECURITY;
 ALTER TABLE audit_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE audit_events FORCE ROW LEVEL SECURITY;
 
+ALTER TABLE organisations ALTER COLUMN plan_tier SET DEFAULT 'byok';
+
 DO $$
 DECLARE
   tbl text;
@@ -136,6 +138,18 @@ BEGIN
     WHERE schemaname = current_schema() AND tablename = 'organisations' AND policyname = 'organisations_tenant_isolation'
   ) THEN
     CREATE POLICY organisations_tenant_isolation ON organisations
+      USING (
+        id = NULLIF(current_setting('app.org_id', true), '')::uuid
+        OR EXISTS (
+          SELECT 1 FROM org_memberships m
+          WHERE m.org_id = organisations.id
+            AND m.user_sub = NULLIF(current_setting('app.user_sub', true), '')
+            AND m.status = 'active'
+        )
+      )
+      WITH CHECK (id = NULLIF(current_setting('app.org_id', true), '')::uuid);
+  ELSE
+    ALTER POLICY organisations_tenant_isolation ON organisations
       USING (
         id = NULLIF(current_setting('app.org_id', true), '')::uuid
         OR EXISTS (
