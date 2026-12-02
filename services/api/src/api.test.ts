@@ -418,5 +418,22 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(promoted.creative.stage).toBe("final");
     expect(promoted.creative.width).toBe(1536);
     expect(promoted.creative.height).toBe(1920);
+
+    // Repeated promotion of the same draft must be blocked (no duplicate finals)
+    const dupPromote = await app.request(
+      `https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/promote-final`,
+      { method: "POST", headers: { authorization: "Bearer owner-web" } },
+    );
+    expect(dupPromote.status).toBe(409);
+
+    // HEADLINE QA without apcaLc must fail (APCA_MISSING)
+    const noApcaQa = await app.request(`https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/qa`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+      body: JSON.stringify({ defects: [] }),
+    });
+    expect(noApcaQa.status).toBe(200);
+    const noApcaBody = (await noApcaQa.json()) as { creative: { qaStatus: string } };
+    expect(noApcaBody.creative.qaStatus).toBe("fail");
   });
 });

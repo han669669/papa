@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import {
   canPromoteToFinal,
   deriveQaStatus,
@@ -432,6 +432,20 @@ export class MemoryPapaStore implements PapaStore {
       (p) => p.orgId === orgId && p.id === input.productId && p.brandId === input.brandId,
     );
     if (!product) return null;
+    if (input.verifiedFactIds.length > 0) {
+      const uniqueIds = Array.from(new Set(input.verifiedFactIds));
+      for (const fid of uniqueIds) {
+        const fact = this.facts.find(
+          (f) =>
+            f.orgId === orgId &&
+            f.id === fid &&
+            f.brandId === input.brandId &&
+            f.verified === true &&
+            (!f.productId || f.productId === input.productId),
+        );
+        if (!fact) return null;
+      }
+    }
     const now = new Date().toISOString();
     const batch: CreativeBatchRecord = {
       id: randomUUID(),
@@ -487,12 +501,20 @@ export class MemoryPapaStore implements PapaStore {
     const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
     if (!creative) return null;
     const defects = [...input.defects];
-    if (creative.treatment === "headline" && typeof input.apcaLc === "number" && input.apcaLc < 40) {
-      defects.push({
-        code: "APCA_LOW_CONTRAST",
-        severity: "critical",
-        message: `Headline APCA contrast Lc ${input.apcaLc.toFixed(1)} is below the required 40.0 minimum.`,
-      });
+    if (creative.treatment === "headline") {
+      if (typeof input.apcaLc !== "number") {
+        defects.push({
+          code: "APCA_MISSING",
+          severity: "critical",
+          message: "HEADLINE creative requires a measured APCA contrast score (apcaLc >= 40.0).",
+        });
+      } else if (input.apcaLc < 40) {
+        defects.push({
+          code: "APCA_LOW_CONTRAST",
+          severity: "critical",
+          message: `Headline APCA contrast Lc ${input.apcaLc.toFixed(1)} is below the required 40.0 minimum.`,
+        });
+      }
     }
     creative.qaDefects = defects;
     creative.qaStatus = deriveQaStatus(defects);
@@ -527,6 +549,10 @@ export class MemoryPapaStore implements PapaStore {
     const source = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
     if (!source) return { ok: false, reason: "Creative not found in active organisation." };
     if (source.stage !== "draft") return { ok: false, reason: "Only draft creatives can be promoted to final." };
+    const existingFinal = this.creativesList.find(
+      (c) => c.orgId === orgId && c.batchId === source.batchId && c.stage === "final",
+    );
+    if (existingFinal) return { ok: false, reason: "Final creative already exists for this batch." };
     if (
       !canPromoteToFinal({
         productionState: source.productionState,
@@ -993,6 +1019,23 @@ export class PgPapaStore implements PapaStore {
         .limit(1);
       if (prod.length === 0) return null;
 
+      if (input.verifiedFactIds.length > 0) {
+        const uniqueIds = Array.from(new Set(input.verifiedFactIds));
+        const validFacts = await tx
+          .select({ id: brandFacts.id, productId: brandFacts.productId })
+          .from(brandFacts)
+          .where(
+            and(
+              eq(brandFacts.orgId, orgId),
+              eq(brandFacts.brandId, input.brandId),
+              eq(brandFacts.verified, true),
+              inArray(brandFacts.id, uniqueIds),
+            ),
+          );
+        const matching = validFacts.filter((f) => !f.productId || f.productId === input.productId);
+        if (matching.length !== uniqueIds.length) return null;
+      }
+
       const [batchRow] = await tx
         .insert(creativeBatches)
         .values({
@@ -1102,12 +1145,20 @@ export class PgPapaStore implements PapaStore {
       if (!existing) return null;
 
       const defects: QaDefect[] = [...input.defects];
-      if (existing.treatment === "headline" && typeof input.apcaLc === "number" && input.apcaLc < 40) {
-        defects.push({
-          code: "APCA_LOW_CONTRAST",
-          severity: "critical",
-          message: `Headline APCA contrast Lc ${input.apcaLc.toFixed(1)} is below the required 40.0 minimum.`,
-        });
+      if (existing.treatment === "headline") {
+        if (typeof input.apcaLc !== "number") {
+          defects.push({
+            code: "APCA_MISSING",
+            severity: "critical",
+            message: "HEADLINE creative requires a measured APCA contrast score (apcaLc >= 40.0).",
+          });
+        } else if (input.apcaLc < 40) {
+          defects.push({
+            code: "APCA_LOW_CONTRAST",
+            severity: "critical",
+            message: `Headline APCA contrast Lc ${input.apcaLc.toFixed(1)} is below the required 40.0 minimum.`,
+          });
+        }
       }
       const qaStatus = deriveQaStatus(defects);
       const [updated] = await tx
@@ -1191,9 +1242,19 @@ export class PgPapaStore implements PapaStore {
         .select()
         .from(creatives)
         .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)))
+        .for("update")
         .limit(1);
       if (!source) return { ok: false, reason: "Creative not found in active organisation." };
       if (source.stage !== "draft") return { ok: false, reason: "Only draft creatives can be promoted to final." };
+
+      const existingFinals = await tx
+        .select({ id: creatives.id })
+        .from(creatives)
+        .where(and(eq(creatives.orgId, orgId), eq(creatives.batchId, source.batchId), eq(creatives.stage, "final")))
+        .limit(1);
+      if (existingFinals.length > 0) {
+        return { ok: false, reason: "Final creative already exists for this batch." };
+      }
 
       if (
         !canPromoteToFinal({
