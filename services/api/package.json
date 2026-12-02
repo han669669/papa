@@ -1,0 +1,17 @@
+{
+  "name": "@papa/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@aws-sdk/client-rds-data": "^3.787.0",
+    "@papa/domain": "*",
+    "aws-jwt-verify": "^5.1.1",
+    "drizzle-orm": "^0.41.0",
+    "hono": "^4.7.6",
+    "zod": "^3.24.2"
+  }
+}
