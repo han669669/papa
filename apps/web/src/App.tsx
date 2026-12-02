@@ -1,8 +1,30 @@
 import { useState, type FormEvent } from "react";
-import { OUTPUT_TARGETS, type ProviderName } from "@papa/domain";
+import {
+  canPromoteToFinal,
+  OUTPUT_TARGETS,
+  type ApprovalState,
+  type ProductionState,
+  type ProviderName,
+  type QaStatus,
+  type Treatment,
+} from "@papa/domain";
 import { PAPA_TOKENS } from "@papa/ui";
 
-type TabId = "brands" | "byok" | "grants" | "audit";
+type TabId = "studio" | "brands" | "byok" | "grants" | "audit";
+
+interface CreativeItem {
+  id: string;
+  title: string;
+  treatment: Treatment;
+  stage: "draft" | "final";
+  width: number;
+  height: number;
+  productionState: ProductionState;
+  qaStatus: QaStatus;
+  approvalState: ApprovalState;
+  apcaLc?: number;
+  promoted?: boolean;
+}
 
 interface BrandItem {
   id: string;
@@ -59,7 +81,23 @@ function maskKey(raw: string): string {
 }
 
 export function App() {
-  const [tab, setTab] = useState<TabId>("brands");
+  const [tab, setTab] = useState<TabId>("studio");
+  const [creatives, setCreatives] = useState<CreativeItem[]>([
+    {
+      id: "c-1",
+      title: "Morning Pour — Cold Brew",
+      treatment: "headline",
+      stage: "draft",
+      width: OUTPUT_TARGETS.draft.width,
+      height: OUTPUT_TARGETS.draft.height,
+      productionState: "review_ready",
+      qaStatus: "pass",
+      approvalState: "pending",
+      apcaLc: 78.4,
+    },
+  ]);
+  const [batchTitle, setBatchTitle] = useState("");
+  const [batchTreatment, setBatchTreatment] = useState<Treatment>("wild");
   const [brands, setBrands] = useState<BrandItem[]>([
     { id: "b-1", name: "Kopi Lab", slug: "kopi-lab" },
   ]);
@@ -101,6 +139,58 @@ export function App() {
 
   function pushAudit(action: string, target: string) {
     setAudits((prev) => [{ id: `a-${Date.now()}`, action, target, at: new Date().toLocaleTimeString() }, ...prev]);
+  }
+
+  function handleCreateCreative(e: FormEvent) {
+    e.preventDefault();
+    const title = batchTitle.trim();
+    if (title.length < 2) return;
+    const item: CreativeItem = {
+      id: `c-${Date.now()}`,
+      title,
+      treatment: batchTreatment,
+      stage: "draft",
+      width: OUTPUT_TARGETS.draft.width,
+      height: OUTPUT_TARGETS.draft.height,
+      productionState: "review_ready",
+      qaStatus: "pending",
+      approvalState: "pending",
+    };
+    setCreatives((prev) => [item, ...prev]);
+    setBatchTitle("");
+    pushAudit("batch.create", `${title} (${batchTreatment})`);
+  }
+
+  function handleRunQa(id: string, pass: boolean) {
+    setCreatives((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, qaStatus: pass ? "pass" : "fail", apcaLc: pass ? 74.2 : 28.0 } : c)),
+    );
+    pushAudit("creative.qa", `${id} (${pass ? "pass" : "fail"})`);
+  }
+
+  function handleSetApproval(id: string, approvalState: ApprovalState) {
+    setCreatives((prev) => prev.map((c) => (c.id === id ? { ...c, approvalState } : c)));
+    pushAudit("creative.approval", `${id} (${approvalState})`);
+  }
+
+  function handlePromoteFinal(item: CreativeItem) {
+    if (!canPromoteToFinal(item) || item.stage !== "draft" || item.promoted) return;
+    const finalItem: CreativeItem = {
+      ...item,
+      id: `c-${Date.now()}`,
+      stage: "final",
+      width: OUTPUT_TARGETS.final.width,
+      height: OUTPUT_TARGETS.final.height,
+      productionState: "completed",
+      approvalState: "approved",
+      qaStatus: "pass",
+      promoted: true,
+    };
+    setCreatives((prev) => [
+      finalItem,
+      ...prev.map((c) => (c.id === item.id ? { ...c, promoted: true } : c)),
+    ]);
+    pushAudit("creative.promote_final", `${item.title} (${finalItem.width}x${finalItem.height})`);
   }
 
   function handleAddBrand(e: FormEvent) {
@@ -240,7 +330,7 @@ export function App() {
           <div style={{ display: "flex", alignItems: "baseline", gap: "10px", flexWrap: "wrap" }}>
             <strong style={{ fontSize: "1.3rem", letterSpacing: "-0.02em" }}>Papa.</strong>
             <span style={{ color: PAPA_TOKENS.colors.mutedInk, fontSize: "0.9rem" }}>
-              Phase 2 Workspace
+              Phase 3 Workspace
             </span>
           </div>
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", fontSize: "0.82rem" }}>
@@ -273,6 +363,7 @@ export function App() {
         <nav style={{ display: "flex", gap: "8px", flexWrap: "wrap" }} aria-label="Workspace sections">
           {(
             [
+              ["studio", "Creative Studio"],
               ["brands", "Brands & Truth"],
               ["byok", "BYOK Vault"],
               ["grants", "Agent Grants"],
@@ -302,6 +393,167 @@ export function App() {
             );
           })}
         </nav>
+
+        {tab === "studio" && (
+          <section style={{ display: "grid", gap: "16px" }}>
+            <form onSubmit={handleCreateCreative} style={{ ...cardStyle, display: "grid", gap: "10px" }}>
+              <h2 style={{ margin: 0, fontSize: "1.05rem" }}>Create 4:5 Creative Batch</h2>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+                  gap: "10px",
+                }}
+              >
+                <input
+                  id="batch-title"
+                  name="batchTitle"
+                  aria-label="Batch title"
+                  placeholder="Concept title (e.g. Ice Glass Condensation)"
+                  value={batchTitle}
+                  onChange={(e) => setBatchTitle(e.target.value)}
+                  style={inputStyle}
+                />
+                <select
+                  id="batch-treatment"
+                  name="batchTreatment"
+                  aria-label="Treatment"
+                  value={batchTreatment}
+                  onChange={(e) => setBatchTreatment(e.target.value as Treatment)}
+                  style={inputStyle}
+                >
+                  <option value="wild">WILD (pure visual)</option>
+                  <option value="headline">HEADLINE (APCA Lc &gt;= 40)</option>
+                </select>
+              </div>
+              <div>
+                <button type="submit" style={primaryBtnStyle}>
+                  Queue 1024 × 1280 Draft
+                </button>
+              </div>
+            </form>
+
+            <div style={{ ...cardStyle, display: "grid", gap: "12px" }}>
+              <h2 style={{ margin: 0, fontSize: "1.05rem" }}>
+                Creatives ({creatives.length})
+              </h2>
+              {creatives.map((c) => {
+                const eligible = c.stage === "draft" && !c.promoted && canPromoteToFinal(c);
+                return (
+                  <div
+                    key={c.id}
+                    style={{
+                      borderTop: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                      paddingTop: "12px",
+                      display: "grid",
+                      gap: "8px",
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        flexWrap: "wrap",
+                        justifyContent: "space-between",
+                        gap: "6px 12px",
+                      }}
+                    >
+                      <strong style={{ overflowWrap: "anywhere" }}>{c.title}</strong>
+                      <span style={{ fontSize: "0.84rem", color: PAPA_TOKENS.colors.mutedInk }}>
+                        {c.treatment.toUpperCase()} · {c.stage.toUpperCase()} · {c.width} × {c.height}
+                      </span>
+                    </div>
+                    <div
+                      style={{
+                        display: "flex",
+                        flexWrap: "wrap",
+                        gap: "8px",
+                        fontSize: "0.82rem",
+                        color: PAPA_TOKENS.colors.mutedInk,
+                      }}
+                    >
+                      <span>Production: {c.productionState}</span>
+                      <span>QA: {c.qaStatus}{typeof c.apcaLc === "number" ? ` (Lc ${c.apcaLc})` : ""}</span>
+                      <span>Approval: {c.approvalState}</span>
+                    </div>
+                    {c.stage === "draft" && (
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                        <button
+                          type="button"
+                          onClick={() => handleRunQa(c.id, true)}
+                          style={{
+                            background: "transparent",
+                            border: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                            borderRadius: "6px",
+                            padding: "5px 10px",
+                            cursor: "pointer",
+                            color: PAPA_TOKENS.colors.deepInk,
+                          }}
+                        >
+                          Pass QA
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRunQa(c.id, false)}
+                          style={{
+                            background: "transparent",
+                            border: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                            borderRadius: "6px",
+                            padding: "5px 10px",
+                            cursor: "pointer",
+                            color: PAPA_TOKENS.colors.deepInk,
+                          }}
+                        >
+                          Flag Defect
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSetApproval(c.id, "approved")}
+                          style={{
+                            background: "transparent",
+                            border: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                            borderRadius: "6px",
+                            padding: "5px 10px",
+                            cursor: "pointer",
+                            color: PAPA_TOKENS.colors.deepInk,
+                          }}
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSetApproval(c.id, "changes_requested")}
+                          style={{
+                            background: "transparent",
+                            border: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                            borderRadius: "6px",
+                            padding: "5px 10px",
+                            cursor: "pointer",
+                            color: PAPA_TOKENS.colors.deepInk,
+                          }}
+                        >
+                          Request Changes
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!eligible}
+                          onClick={() => handlePromoteFinal(c)}
+                          style={{
+                            ...primaryBtnStyle,
+                            padding: "5px 12px",
+                            opacity: eligible ? 1 : 0.45,
+                            cursor: eligible ? "pointer" : "not-allowed",
+                          }}
+                        >
+                          Promote to 1536 × 1920 Final
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         {tab === "brands" && (
           <section style={{ display: "grid", gap: "16px" }}>

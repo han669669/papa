@@ -1,4 +1,4 @@
-"""Deterministic Python 3.13 pixel Lambda foundation for Papa.
+"""Deterministic Python 3.13 pixel Lambda for Papa.
 
 Security invariants:
 - No database credentials, no provider API keys, no outbound internet calls.
@@ -14,6 +14,7 @@ import sys
 import tempfile
 from typing import Any
 
+import numpy as np
 from PIL import Image
 
 Image.MAX_IMAGE_PIXELS = 40_000_000
@@ -51,6 +52,91 @@ def verify_four_by_five(path: str) -> tuple[int, int]:
     return width, height
 
 
+def _srgb_to_y(rgb: tuple[int, int, int]) -> float:
+    r, g, b = (max(0, min(255, int(c))) / 255.0 for c in rgb)
+    y = 0.2126729 * (r ** 2.4) + 0.7151522 * (g ** 2.4) + 0.0721750 * (b ** 2.4)
+    return y if y > 0.022 else y + (0.022 - y) ** 1.414
+
+
+def apca_contrast_lc(text_rgb: tuple[int, int, int], bg_rgb: tuple[int, int, int]) -> float:
+    """Compute unsigned APCA-W3 (0.0.98G-4g) lightness contrast |Lc| in [0, 108]."""
+    y_txt = _srgb_to_y(text_rgb)
+    y_bg = _srgb_to_y(bg_rgb)
+    if abs(y_bg - y_txt) < 0.0005:
+        return 0.0
+    if y_bg > y_txt:
+        sapc = (y_bg ** 0.56 - y_txt ** 0.57) * 1.14
+        lc = 0.0 if sapc < 0.1 else (sapc - 0.027) * 100.0
+    else:
+        sapc = (y_bg ** 0.65 - y_txt ** 0.62) * 1.14
+        lc = 0.0 if sapc > -0.1 else (sapc + 0.027) * 100.0
+    return round(abs(lc), 2)
+
+
+def check_headline_zone_contrast(
+    path: str,
+    text_rgb: tuple[int, int, int] = (25, 27, 25),
+    zone: str = "top",
+) -> dict[str, Any]:
+    """Verify APCA Lc >= 40.0 legibility across a 2x4 sub-grid of the headline safe band."""
+    width, height = verify_four_by_five(path)
+    if zone not in ("top", "bottom"):
+        raise Refused(f"Unsupported headline zone: {zone!r}")
+    with Image.open(path, formats=FORMATS) as img:
+        arr = np.asarray(img.convert("RGB"), dtype=np.float32)
+    x0, x1 = int(width * 0.06), int(width * 0.94)
+    if zone == "top":
+        y0, y1 = int(height * 0.04), int(height * 0.24)
+    else:
+        y0, y1 = int(height * 0.76), int(height * 0.96)
+    band = arr[y0:y1, x0:x1]
+    mean_rgb = tuple(int(round(float(v))) for v in band.mean(axis=(0, 1)))
+
+    # Evaluate worst-case APCA contrast across a 2x4 grid so a dark patch is never masked by bright surroundings
+    rows = np.array_split(band, 2, axis=0)
+    cell_lcs: list[float] = []
+    for row in rows:
+        for cell in np.array_split(row, 4, axis=1):
+            cell_rgb = tuple(int(round(float(v))) for v in cell.mean(axis=(0, 1)))
+            cell_lcs.append(apca_contrast_lc(text_rgb, cell_rgb))
+    min_lc = min(cell_lcs) if cell_lcs else apca_contrast_lc(text_rgb, mean_rgb)
+
+    return {
+        "ok": True,
+        "zone": zone,
+        "avg_bg_rgb": list(mean_rgb),
+        "apca_lc": min_lc,
+        "passes_lc40": min_lc >= 40.0,
+    }
+
+
+def apply_photo_finish(src_path: str, dst_path: str) -> tuple[int, int]:
+    """Deterministic real-camera pastel-shoulder highlight roll-off (preserves 4:5 geometry and alpha)."""
+    width, height = verify_four_by_five(src_path)
+    with Image.open(src_path, formats=FORMATS) as img:
+        has_alpha = img.mode in ("RGBA", "LA") or "transparency" in img.info
+        if has_alpha:
+            rgba = img.convert("RGBA")
+            rgb_arr = np.asarray(rgba, dtype=np.float32)
+            rgb = rgb_arr[..., :3] / 255.0
+            alpha = rgb_arr[..., 3:4].astype(np.uint8)
+        else:
+            rgb = np.asarray(img.convert("RGB"), dtype=np.float32) / 255.0
+            alpha = None
+
+    # Gentle highlight shoulder above 0.85 to tame clipped synthetic highlights
+    shoulder = 0.85
+    above = rgb > shoulder
+    rgb = np.where(above, shoulder + (1.0 - shoulder) * np.tanh((rgb - shoulder) / (1.0 - shoulder)), rgb)
+    out_rgb = np.clip(np.round(rgb * 255.0), 0, 255).astype(np.uint8)
+    if alpha is not None:
+        out_rgba = np.concatenate([out_rgb, alpha], axis=-1)
+        Image.fromarray(out_rgba, mode="RGBA").save(dst_path, format="PNG", optimize=True)
+    else:
+        Image.fromarray(out_rgb, mode="RGB").save(dst_path, format="PNG", optimize=True)
+    return width, height
+
+
 def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any]:
     action = event.get("action")
     if action == "health":
@@ -60,7 +146,7 @@ def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any
             "python": sys.version.split()[0],
         }
 
-    if action == "verify_s3_4x5":
+    if action in ("verify_s3_4x5", "check_headline_contrast", "photo_finish_s3"):
         import boto3
 
         bucket = os.environ.get("MEDIA_BUCKET", "")
@@ -69,9 +155,29 @@ def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any
             raise Refused("Invalid opaque media key or missing MEDIA_BUCKET.")
 
         s3 = boto3.client("s3")
-        with tempfile.NamedTemporaryFile(suffix=".img") as tmp:
-            s3.download_file(bucket, key, tmp.name)
-            width, height = verify_four_by_five(tmp.name)
-            return {"ok": True, "key": key, "width": width, "height": height, "aspect": "4:5"}
+        with tempfile.TemporaryDirectory() as td:
+            src = os.path.join(td, "src.img")
+            s3.download_file(bucket, key, src)
+
+            if action == "verify_s3_4x5":
+                width, height = verify_four_by_five(src)
+                return {"ok": True, "key": key, "width": width, "height": height, "aspect": "4:5"}
+
+            if action == "check_headline_contrast":
+                raw_rgb = event.get("text_rgb", [25, 27, 25])
+                if not isinstance(raw_rgb, list) or len(raw_rgb) != 3:
+                    raise Refused("text_rgb must be a 3-element RGB list.")
+                zone = str(event.get("zone", "top"))
+                res = check_headline_zone_contrast(src, (int(raw_rgb[0]), int(raw_rgb[1]), int(raw_rgb[2])), zone)
+                return {**res, "key": key}
+
+            if action == "photo_finish_s3":
+                out_key = event.get("output_key")
+                if not is_opaque_key(out_key):
+                    raise Refused("Invalid opaque output_key.")
+                dst = os.path.join(td, "dst.png")
+                width, height = apply_photo_finish(src, dst)
+                s3.upload_file(dst, bucket, out_key, ExtraArgs={"ContentType": "image/png"})
+                return {"ok": True, "key": key, "output_key": out_key, "width": width, "height": height}
 
     raise Refused(f"Unsupported pixel action: {action!r}")

@@ -111,3 +111,63 @@ export const auditEvents = pgTable("audit_events", {
   metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
+
+export const creativeBatches = pgTable("creative_batches", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  orgId: uuid("org_id")
+    .notNull()
+    .references(() => organisations.id, { onDelete: "cascade" }),
+  brandId: uuid("brand_id")
+    .notNull()
+    .references(() => brands.id, { onDelete: "cascade" }),
+  productId: uuid("product_id")
+    .notNull()
+    .references(() => brandProducts.id, { onDelete: "cascade" }),
+  treatment: text("treatment").notNull(),
+  title: text("title").notNull(),
+  headline: text("headline"),
+  subline: text("subline"),
+  prompt: text("prompt").notNull(),
+  verifiedFactIds: jsonb("verified_fact_ids").$type<string[]>().notNull().default([]),
+  productionState: text("production_state").notNull().default("validated"),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const creatives = pgTable("creatives", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  orgId: uuid("org_id")
+    .notNull()
+    .references(() => organisations.id, { onDelete: "cascade" }),
+  batchId: uuid("batch_id")
+    .notNull()
+    .references(() => creativeBatches.id, { onDelete: "cascade" }),
+  stage: text("stage").notNull().default("draft"),
+  treatment: text("treatment").notNull(),
+  width: text("width").notNull(),
+  height: text("height").notNull(),
+  mediaKey: text("media_key"),
+  productionState: text("production_state").notNull().default("review_ready"),
+  approvalState: text("approval_state").notNull().default("pending"),
+  approvalNote: text("approval_note"),
+  qaStatus: text("qa_status").notNull().default("pending"),
+  qaDefects: jsonb("qa_defects")
+    .$type<Array<{ code: string; severity: string; message: string }>>()
+    .notNull()
+    .default([]),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const jobs = pgTable("jobs", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  orgId: uuid("org_id")
+    .notNull()
+    .references(() => organisations.id, { onDelete: "cascade" }),
+  kind: text("kind").notNull(),
+  targetId: uuid("target_id").notNull(),
+  idempotencyKey: text("idempotency_key").notNull(),
+  status: text("status").notNull().default("queued"),
+  result: jsonb("result").$type<Record<string, unknown>>().notNull().default({}),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});

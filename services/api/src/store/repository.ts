@@ -1,14 +1,26 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, sql } from "drizzle-orm";
-import type {
-  AddBrandFactInput,
-  CreateAgentGrantInput,
-  CreateBrandInput,
-  CreateOrgInput,
-  CreateProductInput,
-  OrgRole,
-  ProviderName,
-  StoreByokKeyInput,
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import {
+  canPromoteToFinal,
+  deriveQaStatus,
+  OUTPUT_TARGETS,
+  type AddBrandFactInput,
+  type ApprovalState,
+  type CreateAgentGrantInput,
+  type CreateBatchInput,
+  type CreateBrandInput,
+  type CreateOrgInput,
+  type CreateProductInput,
+  type CreativeStage,
+  type OrgRole,
+  type ProductionState,
+  type ProviderName,
+  type QaDefect,
+  type QaStatus,
+  type RecordQaResultInput,
+  type SetApprovalInput,
+  type StoreByokKeyInput,
+  type Treatment,
 } from "@papa/domain";
 import { withTenantTx, type PapaDb } from "../db/rls.js";
 import {
@@ -17,6 +29,8 @@ import {
   brandFacts,
   brandProducts,
   brands,
+  creativeBatches,
+  creatives,
   organisations,
   orgMemberships,
   providerCredentials,
@@ -102,6 +116,39 @@ export interface AuditEventRecord {
   createdAt: string;
 }
 
+export interface CreativeBatchRecord {
+  id: string;
+  orgId: string;
+  brandId: string;
+  productId: string;
+  treatment: Treatment;
+  title: string;
+  headline: string | null;
+  subline: string | null;
+  prompt: string;
+  verifiedFactIds: string[];
+  productionState: ProductionState;
+  createdAt: string;
+}
+
+export interface CreativeRecord {
+  id: string;
+  orgId: string;
+  batchId: string;
+  stage: CreativeStage;
+  treatment: Treatment;
+  width: number;
+  height: number;
+  mediaKey: string | null;
+  productionState: ProductionState;
+  approvalState: ApprovalState;
+  approvalNote: string | null;
+  qaStatus: QaStatus;
+  qaDefects: QaDefect[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export class SlugConflictError extends Error {
   constructor(slug: string) {
     super(`Organisation slug already exists: ${slug}`);
@@ -126,11 +173,37 @@ export interface PapaStore {
   listByokKeys(orgId: string): Promise<ByokKeySummary[]>;
   storeByokKey(orgId: string, actorSub: string, input: StoreByokKeyInput): Promise<ByokKeySummary>;
   deleteByokKey(orgId: string, actorSub: string, provider: ProviderName): Promise<boolean>;
+  getDecryptedByokKey(orgId: string, provider: ProviderName): Promise<string | null>;
 
   listAgentGrants(orgId: string): Promise<AgentGrantRecord[]>;
   findActiveAgentGrant(orgId: string, grantIdOrClientUrl?: string): Promise<AgentGrantRecord | null>;
   createAgentGrant(orgId: string, actorSub: string, input: CreateAgentGrantInput): Promise<AgentGrantRecord>;
   revokeAgentGrant(orgId: string, actorSub: string, grantId: string): Promise<boolean>;
+
+  listBatches(orgId: string, brandId?: string): Promise<CreativeBatchRecord[]>;
+  createBatch(
+    orgId: string,
+    actorSub: string,
+    input: CreateBatchInput,
+  ): Promise<{ batch: CreativeBatchRecord; draft: CreativeRecord } | null>;
+  listCreatives(orgId: string, batchId?: string): Promise<CreativeRecord[]>;
+  recordQaResult(
+    orgId: string,
+    actorSub: string,
+    creativeId: string,
+    input: RecordQaResultInput,
+  ): Promise<CreativeRecord | null>;
+  setCreativeApproval(
+    orgId: string,
+    actorSub: string,
+    creativeId: string,
+    input: SetApprovalInput,
+  ): Promise<CreativeRecord | null>;
+  promoteToFinal(
+    orgId: string,
+    actorSub: string,
+    creativeId: string,
+  ): Promise<{ ok: true; finalCreative: CreativeRecord } | { ok: false; reason: string }>;
 
   listAuditEvents(orgId: string, limit?: number): Promise<AuditEventRecord[]>;
 }
@@ -146,6 +219,8 @@ export class MemoryPapaStore implements PapaStore {
   private facts: BrandFactRecord[] = [];
   private byok = new Map<string, EncryptedEnvelope & { provider: ProviderName; status: string; updatedAt: string }>();
   private grants: AgentGrantRecord[] = [];
+  private batches: CreativeBatchRecord[] = [];
+  private creativesList: CreativeRecord[] = [];
   private audits: AuditEventRecord[] = [];
 
   constructor(private readonly vault: KmsEnvelopeVault) {}
@@ -336,6 +411,184 @@ export class MemoryPapaStore implements PapaStore {
     grant.revokedAt = new Date().toISOString();
     this.logAudit(orgId, "agent_grant.revoke", "agent_grant", grantId, "ok", { actorSub });
     return true;
+  }
+
+  async getDecryptedByokKey(orgId: string, provider: ProviderName): Promise<string | null> {
+    const entry = this.byok.get(`${orgId}:${provider}`);
+    if (!entry) return null;
+    return this.vault.decrypt(orgId, provider, entry);
+  }
+
+  async listBatches(orgId: string, brandId?: string): Promise<CreativeBatchRecord[]> {
+    return this.batches.filter((b) => b.orgId === orgId && (!brandId || b.brandId === brandId));
+  }
+
+  async createBatch(
+    orgId: string,
+    actorSub: string,
+    input: CreateBatchInput,
+  ): Promise<{ batch: CreativeBatchRecord; draft: CreativeRecord } | null> {
+    const product = this.products.find(
+      (p) => p.orgId === orgId && p.id === input.productId && p.brandId === input.brandId,
+    );
+    if (!product) return null;
+    if (input.verifiedFactIds.length > 0) {
+      const uniqueIds = Array.from(new Set(input.verifiedFactIds));
+      for (const fid of uniqueIds) {
+        const fact = this.facts.find(
+          (f) =>
+            f.orgId === orgId &&
+            f.id === fid &&
+            f.brandId === input.brandId &&
+            f.verified === true &&
+            (!f.productId || f.productId === input.productId),
+        );
+        if (!fact) return null;
+      }
+    }
+    const now = new Date().toISOString();
+    const batch: CreativeBatchRecord = {
+      id: randomUUID(),
+      orgId,
+      brandId: input.brandId,
+      productId: input.productId,
+      treatment: input.treatment,
+      title: input.title,
+      headline: input.headline ?? null,
+      subline: input.subline ?? null,
+      prompt: input.prompt,
+      verifiedFactIds: input.verifiedFactIds,
+      productionState: "review_ready",
+      createdAt: now,
+    };
+    const draft: CreativeRecord = {
+      id: randomUUID(),
+      orgId,
+      batchId: batch.id,
+      stage: "draft",
+      treatment: input.treatment,
+      width: OUTPUT_TARGETS.draft.width,
+      height: OUTPUT_TARGETS.draft.height,
+      mediaKey: null,
+      productionState: "review_ready",
+      approvalState: "pending",
+      approvalNote: null,
+      qaStatus: "pending",
+      qaDefects: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.batches.unshift(batch);
+    this.creativesList.unshift(draft);
+    this.logAudit(orgId, "batch.create", "creative_batch", batch.id, "ok", {
+      actorSub,
+      treatment: input.treatment,
+      draftId: draft.id,
+    });
+    return { batch, draft };
+  }
+
+  async listCreatives(orgId: string, batchId?: string): Promise<CreativeRecord[]> {
+    return this.creativesList.filter((c) => c.orgId === orgId && (!batchId || c.batchId === batchId));
+  }
+
+  async recordQaResult(
+    orgId: string,
+    actorSub: string,
+    creativeId: string,
+    input: RecordQaResultInput,
+  ): Promise<CreativeRecord | null> {
+    const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
+    if (!creative) return null;
+    const defects = [...input.defects];
+    if (creative.treatment === "headline") {
+      if (typeof input.apcaLc !== "number") {
+        defects.push({
+          code: "APCA_MISSING",
+          severity: "critical",
+          message: "HEADLINE creative requires a measured APCA contrast score (apcaLc >= 40.0).",
+        });
+      } else if (input.apcaLc < 40) {
+        defects.push({
+          code: "APCA_LOW_CONTRAST",
+          severity: "critical",
+          message: `Headline APCA contrast Lc ${input.apcaLc.toFixed(1)} is below the required 40.0 minimum.`,
+        });
+      }
+    }
+    creative.qaDefects = defects;
+    creative.qaStatus = deriveQaStatus(defects);
+    creative.updatedAt = new Date().toISOString();
+    this.logAudit(orgId, "creative.qa", "creative", creativeId, creative.qaStatus, {
+      actorSub,
+      defectCount: defects.length,
+    });
+    return creative;
+  }
+
+  async setCreativeApproval(
+    orgId: string,
+    actorSub: string,
+    creativeId: string,
+    input: SetApprovalInput,
+  ): Promise<CreativeRecord | null> {
+    const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
+    if (!creative) return null;
+    creative.approvalState = input.approvalState;
+    creative.approvalNote = input.note ?? null;
+    creative.updatedAt = new Date().toISOString();
+    this.logAudit(orgId, "creative.approval", "creative", creativeId, input.approvalState, { actorSub });
+    return creative;
+  }
+
+  async promoteToFinal(
+    orgId: string,
+    actorSub: string,
+    creativeId: string,
+  ): Promise<{ ok: true; finalCreative: CreativeRecord } | { ok: false; reason: string }> {
+    const source = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
+    if (!source) return { ok: false, reason: "Creative not found in active organisation." };
+    if (source.stage !== "draft") return { ok: false, reason: "Only draft creatives can be promoted to final." };
+    const existingFinal = this.creativesList.find(
+      (c) => c.orgId === orgId && c.batchId === source.batchId && c.stage === "final",
+    );
+    if (existingFinal) return { ok: false, reason: "Final creative already exists for this batch." };
+    if (
+      !canPromoteToFinal({
+        productionState: source.productionState,
+        qaStatus: source.qaStatus,
+        approvalState: source.approvalState,
+      })
+    ) {
+      return {
+        ok: false,
+        reason: `Final promotion blocked (production=${source.productionState}, qa=${source.qaStatus}, approval=${source.approvalState}).`,
+      };
+    }
+    const now = new Date().toISOString();
+    const finalCreative: CreativeRecord = {
+      id: randomUUID(),
+      orgId,
+      batchId: source.batchId,
+      stage: "final",
+      treatment: source.treatment,
+      width: OUTPUT_TARGETS.final.width,
+      height: OUTPUT_TARGETS.final.height,
+      mediaKey: null,
+      productionState: "completed",
+      approvalState: "approved",
+      approvalNote: source.approvalNote,
+      qaStatus: "pass",
+      qaDefects: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.creativesList.unshift(finalCreative);
+    this.logAudit(orgId, "creative.promote_final", "creative", finalCreative.id, "ok", {
+      actorSub,
+      sourceDraftId: source.id,
+    });
+    return { ok: true, finalCreative };
   }
 
   async listAuditEvents(orgId: string, limit = 50): Promise<AuditEventRecord[]> {
@@ -705,6 +958,360 @@ export class PgPapaStore implements PapaStore {
         return true;
       }
       return false;
+    });
+  }
+
+  async getDecryptedByokKey(orgId: string, provider: ProviderName): Promise<string | null> {
+    const row = await withTenantTx(this.db, orgId, async (tx) => {
+      const rows = await tx
+        .select()
+        .from(providerCredentials)
+        .where(and(eq(providerCredentials.orgId, orgId), eq(providerCredentials.provider, provider)))
+        .limit(1);
+      return rows[0] ?? null;
+    });
+    if (!row) return null;
+    return this.vault.decrypt(orgId, provider, {
+      encryptedKeyB64: row.encryptedKeyB64,
+      encryptedDataKeyB64: row.encryptedDataKeyB64,
+      ivB64: row.ivB64,
+      authTagB64: row.authTagB64,
+      keyHint: row.keyHint,
+    });
+  }
+
+  async listBatches(orgId: string, brandId?: string): Promise<CreativeBatchRecord[]> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const rows = await tx
+        .select()
+        .from(creativeBatches)
+        .where(
+          brandId
+            ? and(eq(creativeBatches.orgId, orgId), eq(creativeBatches.brandId, brandId))
+            : eq(creativeBatches.orgId, orgId),
+        )
+        .orderBy(desc(creativeBatches.createdAt));
+      return rows.map((r) => ({
+        ...r,
+        treatment: r.treatment as Treatment,
+        productionState: r.productionState as ProductionState,
+        createdAt: r.createdAt.toISOString(),
+      }));
+    });
+  }
+
+  async createBatch(
+    orgId: string,
+    actorSub: string,
+    input: CreateBatchInput,
+  ): Promise<{ batch: CreativeBatchRecord; draft: CreativeRecord } | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const prod = await tx
+        .select({ id: brandProducts.id })
+        .from(brandProducts)
+        .where(
+          and(
+            eq(brandProducts.orgId, orgId),
+            eq(brandProducts.id, input.productId),
+            eq(brandProducts.brandId, input.brandId),
+          ),
+        )
+        .limit(1);
+      if (prod.length === 0) return null;
+
+      if (input.verifiedFactIds.length > 0) {
+        const uniqueIds = Array.from(new Set(input.verifiedFactIds));
+        const validFacts = await tx
+          .select({ id: brandFacts.id, productId: brandFacts.productId })
+          .from(brandFacts)
+          .where(
+            and(
+              eq(brandFacts.orgId, orgId),
+              eq(brandFacts.brandId, input.brandId),
+              eq(brandFacts.verified, true),
+              inArray(brandFacts.id, uniqueIds),
+            ),
+          );
+        const matching = validFacts.filter((f) => !f.productId || f.productId === input.productId);
+        if (matching.length !== uniqueIds.length) return null;
+      }
+
+      const [batchRow] = await tx
+        .insert(creativeBatches)
+        .values({
+          orgId,
+          brandId: input.brandId,
+          productId: input.productId,
+          treatment: input.treatment,
+          title: input.title,
+          headline: input.headline ?? null,
+          subline: input.subline ?? null,
+          prompt: input.prompt,
+          verifiedFactIds: input.verifiedFactIds,
+          productionState: "review_ready",
+        })
+        .returning();
+      if (!batchRow) throw new Error("Failed to insert creative batch.");
+
+      const [draftRow] = await tx
+        .insert(creatives)
+        .values({
+          orgId,
+          batchId: batchRow.id,
+          stage: "draft",
+          treatment: input.treatment,
+          width: String(OUTPUT_TARGETS.draft.width),
+          height: String(OUTPUT_TARGETS.draft.height),
+          productionState: "review_ready",
+          approvalState: "pending",
+          qaStatus: "pending",
+          qaDefects: [],
+        })
+        .returning();
+      if (!draftRow) throw new Error("Failed to insert draft creative.");
+
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "batch.create",
+        targetType: "creative_batch",
+        targetId: batchRow.id,
+        outcome: "ok",
+        metadata: { actorSub, treatment: input.treatment, draftId: draftRow.id },
+      });
+
+      return {
+        batch: {
+          ...batchRow,
+          treatment: batchRow.treatment as Treatment,
+          productionState: batchRow.productionState as ProductionState,
+          createdAt: batchRow.createdAt.toISOString(),
+        },
+        draft: {
+          ...draftRow,
+          stage: draftRow.stage as CreativeStage,
+          treatment: draftRow.treatment as Treatment,
+          width: Number(draftRow.width),
+          height: Number(draftRow.height),
+          productionState: draftRow.productionState as ProductionState,
+          approvalState: draftRow.approvalState as ApprovalState,
+          qaStatus: draftRow.qaStatus as QaStatus,
+          qaDefects: draftRow.qaDefects as QaDefect[],
+          createdAt: draftRow.createdAt.toISOString(),
+          updatedAt: draftRow.updatedAt.toISOString(),
+        },
+      };
+    });
+  }
+
+  async listCreatives(orgId: string, batchId?: string): Promise<CreativeRecord[]> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const rows = await tx
+        .select()
+        .from(creatives)
+        .where(
+          batchId
+            ? and(eq(creatives.orgId, orgId), eq(creatives.batchId, batchId))
+            : eq(creatives.orgId, orgId),
+        )
+        .orderBy(desc(creatives.createdAt));
+      return rows.map((r) => ({
+        ...r,
+        stage: r.stage as CreativeStage,
+        treatment: r.treatment as Treatment,
+        width: Number(r.width),
+        height: Number(r.height),
+        productionState: r.productionState as ProductionState,
+        approvalState: r.approvalState as ApprovalState,
+        qaStatus: r.qaStatus as QaStatus,
+        qaDefects: r.qaDefects as QaDefect[],
+        createdAt: r.createdAt.toISOString(),
+        updatedAt: r.updatedAt.toISOString(),
+      }));
+    });
+  }
+
+  async recordQaResult(
+    orgId: string,
+    actorSub: string,
+    creativeId: string,
+    input: RecordQaResultInput,
+  ): Promise<CreativeRecord | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(creatives)
+        .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)))
+        .limit(1);
+      if (!existing) return null;
+
+      const defects: QaDefect[] = [...input.defects];
+      if (existing.treatment === "headline") {
+        if (typeof input.apcaLc !== "number") {
+          defects.push({
+            code: "APCA_MISSING",
+            severity: "critical",
+            message: "HEADLINE creative requires a measured APCA contrast score (apcaLc >= 40.0).",
+          });
+        } else if (input.apcaLc < 40) {
+          defects.push({
+            code: "APCA_LOW_CONTRAST",
+            severity: "critical",
+            message: `Headline APCA contrast Lc ${input.apcaLc.toFixed(1)} is below the required 40.0 minimum.`,
+          });
+        }
+      }
+      const qaStatus = deriveQaStatus(defects);
+      const [updated] = await tx
+        .update(creatives)
+        .set({ qaDefects: defects, qaStatus, updatedAt: new Date() })
+        .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)))
+        .returning();
+      if (!updated) return null;
+
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "creative.qa",
+        targetType: "creative",
+        targetId: creativeId,
+        outcome: qaStatus,
+        metadata: { actorSub, defectCount: defects.length },
+      });
+
+      return {
+        ...updated,
+        stage: updated.stage as CreativeStage,
+        treatment: updated.treatment as Treatment,
+        width: Number(updated.width),
+        height: Number(updated.height),
+        productionState: updated.productionState as ProductionState,
+        approvalState: updated.approvalState as ApprovalState,
+        qaStatus: updated.qaStatus as QaStatus,
+        qaDefects: updated.qaDefects as QaDefect[],
+        createdAt: updated.createdAt.toISOString(),
+        updatedAt: updated.updatedAt.toISOString(),
+      };
+    });
+  }
+
+  async setCreativeApproval(
+    orgId: string,
+    actorSub: string,
+    creativeId: string,
+    input: SetApprovalInput,
+  ): Promise<CreativeRecord | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const [updated] = await tx
+        .update(creatives)
+        .set({ approvalState: input.approvalState, approvalNote: input.note ?? null, updatedAt: new Date() })
+        .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)))
+        .returning();
+      if (!updated) return null;
+
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "creative.approval",
+        targetType: "creative",
+        targetId: creativeId,
+        outcome: input.approvalState,
+        metadata: { actorSub },
+      });
+
+      return {
+        ...updated,
+        stage: updated.stage as CreativeStage,
+        treatment: updated.treatment as Treatment,
+        width: Number(updated.width),
+        height: Number(updated.height),
+        productionState: updated.productionState as ProductionState,
+        approvalState: updated.approvalState as ApprovalState,
+        qaStatus: updated.qaStatus as QaStatus,
+        qaDefects: updated.qaDefects as QaDefect[],
+        createdAt: updated.createdAt.toISOString(),
+        updatedAt: updated.updatedAt.toISOString(),
+      };
+    });
+  }
+
+  async promoteToFinal(
+    orgId: string,
+    actorSub: string,
+    creativeId: string,
+  ): Promise<{ ok: true; finalCreative: CreativeRecord } | { ok: false; reason: string }> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const [source] = await tx
+        .select()
+        .from(creatives)
+        .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)))
+        .for("update")
+        .limit(1);
+      if (!source) return { ok: false, reason: "Creative not found in active organisation." };
+      if (source.stage !== "draft") return { ok: false, reason: "Only draft creatives can be promoted to final." };
+
+      const existingFinals = await tx
+        .select({ id: creatives.id })
+        .from(creatives)
+        .where(and(eq(creatives.orgId, orgId), eq(creatives.batchId, source.batchId), eq(creatives.stage, "final")))
+        .limit(1);
+      if (existingFinals.length > 0) {
+        return { ok: false, reason: "Final creative already exists for this batch." };
+      }
+
+      if (
+        !canPromoteToFinal({
+          productionState: source.productionState as ProductionState,
+          qaStatus: source.qaStatus as QaStatus,
+          approvalState: source.approvalState as ApprovalState,
+        })
+      ) {
+        return {
+          ok: false,
+          reason: `Final promotion blocked (production=${source.productionState}, qa=${source.qaStatus}, approval=${source.approvalState}).`,
+        };
+      }
+
+      const [finalRow] = await tx
+        .insert(creatives)
+        .values({
+          orgId,
+          batchId: source.batchId,
+          stage: "final",
+          treatment: source.treatment,
+          width: String(OUTPUT_TARGETS.final.width),
+          height: String(OUTPUT_TARGETS.final.height),
+          productionState: "completed",
+          approvalState: "approved",
+          approvalNote: source.approvalNote,
+          qaStatus: "pass",
+          qaDefects: [],
+        })
+        .returning();
+      if (!finalRow) throw new Error("Failed to insert final creative.");
+
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "creative.promote_final",
+        targetType: "creative",
+        targetId: finalRow.id,
+        outcome: "ok",
+        metadata: { actorSub, sourceDraftId: source.id },
+      });
+
+      return {
+        ok: true,
+        finalCreative: {
+          ...finalRow,
+          stage: finalRow.stage as CreativeStage,
+          treatment: finalRow.treatment as Treatment,
+          width: Number(finalRow.width),
+          height: Number(finalRow.height),
+          productionState: finalRow.productionState as ProductionState,
+          approvalState: finalRow.approvalState as ApprovalState,
+          qaStatus: finalRow.qaStatus as QaStatus,
+          qaDefects: finalRow.qaDefects as QaDefect[],
+          createdAt: finalRow.createdAt.toISOString(),
+          updatedAt: finalRow.updatedAt.toISOString(),
+        },
+      };
     });
   }
 

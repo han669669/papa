@@ -1,7 +1,10 @@
 import {
   AddBrandFactInputSchema,
+  CreateBatchInputSchema,
   CreateBrandInputSchema,
   CreateProductInputSchema,
+  RecordQaResultInputSchema,
+  SetApprovalInputSchema,
 } from "@papa/domain";
 import type { PapaStore } from "../store/repository.js";
 
@@ -107,6 +110,81 @@ const MCP_TOOLS = [
     name: "byok_status",
     description: "List configured BYOK provider key hints (never returns raw API keys).",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "batches_list",
+    description: "List WILD and HEADLINE creative batches in the active organisation.",
+    inputSchema: {
+      type: "object",
+      properties: { brandId: { type: "string" } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "batch_create",
+    description: "Create a WILD or HEADLINE creative batch and initial 1024x1280 4:5 draft creative.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        brandId: { type: "string" },
+        productId: { type: "string" },
+        treatment: { type: "string", enum: ["wild", "headline"] },
+        title: { type: "string" },
+        headline: { type: "string" },
+        subline: { type: "string" },
+        prompt: { type: "string" },
+        verifiedFactIds: { type: "array", items: { type: "string" } },
+      },
+      required: ["brandId", "productId", "treatment", "title", "prompt"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "creatives_list",
+    description: "List draft and final 4:5 creatives with separate production, QA, and approval states.",
+    inputSchema: {
+      type: "object",
+      properties: { batchId: { type: "string" } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "creative_record_qa",
+    description: "Record deterministic QA defects and APCA contrast score on a creative. Critical defects block final promotion.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        creativeId: { type: "string" },
+        defects: { type: "array", items: { type: "object" } },
+        apcaLc: { type: "number" },
+      },
+      required: ["creativeId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "creative_set_approval",
+    description: "Set human approval state independently from production state.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        creativeId: { type: "string" },
+        approvalState: { type: "string", enum: ["pending", "approved", "rejected", "changes_requested"] },
+        note: { type: "string" },
+      },
+      required: ["creativeId", "approvalState"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "creative_promote_final",
+    description: "Promote an approved, QA-passing 4:5 draft creative to a 1536x1920 final creative.",
+    inputSchema: {
+      type: "object",
+      properties: { creativeId: { type: "string" } },
+      required: ["creativeId"],
+      additionalProperties: false,
+    },
   },
 ] as const;
 
@@ -239,6 +317,52 @@ export async function handleMcpMessage(
     if (name === "byok_status") {
       if (isReadOnly) return rpcError(id, -32001, "Agent grant is read-only; BYOK vault status requires owner_equivalent grant.");
       return textResult(id, { providers: await ctx.store.listByokKeys(ctx.orgId) });
+    }
+    if (name === "batches_list") {
+      const brandId = typeof args.brandId === "string" ? args.brandId : undefined;
+      if (brandId && !UUID_RE.test(brandId)) return rpcError(id, -32602, "brandId must be a valid UUID.");
+      return textResult(id, { batches: await ctx.store.listBatches(ctx.orgId, brandId) });
+    }
+    if (name === "batch_create") {
+      if (isReadOnly) return rpcError(id, -32001, "Agent grant is read-only.");
+      const parsed = CreateBatchInputSchema.safeParse(args);
+      if (!parsed.success) return rpcError(id, -32602, parsed.error.issues[0]?.message ?? "Invalid arguments.");
+      const created = await ctx.store.createBatch(ctx.orgId, ctx.actorSub, parsed.data);
+      if (!created) return rpcError(id, -32602, "Brand or product not found in active organisation.");
+      return textResult(id, created);
+    }
+    if (name === "creatives_list") {
+      const batchId = typeof args.batchId === "string" ? args.batchId : undefined;
+      if (batchId && !UUID_RE.test(batchId)) return rpcError(id, -32602, "batchId must be a valid UUID.");
+      return textResult(id, { creatives: await ctx.store.listCreatives(ctx.orgId, batchId) });
+    }
+    if (name === "creative_record_qa") {
+      if (isReadOnly) return rpcError(id, -32001, "Agent grant is read-only.");
+      const creativeId = typeof args.creativeId === "string" ? args.creativeId : "";
+      if (!UUID_RE.test(creativeId)) return rpcError(id, -32602, "creativeId must be a valid UUID.");
+      const parsed = RecordQaResultInputSchema.safeParse({ defects: args.defects, apcaLc: args.apcaLc });
+      if (!parsed.success) return rpcError(id, -32602, parsed.error.issues[0]?.message ?? "Invalid arguments.");
+      const creative = await ctx.store.recordQaResult(ctx.orgId, ctx.actorSub, creativeId, parsed.data);
+      if (!creative) return rpcError(id, -32602, "Creative not found in active organisation.");
+      return textResult(id, { creative });
+    }
+    if (name === "creative_set_approval") {
+      if (isReadOnly) return rpcError(id, -32001, "Agent grant is read-only.");
+      const creativeId = typeof args.creativeId === "string" ? args.creativeId : "";
+      if (!UUID_RE.test(creativeId)) return rpcError(id, -32602, "creativeId must be a valid UUID.");
+      const parsed = SetApprovalInputSchema.safeParse({ approvalState: args.approvalState, note: args.note });
+      if (!parsed.success) return rpcError(id, -32602, parsed.error.issues[0]?.message ?? "Invalid arguments.");
+      const creative = await ctx.store.setCreativeApproval(ctx.orgId, ctx.actorSub, creativeId, parsed.data);
+      if (!creative) return rpcError(id, -32602, "Creative not found in active organisation.");
+      return textResult(id, { creative });
+    }
+    if (name === "creative_promote_final") {
+      if (isReadOnly) return rpcError(id, -32001, "Agent grant is read-only.");
+      const creativeId = typeof args.creativeId === "string" ? args.creativeId : "";
+      if (!UUID_RE.test(creativeId)) return rpcError(id, -32602, "creativeId must be a valid UUID.");
+      const result = await ctx.store.promoteToFinal(ctx.orgId, ctx.actorSub, creativeId);
+      if (!result.ok) return rpcError(id, -32002, result.reason);
+      return textResult(id, { creative: result.finalCreative });
     }
 
     return rpcError(id, -32602, `Unknown tool: ${String(name ?? "")}`);
