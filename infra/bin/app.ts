@@ -1,4 +1,4 @@
-import { App } from "aws-cdk-lib";
+import { App, DefaultStackSynthesizer } from "aws-cdk-lib";
 import { PapaStack } from "../lib/papa-stack.js";
 import { PapaGithubDeployStack } from "../lib/github-deploy-stack.js";
 
@@ -8,11 +8,13 @@ const region = "ap-southeast-2";
 new PapaStack(app, "PapaDevStack", {
   stage: "dev",
   env: { region },
+  synthesizer: new DefaultStackSynthesizer({ qualifier: "papadev" }),
 });
 
 new PapaStack(app, "PapaProdStack", {
   stage: "prod",
   env: { region },
+  synthesizer: new DefaultStackSynthesizer({ qualifier: "papaprod" }),
 });
 
 new PapaGithubDeployStack(app, "PapaGithubDeployStack", {
