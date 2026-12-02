@@ -226,6 +226,7 @@ export function createApp(config: AppConfig) {
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member) return c.json({ error: "forbidden" }, 403);
     const brandId = c.req.query("brandId");
+    if (brandId && !UUID_RE.test(brandId)) return c.json({ error: "invalid_brand_id" }, 400);
     return c.json({ products: await store!.listProducts(member.orgId, brandId || undefined) });
   });
 
@@ -333,7 +334,7 @@ export function createApp(config: AppConfig) {
     const user = await requireUser(c.req.header("authorization"));
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
-    if (!member) return c.json({ error: "forbidden" }, 403);
+    if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
     return c.json({ events: await store!.listAuditEvents(member.orgId) });
   });
 

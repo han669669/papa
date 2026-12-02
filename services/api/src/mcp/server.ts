@@ -5,6 +5,8 @@ import {
 } from "@papa/domain";
 import type { PapaStore } from "../store/repository.js";
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export const SERVER_INFO = { name: "papa", version: "0.2.0" } as const;
 
 export const SUPPORTED_PROTOCOL_VERSIONS = [
@@ -210,6 +212,7 @@ export async function handleMcpMessage(
     }
     if (name === "products_list") {
       const brandId = typeof args.brandId === "string" ? args.brandId : undefined;
+      if (brandId && !UUID_RE.test(brandId)) return rpcError(id, -32602, "brandId must be a valid UUID.");
       return textResult(id, { products: await ctx.store.listProducts(ctx.orgId, brandId) });
     }
     if (name === "product_create") {
@@ -222,7 +225,7 @@ export async function handleMcpMessage(
     }
     if (name === "brand_facts_list") {
       const brandId = typeof args.brandId === "string" ? args.brandId : "";
-      if (!brandId) return rpcError(id, -32602, "brandId is required.");
+      if (!UUID_RE.test(brandId)) return rpcError(id, -32602, "brandId must be a valid UUID.");
       return textResult(id, { facts: await ctx.store.listFacts(ctx.orgId, brandId) });
     }
     if (name === "brand_fact_add") {
