@@ -1,26 +1,42 @@
 import { CognitoJwtVerifier } from "aws-jwt-verify";
 import { Hono } from "hono";
+import {
+  AddBrandFactInputSchema,
+  canEditWorkspaceEntities,
+  canManageSecretsAndGrants,
+  CreateAgentGrantInputSchema,
+  CreateBrandInputSchema,
+  CreateOrgInputSchema,
+  CreateProductInputSchema,
+  ProviderNameSchema,
+  StoreByokKeyInputSchema,
+} from "@papa/domain";
 import { handleMcpMessage } from "./mcp/server.js";
+import { SlugConflictError, type PapaStore } from "./store/repository.js";
 
-export type VerifiedToken = { sub: string; scope?: string };
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export type VerifiedToken = { sub: string; email?: string; scope?: string; clientId?: string };
 export type TokenVerifier = (token: string) => Promise<VerifiedToken | null>;
 export type OrgGrantAuthorizer = (
   claims: VerifiedToken,
-) => Promise<{ orgId: string; grantId: string } | null>;
+  requestedOrgId?: string,
+) => Promise<{ orgId: string; grantId: string; scopeMode: string } | null>;
 
 export interface AppConfig {
   stage: string;
   region: string;
   cognitoIssuer?: string;
   cognitoUserPoolId?: string;
+  webClientId?: string;
   verifyToken?: TokenVerifier;
   authorizeOrgGrant?: OrgGrantAuthorizer;
+  store?: PapaStore;
 }
 
 function buildVerifier(config: AppConfig): TokenVerifier {
   if (config.verifyToken) return config.verifyToken;
   if (!config.cognitoUserPoolId) {
-    // Fail closed when no Cognito User Pool is configured.
     return async () => null;
   }
   const verifier = CognitoJwtVerifier.create({
@@ -33,18 +49,43 @@ function buildVerifier(config: AppConfig): TokenVerifier {
       const payload = await verifier.verify(token);
       const scope = typeof payload.scope === "string" ? payload.scope : "";
       if (!scope.split(" ").includes("papa/org")) return null;
-      return { sub: payload.sub, scope };
+      const clientId = typeof payload.client_id === "string" ? payload.client_id : undefined;
+      return { sub: payload.sub, scope, clientId };
     } catch {
       return null;
     }
   };
 }
 
+function buildGrantAuthorizer(config: AppConfig): OrgGrantAuthorizer {
+  if (config.authorizeOrgGrant) return config.authorizeOrgGrant;
+  if (!config.store) {
+    // Fail closed when no store is configured.
+    return async () => null;
+  }
+  const store = config.store;
+  return async (claims, requestedOrgId) => {
+    if (!requestedOrgId || !UUID_RE.test(requestedOrgId)) return null;
+    const membership = await store.getMembership(requestedOrgId, claims.sub);
+    if (!membership || membership.status !== "active") return null;
+    const grant = await store.findActiveAgentGrant(requestedOrgId, claims.clientId);
+    if (!grant) return null;
+    // Never allow a read-only org member (e.g. client_reviewer) to escalate via an owner_equivalent grant.
+    const effectiveScope = canEditWorkspaceEntities(membership.role) ? grant.scopeMode : "read_only";
+    return { orgId: requestedOrgId, grantId: grant.id, scopeMode: effectiveScope };
+  };
+}
+
+function extractBearerToken(headerValue: string | undefined): string | null {
+  const match = /^bearer\s+(\S+)$/i.exec((headerValue ?? "").trim());
+  return match ? match[1]! : null;
+}
+
 export function createApp(config: AppConfig) {
   const app = new Hono();
   const verifyToken = buildVerifier(config);
-  // Fail closed until Phase 2 wires the Aurora agent_grants + org membership lookup.
-  const authorizeOrgGrant: OrgGrantAuthorizer = config.authorizeOrgGrant ?? (async () => null);
+  const authorizeOrgGrant = buildGrantAuthorizer(config);
+  const store = config.store;
 
   app.get("/health", (c) =>
     c.json({
@@ -53,6 +94,7 @@ export function createApp(config: AppConfig) {
       stage: config.stage,
       region: config.region,
       nodeVersion: process.version,
+      billingMode: "byok",
     }),
   );
 
@@ -74,24 +116,23 @@ export function createApp(config: AppConfig) {
   app.post("/mcp", async (c) => {
     const origin = new URL(c.req.url).origin;
     const challenge = `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`;
-    const authHeader = c.req.header("authorization") ?? "";
-    const match = /^bearer\s+(\S+)$/i.exec(authHeader.trim());
-    if (!match) {
+    const token = extractBearerToken(c.req.header("authorization"));
+    if (!token) {
       c.header("WWW-Authenticate", challenge);
       return c.json({ error: "unauthorized", message: "Bearer access token required." }, 401);
     }
 
-    const token = match[1]!;
     const verified = await verifyToken(token);
     if (!verified) {
       c.header("WWW-Authenticate", `${challenge}, error="invalid_token"`);
       return c.json({ error: "invalid_token", message: "Access token verification failed." }, 401);
     }
 
-    const grant = await authorizeOrgGrant(verified);
+    const requestedOrgId = c.req.header("x-papa-org-id");
+    const grant = await authorizeOrgGrant(verified, requestedOrgId);
     if (!grant) {
       return c.json(
-        { error: "forbidden", message: "Active organisation agent grant required." },
+        { error: "forbidden", message: "Active organisation membership and agent grant required." },
         403,
       );
     }
@@ -106,11 +147,201 @@ export function createApp(config: AppConfig) {
       );
     }
 
-    const res = handleMcpMessage(payload);
+    const res = await handleMcpMessage(payload, {
+      orgId: grant.orgId,
+      actorSub: verified.sub,
+      grantId: grant.grantId,
+      scopeMode: grant.scopeMode,
+      store,
+    });
     if (res.status === 202) {
       return c.body(null, 202);
     }
     return c.json(res.body, res.status);
+  });
+
+  // --- Authenticated REST API (/v1) ---
+
+  async function requireUser(authHeader: string | undefined): Promise<VerifiedToken | null> {
+    const token = extractBearerToken(authHeader);
+    if (!token) return null;
+    const verified = await verifyToken(token);
+    if (!verified) return null;
+    // Block external MCP/agent OAuth clients from bypassing agent_grants via REST /v1/* routes.
+    if (config.webClientId && verified.clientId !== config.webClientId) {
+      return null;
+    }
+    return verified;
+  }
+
+  async function requireOrgMember(orgId: string, userSub: string) {
+    if (!store || !UUID_RE.test(orgId)) return null;
+    return store.getMembership(orgId, userSub);
+  }
+
+  app.get("/v1/orgs", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    if (!store) return c.json({ error: "service_unavailable" }, 503);
+    return c.json({ orgs: await store.listUserOrgs(user.sub) });
+  });
+
+  app.post("/v1/orgs", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    if (!store) return c.json({ error: "service_unavailable" }, 503);
+    const parsed = CreateOrgInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    try {
+      const org = await store.createOrg(user.sub, user.email ?? `${user.sub}@users.invalid`, parsed.data);
+      return c.json({ org }, 201);
+    } catch (err: unknown) {
+      const pgCode =
+        typeof err === "object" && err !== null && "code" in err
+          ? String((err as { code?: unknown }).code)
+          : undefined;
+      if (err instanceof SlugConflictError || pgCode === "23505") {
+        return c.json({ error: "slug_conflict", message: `Organisation slug '${parsed.data.slug}' is already taken.` }, 409);
+      }
+      throw err;
+    }
+  });
+
+  app.get("/v1/orgs/:orgId/brands", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member) return c.json({ error: "forbidden" }, 403);
+    return c.json({ brands: await store!.listBrands(member.orgId) });
+  });
+
+  app.post("/v1/orgs/:orgId/brands", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const parsed = CreateBrandInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const brand = await store!.createBrand(member.orgId, user.sub, parsed.data);
+    return c.json({ brand }, 201);
+  });
+
+  app.get("/v1/orgs/:orgId/products", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member) return c.json({ error: "forbidden" }, 403);
+    const brandId = c.req.query("brandId");
+    if (brandId && !UUID_RE.test(brandId)) return c.json({ error: "invalid_brand_id" }, 400);
+    return c.json({ products: await store!.listProducts(member.orgId, brandId || undefined) });
+  });
+
+  app.post("/v1/orgs/:orgId/products", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const parsed = CreateProductInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const product = await store!.createProduct(member.orgId, user.sub, parsed.data);
+    if (!product) return c.json({ error: "brand_not_found" }, 404);
+    return c.json({ product }, 201);
+  });
+
+  app.get("/v1/orgs/:orgId/brands/:brandId/facts", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member) return c.json({ error: "forbidden" }, 403);
+    const brandId = c.req.param("brandId");
+    if (!UUID_RE.test(brandId)) return c.json({ error: "invalid_brand_id" }, 400);
+    return c.json({ facts: await store!.listFacts(member.orgId, brandId) });
+  });
+
+  app.post("/v1/orgs/:orgId/brands/:brandId/facts", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const parsed = AddBrandFactInputSchema.safeParse({ ...body, brandId: c.req.param("brandId") });
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const fact = await store!.addFact(member.orgId, user.sub, parsed.data);
+    if (!fact) return c.json({ error: "not_found" }, 404);
+    return c.json({ fact }, 201);
+  });
+
+  app.get("/v1/orgs/:orgId/byok", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
+    return c.json({ providers: await store!.listByokKeys(member.orgId) });
+  });
+
+  app.put("/v1/orgs/:orgId/byok/:provider", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const parsed = StoreByokKeyInputSchema.safeParse({
+      provider: c.req.param("provider"),
+      apiKey: body.apiKey,
+    });
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const summary = await store!.storeByokKey(member.orgId, user.sub, parsed.data);
+    return c.json({ credential: summary });
+  });
+
+  app.delete("/v1/orgs/:orgId/byok/:provider", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
+    const parsed = ProviderNameSchema.safeParse(c.req.param("provider"));
+    if (!parsed.success) return c.json({ error: "invalid_provider" }, 400);
+    const deleted = await store!.deleteByokKey(member.orgId, user.sub, parsed.data);
+    return c.json({ deleted });
+  });
+
+  app.get("/v1/orgs/:orgId/agent-grants", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
+    return c.json({ grants: await store!.listAgentGrants(member.orgId) });
+  });
+
+  app.post("/v1/orgs/:orgId/agent-grants", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
+    const parsed = CreateAgentGrantInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const grant = await store!.createAgentGrant(member.orgId, user.sub, parsed.data);
+    return c.json({ grant }, 201);
+  });
+
+  app.post("/v1/orgs/:orgId/agent-grants/:grantId/revoke", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
+    const grantId = c.req.param("grantId");
+    if (!UUID_RE.test(grantId)) return c.json({ error: "invalid_grant_id" }, 400);
+    const revoked = await store!.revokeAgentGrant(member.orgId, user.sub, grantId);
+    if (!revoked) return c.json({ error: "not_found" }, 404);
+    return c.json({ revoked: true });
+  });
+
+  app.get("/v1/orgs/:orgId/audit", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
+    return c.json({ events: await store!.listAuditEvents(member.orgId) });
   });
 
   return app;
