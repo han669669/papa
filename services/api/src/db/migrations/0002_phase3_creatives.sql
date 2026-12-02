@@ -1,4 +1,6 @@
 -- Papa. Phase 3 additive migration: creative_batches, creatives, and jobs with FORCE RLS.
+-- Prerequisite: services/api/src/db/rls-init.sql (Phase 1/2 schema: organisations, brands, brand_products)
+-- must be applied before running this migration.
 -- Transactional and idempotent. Never drops existing policies.
 
 BEGIN;
