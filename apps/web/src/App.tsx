@@ -619,17 +619,18 @@ export function App() {
                 key={a.id}
                 style={{
                   display: "flex",
+                  flexWrap: "wrap",
                   justifyContent: "space-between",
-                  gap: "12px",
+                  gap: "6px 12px",
                   borderTop: `1px solid ${PAPA_TOKENS.colors.stone}`,
                   paddingTop: "8px",
                   fontSize: "0.9rem",
                 }}
               >
-                <div>
+                <div style={{ overflowWrap: "anywhere", minWidth: 0 }}>
                   <strong>{a.action}</strong> — {a.target}
                 </div>
-                <span style={{ color: PAPA_TOKENS.colors.mutedInk }}>{a.at}</span>
+                <span style={{ color: PAPA_TOKENS.colors.mutedInk, whiteSpace: "nowrap" }}>{a.at}</span>
               </div>
             ))}
           </section>
