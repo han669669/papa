@@ -89,6 +89,55 @@ export const CreateAgentGrantInputSchema = z.object({
 });
 export type CreateAgentGrantInput = z.infer<typeof CreateAgentGrantInputSchema>;
 
+export const CreativeStageSchema = z.enum(["draft", "final"]);
+export type CreativeStage = z.infer<typeof CreativeStageSchema>;
+
+export const QaDefectSeveritySchema = z.enum(["critical", "warning"]);
+export type QaDefectSeverity = z.infer<typeof QaDefectSeveritySchema>;
+
+export const QaDefectSchema = z.object({
+  code: z.string().trim().min(2).max(32),
+  severity: QaDefectSeveritySchema,
+  message: z.string().trim().min(3).max(300),
+});
+export type QaDefect = z.infer<typeof QaDefectSchema>;
+
+export const CreateBatchInputSchema = z.object({
+  brandId: z.string().uuid(),
+  productId: z.string().uuid(),
+  treatment: TreatmentSchema,
+  title: z.string().trim().min(2).max(140),
+  headline: z.string().trim().max(120).optional(),
+  subline: z.string().trim().max(200).optional(),
+  prompt: z.string().trim().min(10).max(2000),
+  verifiedFactIds: z.array(z.string().uuid()).default([]),
+});
+export type CreateBatchInput = z.infer<typeof CreateBatchInputSchema>;
+
+export const RecordQaResultInputSchema = z.object({
+  defects: z.array(QaDefectSchema).default([]),
+  apcaLc: z.number().min(0).max(120).optional(),
+});
+export type RecordQaResultInput = z.infer<typeof RecordQaResultInputSchema>;
+
+export const SetApprovalInputSchema = z.object({
+  approvalState: ApprovalStateSchema,
+  note: z.string().trim().max(500).optional(),
+});
+export type SetApprovalInput = z.infer<typeof SetApprovalInputSchema>;
+
+export const ResearchQueryInputSchema = z.object({
+  brandId: z.string().uuid(),
+  productId: z.string().uuid().optional(),
+  query: z.string().trim().min(3).max(400),
+  maxResults: z.number().int().min(1).max(10).default(5),
+});
+export type ResearchQueryInput = z.infer<typeof ResearchQueryInputSchema>;
+
+export function deriveQaStatus(defects: QaDefect[]): QaStatus {
+  return defects.some((d) => d.severity === "critical") ? "fail" : "pass";
+}
+
 /**
  * Final promotion requires passing QA and explicit approval in addition to production readiness.
  * Critical QA defects always block final eligibility.

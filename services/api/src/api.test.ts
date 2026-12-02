@@ -254,5 +254,169 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(sqlText).toContain("idx_provider_credentials_org_id");
     expect(sqlText).toContain("idx_agent_grants_org_id");
     expect(sqlText).toContain("idx_audit_events_org_id");
+
+    const phase3Sql = readFileSync(path.join(__dirname, "db/migrations/0002_phase3_creatives.sql"), "utf8");
+    expect(phase3Sql).toContain("BEGIN;");
+    expect(phase3Sql).toContain("COMMIT;");
+    expect(phase3Sql).not.toContain("DROP POLICY");
+    expect(phase3Sql).toContain("ALTER TABLE creative_batches FORCE ROW LEVEL SECURITY;");
+    expect(phase3Sql).toContain("ALTER TABLE creatives FORCE ROW LEVEL SECURITY;");
+    expect(phase3Sql).toContain("ALTER TABLE jobs FORCE ROW LEVEL SECURITY;");
+  });
+
+  it("enforces Phase 3 WILD/HEADLINE creative QA, independent approval, final promotion, and BYOK Parallel research", async () => {
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const seenKeys: string[] = [];
+    const app = createApp({
+      stage: "test",
+      region: "ap-southeast-2",
+      webClientId: "web-client-1",
+      store,
+      parallelClient: {
+        async search(apiKey, query) {
+          seenKeys.push(apiKey);
+          return {
+            query,
+            results: [
+              {
+                title: "Cold Brew Origin",
+                url: "https://example.com/origin",
+                excerpt: "Single-origin Arabica steeped 18 hours.",
+                untrusted: true,
+              },
+            ],
+          };
+        },
+      },
+      verifyToken: async (token) => {
+        if (token === "owner-web") return { sub: "sub-owner", email: "owner@example.test", scope: "papa/org", clientId: "web-client-1" };
+        if (token === "reviewer-web") return { sub: "sub-rev", email: "rev@example.test", scope: "papa/org", clientId: "web-client-1" };
+        if (token === "agent-tok") return { sub: "sub-owner", email: "owner@example.test", scope: "papa/org", clientId: "https://agent.example.test/client.json" };
+        return null;
+      },
+    });
+
+    // External agent token must be rejected on REST /v1/*
+    const agentRestRes = await app.request("https://api.example.test/v1/orgs", {
+      headers: { authorization: "Bearer agent-tok" },
+    });
+    expect(agentRestRes.status).toBe(401);
+
+    const { org } = (await (
+      await app.request("https://api.example.test/v1/orgs", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+        body: JSON.stringify({ name: "Kopi Studio", slug: "kopi-studio" }),
+      })
+    ).json()) as { org: { id: string } };
+
+    await store.addMembershipForTest({
+      orgId: org.id,
+      userSub: "sub-rev",
+      email: "rev@example.test",
+      role: "client_reviewer",
+      status: "active",
+    });
+
+    const { brand } = (await (
+      await app.request(`https://api.example.test/v1/orgs/${org.id}/brands`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+        body: JSON.stringify({ name: "Kopi Lab", slug: "kopi-lab" }),
+      })
+    ).json()) as { brand: { id: string } };
+
+    const { product } = (await (
+      await app.request(`https://api.example.test/v1/orgs/${org.id}/products`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+        body: JSON.stringify({ brandId: brand.id, name: "Cold Brew", slug: "cold-brew" }),
+      })
+    ).json()) as { product: { id: string } };
+
+    // BYOK Parallel research fails cleanly before key is set, then works without leaking raw key
+    const researchNoKey = await app.request(`https://api.example.test/v1/orgs/${org.id}/research`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+      body: JSON.stringify({ brandId: brand.id, query: "Kopi Lab Arabica" }),
+    });
+    expect(researchNoKey.status).toBe(400);
+
+    const storeKeyRes = await app.request(`https://api.example.test/v1/orgs/${org.id}/byok/parallel`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+      body: JSON.stringify({ apiKey: "par_live_secret_987654321" }),
+    });
+    expect(storeKeyRes.status).toBe(200);
+
+    const researchOk = await app.request(`https://api.example.test/v1/orgs/${org.id}/research`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+      body: JSON.stringify({ brandId: brand.id, query: "Kopi Lab Arabica" }),
+    });
+    expect(researchOk.status).toBe(200);
+    const researchText = await researchOk.text();
+    expect(researchText).toContain('"untrusted":true');
+    expect(researchText).not.toContain("par_live_secret_987654321");
+    expect(seenKeys).toEqual(["par_live_secret_987654321"]);
+
+    // Create HEADLINE batch + 1024x1280 draft
+    const batchRes = await app.request(`https://api.example.test/v1/orgs/${org.id}/batches`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+      body: JSON.stringify({
+        brandId: brand.id,
+        productId: product.id,
+        treatment: "headline",
+        title: "Launch Hero",
+        headline: "Steeped 18 hours.",
+        prompt: "Minimal studio packshot on warm chalk stone with morning window light",
+      }),
+    });
+    expect(batchRes.status).toBe(201);
+    const { draft } = (await batchRes.json()) as { draft: { id: string; width: number; height: number } };
+    expect(draft.width).toBe(1024);
+    expect(draft.height).toBe(1280);
+
+    // Client reviewer CAN approve a draft, but low APCA contrast (<40) still blocks final promotion
+    const approveRes = await app.request(`https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/approval`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer reviewer-web" },
+      body: JSON.stringify({ approvalState: "approved", note: "Love the composition" }),
+    });
+    expect(approveRes.status).toBe(200);
+
+    const lowContrastQa = await app.request(`https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/qa`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+      body: JSON.stringify({ defects: [], apcaLc: 28.5 }),
+    });
+    expect(lowContrastQa.status).toBe(200);
+    const lowQaBody = (await lowContrastQa.json()) as { creative: { qaStatus: string } };
+    expect(lowQaBody.creative.qaStatus).toBe("fail");
+
+    const blockedPromote = await app.request(
+      `https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/promote-final`,
+      { method: "POST", headers: { authorization: "Bearer owner-web" } },
+    );
+    expect(blockedPromote.status).toBe(409);
+
+    // Passing APCA QA (>=40) unblocks final promotion to 1536x1920
+    const passQa = await app.request(`https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/qa`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+      body: JSON.stringify({ defects: [], apcaLc: 72.4 }),
+    });
+    expect(passQa.status).toBe(200);
+
+    const okPromote = await app.request(
+      `https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/promote-final`,
+      { method: "POST", headers: { authorization: "Bearer owner-web" } },
+    );
+    expect(okPromote.status).toBe(201);
+    const promoted = (await okPromote.json()) as { creative: { stage: string; width: number; height: number } };
+    expect(promoted.creative.stage).toBe("final");
+    expect(promoted.creative.width).toBe(1536);
+    expect(promoted.creative.height).toBe(1920);
   });
 });

@@ -5,13 +5,18 @@ import {
   canEditWorkspaceEntities,
   canManageSecretsAndGrants,
   CreateAgentGrantInputSchema,
+  CreateBatchInputSchema,
   CreateBrandInputSchema,
   CreateOrgInputSchema,
   CreateProductInputSchema,
   ProviderNameSchema,
+  RecordQaResultInputSchema,
+  ResearchQueryInputSchema,
+  SetApprovalInputSchema,
   StoreByokKeyInputSchema,
 } from "@papa/domain";
 import { handleMcpMessage } from "./mcp/server.js";
+import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
 import { SlugConflictError, type PapaStore } from "./store/repository.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -32,6 +37,7 @@ export interface AppConfig {
   verifyToken?: TokenVerifier;
   authorizeOrgGrant?: OrgGrantAuthorizer;
   store?: PapaStore;
+  parallelClient?: ParallelClient;
 }
 
 function buildVerifier(config: AppConfig): TokenVerifier {
@@ -86,6 +92,7 @@ export function createApp(config: AppConfig) {
   const verifyToken = buildVerifier(config);
   const authorizeOrgGrant = buildGrantAuthorizer(config);
   const store = config.store;
+  const parallelClient = config.parallelClient ?? createParallelClient();
 
   app.get("/health", (c) =>
     c.json({
@@ -342,6 +349,95 @@ export function createApp(config: AppConfig) {
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
     return c.json({ events: await store!.listAuditEvents(member.orgId) });
+  });
+
+  // --- Phase 3: Creative Production, QA, Approval & BYOK Research ---
+
+  app.get("/v1/orgs/:orgId/batches", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member) return c.json({ error: "forbidden" }, 403);
+    const brandId = c.req.query("brandId");
+    if (brandId && !UUID_RE.test(brandId)) return c.json({ error: "invalid_brand_id" }, 400);
+    return c.json({ batches: await store!.listBatches(member.orgId, brandId || undefined) });
+  });
+
+  app.post("/v1/orgs/:orgId/batches", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const parsed = CreateBatchInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const created = await store!.createBatch(member.orgId, user.sub, parsed.data);
+    if (!created) return c.json({ error: "product_not_found" }, 404);
+    return c.json(created, 201);
+  });
+
+  app.get("/v1/orgs/:orgId/creatives", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member) return c.json({ error: "forbidden" }, 403);
+    const batchId = c.req.query("batchId");
+    if (batchId && !UUID_RE.test(batchId)) return c.json({ error: "invalid_batch_id" }, 400);
+    return c.json({ creatives: await store!.listCreatives(member.orgId, batchId || undefined) });
+  });
+
+  app.post("/v1/orgs/:orgId/creatives/:creativeId/qa", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const creativeId = c.req.param("creativeId");
+    if (!UUID_RE.test(creativeId)) return c.json({ error: "invalid_creative_id" }, 400);
+    const parsed = RecordQaResultInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const creative = await store!.recordQaResult(member.orgId, user.sub, creativeId, parsed.data);
+    if (!creative) return c.json({ error: "not_found" }, 404);
+    return c.json({ creative });
+  });
+
+  app.post("/v1/orgs/:orgId/creatives/:creativeId/approval", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member) return c.json({ error: "forbidden" }, 403);
+    const creativeId = c.req.param("creativeId");
+    if (!UUID_RE.test(creativeId)) return c.json({ error: "invalid_creative_id" }, 400);
+    const parsed = SetApprovalInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const creative = await store!.setCreativeApproval(member.orgId, user.sub, creativeId, parsed.data);
+    if (!creative) return c.json({ error: "not_found" }, 404);
+    return c.json({ creative });
+  });
+
+  app.post("/v1/orgs/:orgId/creatives/:creativeId/promote-final", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const creativeId = c.req.param("creativeId");
+    if (!UUID_RE.test(creativeId)) return c.json({ error: "invalid_creative_id" }, 400);
+    const result = await store!.promoteToFinal(member.orgId, user.sub, creativeId);
+    if (!result.ok) return c.json({ error: "final_promotion_blocked", message: result.reason }, 409);
+    return c.json({ creative: result.finalCreative }, 201);
+  });
+
+  app.post("/v1/orgs/:orgId/research", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const parsed = ResearchQueryInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const apiKey = await store!.getDecryptedByokKey(member.orgId, "parallel");
+    if (!apiKey) {
+      return c.json({ error: "byok_key_missing", message: "Configure a Parallel BYOK API key first." }, 400);
+    }
+    const response = await parallelClient.search(apiKey, parsed.data.query, parsed.data.maxResults);
+    return c.json(response);
   });
 
   return app;
