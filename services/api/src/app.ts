@@ -28,6 +28,7 @@ export interface AppConfig {
   region: string;
   cognitoIssuer?: string;
   cognitoUserPoolId?: string;
+  webClientId?: string;
   verifyToken?: TokenVerifier;
   authorizeOrgGrant?: OrgGrantAuthorizer;
   store?: PapaStore;
@@ -164,7 +165,13 @@ export function createApp(config: AppConfig) {
   async function requireUser(authHeader: string | undefined): Promise<VerifiedToken | null> {
     const token = extractBearerToken(authHeader);
     if (!token) return null;
-    return verifyToken(token);
+    const verified = await verifyToken(token);
+    if (!verified) return null;
+    // Block external MCP/agent OAuth clients from bypassing agent_grants via REST /v1/* routes.
+    if (config.webClientId && verified.clientId !== config.webClientId) {
+      return null;
+    }
+    return verified;
   }
 
   async function requireOrgMember(orgId: string, userSub: string) {

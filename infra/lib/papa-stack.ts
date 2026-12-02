@@ -278,6 +278,7 @@ export class PapaStack extends Stack {
         PAPA_STAGE: props.stage,
         COGNITO_ISSUER: cognitoIssuer,
         COGNITO_USER_POOL_ID: userPool.userPoolId,
+        COGNITO_WEB_CLIENT_ID: webClient.userPoolClientId,
         DB_CLUSTER_ARN: dbClusterArn,
         DB_SECRET_ARN: dbSecretArn,
         DB_NAME: "papa",

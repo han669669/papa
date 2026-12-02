@@ -23,6 +23,7 @@ const app = createApp({
   region,
   cognitoIssuer: process.env.COGNITO_ISSUER,
   cognitoUserPoolId: process.env.COGNITO_USER_POOL_ID,
+  webClientId: process.env.COGNITO_WEB_CLIENT_ID,
   store,
 });
 
