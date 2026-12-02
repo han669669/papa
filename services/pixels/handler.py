@@ -78,7 +78,7 @@ def check_headline_zone_contrast(
     text_rgb: tuple[int, int, int] = (25, 27, 25),
     zone: str = "top",
 ) -> dict[str, Any]:
-    """Verify APCA Lc >= 40.0 legibility in the headline safe band of a 4:5 image."""
+    """Verify APCA Lc >= 40.0 legibility across a 2x4 sub-grid of the headline safe band."""
     width, height = verify_four_by_five(path)
     if zone not in ("top", "bottom"):
         raise Refused(f"Unsupported headline zone: {zone!r}")
@@ -91,28 +91,49 @@ def check_headline_zone_contrast(
         y0, y1 = int(height * 0.76), int(height * 0.96)
     band = arr[y0:y1, x0:x1]
     mean_rgb = tuple(int(round(float(v))) for v in band.mean(axis=(0, 1)))
-    lc = apca_contrast_lc(text_rgb, mean_rgb)
+
+    # Evaluate worst-case APCA contrast across a 2x4 grid so a dark patch is never masked by bright surroundings
+    rows = np.array_split(band, 2, axis=0)
+    cell_lcs: list[float] = []
+    for row in rows:
+        for cell in np.array_split(row, 4, axis=1):
+            cell_rgb = tuple(int(round(float(v))) for v in cell.mean(axis=(0, 1)))
+            cell_lcs.append(apca_contrast_lc(text_rgb, cell_rgb))
+    min_lc = min(cell_lcs) if cell_lcs else apca_contrast_lc(text_rgb, mean_rgb)
+
     return {
         "ok": True,
         "zone": zone,
         "avg_bg_rgb": list(mean_rgb),
-        "apca_lc": lc,
-        "passes_lc40": lc >= 40.0,
+        "apca_lc": min_lc,
+        "passes_lc40": min_lc >= 40.0,
     }
 
 
 def apply_photo_finish(src_path: str, dst_path: str) -> tuple[int, int]:
-    """Deterministic real-camera pastel-shoulder highlight roll-off (preserves 4:5 geometry)."""
+    """Deterministic real-camera pastel-shoulder highlight roll-off (preserves 4:5 geometry and alpha)."""
     width, height = verify_four_by_five(src_path)
     with Image.open(src_path, formats=FORMATS) as img:
-        arr = np.asarray(img.convert("RGB"), dtype=np.float32) / 255.0
+        has_alpha = img.mode in ("RGBA", "LA") or "transparency" in img.info
+        if has_alpha:
+            rgba = img.convert("RGBA")
+            rgb_arr = np.asarray(rgba, dtype=np.float32)
+            rgb = rgb_arr[..., :3] / 255.0
+            alpha = rgb_arr[..., 3:4].astype(np.uint8)
+        else:
+            rgb = np.asarray(img.convert("RGB"), dtype=np.float32) / 255.0
+            alpha = None
 
     # Gentle highlight shoulder above 0.85 to tame clipped synthetic highlights
     shoulder = 0.85
-    above = arr > shoulder
-    arr = np.where(above, shoulder + (1.0 - shoulder) * np.tanh((arr - shoulder) / (1.0 - shoulder)), arr)
-    out = np.clip(np.round(arr * 255.0), 0, 255).astype(np.uint8)
-    Image.fromarray(out, mode="RGB").save(dst_path, format="PNG", optimize=True)
+    above = rgb > shoulder
+    rgb = np.where(above, shoulder + (1.0 - shoulder) * np.tanh((rgb - shoulder) / (1.0 - shoulder)), rgb)
+    out_rgb = np.clip(np.round(rgb * 255.0), 0, 255).astype(np.uint8)
+    if alpha is not None:
+        out_rgba = np.concatenate([out_rgb, alpha], axis=-1)
+        Image.fromarray(out_rgba, mode="RGBA").save(dst_path, format="PNG", optimize=True)
+    else:
+        Image.fromarray(out_rgb, mode="RGB").save(dst_path, format="PNG", optimize=True)
     return width, height
 
 
