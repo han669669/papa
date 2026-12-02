@@ -91,6 +91,7 @@ export function App() {
   const [brandName, setBrandName] = useState("");
   const [productName, setProductName] = useState("");
   const [productBrandId, setProductBrandId] = useState("b-1");
+  const [factBrandId, setFactBrandId] = useState("b-1");
   const [factClaim, setFactClaim] = useState("");
   const [factUrl, setFactUrl] = useState("");
   const [parallelKeyInput, setParallelKeyInput] = useState("");
@@ -110,6 +111,7 @@ export function App() {
     const slug = slugify(name) || id;
     setBrands((prev) => [{ id, name, slug }, ...prev]);
     setProductBrandId(id);
+    setFactBrandId(id);
     setBrandName("");
     pushAudit("brand.create", `${name} (${slug})`);
   }
@@ -127,10 +129,10 @@ export function App() {
   function handleAddFact(e: FormEvent) {
     e.preventDefault();
     const claim = factClaim.trim();
-    if (claim.length < 3 || !productBrandId) return;
+    if (claim.length < 3 || !factBrandId) return;
     const url = factUrl.trim() || undefined;
     setFacts((prev) => [
-      { id: `f-${Date.now()}`, brandId: productBrandId, claim, sourceUrl: url, verified: Boolean(url) },
+      { id: `f-${Date.now()}`, brandId: factBrandId, claim, sourceUrl: url, verified: Boolean(url) },
       ...prev,
     ]);
     setFactClaim("");
@@ -343,6 +345,18 @@ export function App() {
 
             <form onSubmit={handleAddFact} style={{ ...cardStyle, display: "grid", gap: "10px" }}>
               <h2 style={{ margin: 0, fontSize: "1.05rem" }}>Record Brand Truth Fact</h2>
+              <select
+                aria-label="Fact brand"
+                value={factBrandId}
+                onChange={(e) => setFactBrandId(e.target.value)}
+                style={inputStyle}
+              >
+                {brands.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
               <input
                 aria-label="Fact claim"
                 placeholder="Verified claim (e.g. Zero added sugar, stone-ground in Uji)"
