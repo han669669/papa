@@ -1,5 +1,7 @@
 -- Phase 1 Aurora PostgreSQL 17 Row-Level Security bootstrap.
--- Uses a dedicated non-superuser role (NOBYPASSRLS) so RLS cannot be bypassed.
+-- Runs atomically in a single transaction; never drops existing active policies.
+
+BEGIN;
 
 CREATE TABLE IF NOT EXISTS organisations (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -40,6 +42,10 @@ CREATE TABLE IF NOT EXISTS audit_events (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
+CREATE INDEX IF NOT EXISTS idx_brands_org_id ON brands (org_id);
+CREATE INDEX IF NOT EXISTS idx_agent_grants_org_id ON agent_grants (org_id);
+CREATE INDEX IF NOT EXISTS idx_audit_events_org_id ON audit_events (org_id);
+
 ALTER TABLE brands ENABLE ROW LEVEL SECURITY;
 ALTER TABLE brands FORCE ROW LEVEL SECURITY;
 
@@ -49,17 +55,31 @@ ALTER TABLE agent_grants FORCE ROW LEVEL SECURITY;
 ALTER TABLE audit_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE audit_events FORCE ROW LEVEL SECURITY;
 
-DROP POLICY IF EXISTS brands_tenant_isolation ON brands;
-CREATE POLICY brands_tenant_isolation ON brands
-  USING (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid)
-  WITH CHECK (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid);
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'brands' AND policyname = 'brands_tenant_isolation'
+  ) THEN
+    CREATE POLICY brands_tenant_isolation ON brands
+      USING (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid)
+      WITH CHECK (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid);
+  END IF;
 
-DROP POLICY IF EXISTS agent_grants_tenant_isolation ON agent_grants;
-CREATE POLICY agent_grants_tenant_isolation ON agent_grants
-  USING (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid)
-  WITH CHECK (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid);
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'agent_grants' AND policyname = 'agent_grants_tenant_isolation'
+  ) THEN
+    CREATE POLICY agent_grants_tenant_isolation ON agent_grants
+      USING (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid)
+      WITH CHECK (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid);
+  END IF;
 
-DROP POLICY IF EXISTS audit_events_tenant_isolation ON audit_events;
-CREATE POLICY audit_events_tenant_isolation ON audit_events
-  USING (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid)
-  WITH CHECK (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid);
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'audit_events' AND policyname = 'audit_events_tenant_isolation'
+  ) THEN
+    CREATE POLICY audit_events_tenant_isolation ON audit_events
+      USING (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid)
+      WITH CHECK (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid);
+  END IF;
+END $$;
+
+COMMIT;
