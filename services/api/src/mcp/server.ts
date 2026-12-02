@@ -14,18 +14,32 @@ export interface JsonRpcRequest {
   params?: Record<string, unknown>;
 }
 
-export function handleMcpMessage(body: JsonRpcRequest): { status: number; body: Record<string, unknown> } {
-  const id = body.id ?? null;
+export function handleMcpMessage(
+  body: unknown,
+): { status: 200 | 202 | 400; body: Record<string, unknown> | null } {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return {
+      status: 400,
+      body: { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid JSON-RPC 2.0 request." } },
+    };
+  }
 
-  if (body.jsonrpc !== "2.0" || typeof body.method !== "string") {
+  const req = body as JsonRpcRequest;
+  const id = req.id ?? null;
+
+  if (req.jsonrpc !== "2.0" || typeof req.method !== "string") {
     return {
       status: 400,
       body: { jsonrpc: "2.0", id, error: { code: -32600, message: "Invalid JSON-RPC 2.0 request." } },
     };
   }
 
-  if (body.method === "initialize") {
-    const requested = typeof body.params?.protocolVersion === "string" ? body.params.protocolVersion : undefined;
+  if (req.method.startsWith("notifications/")) {
+    return { status: 202, body: null };
+  }
+
+  if (req.method === "initialize") {
+    const requested = typeof req.params?.protocolVersion === "string" ? req.params.protocolVersion : undefined;
     const protocolVersion =
       requested && (SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(requested)
         ? requested
@@ -47,11 +61,11 @@ export function handleMcpMessage(body: JsonRpcRequest): { status: number; body: 
     };
   }
 
-  if (body.method === "ping") {
+  if (req.method === "ping") {
     return { status: 200, body: { jsonrpc: "2.0", id, result: {} } };
   }
 
-  if (body.method === "tools/list") {
+  if (req.method === "tools/list") {
     return {
       status: 200,
       body: {
@@ -70,8 +84,8 @@ export function handleMcpMessage(body: JsonRpcRequest): { status: number; body: 
     };
   }
 
-  if (body.method === "tools/call") {
-    const name = body.params?.name;
+  if (req.method === "tools/call") {
+    const name = req.params?.name;
     if (name === "workspace_ping") {
       return {
         status: 200,
@@ -97,7 +111,7 @@ export function handleMcpMessage(body: JsonRpcRequest): { status: number; body: 
     body: {
       jsonrpc: "2.0",
       id,
-      error: { code: -32601, message: `Method not found: ${body.method}` },
+      error: { code: -32601, message: `Method not found: ${req.method}` },
     },
   };
 }
