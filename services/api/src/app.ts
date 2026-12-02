@@ -2,7 +2,11 @@ import { CognitoJwtVerifier } from "aws-jwt-verify";
 import { Hono } from "hono";
 import { handleMcpMessage } from "./mcp/server.js";
 
-export type TokenVerifier = (token: string) => Promise<{ sub: string; scope?: string } | null>;
+export type VerifiedToken = { sub: string; scope?: string };
+export type TokenVerifier = (token: string) => Promise<VerifiedToken | null>;
+export type OrgGrantAuthorizer = (
+  claims: VerifiedToken,
+) => Promise<{ orgId: string; grantId: string } | null>;
 
 export interface AppConfig {
   stage: string;
@@ -10,6 +14,7 @@ export interface AppConfig {
   cognitoIssuer?: string;
   cognitoUserPoolId?: string;
   verifyToken?: TokenVerifier;
+  authorizeOrgGrant?: OrgGrantAuthorizer;
 }
 
 function buildVerifier(config: AppConfig): TokenVerifier {
@@ -38,6 +43,8 @@ function buildVerifier(config: AppConfig): TokenVerifier {
 export function createApp(config: AppConfig) {
   const app = new Hono();
   const verifyToken = buildVerifier(config);
+  // Fail closed until Phase 2 wires the Aurora agent_grants + org membership lookup.
+  const authorizeOrgGrant: OrgGrantAuthorizer = config.authorizeOrgGrant ?? (async () => null);
 
   app.get("/health", (c) =>
     c.json({
@@ -79,6 +86,14 @@ export function createApp(config: AppConfig) {
     if (!verified) {
       c.header("WWW-Authenticate", `${challenge}, error="invalid_token"`);
       return c.json({ error: "invalid_token", message: "Access token verification failed." }, 401);
+    }
+
+    const grant = await authorizeOrgGrant(verified);
+    if (!grant) {
+      return c.json(
+        { error: "forbidden", message: "Active organisation agent grant required." },
+        403,
+      );
     }
 
     let payload: unknown;

@@ -49,11 +49,24 @@ describe("Papa domain, API, MCP, and RLS foundation", () => {
     expect(forged.headers.get("www-authenticate")).toContain('error="invalid_token"');
   });
 
-  it("handles Streamable HTTP GET 405, notifications/initialized 202, JSON null 400, and verified initialize", async () => {
+  it("handles Streamable HTTP GET 405, notifications/initialized 202, JSON null 400, grant enforcement, and verified initialize", async () => {
+    const noGrantApp = createApp({
+      stage: "test",
+      region: "ap-southeast-2",
+      verifyToken: async (token) => (token === "valid-token" ? { sub: "user-1", scope: "papa/org" } : null),
+    });
+    const noGrant = await noGrantApp.request("https://api.example.test/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "bearer valid-token" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+    });
+    expect(noGrant.status).toBe(403);
+
     const app = createApp({
       stage: "test",
       region: "ap-southeast-2",
       verifyToken: async (token) => (token === "valid-token" ? { sub: "user-1", scope: "papa/org" } : null),
+      authorizeOrgGrant: async () => ({ orgId: "11111111-1111-4111-8111-111111111111", grantId: "grant-1" }),
     });
 
     const getMcp = await app.request("https://api.example.test/mcp");
