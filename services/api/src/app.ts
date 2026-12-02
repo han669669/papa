@@ -7,8 +7,11 @@ import {
   CreateAgentGrantInputSchema,
   CreateBatchInputSchema,
   CreateBrandInputSchema,
+  CreateExportInputSchema,
   CreateOrgInputSchema,
   CreateProductInputSchema,
+  CreateShareLinkInputSchema,
+  DeleteOrgInputSchema,
   ProviderNameSchema,
   RecordQaResultInputSchema,
   ResearchQueryInputSchema,
@@ -38,6 +41,7 @@ export interface AppConfig {
   authorizeOrgGrant?: OrgGrantAuthorizer;
   store?: PapaStore;
   parallelClient?: ParallelClient;
+  enqueueRender?: (msg: { orgId: string; jobId: string; creativeId: string }) => Promise<void>;
 }
 
 function buildVerifier(config: AppConfig): TokenVerifier {
@@ -442,6 +446,113 @@ export function createApp(config: AppConfig) {
     } catch {
       return c.json({ error: "provider_error", message: "Parallel search request failed." }, 502);
     }
+  });
+
+  // --- Phase 4: Async Render Queue, Client-Safe Sharing, Exports & Org Deletion ---
+  app.post("/v1/orgs/:orgId/creatives/:creativeId/render", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const creativeId = c.req.param("creativeId");
+    if (!UUID_RE.test(creativeId)) return c.json({ error: "invalid_request", message: "creativeId must be a valid UUID." }, 400);
+    const falKey = await store!.getDecryptedByokKey(member.orgId, "fal");
+    if (!falKey) {
+      return c.json({ error: "byok_key_missing", message: "Configure a fal.ai BYOK API key first." }, 400);
+    }
+    const job = await store!.queueRenderJob(member.orgId, user.sub, creativeId);
+    if (!job) return c.json({ error: "not_found" }, 404);
+    if (config.enqueueRender) {
+      try {
+        await config.enqueueRender({ orgId: member.orgId, jobId: job.id, creativeId });
+      } catch {
+        await store!.failRenderJob(member.orgId, job.id, creativeId, "Failed to enqueue render job.");
+        return c.json({ error: "queue_error", message: "Failed to enqueue render job." }, 502);
+      }
+    }
+    return c.json({ job }, 202);
+  });
+
+  app.get("/v1/orgs/:orgId/shares", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member) return c.json({ error: "forbidden" }, 403);
+    const batchId = c.req.query("batchId") || undefined;
+    if (batchId && !UUID_RE.test(batchId)) {
+      return c.json({ error: "invalid_request", message: "batchId must be a valid UUID." }, 400);
+    }
+    return c.json({ shares: await store!.listShareLinks(member.orgId, batchId) });
+  });
+
+  app.post("/v1/orgs/:orgId/shares", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const parsed = CreateShareLinkInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const created = await store!.createShareLink(member.orgId, user.sub, parsed.data);
+    if (!created) return c.json({ error: "batch_not_found" }, 404);
+    c.header("Cache-Control", "no-store");
+    return c.json({ share: created.share, token: created.rawToken, reviewPath: `/r/${created.rawToken}` }, 201);
+  });
+
+  app.post("/v1/orgs/:orgId/shares/:shareId/revoke", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const shareId = c.req.param("shareId");
+    if (!UUID_RE.test(shareId)) return c.json({ error: "invalid_request", message: "shareId must be a valid UUID." }, 400);
+    const share = await store!.revokeShareLink(member.orgId, user.sub, shareId);
+    if (!share) return c.json({ error: "not_found" }, 404);
+    return c.json({ share });
+  });
+
+  // Public revocable client review endpoint — returns only client-safe fields (no prompts, secrets, or emails).
+  app.get("/r/:token", async (c) => {
+    c.header("Cache-Control", "no-store");
+    if (!store) return c.json({ error: "not_found" }, 404);
+    const token = c.req.param("token");
+    if (!token || token.length < 16 || token.length > 128) {
+      return c.json({ error: "not_found" }, 404);
+    }
+    const view = await store.getPublicShareView(token);
+    if (!view) return c.json({ error: "not_found" }, 404);
+    return c.json(view);
+  });
+
+  app.get("/v1/orgs/:orgId/exports", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
+    return c.json({ exports: await store!.listExports(member.orgId) });
+  });
+
+  app.post("/v1/orgs/:orgId/exports", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
+    const parsed = CreateExportInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const exp = await store!.createExport(member.orgId, user.sub, parsed.data);
+    if (!exp) return c.json({ error: "batch_not_found" }, 404);
+    return c.json({ export: exp }, 201);
+  });
+
+  app.delete("/v1/orgs/:orgId", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || member.role !== "owner") return c.json({ error: "forbidden" }, 403);
+    const parsed = DeleteOrgInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const res = await store!.deleteOrg(member.orgId, user.sub, parsed.data.confirmSlug);
+    if (!res.ok) return c.json({ error: "confirm_slug_mismatch", message: res.reason }, 400);
+    return c.json({ ok: true, deletedOrgId: member.orgId });
   });
 
   return app;

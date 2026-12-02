@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { canPromoteToFinal, OUTPUT_TARGETS } from "@papa/domain";
 import { createApp } from "./app.js";
 import { withTenantTx, type PapaDb } from "./db/rls.js";
+import { processRenderMessage } from "./render-worker.js";
 import { createTestEnvelopeVault, maskKeyHint } from "./security/kms-vault.js";
 import { MemoryPapaStore } from "./store/repository.js";
 
@@ -435,5 +436,186 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(noApcaQa.status).toBe(200);
     const noApcaBody = (await noApcaQa.json()) as { creative: { qaStatus: string } };
     expect(noApcaBody.creative.qaStatus).toBe("fail");
+  });
+
+  it("runs Phase 4 async render pipeline, revocable client review links, exports, org deletion, and migration invariants", async () => {
+    const phase4Sql = readFileSync(path.join(__dirname, "db/migrations/0003_phase4_shares_exports.sql"), "utf8");
+    expect(phase4Sql).toContain("BEGIN;");
+    expect(phase4Sql).toContain("COMMIT;");
+    expect(phase4Sql).not.toContain("DROP POLICY");
+    expect(phase4Sql).toContain("ALTER TABLE share_links FORCE ROW LEVEL SECURITY;");
+    expect(phase4Sql).toContain("ALTER TABLE export_requests FORCE ROW LEVEL SECURITY;");
+
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const enqueued: Array<{ orgId: string; jobId: string; creativeId: string }> = [];
+    const app = createApp({
+      stage: "test",
+      region: "ap-southeast-2",
+      webClientId: "web-client-1",
+      store,
+      enqueueRender: async (msg) => {
+        enqueued.push(msg);
+      },
+      verifyToken: async (token) => {
+        if (token === "owner-web") return { sub: "sub-owner", email: "owner@example.test", scope: "papa/org", clientId: "web-client-1" };
+        if (token === "editor-web") return { sub: "sub-ed", email: "ed@example.test", scope: "papa/org", clientId: "web-client-1" };
+        return null;
+      },
+    });
+
+    const { org } = (await (
+      await app.request("https://api.example.test/v1/orgs", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+        body: JSON.stringify({ name: "Roast Co", slug: "roast-co" }),
+      })
+    ).json()) as { org: { id: string } };
+
+    await store.addMembershipForTest({
+      orgId: org.id,
+      userSub: "sub-ed",
+      email: "ed@example.test",
+      role: "member",
+      status: "active",
+    });
+
+    const { brand } = (await (
+      await app.request(`https://api.example.test/v1/orgs/${org.id}/brands`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+        body: JSON.stringify({ name: "Roast", slug: "roast" }),
+      })
+    ).json()) as { brand: { id: string } };
+
+    const { product } = (await (
+      await app.request(`https://api.example.test/v1/orgs/${org.id}/products`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+        body: JSON.stringify({ brandId: brand.id, name: "Espresso", slug: "espresso" }),
+      })
+    ).json()) as { product: { id: string } };
+
+    const { batch, draft } = (await (
+      await app.request(`https://api.example.test/v1/orgs/${org.id}/batches`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+        body: JSON.stringify({
+          brandId: brand.id,
+          productId: product.id,
+          treatment: "headline",
+          title: "Morning Crema",
+          headline: "Freshly roasted.",
+          prompt: "INTERNAL_SECRET_PROMPT warm stoneware espresso cup on linen table",
+        }),
+      })
+    ).json()) as { batch: { id: string }; draft: { id: string } };
+
+    // Queue render fails without fal BYOK key, then succeeds after saving key
+    const noFalRes = await app.request(`https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/render`, {
+      method: "POST",
+      headers: { authorization: "Bearer owner-web" },
+    });
+    expect(noFalRes.status).toBe(400);
+
+    await app.request(`https://api.example.test/v1/orgs/${org.id}/byok/fal`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+      body: JSON.stringify({ apiKey: "fal_live_secret_12345678" }),
+    });
+
+    const queueRes = await app.request(`https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/render`, {
+      method: "POST",
+      headers: { authorization: "Bearer owner-web" },
+    });
+    expect(queueRes.status).toBe(202);
+    expect(enqueued).toHaveLength(1);
+
+    // Run render worker end-to-end with mocked fal, S3, and Python pixels
+    const uploadedKeys: string[] = [];
+    const pixelActions: string[] = [];
+    await processRenderMessage(
+      {
+        store,
+        falClient: {
+          async renderFourByFive(apiKey, req) {
+            expect(apiKey).toBe("fal_live_secret_12345678");
+            expect(req.stage).toBe("draft");
+            return { imageUrl: "https://cdn.example.test/draft.png", width: 1024, height: 1280, stage: req.stage };
+          },
+        },
+        fetchImageBytes: async () => ({ bytes: new Uint8Array([137, 80, 78, 71]), contentType: "image/png" }),
+        uploadMedia: async (key) => {
+          uploadedKeys.push(key);
+        },
+        invokePixels: async (payload) => {
+          pixelActions.push(String(payload.action));
+          if (payload.action === "check_headline_contrast") return { ok: true, apca_lc: 81.2, passes_lc40: true };
+          return { ok: true };
+        },
+      },
+      enqueued[0]!,
+    );
+    expect(uploadedKeys).toHaveLength(1);
+    expect(pixelActions).toEqual(["verify_s3_4x5", "photo_finish_s3", "check_headline_contrast"]);
+    const updatedCreatives = await store.listCreatives(org.id, batch.id);
+    expect(updatedCreatives[0]?.mediaKey).toMatch(/^obj\/[a-f0-9-]+\.png$/);
+    expect(updatedCreatives[0]?.qaStatus).toBe("pass");
+
+    // Revocable client-safe share link exposes batch title/headline/creatives but NEVER internal prompt or secrets
+    const shareRes = await app.request(`https://api.example.test/v1/orgs/${org.id}/shares`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+      body: JSON.stringify({ batchId: batch.id, label: "Client Review Round 1" }),
+    });
+    expect(shareRes.status).toBe(201);
+    const { share, token } = (await shareRes.json()) as { share: { id: string }; token: string };
+    expect(token).toMatch(/^papa_sh_/);
+
+    const publicRes = await app.request(`https://api.example.test/r/${token}`);
+    expect(publicRes.status).toBe(200);
+    const publicText = await publicRes.text();
+    expect(publicText).toContain("Morning Crema");
+    expect(publicText).toContain("Freshly roasted.");
+    expect(publicText).not.toContain("INTERNAL_SECRET_PROMPT");
+    expect(publicText).not.toContain("fal_live_secret");
+
+    // Revoking share link immediately invalidates /r/:token
+    const revokeShare = await app.request(`https://api.example.test/v1/orgs/${org.id}/shares/${share.id}/revoke`, {
+      method: "POST",
+      headers: { authorization: "Bearer owner-web" },
+    });
+    expect(revokeShare.status).toBe(200);
+    const afterRevoke = await app.request(`https://api.example.test/r/${token}`);
+    expect(afterRevoke.status).toBe(404);
+
+    // Owner/admin export works; editor is forbidden from exports and org deletion
+    const edExport = await app.request(`https://api.example.test/v1/orgs/${org.id}/exports`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer editor-web" },
+      body: JSON.stringify({ scope: "org_snapshot" }),
+    });
+    expect(edExport.status).toBe(403);
+
+    const okExport = await app.request(`https://api.example.test/v1/orgs/${org.id}/exports`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+      body: JSON.stringify({ scope: "batch_pack", batchId: batch.id }),
+    });
+    expect(okExport.status).toBe(201);
+
+    // Org deletion requires owner role + exact confirmSlug
+    const badDel = await app.request(`https://api.example.test/v1/orgs/${org.id}`, {
+      method: "DELETE",
+      headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+      body: JSON.stringify({ confirmSlug: "wrong-slug" }),
+    });
+    expect(badDel.status).toBe(400);
+
+    const okDel = await app.request(`https://api.example.test/v1/orgs/${org.id}`, {
+      method: "DELETE",
+      headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+      body: JSON.stringify({ confirmSlug: "roast-co" }),
+    });
+    expect(okDel.status).toBe(200);
   });
 });

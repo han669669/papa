@@ -9,11 +9,13 @@ import * as ecrAssets from "aws-cdk-lib/aws-ecr-assets";
 import * as iam from "aws-cdk-lib/aws-iam";
 import * as kms from "aws-cdk-lib/aws-kms";
 import * as lambda from "aws-cdk-lib/aws-lambda";
+import * as lambdaEvents from "aws-cdk-lib/aws-lambda-event-sources";
 import * as lambdaNode from "aws-cdk-lib/aws-lambda-nodejs";
 import * as logs from "aws-cdk-lib/aws-logs";
 import * as rds from "aws-cdk-lib/aws-rds";
 import * as s3 from "aws-cdk-lib/aws-s3";
 import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
+import * as sqs from "aws-cdk-lib/aws-sqs";
 import * as cr from "aws-cdk-lib/custom-resources";
 import type { Construct } from "constructs";
 
@@ -341,6 +343,63 @@ export class PapaStack extends Stack {
     );
     dataKey.grantEncryptDecrypt(pixelFunction);
 
+    // 8. Encrypted SQS render queue + async Node 26 render worker (fal.ai BYOK -> S3 -> Python pixels).
+    const renderDlq = new sqs.Queue(this, "RenderDlq", {
+      encryption: sqs.QueueEncryption.KMS,
+      encryptionMasterKey: dataKey,
+      enforceSSL: true,
+      retentionPeriod: Duration.days(14),
+      removalPolicy,
+    });
+
+    const renderQueue = new sqs.Queue(this, "RenderQueue", {
+      encryption: sqs.QueueEncryption.KMS,
+      encryptionMasterKey: dataKey,
+      enforceSSL: true,
+      visibilityTimeout: Duration.minutes(3),
+      deadLetterQueue: { queue: renderDlq, maxReceiveCount: 3 },
+      removalPolicy,
+    });
+
+    apiFunction.addEnvironment("RENDER_QUEUE_URL", renderQueue.queueUrl);
+    renderQueue.grantSendMessages(apiFunction);
+
+    const renderWorkerLogGroup = new logs.LogGroup(this, "RenderWorkerLogs", {
+      retention: logRetention,
+      removalPolicy,
+    });
+
+    const renderWorker = new lambdaNode.NodejsFunction(this, "RenderWorkerFunction", {
+      entry: path.join(REPO_ROOT, "services/api/src/render-worker.ts"),
+      depsLockFilePath: path.join(REPO_ROOT, "package-lock.json"),
+      runtime: lambda.Runtime.NODEJS_26_X,
+      architecture: lambda.Architecture.ARM_64,
+      memorySize: 512,
+      timeout: Duration.seconds(90),
+      logGroup: renderWorkerLogGroup,
+      environment: {
+        PAPA_STAGE: props.stage,
+        DB_CLUSTER_ARN: dbClusterArn,
+        DB_SECRET_ARN: dbSecretArn,
+        DB_NAME: "papa",
+        MEDIA_BUCKET: mediaBucket.bucketName,
+        BYOK_KMS_KEY_ARN: dataKey.keyArn,
+        PIXEL_FUNCTION_NAME: pixelFunction.functionName,
+      },
+      bundling: {
+        format: lambdaNode.OutputFormat.ESM,
+        target: "node22",
+        mainFields: ["module", "main"],
+        sourceMap: true,
+      },
+    });
+
+    grantDataApi(renderWorker);
+    mediaBucket.grantReadWrite(renderWorker, "obj/*");
+    dataKey.grantEncryptDecrypt(renderWorker);
+    pixelFunction.grantInvoke(renderWorker);
+    renderWorker.addEventSource(new lambdaEvents.SqsEventSource(renderQueue, { batchSize: 1 }));
+
     new CfnOutput(this, "ApiUrl", { value: httpApi.apiEndpoint });
     new CfnOutput(this, "UserPoolId", { value: userPool.userPoolId });
     new CfnOutput(this, "WebClientId", { value: webClient.userPoolClientId });
@@ -348,5 +407,6 @@ export class PapaStack extends Stack {
     new CfnOutput(this, "DbSecretArn", { value: dbSecretArn });
     new CfnOutput(this, "MediaBucketName", { value: mediaBucket.bucketName });
     new CfnOutput(this, "PixelFunctionName", { value: pixelFunction.functionName });
+    new CfnOutput(this, "RenderQueueUrl", { value: renderQueue.queueUrl });
   }
 }

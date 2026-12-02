@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import {
   canPromoteToFinal,
@@ -9,8 +9,10 @@ import {
   type CreateAgentGrantInput,
   type CreateBatchInput,
   type CreateBrandInput,
+  type CreateExportInput,
   type CreateOrgInput,
   type CreateProductInput,
+  type CreateShareLinkInput,
   type CreativeStage,
   type OrgRole,
   type ProductionState,
@@ -31,9 +33,12 @@ import {
   brands,
   creativeBatches,
   creatives,
+  exportRequests,
+  jobs,
   organisations,
   orgMemberships,
   providerCredentials,
+  shareLinks,
 } from "../db/schema.js";
 import type { EncryptedEnvelope, KmsEnvelopeVault } from "../security/kms-vault.js";
 
@@ -149,6 +154,67 @@ export interface CreativeRecord {
   updatedAt: string;
 }
 
+export interface RenderJobRecord {
+  id: string;
+  orgId: string;
+  kind: string;
+  targetId: string;
+  status: string;
+  createdAt: string;
+}
+
+export interface ShareLinkRecord {
+  id: string;
+  orgId: string;
+  batchId: string;
+  label: string;
+  status: string;
+  expiresAt: string;
+  createdAt: string;
+  revokedAt: string | null;
+}
+
+export interface PublicShareView {
+  label: string;
+  expiresAt: string;
+  batch: {
+    id: string;
+    title: string;
+    treatment: Treatment;
+    headline: string | null;
+    subline: string | null;
+  };
+  creatives: Array<{
+    id: string;
+    stage: CreativeStage;
+    treatment: Treatment;
+    width: number;
+    height: number;
+    productionState: ProductionState;
+    qaStatus: QaStatus;
+    approvalState: ApprovalState;
+  }>;
+}
+
+export interface ExportRequestRecord {
+  id: string;
+  orgId: string;
+  scope: string;
+  batchId: string | null;
+  status: string;
+  artifactKey: string | null;
+  createdAt: string;
+  completedAt: string | null;
+}
+
+function hashShareToken(rawToken: string): string {
+  return createHash("sha256").update(rawToken, "utf8").digest("hex");
+}
+
+function generateShareToken(): string {
+  return `papa_sh_${randomBytes(24).toString("base64url")}`;
+}
+
 export class SlugConflictError extends Error {
   constructor(slug: string) {
     super(`Organisation slug already exists: ${slug}`);
@@ -205,6 +271,34 @@ export interface PapaStore {
     creativeId: string,
   ): Promise<{ ok: true; finalCreative: CreativeRecord } | { ok: false; reason: string }>;
 
+  getCreativeWithBatch(
+    orgId: string,
+    creativeId: string,
+  ): Promise<{ creative: CreativeRecord; batch: CreativeBatchRecord } | null>;
+  queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | null>;
+  completeRenderJob(
+    orgId: string,
+    jobId: string,
+    creativeId: string,
+    mediaKey: string,
+    qaDefects: QaDefect[],
+    qaStatus: QaStatus,
+  ): Promise<void>;
+  failRenderJob(orgId: string, jobId: string, creativeId: string, reason: string): Promise<void>;
+
+  listShareLinks(orgId: string, batchId?: string): Promise<ShareLinkRecord[]>;
+  createShareLink(
+    orgId: string,
+    actorSub: string,
+    input: CreateShareLinkInput,
+  ): Promise<{ share: ShareLinkRecord; rawToken: string } | null>;
+  revokeShareLink(orgId: string, actorSub: string, shareId: string): Promise<ShareLinkRecord | null>;
+  getPublicShareView(rawToken: string): Promise<PublicShareView | null>;
+
+  listExports(orgId: string): Promise<ExportRequestRecord[]>;
+  createExport(orgId: string, actorSub: string, input: CreateExportInput): Promise<ExportRequestRecord | null>;
+  deleteOrg(orgId: string, actorSub: string, confirmSlug: string): Promise<{ ok: true } | { ok: false; reason: string }>;
+
   listAuditEvents(orgId: string, limit?: number): Promise<AuditEventRecord[]>;
 }
 
@@ -221,6 +315,9 @@ export class MemoryPapaStore implements PapaStore {
   private grants: AgentGrantRecord[] = [];
   private batches: CreativeBatchRecord[] = [];
   private creativesList: CreativeRecord[] = [];
+  private jobsList: RenderJobRecord[] = [];
+  private sharesList: Array<ShareLinkRecord & { tokenHash: string }> = [];
+  private exportsList: ExportRequestRecord[] = [];
   private audits: AuditEventRecord[] = [];
 
   constructor(private readonly vault: KmsEnvelopeVault) {}
@@ -589,6 +686,211 @@ export class MemoryPapaStore implements PapaStore {
       sourceDraftId: source.id,
     });
     return { ok: true, finalCreative };
+  }
+
+  async getCreativeWithBatch(
+    orgId: string,
+    creativeId: string,
+  ): Promise<{ creative: CreativeRecord; batch: CreativeBatchRecord } | null> {
+    const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
+    if (!creative) return null;
+    const batch = this.batches.find((b) => b.orgId === orgId && b.id === creative.batchId);
+    if (!batch) return null;
+    return { creative, batch };
+  }
+
+  async queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | null> {
+    const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
+    if (!creative) return null;
+    const now = new Date().toISOString();
+    const job: RenderJobRecord = {
+      id: randomUUID(),
+      orgId,
+      kind: "render_creative",
+      targetId: creativeId,
+      status: "queued",
+      createdAt: now,
+    };
+    creative.productionState = "queued";
+    creative.updatedAt = now;
+    this.jobsList.unshift(job);
+    this.logAudit(orgId, "creative.render_queued", "creative", creativeId, "ok", { actorSub, jobId: job.id });
+    return job;
+  }
+
+  async completeRenderJob(
+    orgId: string,
+    jobId: string,
+    creativeId: string,
+    mediaKey: string,
+    qaDefects: QaDefect[],
+    qaStatus: QaStatus,
+  ): Promise<void> {
+    const job = this.jobsList.find((j) => j.orgId === orgId && j.id === jobId);
+    if (job) job.status = "completed";
+    const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
+    if (creative) {
+      creative.mediaKey = mediaKey;
+      creative.productionState = "review_ready";
+      creative.qaDefects = qaDefects;
+      creative.qaStatus = qaStatus;
+      creative.updatedAt = new Date().toISOString();
+    }
+    this.logAudit(orgId, "creative.render_completed", "creative", creativeId, qaStatus, { jobId });
+  }
+
+  async failRenderJob(orgId: string, jobId: string, creativeId: string, reason: string): Promise<void> {
+    const job = this.jobsList.find((j) => j.orgId === orgId && j.id === jobId);
+    if (job) job.status = "failed";
+    const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
+    if (creative) {
+      creative.productionState = "failed";
+      creative.updatedAt = new Date().toISOString();
+    }
+    this.logAudit(orgId, "creative.render_failed", "creative", creativeId, "failed", { jobId, reason });
+  }
+
+  async listShareLinks(orgId: string, batchId?: string): Promise<ShareLinkRecord[]> {
+    return this.sharesList
+      .filter((s) => s.orgId === orgId && (!batchId || s.batchId === batchId))
+      .map((s) => ({
+        id: s.id,
+        orgId: s.orgId,
+        batchId: s.batchId,
+        label: s.label,
+        status: s.status,
+        expiresAt: s.expiresAt,
+        createdAt: s.createdAt,
+        revokedAt: s.revokedAt,
+      }));
+  }
+
+  async createShareLink(
+    orgId: string,
+    actorSub: string,
+    input: CreateShareLinkInput,
+  ): Promise<{ share: ShareLinkRecord; rawToken: string } | null> {
+    const batch = this.batches.find((b) => b.orgId === orgId && b.id === input.batchId);
+    if (!batch) return null;
+    const rawToken = generateShareToken();
+    const now = new Date();
+    const share: ShareLinkRecord = {
+      id: randomUUID(),
+      orgId,
+      batchId: input.batchId,
+      label: input.label,
+      status: "active",
+      expiresAt: new Date(now.getTime() + input.expiresInHours * 3600_000).toISOString(),
+      createdAt: now.toISOString(),
+      revokedAt: null,
+    };
+    this.sharesList.unshift({ ...share, tokenHash: hashShareToken(rawToken) });
+    this.logAudit(orgId, "share.create", "share_link", share.id, "ok", { actorSub, batchId: input.batchId });
+    return { share, rawToken };
+  }
+
+  async revokeShareLink(orgId: string, actorSub: string, shareId: string): Promise<ShareLinkRecord | null> {
+    const share = this.sharesList.find((s) => s.orgId === orgId && s.id === shareId);
+    if (!share) return null;
+    share.status = "revoked";
+    share.revokedAt = new Date().toISOString();
+    this.logAudit(orgId, "share.revoke", "share_link", share.id, "ok", { actorSub });
+    return {
+      id: share.id,
+      orgId: share.orgId,
+      batchId: share.batchId,
+      label: share.label,
+      status: share.status,
+      expiresAt: share.expiresAt,
+      createdAt: share.createdAt,
+      revokedAt: share.revokedAt,
+    };
+  }
+
+  async getPublicShareView(rawToken: string): Promise<PublicShareView | null> {
+    const hash = hashShareToken(rawToken);
+    const share = this.sharesList.find(
+      (s) => s.tokenHash === hash && s.status === "active" && new Date(s.expiresAt).getTime() > Date.now(),
+    );
+    if (!share) return null;
+    const batch = this.batches.find((b) => b.orgId === share.orgId && b.id === share.batchId);
+    if (!batch) return null;
+    const items = this.creativesList
+      .filter((c) => c.orgId === share.orgId && c.batchId === batch.id)
+      .map((c) => ({
+        id: c.id,
+        stage: c.stage,
+        treatment: c.treatment,
+        width: c.width,
+        height: c.height,
+        productionState: c.productionState,
+        qaStatus: c.qaStatus,
+        approvalState: c.approvalState,
+      }));
+    return {
+      label: share.label,
+      expiresAt: share.expiresAt,
+      batch: {
+        id: batch.id,
+        title: batch.title,
+        treatment: batch.treatment,
+        headline: batch.headline,
+        subline: batch.subline,
+      },
+      creatives: items,
+    };
+  }
+
+  async listExports(orgId: string): Promise<ExportRequestRecord[]> {
+    return this.exportsList.filter((e) => e.orgId === orgId);
+  }
+
+  async createExport(orgId: string, actorSub: string, input: CreateExportInput): Promise<ExportRequestRecord | null> {
+    if (input.scope === "batch_pack") {
+      if (!input.batchId) return null;
+      const batch = this.batches.find((b) => b.orgId === orgId && b.id === input.batchId);
+      if (!batch) return null;
+    }
+    const now = new Date().toISOString();
+    const rec: ExportRequestRecord = {
+      id: randomUUID(),
+      orgId,
+      scope: input.scope,
+      batchId: input.batchId ?? null,
+      status: "completed",
+      artifactKey: `obj/${randomUUID()}.json`,
+      createdAt: now,
+      completedAt: now,
+    };
+    this.exportsList.unshift(rec);
+    this.logAudit(orgId, "export.create", "export_request", rec.id, "ok", { actorSub, scope: input.scope });
+    return rec;
+  }
+
+  async deleteOrg(
+    orgId: string,
+    actorSub: string,
+    confirmSlug: string,
+  ): Promise<{ ok: true } | { ok: false; reason: string }> {
+    const org = this.orgs.get(orgId);
+    if (!org) return { ok: false, reason: "Organisation not found." };
+    if (org.slug !== confirmSlug) return { ok: false, reason: "confirmSlug does not match organisation slug." };
+    this.orgs.delete(orgId);
+    this.memberships = this.memberships.filter((m) => m.orgId !== orgId);
+    this.brands = this.brands.filter((b) => b.orgId !== orgId);
+    this.products = this.products.filter((p) => p.orgId !== orgId);
+    this.facts = this.facts.filter((f) => f.orgId !== orgId);
+    this.grants = this.grants.filter((g) => g.orgId !== orgId);
+    this.batches = this.batches.filter((b) => b.orgId !== orgId);
+    this.creativesList = this.creativesList.filter((c) => c.orgId !== orgId);
+    this.sharesList = this.sharesList.filter((s) => s.orgId !== orgId);
+    this.exportsList = this.exportsList.filter((e) => e.orgId !== orgId);
+    this.audits = this.audits.filter((a) => a.orgId !== orgId);
+    for (const k of Array.from(this.byok.keys())) {
+      if (k.startsWith(`${orgId}:`)) this.byok.delete(k);
+    }
+    void actorSub;
+    return { ok: true };
   }
 
   async listAuditEvents(orgId: string, limit = 50): Promise<AuditEventRecord[]> {
@@ -1312,6 +1614,371 @@ export class PgPapaStore implements PapaStore {
           updatedAt: finalRow.updatedAt.toISOString(),
         },
       };
+    });
+  }
+
+  async getCreativeWithBatch(
+    orgId: string,
+    creativeId: string,
+  ): Promise<{ creative: CreativeRecord; batch: CreativeBatchRecord } | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const [c] = await tx
+        .select()
+        .from(creatives)
+        .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)))
+        .limit(1);
+      if (!c) return null;
+      const [b] = await tx
+        .select()
+        .from(creativeBatches)
+        .where(and(eq(creativeBatches.orgId, orgId), eq(creativeBatches.id, c.batchId)))
+        .limit(1);
+      if (!b) return null;
+      return {
+        creative: {
+          ...c,
+          stage: c.stage as CreativeStage,
+          treatment: c.treatment as Treatment,
+          width: Number(c.width),
+          height: Number(c.height),
+          productionState: c.productionState as ProductionState,
+          approvalState: c.approvalState as ApprovalState,
+          qaStatus: c.qaStatus as QaStatus,
+          qaDefects: c.qaDefects as QaDefect[],
+          createdAt: c.createdAt.toISOString(),
+          updatedAt: c.updatedAt.toISOString(),
+        },
+        batch: {
+          ...b,
+          treatment: b.treatment as Treatment,
+          productionState: b.productionState as ProductionState,
+          createdAt: b.createdAt.toISOString(),
+        },
+      };
+    });
+  }
+
+  async queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const [existing] = await tx
+        .select({ id: creatives.id })
+        .from(creatives)
+        .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)))
+        .limit(1);
+      if (!existing) return null;
+      const [jobRow] = await tx
+        .insert(jobs)
+        .values({
+          orgId,
+          kind: "render_creative",
+          targetId: creativeId,
+          idempotencyKey: `render:${creativeId}:${randomUUID()}`,
+          status: "queued",
+        })
+        .returning();
+      if (!jobRow) throw new Error("Failed to insert render job.");
+      await tx
+        .update(creatives)
+        .set({ productionState: "queued", updatedAt: new Date() })
+        .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)));
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "creative.render_queued",
+        targetType: "creative",
+        targetId: creativeId,
+        outcome: "ok",
+        metadata: { actorSub, jobId: jobRow.id },
+      });
+      return {
+        id: jobRow.id,
+        orgId: jobRow.orgId,
+        kind: jobRow.kind,
+        targetId: jobRow.targetId,
+        status: jobRow.status,
+        createdAt: jobRow.createdAt.toISOString(),
+      };
+    });
+  }
+
+  async completeRenderJob(
+    orgId: string,
+    jobId: string,
+    creativeId: string,
+    mediaKey: string,
+    qaDefects: QaDefect[],
+    qaStatus: QaStatus,
+  ): Promise<void> {
+    await withTenantTx(this.db, orgId, async (tx) => {
+      const now = new Date();
+      await tx
+        .update(jobs)
+        .set({ status: "completed", updatedAt: now })
+        .where(and(eq(jobs.orgId, orgId), eq(jobs.id, jobId)));
+      await tx
+        .update(creatives)
+        .set({ mediaKey, productionState: "review_ready", qaDefects, qaStatus, updatedAt: now })
+        .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)));
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "creative.render_completed",
+        targetType: "creative",
+        targetId: creativeId,
+        outcome: qaStatus,
+        metadata: { jobId },
+      });
+    });
+  }
+
+  async failRenderJob(orgId: string, jobId: string, creativeId: string, reason: string): Promise<void> {
+    await withTenantTx(this.db, orgId, async (tx) => {
+      const now = new Date();
+      await tx
+        .update(jobs)
+        .set({ status: "failed", result: { reason }, updatedAt: now })
+        .where(and(eq(jobs.orgId, orgId), eq(jobs.id, jobId)));
+      await tx
+        .update(creatives)
+        .set({ productionState: "failed", updatedAt: now })
+        .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)));
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "creative.render_failed",
+        targetType: "creative",
+        targetId: creativeId,
+        outcome: "failed",
+        metadata: { jobId, reason },
+      });
+    });
+  }
+
+  async listShareLinks(orgId: string, batchId?: string): Promise<ShareLinkRecord[]> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const rows = await tx
+        .select()
+        .from(shareLinks)
+        .where(
+          batchId
+            ? and(eq(shareLinks.orgId, orgId), eq(shareLinks.batchId, batchId))
+            : eq(shareLinks.orgId, orgId),
+        )
+        .orderBy(desc(shareLinks.createdAt));
+      return rows.map((r) => ({
+        id: r.id,
+        orgId: r.orgId,
+        batchId: r.batchId,
+        label: r.label,
+        status: r.status,
+        expiresAt: r.expiresAt.toISOString(),
+        createdAt: r.createdAt.toISOString(),
+        revokedAt: r.revokedAt ? r.revokedAt.toISOString() : null,
+      }));
+    });
+  }
+
+  async createShareLink(
+    orgId: string,
+    actorSub: string,
+    input: CreateShareLinkInput,
+  ): Promise<{ share: ShareLinkRecord; rawToken: string } | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const [batch] = await tx
+        .select({ id: creativeBatches.id })
+        .from(creativeBatches)
+        .where(and(eq(creativeBatches.orgId, orgId), eq(creativeBatches.id, input.batchId)))
+        .limit(1);
+      if (!batch) return null;
+      const rawToken = generateShareToken();
+      const expiresAt = new Date(Date.now() + input.expiresInHours * 3600_000);
+      const [row] = await tx
+        .insert(shareLinks)
+        .values({
+          orgId,
+          batchId: input.batchId,
+          tokenHash: hashShareToken(rawToken),
+          label: input.label,
+          status: "active",
+          expiresAt,
+        })
+        .returning();
+      if (!row) throw new Error("Failed to insert share link.");
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "share.create",
+        targetType: "share_link",
+        targetId: row.id,
+        outcome: "ok",
+        metadata: { actorSub, batchId: input.batchId },
+      });
+      return {
+        share: {
+          id: row.id,
+          orgId: row.orgId,
+          batchId: row.batchId,
+          label: row.label,
+          status: row.status,
+          expiresAt: row.expiresAt.toISOString(),
+          createdAt: row.createdAt.toISOString(),
+          revokedAt: null,
+        },
+        rawToken,
+      };
+    });
+  }
+
+  async revokeShareLink(orgId: string, actorSub: string, shareId: string): Promise<ShareLinkRecord | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const now = new Date();
+      const [row] = await tx
+        .update(shareLinks)
+        .set({ status: "revoked", revokedAt: now })
+        .where(and(eq(shareLinks.orgId, orgId), eq(shareLinks.id, shareId)))
+        .returning();
+      if (!row) return null;
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "share.revoke",
+        targetType: "share_link",
+        targetId: row.id,
+        outcome: "ok",
+        metadata: { actorSub },
+      });
+      return {
+        id: row.id,
+        orgId: row.orgId,
+        batchId: row.batchId,
+        label: row.label,
+        status: row.status,
+        expiresAt: row.expiresAt.toISOString(),
+        createdAt: row.createdAt.toISOString(),
+        revokedAt: row.revokedAt ? row.revokedAt.toISOString() : null,
+      };
+    });
+  }
+
+  async getPublicShareView(rawToken: string): Promise<PublicShareView | null> {
+    const tokenHash = hashShareToken(rawToken);
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.share_token_hash', ${tokenHash}, true)`);
+      const [share] = await tx
+        .select()
+        .from(shareLinks)
+        .where(eq(shareLinks.tokenHash, tokenHash))
+        .limit(1);
+      if (!share || share.status !== "active" || share.expiresAt.getTime() <= Date.now()) {
+        return null;
+      }
+      await tx.execute(sql`SELECT set_config('app.org_id', ${share.orgId}, true)`);
+      const [batch] = await tx
+        .select()
+        .from(creativeBatches)
+        .where(and(eq(creativeBatches.orgId, share.orgId), eq(creativeBatches.id, share.batchId)))
+        .limit(1);
+      if (!batch) return null;
+      const items = await tx
+        .select()
+        .from(creatives)
+        .where(and(eq(creatives.orgId, share.orgId), eq(creatives.batchId, batch.id)))
+        .orderBy(desc(creatives.createdAt));
+      return {
+        label: share.label,
+        expiresAt: share.expiresAt.toISOString(),
+        batch: {
+          id: batch.id,
+          title: batch.title,
+          treatment: batch.treatment as Treatment,
+          headline: batch.headline,
+          subline: batch.subline,
+        },
+        creatives: items.map((c) => ({
+          id: c.id,
+          stage: c.stage as CreativeStage,
+          treatment: c.treatment as Treatment,
+          width: Number(c.width),
+          height: Number(c.height),
+          productionState: c.productionState as ProductionState,
+          qaStatus: c.qaStatus as QaStatus,
+          approvalState: c.approvalState as ApprovalState,
+        })),
+      };
+    });
+  }
+
+  async listExports(orgId: string): Promise<ExportRequestRecord[]> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const rows = await tx
+        .select()
+        .from(exportRequests)
+        .where(eq(exportRequests.orgId, orgId))
+        .orderBy(desc(exportRequests.createdAt));
+      return rows.map((r) => ({
+        id: r.id,
+        orgId: r.orgId,
+        scope: r.scope,
+        batchId: r.batchId,
+        status: r.status,
+        artifactKey: r.artifactKey,
+        createdAt: r.createdAt.toISOString(),
+        completedAt: r.completedAt ? r.completedAt.toISOString() : null,
+      }));
+    });
+  }
+
+  async createExport(orgId: string, actorSub: string, input: CreateExportInput): Promise<ExportRequestRecord | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      if (input.scope === "batch_pack") {
+        if (!input.batchId) return null;
+        const [batch] = await tx
+          .select({ id: creativeBatches.id })
+          .from(creativeBatches)
+          .where(and(eq(creativeBatches.orgId, orgId), eq(creativeBatches.id, input.batchId)))
+          .limit(1);
+        if (!batch) return null;
+      }
+      const now = new Date();
+      const [row] = await tx
+        .insert(exportRequests)
+        .values({
+          orgId,
+          scope: input.scope,
+          batchId: input.batchId ?? null,
+          status: "completed",
+          artifactKey: `obj/${randomUUID()}.json`,
+          completedAt: now,
+        })
+        .returning();
+      if (!row) throw new Error("Failed to insert export request.");
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "export.create",
+        targetType: "export_request",
+        targetId: row.id,
+        outcome: "ok",
+        metadata: { actorSub, scope: input.scope },
+      });
+      return {
+        id: row.id,
+        orgId: row.orgId,
+        scope: row.scope,
+        batchId: row.batchId,
+        status: row.status,
+        artifactKey: row.artifactKey,
+        createdAt: row.createdAt.toISOString(),
+        completedAt: row.completedAt ? row.completedAt.toISOString() : null,
+      };
+    });
+  }
+
+  async deleteOrg(
+    orgId: string,
+    _actorSub: string,
+    confirmSlug: string,
+  ): Promise<{ ok: true } | { ok: false; reason: string }> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const [org] = await tx.select().from(organisations).where(eq(organisations.id, orgId)).limit(1);
+      if (!org) return { ok: false, reason: "Organisation not found." };
+      if (org.slug !== confirmSlug) return { ok: false, reason: "confirmSlug does not match organisation slug." };
+      await tx.delete(organisations).where(eq(organisations.id, orgId));
+      return { ok: true };
     });
   }
 
