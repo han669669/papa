@@ -40,10 +40,14 @@ def verify_four_by_five(path: str) -> tuple[int, int]:
         if getattr(img, "is_animated", False) or getattr(img, "n_frames", 1) > 1:
             raise Refused("Animated images are not supported; Papa. produces static ads only.")
         width, height = img.size
-    if width * height > Image.MAX_IMAGE_PIXELS:
-        raise Refused(f"Image has {width * height} pixels; exceeds limit {Image.MAX_IMAGE_PIXELS}.")
-    if abs(width * 5 - height * 4) > 4:
-        raise Refused(f"Image is {width}x{height}; Papa. requires 4:5 static outputs.")
+        if width * height > Image.MAX_IMAGE_PIXELS:
+            raise Refused(f"Image has {width * height} pixels; exceeds limit {Image.MAX_IMAGE_PIXELS}.")
+        if abs(width * 5 - height * 4) > 4:
+            raise Refused(f"Image is {width}x{height}; Papa. requires 4:5 static outputs.")
+        try:
+            img.load()
+        except OSError as exc:
+            raise Refused(f"Image failed to decode cleanly: {exc}") from exc
     return width, height
 
 
