@@ -11,4 +11,5 @@ __pycache__/
 !.env.example
 *.log
 coverage/
+*.tsbuildinfo
 .DS_Store
