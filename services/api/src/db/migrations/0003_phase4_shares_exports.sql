@@ -29,7 +29,9 @@ CREATE TABLE IF NOT EXISTS export_requests (
 
 CREATE INDEX IF NOT EXISTS idx_share_links_org_id ON share_links (org_id);
 CREATE INDEX IF NOT EXISTS idx_share_links_org_batch ON share_links (org_id, batch_id);
+CREATE INDEX IF NOT EXISTS idx_share_links_batch_id ON share_links (batch_id);
 CREATE INDEX IF NOT EXISTS idx_export_requests_org_id ON export_requests (org_id);
+CREATE INDEX IF NOT EXISTS idx_export_requests_batch_id ON export_requests (batch_id);
 
 ALTER TABLE share_links ENABLE ROW LEVEL SECURITY;
 ALTER TABLE share_links FORCE ROW LEVEL SECURITY;
@@ -39,7 +41,7 @@ ALTER TABLE export_requests FORCE ROW LEVEL SECURITY;
 DO $$
 BEGIN
   IF NOT EXISTS (
-    SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'share_links' AND policyname = 'share_links_tenant_isolation'
+    SELECT 1 FROM pg_policies WHERE schemaname = current_schema() AND tablename = 'share_links' AND policyname = 'share_links_tenant_isolation'
   ) THEN
     CREATE POLICY share_links_tenant_isolation ON share_links
       USING (
@@ -55,7 +57,7 @@ BEGIN
   END IF;
 
   IF NOT EXISTS (
-    SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'export_requests' AND policyname = 'export_requests_tenant_isolation'
+    SELECT 1 FROM pg_policies WHERE schemaname = current_schema() AND tablename = 'export_requests' AND policyname = 'export_requests_tenant_isolation'
   ) THEN
     CREATE POLICY export_requests_tenant_isolation ON export_requests
       USING (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid)
