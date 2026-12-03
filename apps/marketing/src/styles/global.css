@@ -72,7 +72,6 @@
     color: #6B6D66;
   }
   .btn {
-    text-box: trim-both cap alphabetic;
     display: inline-flex;
     height: 40px;
     align-items: center;
@@ -81,6 +80,9 @@
     border-radius: 10px;
     padding: 0 16px;
     font-size: 15px;
+    line-height: 1;
+    /* Lifts the words so caps and lowercase sit optically centred. */
+    padding-bottom: 0.21em;
     font-weight: 500;
     white-space: nowrap;
     transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease, transform 160ms ease;
