@@ -20,9 +20,9 @@ const agents = [
 ];
 
 const replaced = [
-  { tool: "An image generator", flaw: "Guesses your pack. Invents the label." },
-  { tool: "A design tool", flaw: "You add the headline and logo by hand." },
-  { tool: "An approval thread", flaw: "Feedback lost in email and chat." },
+  { tool: "An AI image tool", flaw: "It redraws your pack and makes up the label." },
+  { tool: "A design app", flaw: "You add the headline and the logo by hand." },
+  { tool: "A chat thread", flaw: "Nobody knows which version got the yes." },
 ];
 
 // Each line states what the company's own site says the product is for (read 3 December 2026).
@@ -40,26 +40,33 @@ const draftGrid = ["coldbrew", "oatlatte", "granola", "matcha", "serum", "hydrat
 ---
 
 <BaseLayout
-  title="Papa. | On-brand static ads for every brand you run"
-  description="Make client-ready static ads for food, drink, skincare, and wellness brands. Real packaging. Your exact words. One place to approve."
+  title="Papa. | Ads that show your real product"
+  description="Papa. makes static ads from your real product photo, with your exact words and logo. For agencies and brand teams in food, drink, skincare, and wellness."
   darkHero={true}
 >
   <section class="relative overflow-hidden text-[#FBFAF7]">
     <div class="mx-auto max-w-[1320px] px-5 pb-20 pt-8 text-center sm:px-10 sm:pb-28 sm:pt-12">
-      <div class="mx-auto flex max-w-[980px] items-start justify-center" aria-label="Sample ads">
+      <div class="mx-auto hidden max-w-[980px] items-start justify-center sm:flex" aria-label="Sample ads">
         {fan.map((ad, i) => (
-          <div class:list={["shrink-0 sm:w-[21%]", i === 2 ? "w-[44%]" : "w-[34%]", i > 0 && "sm:-ml-[2.5%]", (i === 2 || i === 3) && "max-sm:-ml-[9%]", (i === 0 || i === 4) && "hidden sm:block", ad.cls]}>
+          <div class:list={["w-[21%] shrink-0", i > 0 && "-ml-[2.5%]", ad.cls]}>
             <AdCard image={ad.image} alt={ad.alt} eager={true} class="shadow-[0_30px_60px_-24px_rgba(0,0,0,0.9)] ring-1 ring-white/10" />
           </div>
         ))}
       </div>
+      <div class="swipe-row -mx-5 flex gap-3 px-[19%] sm:hidden" role="region" tabindex="0" aria-label="Sample ads. Swipe to see more." data-start-centre>
+        {fan.map((ad) => (
+          <div class="w-[62vw] max-w-[300px]">
+            <AdCard image={ad.image} alt={ad.alt} eager={true} class="ring-1 ring-white/10" />
+          </div>
+        ))}
+      </div>
 
-      <h1 class="display mx-auto mt-16 max-w-[15em] sm:mt-24">
-        More client-ready static ads. Every brand. Always on-brand.
+      <h1 class="display mx-auto mt-10 max-w-[15em] sm:mt-24">
+        Ads that show your real product.
       </h1>
       <p class="mx-auto mt-5 max-w-[34rem] text-[17px] leading-snug text-[#FBFAF7]/60">
-        For agencies and in-house teams in food, drink, skincare, and wellness.
-        Real packaging. Your exact words. One place to approve.
+        AI image tools redraw your pack and make up the label.
+        Papa. starts from your product photo, so the ad shows what you sell.
       </p>
       <div class="mt-8 flex flex-wrap items-center justify-center gap-2">
         <a href="/pricing" class="btn btn-chalk">Get started</a>
@@ -71,34 +78,46 @@ const draftGrid = ["coldbrew", "oatlatte", "granola", "matcha", "serum", "hydrat
 
   <div class="sheet">
     <div class="mx-auto max-w-[1320px] px-5 sm:px-10">
-      <section aria-label="Key facts" class="grid gap-10 py-20 text-center sm:grid-cols-3 sm:py-24">
-        <div>
-          <p class="figure-xl">4:5</p>
-          <p class="mt-3 text-[15px] text-[#6B6D66]">built for Meta and Instagram feeds</p>
-        </div>
-        <div>
-          <p class="figure-xl">2</p>
-          <p class="mt-3 text-[15px] text-[#6B6D66]">kinds of ad: image only, or with your headline</p>
-        </div>
-        <div>
-          <p class="figure-xl">$0</p>
-          <p class="mt-3 text-[15px] text-[#6B6D66]">seat fees. Invite everyone.</p>
+      <section class="py-20 sm:py-28">
+        <h2 class="display mx-auto max-w-[14em] text-center"><span class="text-[#8F8F86]">Today, one ad takes three tools.</span> Papa. is one.</h2>
+        <div class="mt-10 grid items-stretch gap-2.5 lg:grid-cols-[1fr_auto_1fr]">
+          <ul class="grid gap-2.5">
+            {replaced.map((item) => (
+              <li class="tile flex items-center justify-between gap-6 p-5">
+                <div>
+                  <h3 class="tile-title text-[#8F8F86] line-through decoration-[#191B19]/30">{item.tool}</h3>
+                  <p class="tile-sub">{item.flaw}</p>
+                </div>
+              </li>
+            ))}
+          </ul>
+          <div class="flex items-center justify-center py-2 text-[#8F8F86]" aria-hidden="true">
+            <svg class="h-6 w-6 rotate-90 lg:rotate-0" viewBox="0 0 24 24" fill="none"><path d="M4 12h15m-6-6 6 6-6 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </div>
+          <div class="flex flex-col justify-between gap-10 rounded-[20px] bg-[#191B19] p-6 text-[#FBFAF7] sm:p-8">
+            <p class="text-[28px] font-semibold tracking-[-0.04em]">Papa<span class="ml-[0.05em] inline-block h-[0.17em] w-[0.17em] rounded-full bg-[#3659CF]"></span></p>
+            <ul class="grid gap-3 text-[19px] leading-[1.3] tracking-[-0.015em]">
+              <li>Starts from your product photo.</li>
+              <li>Adds your headline and logo, exactly as given.</li>
+              <li>Your client says yes on one link.</li>
+            </ul>
+          </div>
         </div>
       </section>
 
       <section class="pb-24 sm:pb-32">
         <div class="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
-          <h2 class="display max-w-[12em]">Set up once. Ship every week.</h2>
+          <h2 class="display max-w-[12em]">Set up a brand once. Make ads every week.</h2>
           <div class="max-w-[22rem]">
-            <p class="lede">From product facts to approved finals, in one place.</p>
+            <p class="lede">Five steps. All in one place.</p>
             <a href="/product" class="btn btn-ink mt-4">See how it works</a>
           </div>
         </div>
 
         <div class="mt-10 grid gap-2.5 lg:grid-cols-3">
           <article class="tile flex flex-col p-6 lg:min-h-[460px]">
-            <h3 class="tile-title">Brand Brain</h3>
-            <p class="tile-sub">Products, pack photos, facts. Saved once.</p>
+            <h3 class="tile-title">1. Add your product</h3>
+            <p class="tile-sub">A photo, a logo, and the facts you can prove.</p>
             <div class="mt-10 rounded-2xl bg-white p-4 lg:mt-auto">
               <div class="flex items-center gap-3.5">
                 <img src="/samples/coldbrew-480.webp" width="480" height="600" alt="" loading="lazy" decoding="async" class="h-16 w-[52px] rounded-lg object-cover" />
@@ -120,8 +139,8 @@ const draftGrid = ["coldbrew", "oatlatte", "granola", "matcha", "serum", "hydrat
           </article>
 
           <article class="tile tile-dark flex flex-col p-6 pb-0 lg:min-h-[460px]">
-            <h3 class="tile-title">Drafts</h3>
-            <p class="tile-sub">2, 6, or 10 per brief.</p>
+            <h3 class="tile-title">2. Get drafts</h3>
+            <p class="tile-sub">Describe the scene. Get 2, 6, or 10.</p>
             <div class="mt-10 grid grid-cols-3 gap-2 text-[7px] lg:mt-auto" style="margin-bottom:-18%">
               {draftGrid.map((image, i) => (
                 <AdCard image={image} alt={`Draft ${i + 1} of 6`} class="!rounded-lg" />
@@ -130,8 +149,8 @@ const draftGrid = ["coldbrew", "oatlatte", "granola", "matcha", "serum", "hydrat
           </article>
 
           <article class="tile tile-dark flex flex-col p-6 lg:min-h-[460px]">
-            <h3 class="tile-title">Checks</h3>
-            <p class="tile-sub">Warped packs and unreadable text get flagged.</p>
+            <h3 class="tile-title">3. Papa. checks each one</h3>
+            <p class="tile-sub">A bent pack or hard-to-read text is caught for you.</p>
             <div class="mt-10 lg:mt-auto">
               <div class="flex items-center gap-3.5">
                 <img src="/samples/oatlatte-480.webp" width="480" height="600" alt="" loading="lazy" decoding="async" class="h-16 w-[52px] rounded-lg object-cover" />
@@ -151,8 +170,8 @@ const draftGrid = ["coldbrew", "oatlatte", "granola", "matcha", "serum", "hydrat
 
         <div class="mt-2.5 grid gap-2.5 lg:grid-cols-3">
           <article class="tile flex flex-col p-6 lg:min-h-[420px]">
-            <h3 class="tile-title">Approve</h3>
-            <p class="tile-sub">Send clients one link. Revoke any time.</p>
+            <h3 class="tile-title">4. Get a yes</h3>
+            <p class="tile-sub">Send one link. No account needed to review.</p>
             <div class="mt-10 rounded-2xl bg-white p-4 lg:mt-auto">
               <p class="text-[14px] text-[#6B6D66]">Uji Works · 3 ads to review</p>
               <div class="mt-3 grid grid-cols-3 gap-2 text-[6px]">
@@ -168,8 +187,8 @@ const draftGrid = ["coldbrew", "oatlatte", "granola", "matcha", "serum", "hydrat
           </article>
 
           <article class="tile flex flex-col p-6 lg:col-span-2 lg:min-h-[420px]">
-            <h3 class="tile-title">Finals</h3>
-            <p class="tile-sub">Pick a draft. Get it full size.</p>
+            <h3 class="tile-title">5. Download the finals</h3>
+            <p class="tile-sub">Full size, ready to upload to Meta.</p>
             <div class="mt-10 flex items-end justify-center gap-5 sm:gap-10 lg:mt-auto">
               <div class="text-[7px]">
                 <AdCard image="serum" alt="Draft of the serum ad" class="w-24 !rounded-lg sm:w-28" />
@@ -185,18 +204,39 @@ const draftGrid = ["coldbrew", "oatlatte", "granola", "matcha", "serum", "hydrat
         </div>
       </section>
 
-      <section class="mx-auto max-w-[46rem] py-10 text-center">
-        <h2 class="display"><span class="text-[#8F8F86]">Image tools guess your product.</span> Papa. keeps it real.</h2>
-        <p class="lede mx-auto mt-5 max-w-[36rem]">
-          Your real pack, your real logo, and your exact words stay separate from the scene.
-          Papa. never writes or changes a claim. You approve every ad.
-        </p>
-        <a href="/examples" class="btn btn-ink mt-6">See examples</a>
+      <section class="pb-24 sm:pb-32">
+        <h2 class="display max-w-[12em]">Two kinds of ad.</h2>
+        <div class="mt-10 grid gap-2.5 lg:grid-cols-2">
+        <article class="tile p-5">
+          <AdCard image="matcha" alt="Image only sample: matcha tin and bowl with the brand logo, no headline" class="mx-auto max-w-[340px]" />
+          <h3 class="tile-title mt-6">Image only</h3>
+          <p class="tile-sub">Your product in a scene, with your logo. No words.</p>
+        </article>
+        <article class="tile p-5">
+          <AdCard image="oatlatte" alt="Image with headline sample: oat latte carton with the headline Six cartons. Ready to pour." class="mx-auto max-w-[340px]" />
+          <h3 class="tile-title mt-6">Image with headline</h3>
+          <p class="tile-sub">The same, with your words on top. We never change them.</p>
+        </article>
+        <a href="/agencies" class="tile group flex min-h-[200px] flex-col justify-between p-5 transition-colors hover:bg-[#E9E6DF]">
+          <div>
+            <h3 class="tile-title">For agencies</h3>
+            <p class="tile-sub">All your client brands in one place. Each one kept apart.</p>
+          </div>
+          <span class="text-[15px]">Learn more <span class="inline-block transition-transform group-hover:translate-x-0.5">→</span></span>
+        </a>
+        <a href="/in-house" class="tile group flex min-h-[200px] flex-col justify-between p-5 transition-colors hover:bg-[#E9E6DF]">
+          <div>
+            <h3 class="tile-title">For in-house teams</h3>
+            <p class="tile-sub">New ads every week that still look like your brand.</p>
+          </div>
+          <span class="text-[15px]">Learn more <span class="inline-block transition-transform group-hover:translate-x-0.5">→</span></span>
+        </a>
+        </div>
       </section>
 
       <section class="py-16 text-center sm:py-24">
-        <h2 class="display">Works inside your AI.</h2>
-        <p class="lede mx-auto mt-5 max-w-[30rem]">Connect Papa. over MCP. Your agent sets up the brand and writes the brief. You approve what ships.</p>
+        <h2 class="display">Or let your AI do it.</h2>
+        <p class="lede mx-auto mt-5 max-w-[30rem]">Connect the AI you already use. It sets up the brand and writes the brief. You still approve every ad.</p>
         <ul class="mx-auto mt-10 grid max-w-[44rem] grid-cols-2 gap-2.5 sm:grid-cols-4">
           {agents.map((agent) => (
             <li class="tile flex flex-col items-center gap-4 px-4 py-8">
@@ -208,34 +248,10 @@ const draftGrid = ["coldbrew", "oatlatte", "granola", "matcha", "serum", "hydrat
         <a href="/mcp" class="btn btn-line mt-8">How to connect</a>
       </section>
 
-      <section class="pb-16 sm:pb-24">
-        <h2 class="display text-center">One tool in place of three.</h2>
-        <div class="mt-10 grid items-stretch gap-2.5 lg:grid-cols-[1fr_auto_1fr]">
-          <ul class="grid gap-2.5">
-            {replaced.map((item) => (
-              <li class="tile flex items-center justify-between gap-6 p-5">
-                <div>
-                  <h3 class="tile-title text-[#8F8F86] line-through decoration-[#191B19]/30">{item.tool}</h3>
-                  <p class="tile-sub">{item.flaw}</p>
-                </div>
-              </li>
-            ))}
-          </ul>
-          <div class="flex items-center justify-center py-2 text-[#8F8F86]" aria-hidden="true">
-            <svg class="h-6 w-6 rotate-90 lg:rotate-0" viewBox="0 0 24 24" fill="none"><path d="M4 12h15m-6-6 6 6-6 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </div>
-          <div class="flex flex-col justify-between gap-10 rounded-[20px] bg-[#191B19] p-6 text-[#FBFAF7] sm:p-8">
-            <p class="text-[28px] font-semibold tracking-[-0.04em]">Papa<span class="ml-[0.05em] inline-block h-[0.17em] w-[0.17em] rounded-full bg-[#3659CF]"></span></p>
-            <ul class="grid gap-3 text-[19px] leading-[1.3] tracking-[-0.015em]">
-              <li>Your real pack photo goes in.</li>
-              <li>Your exact words and logo are placed by code.</li>
-              <li>Your client approves on one link.</li>
-            </ul>
-          </div>
-        </div>
-
-        <h3 class="mt-16 text-[22px] tracking-[-0.025em]">Other tools do other jobs.</h3>
-        <ul class="mt-6 grid gap-x-10 sm:grid-cols-2">
+      <section class="pb-24 sm:pb-32">
+        <h2 class="display max-w-[12em]">Other tools do other jobs.</h2>
+        <p class="lede mt-4 max-w-[30rem]">They plan, publish, and report. Papa. makes the ad itself.</p>
+        <ul class="mt-10 grid gap-x-10 sm:grid-cols-2">
           {others.map((item) => (
             <li class="flex items-center gap-4 border-t border-[#191B19]/15 py-4">
               <img src={`/logos/${item.logo}`} alt="" width="36" height="36" loading="lazy" decoding="async" class="h-9 w-9 shrink-0 rounded-[9px]" />
@@ -244,36 +260,9 @@ const draftGrid = ["coldbrew", "oatlatte", "granola", "matcha", "serum", "hydrat
           ))}
           <li class="flex items-center gap-4 border-t border-[#191B19]/15 py-4">
             <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] bg-[#191B19] text-[15px] font-semibold text-[#FBFAF7]">P<span class="ml-px inline-block h-[4px] w-[4px] self-end mb-[11px] rounded-full bg-[#3659CF]"></span></span>
-            <p class="text-[16px] leading-[1.35] text-[#191B19]">Papa. The finished static ad, true to your pack and your words. It never publishes or buys media.</p>
+            <p class="text-[16px] leading-[1.35] text-[#191B19]">Papa. Makes the finished ad, with your real pack and your exact words. It does not post ads or buy media.</p>
           </li>
         </ul>
-      </section>
-
-      <section class="grid gap-2.5 pb-24 sm:pb-32 lg:grid-cols-2">
-        <article class="tile p-5">
-          <AdCard image="matcha" alt="Image only sample: matcha tin and bowl with the brand logo, no headline" class="mx-auto max-w-[340px]" />
-          <h3 class="tile-title mt-6">Image only</h3>
-          <p class="tile-sub">Your product in a scene. Your logo. No words.</p>
-        </article>
-        <article class="tile p-5">
-          <AdCard image="oatlatte" alt="Image with headline sample: oat latte carton with the headline Six cartons. Ready to pour." class="mx-auto max-w-[340px]" />
-          <h3 class="tile-title mt-6">Image with headline</h3>
-          <p class="tile-sub">The same, with your exact words on top. Never rewritten.</p>
-        </article>
-        <a href="/agencies" class="tile group flex min-h-[200px] flex-col justify-between p-5 transition-colors hover:bg-[#E9E6DF]">
-          <div>
-            <h3 class="tile-title">For agencies</h3>
-            <p class="tile-sub">Every client brand in one place. Each stays separate.</p>
-          </div>
-          <span class="text-[15px]">Learn more <span class="inline-block transition-transform group-hover:translate-x-0.5">→</span></span>
-        </a>
-        <a href="/in-house" class="tile group flex min-h-[200px] flex-col justify-between p-5 transition-colors hover:bg-[#E9E6DF]">
-          <div>
-            <h3 class="tile-title">For in-house teams</h3>
-            <p class="tile-sub">Fresh ads every week. Still on-brand.</p>
-          </div>
-          <span class="text-[15px]">Learn more <span class="inline-block transition-transform group-hover:translate-x-0.5">→</span></span>
-        </a>
       </section>
 
       <section class="pb-28 pt-4 text-center sm:pb-36">
@@ -282,9 +271,16 @@ const draftGrid = ["coldbrew", "oatlatte", "granola", "matcha", "serum", "hydrat
           <path d="M29 8H37.5C46.6127 8 54 15.3873 54 24.5C54 33.6127 46.6127 41 37.5 41H29V29.5H37C40.0376 29.5 42.5 27.2614 42.5 24.5C42.5 21.7386 40.0376 19.5 37 19.5H29V8Z" fill="currentColor" />
           <circle cx="46.5" cy="49.5" r="6.5" fill="#3659CF" />
         </svg>
-        <h2 class="display mt-8">Make your first drafts.</h2>
+        <h2 class="display mt-8">See it with your own product.</h2>
         <a href="/pricing" class="btn btn-ink mt-7">Get started</a>
       </section>
     </div>
   </div>
+  <script is:inline>
+    // The phone row opens on the middle sample, so there is a card to swipe to on each side.
+    document.querySelectorAll("[data-start-centre]").forEach((row) => {
+      const middle = row.children[Math.floor(row.children.length / 2)];
+      row.scrollLeft = middle.offsetLeft - row.offsetLeft - (row.clientWidth - middle.clientWidth) / 2;
+    });
+  </script>
 </BaseLayout>

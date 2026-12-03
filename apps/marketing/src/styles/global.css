@@ -147,3 +147,40 @@
   -webkit-mask-image: linear-gradient(to bottom, rgb(0 0 0 / 0.55) 8%, rgb(0 0 0 / 0.16) 55%, transparent 92%);
   mask-image: linear-gradient(to bottom, rgb(0 0 0 / 0.55) 8%, rgb(0 0 0 / 0.16) 55%, transparent 92%);
 }
+
+/* The menu button turns into a cross when the menu is open. */
+.menu-icon path {
+  transform-box: view-box;
+  transform-origin: center;
+  transition: transform 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+[aria-expanded="true"] .menu-bar-a { transform: translateY(3px) rotate(45deg); }
+[aria-expanded="true"] .menu-bar-b { transform: translateY(-3px) rotate(-45deg); }
+.menu-panel:not([hidden]) { animation: menu-in 160ms cubic-bezier(0.2, 0, 0, 1); }
+@keyframes menu-in {
+  from { opacity: 0; transform: translateY(-6px); }
+}
+
+/* Touch: no grey flash, no double-tap zoom delay, and a clear pressed state. Hover styles stay for a mouse. */
+a, button, summary { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+.btn:active { transform: scale(0.98); }
+@media (pointer: coarse) {
+  .btn { min-height: 44px; }
+}
+:focus-visible { outline: 2px solid #3659CF; outline-offset: 3px; border-radius: 6px; }
+
+/* A row the thumb can swipe. Each card snaps to the centre. */
+.swipe-row {
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+.swipe-row::-webkit-scrollbar { display: none; }
+.swipe-row > * { scroll-snap-align: center; flex: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .menu-icon path, .btn { transition: none; }
+  .menu-panel:not([hidden]) { animation: none; }
+}
