@@ -26,12 +26,14 @@ import * as route53Targets from "aws-cdk-lib/aws-route53-targets";
 import * as s3 from "aws-cdk-lib/aws-s3";
 import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
 import * as sns from "aws-cdk-lib/aws-sns";
+import * as ssm from "aws-cdk-lib/aws-ssm";
 import * as snsSubscriptions from "aws-cdk-lib/aws-sns-subscriptions";
 import * as sqs from "aws-cdk-lib/aws-sqs";
 import * as sfn from "aws-cdk-lib/aws-stepfunctions";
 import * as sfnTasks from "aws-cdk-lib/aws-stepfunctions-tasks";
 import * as cr from "aws-cdk-lib/custom-resources";
 import type { Construct } from "constructs";
+import { ALARM_EMAIL_PARAMETER } from "./github-deploy-stack.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../..");
@@ -651,8 +653,8 @@ function handler(event) {
       Tags.of(distribution).add("papa:stack", id);
     }
 
-    // Alarms. Each one emails the operator through one encrypted topic. The address is given at
-    // deploy time (context "alarmEmail") so that it never sits in this public repository.
+    // Alarms. Each one emails the operator through one encrypted topic. CloudFormation reads the
+    // address from Parameter Store at deploy time, so it is never in this public repository or in a build log.
     const alarmTopic = new sns.Topic(this, "AlarmTopic", { enforceSSL: true });
     // enforceSSL replaces the default topic policy, so CloudWatch needs its own permission to publish.
     alarmTopic.addToResourcePolicy(
@@ -663,8 +665,9 @@ function handler(event) {
         conditions: { StringEquals: { "aws:SourceAccount": this.account } },
       }),
     );
-    const alarmEmail = this.node.tryGetContext("alarmEmail") as string | undefined;
-    if (alarmEmail) alarmTopic.addSubscription(new snsSubscriptions.EmailSubscription(alarmEmail));
+    alarmTopic.addSubscription(
+      new snsSubscriptions.EmailSubscription(ssm.StringParameter.valueForStringParameter(this, ALARM_EMAIL_PARAMETER)),
+    );
     const alarm = (id: string, description: string, metric: cloudwatch.IMetric, threshold = 1) => {
       new cloudwatch.Alarm(this, id, {
         alarmDescription: description,

@@ -1,7 +1,11 @@
 import { CfnOutput, Duration, Stack, type StackProps } from "aws-cdk-lib";
 import * as budgets from "aws-cdk-lib/aws-budgets";
 import * as iam from "aws-cdk-lib/aws-iam";
+import * as ssm from "aws-cdk-lib/aws-ssm";
 import type { Construct } from "constructs";
+
+/** Holds the operator address for alarm emails. The stage stacks read it at deploy time. */
+export const ALARM_EMAIL_PARAMETER = "/papa/alarm-email";
 
 const GITHUB_ISSUER = "token.actions.githubusercontent.com";
 
@@ -101,9 +105,10 @@ export class PapaGithubDeployStack extends Stack {
       }),
     );
 
-    // One account-wide cost alert. The address is given at deploy time, never stored in the repository.
+    // This stack is deployed by hand with the operator address. It is never in the repository or in a GitHub log.
     const budgetEmail = this.node.tryGetContext("alarmEmail") as string | undefined;
     if (budgetEmail) {
+      new ssm.StringParameter(this, "AlarmEmail", { parameterName: ALARM_EMAIL_PARAMETER, stringValue: budgetEmail });
       const notify = (notificationType: "ACTUAL" | "FORECASTED", threshold: number) => ({
         notification: { notificationType, comparisonOperator: "GREATER_THAN", threshold, thresholdType: "PERCENTAGE" },
         subscribers: [{ subscriptionType: "EMAIL", address: budgetEmail }],

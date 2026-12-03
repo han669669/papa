@@ -10,12 +10,11 @@ A merge to `main` deploys a11-dev. The workflow `.github/workflows/deploy.yml` s
 
 The role cannot read customer media and cannot deploy production.
 
-Two repository variables are necessary (Settings, Secrets and variables, Actions, Variables):
+One repository variable is necessary (Settings, Secrets and variables, Actions, Variables):
 
 | Name | Value |
 |---|---|
 | `PAPA_DEV_DEPLOY_ROLE_ARN` | Output `DevDeployRoleArn` of `PapaGithubDeployStack` |
-| `PAPA_ALARM_EMAIL` | The address that gets alarm emails |
 
 After a deploy, run the live test: `PAPA_E2E_STACK=PapaDevStack npm run test:e2e:live`.
 
@@ -25,7 +24,7 @@ Production needs the owner's approval each time. It is not deployed from a workf
 
 ## Alarms, budget and backups
 
-- `PapaDevStack` and `PapaProdStack` hold the alarms: API server errors, function errors and throttles, dead-letter queues, a slow image queue and failed image jobs. Each alarm emails the address in the context value `alarmEmail`. Every deploy by hand must pass `-c alarmEmail=<address>`: a deploy without it removes the email subscription.
-- `PapaGithubDeployStack` holds the monthly cost budget. It emails at 80% and 100% of the amount, and when the forecast passes 100%. Deploy it by hand with `-c alarmEmail=<address>`.
+- `PapaDevStack` and `PapaProdStack` hold the alarms: API server errors, function errors and throttles, dead-letter queues, a slow image queue and failed image jobs. Each alarm emails the address in the Parameter Store value `/papa/alarm-email`, which CloudFormation reads at deploy time.
+- `PapaGithubDeployStack` holds the monthly cost budget. It emails at 80% and 100% of the amount, and when the forecast passes 100%. It also holds `/papa/alarm-email`. Deploy it by hand, before the stage stacks, with `-c alarmEmail=<address>`. The address is never in the repository or in a GitHub log.
 - The database keeps daily backups with point-in-time restore: 7 days on a11-dev, 35 days on production.
 - A new alarm address must confirm the subscription email from AWS.

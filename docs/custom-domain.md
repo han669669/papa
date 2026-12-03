@@ -25,8 +25,7 @@
 ```bash
 cd infra
 # The DNS stack first: the stage stack imports the zone from it.
-# Always give alarmEmail. A deploy without it removes the alarm email subscription.
-npx cdk deploy PapaDnsStack PapaDevStack -c "alarmEmail=<address>"
+npx cdk deploy PapaDnsStack PapaDevStack
 cd .. && scripts/deploy-static.sh PapaDevStack
 ```
 
