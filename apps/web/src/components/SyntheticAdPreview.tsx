@@ -11,19 +11,29 @@ interface SyntheticAdPreviewProps {
   compact?: boolean;
 }
 
+function matchSilhouette(text: string): "coldbrew" | "matcha" | "serum" | "sachet" | null {
+  const lower = text.toLowerCase();
+  if (lower.includes("matcha") || lower.includes("tea")) return "matcha";
+  if (lower.includes("serum") || lower.includes("skin")) return "serum";
+  if (lower.includes("latte") || lower.includes("oat") || lower.includes("electrolyte") || lower.includes("sachet")) {
+    return "sachet";
+  }
+  if (lower.includes("cold brew") || lower.includes("coffee") || lower.includes("brew")) return "coldbrew";
+  return null;
+}
+
 function pickVariant(
   id: string,
   title: string,
   productName: string | undefined,
   treatment: Treatment,
 ): "coldbrew" | "matcha" | "serum" | "sachet" {
-  const text = `${productName ?? ""} ${id} ${title}`.toLowerCase();
-  if (text.includes("cold brew") || text.includes("coffee") || text.includes("brew")) return "coldbrew";
-  if (text.includes("matcha") || text.includes("tea")) return "matcha";
-  if (text.includes("serum") || text.includes("skin")) return "serum";
-  if (text.includes("latte") || text.includes("oat") || text.includes("electrolyte") || text.includes("sachet")) {
-    return "sachet";
+  if (productName) {
+    const fromProduct = matchSilhouette(productName);
+    if (fromProduct) return fromProduct;
   }
+  const fromBrief = matchSilhouette(`${id} ${title}`);
+  if (fromBrief) return fromBrief;
   if (treatment === "wild") return "matcha";
   return "coldbrew";
 }

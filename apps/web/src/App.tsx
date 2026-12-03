@@ -735,11 +735,7 @@ export function App() {
 
   async function handleSetApproval(id: string, approvalState: ApprovalState) {
     const sid = authSessionRef.current;
-    if (liveConfig) {
-      if (!accessToken || !activeOrgId) {
-        setAuthStatusNote("Sign in with Cognito to update approvals.");
-        return;
-      }
+    if (liveConfig && accessToken && activeOrgId) {
       if (approvalState === "pending") return;
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
@@ -773,11 +769,7 @@ export function App() {
   async function handlePromoteFinal(item: CreativeItem) {
     if (!canPromoteToFinal(item) || item.stage !== "draft" || item.promoted) return;
     const sid = authSessionRef.current;
-    if (liveConfig) {
-      if (!accessToken || !activeOrgId) {
-        setAuthStatusNote("Sign in with Cognito to promote finals.");
-        return;
-      }
+    if (liveConfig && accessToken && activeOrgId) {
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         const res = await api.promoteFinal(activeOrgId, item.id);
