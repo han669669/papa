@@ -122,7 +122,11 @@ export async function completeCognitoPkceCallback(config: LiveAuthConfig): Promi
 }
 
 export class ApiRequestError extends Error {
-  constructor(readonly status: number) {
+  constructor(
+    readonly status: number,
+    /** The API's machine-readable `error` value, when the response had one. */
+    readonly code?: string,
+  ) {
     super(`API request failed (${status})`);
   }
 }
@@ -143,7 +147,8 @@ export class PapaApiClient {
       },
     });
     if (!res.ok) {
-      throw new ApiRequestError(res.status);
+      const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+      throw new ApiRequestError(res.status, typeof body?.error === "string" ? body.error : undefined);
     }
     return (await res.json()) as T;
   }

@@ -126,6 +126,14 @@ interface AuditItem {
   at: string;
 }
 
+/** Says what stops an image from being made, from the API's error code. */
+function renderBlockerNote(err: unknown): string {
+  const code = err instanceof ApiRequestError ? err.code : undefined;
+  if (code === "product_photo_missing") return "Add and verify a product photo in Brands, then tap Make image.";
+  if (code === "byok_key_missing") return "Add a fal.ai key in Settings, then tap Make image.";
+  return "The image could not be started. Try again.";
+}
+
 /** Customer-facing names. The stored values stay `wild` and `headline`. */
 const TREATMENT_LABEL: Record<"wild" | "headline", string> = { wild: "Image only", headline: "Image with headline" };
 
@@ -623,17 +631,18 @@ export function App() {
           treatment: batchTreatment,
           title,
           ...(batchTreatment === "headline" ? { headline: title } : {}),
-          prompt: `4:5 editorial product photography for ${title}`,
+          prompt:
+            batchTreatment === "headline"
+              ? "4:5 editorial product photography of the product in a real setting that suits it"
+              : `4:5 editorial product photography for ${title}`,
         });
         if (authSessionRef.current !== sid) return;
         let productionState = res.draft.productionState;
         try {
           await api.queueRender(activeOrgId, res.draft.id);
           productionState = "queued";
-        } catch {
-          setAuthStatusNote(
-            "Brief saved. Add a fal.ai key in Settings, then open a draft and tap Make image.",
-          );
+        } catch (err) {
+          setAuthStatusNote(`Brief saved. ${renderBlockerNote(err)}`);
         }
         if (authSessionRef.current !== sid) return;
         setBatches((prev) => [{ id: res.batch.id, title: res.batch.title }, ...prev]);
@@ -766,9 +775,9 @@ export function App() {
       );
       setAuthStatusNote(null);
       pushAudit("creative.render_queued", draftTitle(id));
-    } catch {
+    } catch (err) {
       if (authSessionRef.current === sid) {
-        setAuthStatusNote("Add a fal.ai key in Settings first.");
+        setAuthStatusNote(renderBlockerNote(err));
       }
     } finally {
       queuingRenderIdsRef.current.delete(id);

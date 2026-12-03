@@ -51,8 +51,10 @@ const SCENE_RULES =
   " The attached photograph shows the real product. Keep its shape, label, colours and proportions exactly as shown." +
   " Do not add, change or invent any text, letters, numbers, logos or watermarks anywhere in the image.";
 
-export function buildScenePrompt(prompt: string, isHeadline: boolean): string {
-  return `${prompt.trim()}${SCENE_RULES}${isHeadline ? " Keep the top third of the frame calm and uncluttered." : ""}`;
+export function buildScenePrompt(prompt: string, isHeadline: boolean, copy: (string | null | undefined)[] = []): string {
+  // Approved copy is placed by code. It must never reach the image model, even when a brief repeats it.
+  const scene = copy.reduce<string>((text, words) => (words ? text.split(words).join("") : text), prompt);
+  return `${scene.trim()}${SCENE_RULES}${isHeadline ? " Keep the top third of the frame calm and uncluttered." : ""}`;
 }
 
 export async function processRenderMessage(
@@ -86,7 +88,7 @@ export async function processRenderMessage(
     const isHeadline = record.creative.treatment === "headline";
     const product = await deps.readMedia(productLockRef.mediaKey);
     const rendered = await deps.falClient.renderFourByFive(falKey, {
-      prompt: buildScenePrompt(record.batch.prompt, isHeadline),
+      prompt: buildScenePrompt(record.batch.prompt, isHeadline, isHeadline ? [record.batch.headline, record.batch.subline] : []),
       stage: record.creative.stage,
       productImage: `data:${product.contentType};base64,${Buffer.from(product.bytes).toString("base64")}`,
     });
@@ -97,9 +99,12 @@ export async function processRenderMessage(
     await deps.invokePixels({ action: "photo_finish_s3", key: rawKey, output_key: finishedKey });
 
     // Copy and logo are placed by code. The model never draws them.
-    const logoRef = (await deps.store.listVisualReferences(msg.orgId, record.batch.brandId)).find(
+    // This product's logo first, then a brand-wide logo. Never the logo of a different product.
+    const logos = (await deps.store.listVisualReferences(msg.orgId, record.batch.brandId)).filter(
       (ref) => ref.kind === "logo" && ref.status === "verified" && ref.mediaKey,
     );
+    const logoRef =
+      logos.find((ref) => ref.productId === record.batch.productId) ?? logos.find((ref) => !ref.productId);
     const composed = await deps.invokePixels({
       action: "compose_s3",
       key: finishedKey,

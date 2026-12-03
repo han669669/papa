@@ -134,6 +134,8 @@ class TestPixelsHandler(unittest.TestCase):
             # Everything the brief form accepts can be placed: a non-breaking space and a 200-character subline.
             res = handler.compose_ad(src, dst, "Zero\u00a0sugar. Always.", "word " * 39 + "ends.", None)
             self.assertTrue(res["copy_exact"])
+            # A character the font cannot draw is a copy mismatch, not a pass.
+            self.assertFalse(handler.compose_ad(src, dst, "日本の朝", None, None)["copy_exact"])
             # A scene-only ad gets no text.
             res = handler.compose_ad(src, dst, None, None, None)
             self.assertNotIn("headline_lines", res)

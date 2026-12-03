@@ -324,6 +324,19 @@ def _worst_lc(arr: np.ndarray, ink: tuple[int, int, int]) -> float:
     )
 
 
+def _font_draws(font: ImageFont.FreeTypeFont, text: str) -> bool:
+    """False when the font has no glyph for a character and would draw a missing-character box."""
+    missing = font.getmask("\uffff")
+    blank = (bytes(missing), missing.size)
+    for ch in set(text):
+        if ch.isspace():
+            continue
+        mask = font.getmask(ch)
+        if (bytes(mask), mask.size) == blank:
+            return False
+    return True
+
+
 def compose_ad(
     src_path: str,
     dst_path: str,
@@ -389,7 +402,8 @@ def compose_ad(
                 "ink_rgb": list(ink),
                 "apca_lc": _worst_lc(band, ink),
                 "copy_exact": " ".join(h_lines) == " ".join(headline.split())
-                and (not subline or " ".join(s_lines) == " ".join(subline.split())),
+                and (not subline or " ".join(s_lines) == " ".join(subline.split()))
+                and _font_draws(h_font, headline + (subline or "")),
             }
         )
 

@@ -107,8 +107,11 @@ export const QaDefectSchema = z.object({
 });
 export type QaDefect = z.infer<typeof QaDefectSchema>;
 
-/** Copy the pixel service can place: no control, format or unassigned characters. Checked before any paid render. */
-const PLACEABLE_COPY = /^[^\p{C}]*$/u;
+/**
+ * Copy the pixel service can place with the bundled font: Latin letters, digits, punctuation and common symbols.
+ * Checked before any paid render. The pixel service checks each glyph again.
+ */
+const PLACEABLE_COPY = /^[\p{Script=Latin}\p{N}\p{P}\p{Sc}\p{Zs}+=<>°™®©]*$/u;
 
 export const CreateBatchInputSchema = z
   .object({
@@ -116,8 +119,8 @@ export const CreateBatchInputSchema = z
     productId: z.string().uuid(),
     treatment: TreatmentSchema,
     title: z.string().trim().min(2).max(140),
-    headline: z.string().trim().max(120).regex(PLACEABLE_COPY, "Copy cannot contain control characters.").optional(),
-    subline: z.string().trim().max(200).regex(PLACEABLE_COPY, "Copy cannot contain control characters.").optional(),
+    headline: z.string().trim().max(120).regex(PLACEABLE_COPY, "Use Latin letters, digits and common punctuation.").optional(),
+    subline: z.string().trim().max(200).regex(PLACEABLE_COPY, "Use Latin letters, digits and common punctuation.").optional(),
     prompt: z.string().trim().min(10).max(2000),
     verifiedFactIds: z.array(z.string().uuid()).default([]),
   })
