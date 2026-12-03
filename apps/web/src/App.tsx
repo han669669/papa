@@ -301,7 +301,11 @@ export function App() {
   }
 
   async function handleCreateExport(scope: "org_snapshot" | "batch_pack") {
-    if (liveConfig && accessToken && activeOrgId && scope === "org_snapshot") {
+    if (liveConfig && accessToken && activeOrgId) {
+      if (scope === "batch_pack") {
+        setAuthStatusNote("Select a live batch from Creative Studio to export a batch pack.");
+        return;
+      }
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         const res = await api.createExport(activeOrgId, "org_snapshot");
@@ -990,7 +994,7 @@ export function App() {
                   <span>{ex.scope}</span>
                   <span style={{ color: PAPA_TOKENS.colors.mutedInk }}>
                     {ex.status} · {ex.createdAt}
-                    {liveConfig && accessToken && activeOrgId && (
+                    {liveConfig && accessToken && activeOrgId && /^[0-9a-f]{8}-/i.test(ex.id) && (
                       <>
                         {" · "}
                         <button
