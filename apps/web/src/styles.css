@@ -173,3 +173,18 @@
     outline-offset: 2px;
   }
 }
+
+/* Touch. Not in a layer, so these rules win over the utility classes on each control. */
+a, button, select, summary, label, [role="tab"] {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+@media (pointer: coarse) {
+  button, select, [role="tab"], [role="menuitem"],
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]) {
+    min-height: 44px;
+  }
+  button { min-width: 44px; }
+  /* iOS zooms the page when a field has text smaller than 16px. */
+  input, select, textarea { font-size: 16px; }
+}

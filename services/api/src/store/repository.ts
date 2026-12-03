@@ -200,6 +200,8 @@ export interface PublicShareView {
     productionState: ProductionState;
     qaStatus: QaStatus;
     approvalState: ApprovalState;
+    /** For the server only. The route signs it and never returns it. */
+    mediaKey: string | null;
   }>;
 }
 
@@ -436,6 +438,12 @@ export interface PapaStore {
   ): Promise<{ share: ShareLinkRecord; rawToken: string } | null>;
   revokeShareLink(orgId: string, actorSub: string, shareId: string): Promise<ShareLinkRecord | null>;
   getPublicShareView(rawToken: string): Promise<PublicShareView | null>;
+  /** A decision made by the holder of an active review link, on a creative of the shared brief only. */
+  setCreativeApprovalByShare(
+    rawToken: string,
+    creativeId: string,
+    input: SetApprovalInput,
+  ): Promise<CreativeRecord | "stale" | null>;
 
   listExports(orgId: string): Promise<ExportRequestRecord[]>;
   getExport(orgId: string, exportId: string): Promise<ExportRequestRecord | null>;
@@ -1022,6 +1030,7 @@ export class MemoryPapaStore implements PapaStore {
         productionState: c.productionState,
         qaStatus: c.qaStatus,
         approvalState: c.approvalState,
+        mediaKey: c.mediaKey ?? null,
       }));
     return {
       label: share.label,
@@ -1035,6 +1044,31 @@ export class MemoryPapaStore implements PapaStore {
       },
       creatives: items,
     };
+  }
+
+  async setCreativeApprovalByShare(
+    rawToken: string,
+    creativeId: string,
+    input: SetApprovalInput,
+  ): Promise<CreativeRecord | "stale" | null> {
+    const hash = hashShareToken(rawToken);
+    const share = this.sharesList.find(
+      (s) => s.tokenHash === hash && s.status === "active" && new Date(s.expiresAt).getTime() > Date.now(),
+    );
+    if (!share) return null;
+    const creative = this.creativesList.find(
+      (c) => c.orgId === share.orgId && c.batchId === share.batchId && c.id === creativeId,
+    );
+    if (!creative || !creative.mediaKey || creative.qaStatus !== "pass") return null;
+    if (creative.mediaKey !== input.reviewedMediaKey) return "stale";
+    creative.approvalState = input.approvalState;
+    creative.approvalNote = input.note ?? null;
+    creative.updatedAt = new Date().toISOString();
+    this.logAudit(share.orgId, "creative.approval", "creative", creativeId, input.approvalState, {
+      shareId: share.id,
+      shareLabel: share.label,
+    });
+    return creative;
   }
 
   async listExports(orgId: string): Promise<ExportRequestRecord[]> {
@@ -2366,7 +2400,68 @@ export class PgPapaStore implements PapaStore {
           productionState: c.productionState as ProductionState,
           qaStatus: c.qaStatus as QaStatus,
           approvalState: c.approvalState as ApprovalState,
+          mediaKey: c.mediaKey,
         })),
+      };
+    });
+  }
+
+  async setCreativeApprovalByShare(
+    rawToken: string,
+    creativeId: string,
+    input: SetApprovalInput,
+  ): Promise<CreativeRecord | "stale" | null> {
+    const tokenHash = hashShareToken(rawToken);
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.share_token_hash', ${tokenHash}, true)`);
+      const [share] = await tx.select().from(shareLinks).where(eq(shareLinks.tokenHash, tokenHash)).limit(1);
+      if (!share || share.status !== "active" || share.expiresAt.getTime() <= Date.now()) return null;
+      await tx.execute(sql`SELECT set_config('app.org_id', ${share.orgId}, true)`);
+      // Hold the link row until this decision commits, so a revoke cannot land between the check and the write.
+      const [live] = await tx
+        .select({ id: shareLinks.id })
+        .from(shareLinks)
+        .where(and(eq(shareLinks.id, share.id), eq(shareLinks.status, "active"), sql`${shareLinks.expiresAt} > now()`))
+        .for("update");
+      if (!live) return null;
+      // Only an image of the shared brief that passed its checks. The link gives no other reach.
+      const inShare = and(
+        eq(creatives.orgId, share.orgId),
+        eq(creatives.batchId, share.batchId),
+        eq(creatives.id, creativeId),
+        eq(creatives.qaStatus, "pass"),
+        sql`${creatives.mediaKey} IS NOT NULL`,
+      );
+      const [updated] = await tx
+        .update(creatives)
+        .set({ approvalState: input.approvalState, approvalNote: input.note ?? null, updatedAt: new Date() })
+        // The check and the write are one statement, so the client cannot decide on an image they did not see.
+        .where(and(inShare, sql`${creatives.mediaKey} = ${input.reviewedMediaKey ?? ""}`))
+        .returning();
+      if (!updated) {
+        const [exists] = await tx.select({ id: creatives.id }).from(creatives).where(inShare);
+        return exists ? "stale" : null;
+      }
+      await tx.insert(auditEvents).values({
+        orgId: share.orgId,
+        action: "creative.approval",
+        targetType: "creative",
+        targetId: creativeId,
+        outcome: input.approvalState,
+        metadata: { shareId: share.id, shareLabel: share.label },
+      });
+      return {
+        ...updated,
+        stage: updated.stage as CreativeStage,
+        treatment: updated.treatment as Treatment,
+        width: Number(updated.width),
+        height: Number(updated.height),
+        productionState: updated.productionState as ProductionState,
+        approvalState: updated.approvalState as ApprovalState,
+        qaStatus: updated.qaStatus as QaStatus,
+        qaDefects: updated.qaDefects as QaDefect[],
+        createdAt: updated.createdAt.toISOString(),
+        updatedAt: updated.updatedAt.toISOString(),
       };
     });
   }
