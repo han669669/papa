@@ -405,7 +405,7 @@ export interface PapaStore {
     actorSub: string,
     creativeId: string,
     input: SetApprovalInput,
-  ): Promise<CreativeRecord | null>;
+  ): Promise<CreativeRecord | "stale" | null>;
   promoteToFinal(
     orgId: string,
     actorSub: string,
@@ -440,6 +440,8 @@ export interface PapaStore {
   listExports(orgId: string): Promise<ExportRequestRecord[]>;
   getExport(orgId: string, exportId: string): Promise<ExportRequestRecord | null>;
   createExport(orgId: string, actorSub: string, input: CreateExportInput): Promise<ExportRequestRecord | null>;
+  /** Removes the record of an export whose artifact was never written. */
+  deleteExport(orgId: string, exportId: string): Promise<void>;
   buildExportBundle(
     orgId: string,
     scope: "org_snapshot" | "batch_pack",
@@ -812,9 +814,10 @@ export class MemoryPapaStore implements PapaStore {
     actorSub: string,
     creativeId: string,
     input: SetApprovalInput,
-  ): Promise<CreativeRecord | null> {
+  ): Promise<CreativeRecord | "stale" | null> {
     const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
     if (!creative) return null;
+    if (input.approvalState === "approved" && creative.mediaKey && creative.mediaKey !== input.reviewedMediaKey) return "stale";
     creative.approvalState = input.approvalState;
     creative.approvalNote = input.note ?? null;
     creative.updatedAt = new Date().toISOString();
@@ -1092,13 +1095,18 @@ export class MemoryPapaStore implements PapaStore {
       scope: input.scope,
       batchId: scopedBatchId,
       status: "completed",
-      artifactKey: `obj/${randomUUID()}.json`,
+      artifactKey: `obj/${randomUUID()}.${input.scope === "batch_pack" ? "zip" : "json"}`,
       createdAt: now,
       completedAt: now,
     };
     this.exportsList.unshift(rec);
     this.logAudit(orgId, "export.create", "export_request", rec.id, "ok", { actorSub, scope: input.scope });
     return rec;
+  }
+
+  async deleteExport(orgId: string, exportId: string): Promise<void> {
+    this.exportsList = this.exportsList.filter((e) => !(e.orgId === orgId && e.id === exportId));
+    this.logAudit(orgId, "export.create", "export_request", exportId, "failed", {});
   }
 
   async deleteOrg(
@@ -1918,14 +1926,29 @@ export class PgPapaStore implements PapaStore {
     actorSub: string,
     creativeId: string,
     input: SetApprovalInput,
-  ): Promise<CreativeRecord | null> {
+  ): Promise<CreativeRecord | "stale" | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const [updated] = await tx
         .update(creatives)
         .set({ approvalState: input.approvalState, approvalNote: input.note ?? null, updatedAt: new Date() })
-        .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)))
+        .where(
+          and(
+            eq(creatives.orgId, orgId),
+            eq(creatives.id, creativeId),
+            // The check and the write are one statement, so a render that lands in between cannot be approved unseen.
+            input.approvalState === "approved"
+              ? sql`(${creatives.mediaKey} IS NULL OR ${creatives.mediaKey} = ${input.reviewedMediaKey ?? ""})`
+              : undefined,
+          ),
+        )
         .returning();
-      if (!updated) return null;
+      if (!updated) {
+        const [exists] = await tx
+          .select({ id: creatives.id })
+          .from(creatives)
+          .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)));
+        return exists ? "stale" : null;
+      }
 
       await tx.insert(auditEvents).values({
         orgId,
@@ -2480,7 +2503,7 @@ export class PgPapaStore implements PapaStore {
           scope: input.scope,
           batchId: scopedBatchId,
           status: "completed",
-          artifactKey: `obj/${randomUUID()}.json`,
+          artifactKey: `obj/${randomUUID()}.${input.scope === "batch_pack" ? "zip" : "json"}`,
           completedAt: now,
         })
         .returning();
@@ -2503,6 +2526,20 @@ export class PgPapaStore implements PapaStore {
         createdAt: row.createdAt.toISOString(),
         completedAt: row.completedAt ? row.completedAt.toISOString() : null,
       };
+    });
+  }
+
+  async deleteExport(orgId: string, exportId: string): Promise<void> {
+    await withTenantTx(this.db, orgId, async (tx) => {
+      await tx.delete(exportRequests).where(and(eq(exportRequests.orgId, orgId), eq(exportRequests.id, exportId)));
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "export.create",
+        targetType: "export_request",
+        targetId: exportId,
+        outcome: "failed",
+        metadata: {},
+      });
     });
   }
 

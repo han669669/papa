@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
-import { DeleteObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import type { QaDefect } from "@papa/domain";
 import { deriveQaStatus } from "@papa/domain";
 import { createDataApiDb } from "./db/rls.js";
@@ -21,6 +21,7 @@ export interface RenderWorkerDeps {
   falClient: FalClient;
   uploadMedia(key: string, body: Uint8Array, contentType: string): Promise<void>;
   deleteMedia?(key: string): Promise<void>;
+  readMedia(key: string): Promise<{ bytes: Uint8Array; contentType: string }>;
   invokePixels(payload: Record<string, unknown>): Promise<Record<string, unknown>>;
   fetchImageBytes(url: string): Promise<{ bytes: Uint8Array; contentType: string }>;
 }
@@ -46,6 +47,27 @@ async function defaultFetchImageBytes(url: string): Promise<{ bytes: Uint8Array;
   }
 }
 
+const SCENE_RULES =
+  " The attached photograph shows the real product. Keep its shape, label, colours and proportions exactly as shown." +
+  " Do not add, change or invent any text, letters, numbers, logos or watermarks anywhere in the image.";
+
+export function buildScenePrompt(prompt: string, isHeadline: boolean, copy: (string | null | undefined)[] = []): string {
+  // Approved copy is placed by code. It must never reach the image model, even when a brief repeats it.
+  // Whole words only: a "GO" headline must not cut "GOLDEN hour".
+  const scene = copy.reduce<string>(
+    (text, words) =>
+      words
+        ? text.replace(
+            new RegExp(`(?<![\\p{L}\\p{N}])${words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "gu"),
+            "",
+          )
+        : text,
+    // Stored copy is NFC. Compare in the same form, or a pasted accent hides the match.
+    prompt.normalize("NFC"),
+  );
+  return `${scene.trim()}${SCENE_RULES}${isHeadline ? " Keep the top third of the frame calm and uncluttered." : ""}`;
+}
+
 export async function processRenderMessage(
   deps: RenderWorkerDeps,
   msg: RenderQueueMessage,
@@ -63,35 +85,71 @@ export async function processRenderMessage(
     return;
   }
 
+  // The scene model must work from the real product. No photograph, no render.
+  const productLockRef = await deps.store.getProductLockReference(msg.orgId, record.batch.productId);
+  if (!productLockRef?.mediaKey) {
+    await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, "Add and verify a product photo first.");
+    return;
+  }
+
   const rawKey = `obj/${randomUUID()}.png`;
+  const finishedKey = `obj/${randomUUID()}.png`;
   const finalKey = `obj/${randomUUID()}.png`;
   try {
-    const headlineNote =
-      record.creative.treatment === "headline" && record.batch.headline
-        ? ` Include clean, high-contrast editorial headline text: "${record.batch.headline}"${record.batch.subline ? ` with subline "${record.batch.subline}"` : ""}.`
-        : "";
+    const isHeadline = record.creative.treatment === "headline";
+    if (isHeadline) {
+      // Ask before the paid call: a headline the font cannot draw or fit would waste the scene.
+      const copy = await deps.invokePixels({
+        action: "check_copy",
+        headline: record.batch.headline,
+        ...(record.batch.subline ? { subline: record.batch.subline } : {}),
+      });
+      if (copy.placeable !== true) {
+        await deps.store.failRenderJob(
+          msg.orgId,
+          msg.jobId,
+          msg.creativeId,
+          "The headline has a character or a word that cannot be placed. Change it, then make the image again.",
+        );
+        return;
+      }
+    }
+    const product = await deps.readMedia(productLockRef.mediaKey);
     const rendered = await deps.falClient.renderFourByFive(falKey, {
-      prompt: `${record.batch.prompt}${headlineNote}`,
+      prompt: buildScenePrompt(record.batch.prompt, isHeadline, isHeadline ? [record.batch.headline, record.batch.subline] : []),
       stage: record.creative.stage,
+      productImage: `data:${product.contentType};base64,${Buffer.from(product.bytes).toString("base64")}`,
     });
     const { bytes, contentType } = await deps.fetchImageBytes(rendered.imageUrl);
     await deps.uploadMedia(rawKey, bytes, contentType);
 
     await deps.invokePixels({ action: "verify_s3_4x5", key: rawKey });
-    await deps.invokePixels({ action: "photo_finish_s3", key: rawKey, output_key: finalKey });
-    if (deps.deleteMedia) {
-      await deps.deleteMedia(rawKey).catch(() => {});
-    }
+    await deps.invokePixels({ action: "photo_finish_s3", key: rawKey, output_key: finishedKey });
+
+    // Copy and logo are placed by code. The model never draws them.
+    // This product's logo first, then a brand-wide logo. Never another product's logo: the ad gets none
+    // and a LOGO_MISSING warning instead.
+    const logos = (await deps.store.listVisualReferences(msg.orgId, record.batch.brandId)).filter(
+      (ref) => ref.kind === "logo" && ref.status === "verified" && ref.mediaKey,
+    );
+    const logoRef =
+      logos.find((ref) => ref.productId === record.batch.productId) ??
+      logos.find((ref) => !ref.productId);
+    const composed = await deps.invokePixels({
+      action: "compose_s3",
+      key: finishedKey,
+      output_key: finalKey,
+      ...(isHeadline ? { headline: record.batch.headline, subline: record.batch.subline || undefined } : {}),
+      ...(logoRef?.mediaKey ? { logo_key: logoRef.mediaKey } : {}),
+    });
 
     const defects: QaDefect[] = [];
-    if (record.creative.treatment === "headline") {
-      const contrast = await deps.invokePixels({
-        action: "check_headline_contrast",
-        key: finalKey,
-        zone: "top",
-      });
-      if (contrast.passes_lc40 !== true) {
-        const lc = typeof contrast.apca_lc === "number" ? contrast.apca_lc : 0;
+    if (isHeadline) {
+      if (composed.copy_exact !== true) {
+        defects.push({ code: "COPY_MISMATCH", severity: "critical", message: "The text on the ad does not match your words." });
+      }
+      const lc = typeof composed.apca_lc === "number" ? composed.apca_lc : 0;
+      if (lc < 40) {
         defects.push({
           code: "APCA_LOW_CONTRAST",
           severity: "critical",
@@ -99,12 +157,15 @@ export async function processRenderMessage(
         });
       }
     }
+    if (!logoRef) {
+      defects.push({ code: "LOGO_MISSING", severity: "warning", message: "No verified logo is saved for this brand, so none was placed." });
+    }
 
-    const productLockRef = await deps.store.getProductLockReference(msg.orgId, record.batch.productId);
-    if (productLockRef) {
+    {
       const lockCheck = await deps.invokePixels({
         action: "check_product_lock_s3",
-        key: finalKey,
+        // The scene before copy and logo: placed text must not count as part of the product.
+        key: finishedKey,
         reference_key: productLockRef.mediaKey,
       });
       if (lockCheck.passes_product_lock !== true) {
@@ -116,6 +177,9 @@ export async function processRenderMessage(
       }
     }
 
+    if (deps.deleteMedia) {
+      await Promise.all([rawKey, finishedKey].map((key) => deps.deleteMedia!(key).catch(() => {})));
+    }
     await deps.store.completeRenderJob(
       msg.orgId,
       msg.jobId,
@@ -131,7 +195,7 @@ export async function processRenderMessage(
     }
   } catch (err) {
     if (deps.deleteMedia) {
-      await Promise.all([rawKey, finalKey].map((key) => deps.deleteMedia!(key).catch(() => {})));
+      await Promise.all([rawKey, finishedKey, finalKey].map((key) => deps.deleteMedia!(key).catch(() => {})));
     }
     await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, "Creative render pipeline failed.");
     if (options?.rethrowOnError) {
@@ -177,6 +241,15 @@ export async function handler(event: {
           SSEKMSKeyId: byokKmsKeyArn,
         }),
       );
+    },
+    async readMedia(key) {
+      const out = await s3.send(new GetObjectCommand({ Bucket: mediaBucket, Key: key }));
+      if (!out.Body) throw new Error("Media object is empty.");
+      // The length is known before the body is read, so an oversized object is never buffered.
+      if (out.ContentLength === undefined || out.ContentLength > MAX_IMAGE_BYTES) {
+        throw new Error("Product photo is too large.");
+      }
+      return { bytes: await out.Body.transformToByteArray(), contentType: out.ContentType ?? "image/png" };
     },
     async deleteMedia(key) {
       await s3.send(new DeleteObjectCommand({ Bucket: mediaBucket, Key: key }));

@@ -109,6 +109,12 @@ export function createApp(config: AppConfig) {
   const verifyToken = buildVerifier(config);
   const authorizeOrgGrant = buildGrantAuthorizer(config);
   const store = config.store;
+  /** The pixel service is the authority on what the font can draw and fit. Used by REST and MCP before a brief is saved. */
+  const copyIsPlaceable = async (headline: string, subline?: string | null): Promise<boolean> => {
+    if (!config.invokePixels) return true;
+    const out = await config.invokePixels({ action: "check_copy", headline, ...(subline ? { subline } : {}) });
+    return out.placeable === true;
+  };
   const parallelClient = config.parallelClient ?? createParallelClient();
 
   // API Gateway adds the CORS headers. The preflight itself must still answer 2xx, or browsers block every call.
@@ -184,6 +190,7 @@ export function createApp(config: AppConfig) {
       deleteMediaKeys: config.exportStorage
         ? (keys) => config.exportStorage!.deleteMediaKeys(keys)
         : undefined,
+      copyIsPlaceable,
     });
     if (res.status === 202) {
       return c.body(null, 202);
@@ -403,6 +410,12 @@ export function createApp(config: AppConfig) {
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
     const parsed = CreateBatchInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    if (parsed.data.headline && !(await copyIsPlaceable(parsed.data.headline, parsed.data.subline))) {
+      return c.json(
+        { error: "copy_not_placeable", message: "The headline has a character or a word that cannot be placed." },
+        400,
+      );
+    }
     const created = await store!.createBatch(member.orgId, user.sub, parsed.data);
     if (!created) return c.json({ error: "product_not_found" }, 404);
     return c.json(created, 201);
@@ -443,6 +456,9 @@ export function createApp(config: AppConfig) {
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     const creative = await store!.setCreativeApproval(member.orgId, user.sub, creativeId, parsed.data);
     if (!creative) return c.json({ error: "not_found" }, 404);
+    if (creative === "stale") {
+      return c.json({ error: "stale_image", message: "This image changed. Look at the new one, then approve." }, 409);
+    }
     return c.json({ creative });
   });
 
@@ -489,6 +505,11 @@ export function createApp(config: AppConfig) {
     if (!falKey) {
       return c.json({ error: "byok_key_missing", message: "Configure a fal.ai BYOK API key first." }, 400);
     }
+    const target = await store!.getCreativeWithBatch(member.orgId, creativeId);
+    if (!target) return c.json({ error: "not_found" }, 404);
+    if (!(await store!.getProductLockReference(member.orgId, target.batch.productId))) {
+      return c.json({ error: "product_photo_missing", message: "Add and verify a product photo first." }, 409);
+    }
     const job = await store!.queueRenderJob(member.orgId, user.sub, creativeId);
     if (!job) return c.json({ error: "not_found" }, 404);
     if (config.enqueueRender) {
@@ -526,7 +547,7 @@ export function createApp(config: AppConfig) {
     if (!config.exportStorage) return c.json({ error: "media_storage_not_configured" }, 503);
     const url = await config.exportStorage.presignDownload(found.creative.mediaKey, 300);
     c.header("Cache-Control", "no-store");
-    return c.json({ url, expiresInSeconds: 300 });
+    return c.json({ url, mediaKey: found.creative.mediaKey, expiresInSeconds: 300 });
   });
 
   app.post("/v1/orgs/:orgId/shares", async (c) => {
@@ -582,13 +603,46 @@ export function createApp(config: AppConfig) {
     if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
     const parsed = CreateExportInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    // A pack holds finished images. Refuse before a record is made when there are none.
+    let packItems: { key: string; name: string }[] = [];
+    if (parsed.data.scope === "batch_pack" && parsed.data.batchId && config.exportStorage) {
+      if (!config.invokePixels) return c.json({ error: "pixel_service_not_configured" }, 503);
+      const creatives = await store!.listCreatives(member.orgId, parsed.data.batchId);
+      packItems = creatives
+        // A final that failed its checks, or that a reviewer sent back, does not ship.
+        .filter(
+          (cr) =>
+            cr.stage === "final" &&
+            cr.mediaKey &&
+            cr.qaStatus === "pass" &&
+            cr.approvalState !== "changes_requested" &&
+            cr.approvalState !== "rejected",
+        )
+        .slice(0, 20)
+        .map((cr, index) => ({ key: cr.mediaKey!, name: `final-${String(index + 1).padStart(2, "0")}` }));
+      if (creatives.length === 0) return c.json({ error: "batch_not_found" }, 404);
+      if (packItems.length === 0) {
+        return c.json({ error: "no_finals_ready", message: "Make at least one final image first." }, 409);
+      }
+    }
     const exp = await store!.createExport(member.orgId, user.sub, parsed.data);
     if (!exp) return c.json({ error: "batch_not_found" }, 404);
     let downloadUrl: string | null = null;
     if (config.exportStorage && exp.artifactKey) {
       const bundle = await store!.buildExportBundle(member.orgId, parsed.data.scope, exp.batchId);
-      const encoded = new TextEncoder().encode(JSON.stringify(bundle, null, 2));
-      await config.exportStorage.writeArtifact(exp.artifactKey, encoded, "application/json");
+      const manifest = JSON.stringify(bundle, null, 2);
+      if (parsed.data.scope === "batch_pack") {
+        const packed = await config
+          .invokePixels!({ action: "pack_s3", items: packItems, manifest, output_key: exp.artifactKey })
+          .catch(() => ({ ok: false }));
+        if (packed.ok !== true) {
+          // No ZIP exists, so the history must not offer one.
+          await store!.deleteExport(member.orgId, exp.id);
+          return c.json({ error: "pack_failed", message: "The pack could not be built. Try again." }, 502);
+        }
+      } else {
+        await config.exportStorage.writeArtifact(exp.artifactKey, new TextEncoder().encode(manifest), "application/json");
+      }
       downloadUrl = await config.exportStorage.presignDownload(exp.artifactKey, 300);
     }
     c.header("Cache-Control", "no-store");

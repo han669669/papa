@@ -110,6 +110,65 @@ class TestPixelsHandler(unittest.TestCase):
             rgba_lock = handler.check_product_lock_proportions(good_path, rgba_ref)
             self.assertTrue(rgba_lock["passes_product_lock"])
 
+    def test_compose_places_exact_copy_and_logo(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src, dst, logo = (os.path.join(td, n) for n in ("src.png", "dst.png", "logo.png"))
+            # A mid-grey scene has poor contrast for both inks, so the scrim must act.
+            Image.new("RGB", (1024, 1280), (128, 128, 128)).save(src)
+            Image.new("RGBA", (400, 100), (255, 0, 0, 255)).save(logo)
+            res = handler.compose_ad(src, dst, "Steeped 18 hours. Never bitter.", "Zero sugar.", logo)
+            self.assertTrue(res["copy_exact"])
+            self.assertEqual(" ".join(res["headline_lines"]), "Steeped 18 hours. Never bitter.")
+            self.assertGreaterEqual(res["apca_lc"], 40.0)
+            self.assertTrue(res["logo_placed"])
+            with Image.open(dst) as out:
+                self.assertEqual(out.size, (1024, 1280))
+                # The logo is the real pixels, bottom left.
+                self.assertEqual(out.convert("RGB").getpixel((90, 1280 - 80)), (255, 0, 0))
+                # The scene below the copy and scrim is not changed.
+                self.assertEqual(out.convert("RGB").getpixel((512, 900)), (128, 128, 128))
+            with self.assertRaises(handler.Refused):
+                handler.compose_ad(src, dst, "x" * 201, None, None)
+            with self.assertRaises(handler.Refused):
+                handler.compose_ad(src, dst, "Line\x07bell", None, None)
+            # Everything the brief form accepts can be placed: a non-breaking space and a 200-character subline.
+            res = handler.compose_ad(src, dst, "Zero\u00a0sugar. Always.", "word " * 39 + "ends.", None)
+            self.assertTrue(res["copy_exact"])
+            # A character the font cannot draw is a copy mismatch, not a pass.
+            self.assertFalse(handler.compose_ad(src, dst, "日本の朝", None, None)["copy_exact"])
+            # The same answer is available before a scene is bought.
+            self.assertTrue(handler.lambda_handler({"action": "check_copy", "headline": "Six cartons. Ready to pour."})["placeable"])
+            self.assertFalse(handler.lambda_handler({"action": "check_copy", "headline": "日本の朝"})["placeable"])
+            self.assertFalse(handler.lambda_handler({"action": "check_copy", "headline": "W" * 120})["placeable"])
+            # A scene-only ad gets no text.
+            res = handler.compose_ad(src, dst, None, None, None)
+            self.assertNotIn("headline_lines", res)
+
+    def test_pack_holds_png_jpeg_and_manifest(self) -> None:
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as td:
+            src, dst = os.path.join(td, "a.png"), os.path.join(td, "pack.zip")
+            Image.new("RGB", (1536, 1920), (40, 90, 60)).save(src)
+            res = handler.build_pack([(src, "final-01")], '{"version":"papa.export.v1"}', dst)
+            self.assertEqual(res["files"], ["png/final-01.png", "jpeg/final-01.jpg", "manifest.json"])
+            with zipfile.ZipFile(dst) as pack:
+                self.assertEqual(sorted(pack.namelist()), ["jpeg/final-01.jpg", "manifest.json", "png/final-01.png"])
+                for name, fmt in (("png/final-01.png", "PNG"), ("jpeg/final-01.jpg", "JPEG")):
+                    with Image.open(pack.open(name)) as img:
+                        self.assertEqual((img.format, img.size), (fmt, (1536, 1920)))
+        # Path tricks in file names and keys are refused before any download.
+        os.environ["MEDIA_BUCKET"] = "test-bucket"
+        bad = handler.lambda_handler(
+            {
+                "action": "pack_s3",
+                "items": [{"key": "obj/9f86d081-884c-7d65-9a2f-eaa0c55ad015.png", "name": "../x"}],
+                "manifest": "{}",
+                "output_key": "obj/9f86d081-884c-7d65-9a2f-eaa0c55ad015.zip",
+            }
+        )
+        self.assertEqual(bad["error"], "refused")
+
     def test_safe_s3_download_rejects_oversized(self) -> None:
         class FakeS3:
             def head_object(self, **_kwargs):

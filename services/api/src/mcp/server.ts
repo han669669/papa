@@ -31,6 +31,8 @@ export interface JsonRpcRequest {
 }
 
 export interface McpContext {
+  /** Says if the pixel service can place this copy exactly. */
+  copyIsPlaceable?: (headline: string, subline?: string | null) => Promise<boolean>;
   orgId: string;
   actorSub: string;
   actorRole?: OrgRole;
@@ -120,7 +122,7 @@ const MCP_TOOLS = [
   },
   {
     name: "batches_list",
-    description: "List WILD and HEADLINE creative batches in the active organisation.",
+    description: "List creative batches in the active organisation. treatment is wild (image only) or headline (image with the exact headline).",
     inputSchema: {
       type: "object",
       properties: { brandId: { type: "string" } },
@@ -129,7 +131,7 @@ const MCP_TOOLS = [
   },
   {
     name: "batch_create",
-    description: "Create a WILD or HEADLINE creative batch and initial 1024x1280 4:5 draft creative.",
+    description: "Create a creative batch and its first 1024x1280 4:5 draft. treatment wild is image only; treatment headline places the exact headline and subline by code.",
     inputSchema: {
       type: "object",
       properties: {
@@ -171,13 +173,15 @@ const MCP_TOOLS = [
   },
   {
     name: "creative_set_approval",
-    description: "Set human approval state independently from production state.",
+    description:
+      "Set human approval state independently from production state. To approve a rendered creative, pass reviewedMediaKey: the mediaKey of the image that was reviewed.",
     inputSchema: {
       type: "object",
       properties: {
         creativeId: { type: "string" },
         approvalState: { type: "string", enum: ["pending", "approved", "rejected", "changes_requested"] },
         note: { type: "string" },
+        reviewedMediaKey: { type: "string" },
       },
       required: ["creativeId", "approvalState"],
       additionalProperties: false,
@@ -428,6 +432,9 @@ export async function handleMcpMessage(
       if (isReadOnly) return rpcError(id, -32001, "Agent grant is read-only.");
       const parsed = CreateBatchInputSchema.safeParse(args);
       if (!parsed.success) return rpcError(id, -32602, parsed.error.issues[0]?.message ?? "Invalid arguments.");
+      if (parsed.data.headline && ctx.copyIsPlaceable && !(await ctx.copyIsPlaceable(parsed.data.headline, parsed.data.subline))) {
+        return rpcError(id, -32602, "The headline has a character or a word that cannot be placed.");
+      }
       const created = await ctx.store.createBatch(ctx.orgId, ctx.actorSub, parsed.data);
       if (!created) return rpcError(id, -32602, "Brand or product not found in active organisation.");
       return textResult(id, created);
@@ -451,10 +458,17 @@ export async function handleMcpMessage(
       if (isReadOnly) return rpcError(id, -32001, "Agent grant is read-only.");
       const creativeId = typeof args.creativeId === "string" ? args.creativeId : "";
       if (!UUID_RE.test(creativeId)) return rpcError(id, -32602, "creativeId must be a valid UUID.");
-      const parsed = SetApprovalInputSchema.safeParse({ approvalState: args.approvalState, note: args.note });
+      const parsed = SetApprovalInputSchema.safeParse({
+        approvalState: args.approvalState,
+        note: args.note,
+        reviewedMediaKey: args.reviewedMediaKey,
+      });
       if (!parsed.success) return rpcError(id, -32602, parsed.error.issues[0]?.message ?? "Invalid arguments.");
       const creative = await ctx.store.setCreativeApproval(ctx.orgId, ctx.actorSub, creativeId, parsed.data);
       if (!creative) return rpcError(id, -32602, "Creative not found in active organisation.");
+      if (creative === "stale") {
+        return rpcError(id, -32002, "The image changed or reviewedMediaKey is missing. Read the creative again, look at the image, then approve with its mediaKey.");
+      }
       return textResult(id, { creative });
     }
     if (name === "creative_promote_final") {

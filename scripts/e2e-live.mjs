@@ -101,6 +101,7 @@ const context = await browser.newContext({ viewport: { width: 1440, height: 900 
 const page = await context.newPage();
 const consoleErrors = [];
 page.on("console", (m) => m.type() === "error" && consoleErrors.push(m.text().slice(0, 200)));
+page.on("response", (r) => r.status() >= 500 && consoleErrors.push(`${r.status()} ${r.request().method()} ${new URL(r.url()).pathname}`));
 
 try {
   await step("setup: temporary Cognito user", async () => {
@@ -314,7 +315,7 @@ try {
       const res = await rest(webToken, `/v1/orgs/${orgId}${path}`);
       return { status: res.status, json: await res.json().catch(() => ({})) };
     };
-    let brandId, productId, factId, batchId, creatives, draft;
+    let brandId, productId, factId, batchId, creatives, draft, finalId;
 
     await step("make: brand, product and one verified fact", async () => {
       const brand = await post("/brands", { name: "E2E Test Brand", slug: `e2e-${Date.now()}` });
@@ -336,6 +337,16 @@ try {
       expect(put.ok, `upload -> ${put.status}`);
       const verified = await post(`/brands/${brandId}/references/${ref.json.reference.id}/verify`);
       expect(verified.json.reference?.status === "verified", `verify -> ${verified.status} ${verified.json.reference?.status ?? verified.json.error}`);
+    });
+
+    await step("make: brand logo uploads and verifies", async () => {
+      const ref = await post(`/brands/${brandId}/references`, { kind: "logo", label: "E2E logo", contentType: "image/png" });
+      expect(ref.status === 201 && ref.json.uploadUrl, `logo -> ${ref.status}`);
+      const png = readFileSync(new URL("./fixtures/e2e-logo.png", import.meta.url));
+      const put = await fetch(ref.json.uploadUrl, { method: "PUT", headers: { "content-type": "image/png" }, body: png });
+      expect(put.ok, `upload -> ${put.status}`);
+      const verified = await post(`/brands/${brandId}/references/${ref.json.reference.id}/verify`);
+      expect(verified.json.reference?.status === "verified", `verify -> ${verified.status}`);
     });
 
     await step("make: provider key is stored and never returned", async () => {
@@ -370,6 +381,9 @@ try {
       const [w, h] = [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
       expect(img.ok && w * 5 === h * 4, `image ${img.status} ${w}x${h}`);
       writeFileSync("e2e-live-draft.png", bytes);
+      const codes = (draft.qaDefects ?? []).map((d) => d.code);
+      expect(!codes.includes("COPY_MISMATCH"), "the copy on the ad is not the copy in the brief");
+      expect(!codes.includes("LOGO_MISSING"), "the saved logo was not placed");
       const direct = await fetch(media.json.url.split("?")[0]);
       expect(direct.status === 403, `unsigned storage address -> ${direct.status}`);
     });
@@ -385,12 +399,40 @@ try {
       const qa = await post(`/creatives/${draft.id}/qa`, { defects: [], apcaLc: 75 });
       expect(qa.json.creative?.qaStatus === "pass", `qa -> ${qa.status}`);
       const early = await post(`/creatives/${draft.id}/promote-final`);
-      const approval = await post(`/creatives/${draft.id}/approval`, { approvalState: "approved" });
+      const seen = await get(`/creatives/${draft.id}/media`);
+      const blind = await post(`/creatives/${draft.id}/approval`, { approvalState: "approved" });
+      expect(blind.status === 409, `approval that names no image -> ${blind.status}`);
+      const wrong = await post(`/creatives/${draft.id}/approval`, { approvalState: "approved", reviewedMediaKey: "obj/00000000-0000-4000-8000-000000000000.png" });
+      expect(wrong.status === 409, `approval of another image -> ${wrong.status}`);
+      const approval = await post(`/creatives/${draft.id}/approval`, { approvalState: "approved", reviewedMediaKey: seen.json.mediaKey });
       expect(approval.status === 200, `approve -> ${approval.status} ${JSON.stringify(approval.json).slice(0, 200)}`);
       const promote = early.status === 201 ? early : await post(`/creatives/${draft.id}/promote-final`);
       expect(promote.status === 201, `promote -> ${promote.status} ${JSON.stringify(promote.json).slice(0, 200)}`);
       expect(early.status !== 201, "an unapproved draft became a final");
       expect(promote.json.creative?.stage === "final", "final missing");
+      finalId = promote.json.creative.id;
+    });
+
+    await step("export: a pack with no finished final is refused", async () => {
+      const exp = await post("/exports", { scope: "batch_pack", batchId });
+      expect(exp.status === 409, `export with no final image -> ${exp.status}`);
+    });
+
+    await step("make: the final renders at 1536 x 1920", async () => {
+      const render = await post(`/creatives/${finalId}/render`);
+      expect(render.status === 202, `render -> ${render.status} ${JSON.stringify(render.json).slice(0, 200)}`);
+      let final;
+      for (let i = 0; i < 60; i += 1) {
+        await new Promise((r) => setTimeout(r, 5000));
+        final = (await get(`/creatives?batchId=${batchId}`)).json.creatives.find((c) => c.id === finalId);
+        if (final.mediaKey || /fail/.test(final.productionState)) break;
+      }
+      expect(final.mediaKey, `no final image; state ${final.productionState}`);
+      const media = await get(`/creatives/${finalId}/media`);
+      const bytes = Buffer.from(await (await fetch(media.json.url)).arrayBuffer());
+      const [w, h] = [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
+      expect(w === 1536 && h === 1920, `final is ${w}x${h}`);
+      writeFileSync("e2e-live-final.png", bytes);
     });
 
     await step("review: link shows the work without internal fields, then revokes", async () => {
@@ -405,12 +447,18 @@ try {
       expect((await fetch(`${API}${share.json.reviewPath}`)).status === 404, "revoked link still opens");
     });
 
-    await step("export: batch pack downloads", async () => {
+    await step("export: pack is a ZIP with the PNG, the JPEG and the manifest", async () => {
       const exp = await post("/exports", { scope: "batch_pack", batchId });
-      expect(exp.status === 201 && exp.json.downloadUrl, `export -> ${exp.status}`);
+      expect(exp.status === 201 && exp.json.downloadUrl, `export -> ${exp.status} ${JSON.stringify(exp.json).slice(0, 200)}`);
       const file = await fetch(exp.json.downloadUrl);
       expect(file.ok, `download -> ${file.status}`);
-      writeFileSync("e2e-live-export.bin", Buffer.from(await file.arrayBuffer()));
+      const zip = Buffer.from(await file.arrayBuffer());
+      writeFileSync("e2e-live-pack.zip", zip);
+      expect(zip.subarray(0, 2).toString() === "PK", "the pack is not a ZIP");
+      const listing = zip.toString("latin1");
+      for (const name of ["png/final-01.png", "jpeg/final-01.jpg", "manifest.json"]) {
+        expect(listing.includes(name), `the pack has no ${name}`);
+      }
     });
   }
 

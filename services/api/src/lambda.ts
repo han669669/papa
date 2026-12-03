@@ -122,7 +122,7 @@ const app = createApp({
             );
           },
           async deleteMediaKeys(keys) {
-            const safeKeys = keys.filter((k) => /^obj\/[a-f0-9-]+\.(png|jpg|jpeg|webp|json)$/.test(k));
+            const safeKeys = keys.filter((k) => /^obj\/[a-f0-9-]+\.(png|jpg|jpeg|webp|json|zip)$/.test(k));
             for (let i = 0; i < safeKeys.length; i += 1000) {
               const chunk = safeKeys.slice(i, i + 1000);
               await s3.send(

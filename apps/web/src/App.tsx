@@ -40,6 +40,7 @@ import {
   clearStoredAccessToken,
   completeCognitoPkceCallback,
   getStoredAccessToken,
+  ApiRequestError,
   PapaApiClient,
   readLiveAuthConfig,
   startCognitoPkceLogin,
@@ -124,6 +125,17 @@ interface AuditItem {
   targetId?: string;
   at: string;
 }
+
+/** Says what stops an image from being made, from the API's error code. */
+function renderBlockerNote(err: unknown): string {
+  const code = err instanceof ApiRequestError ? err.code : undefined;
+  if (code === "product_photo_missing") return "Add and verify a product photo in Brands, then tap Make image.";
+  if (code === "byok_key_missing") return "Add a fal.ai key in Settings, then tap Make image.";
+  return "The image could not be started. Try again.";
+}
+
+/** Customer-facing names. The stored values stay `wild` and `headline`. */
+const TREATMENT_LABEL: Record<"wild" | "headline", string> = { wild: "Image only", headline: "Image with headline" };
 
 function slugify(input: string): string {
   return input
@@ -226,6 +238,9 @@ export function App() {
   const [selectedBatchId, setSelectedBatchId] = useState("");
   const [lightboxCreativeId, setLightboxCreativeId] = useState<string | null>(null);
   const [mediaUrls, setMediaUrls] = useState<Record<string, string>>({});
+  // The image version on screen for each ad. An approval names it, so an unseen new image cannot be approved.
+  const shownMediaKeysRef = useRef<Record<string, string>>({});
+  const pendingMediaKeysRef = useRef<Record<string, { url: string; mediaKey: string }>>({});
   const [showNewDraft, setShowNewDraft] = useState(false);
   const [batchPreset, setBatchPreset] = useState<"focused" | "standard" | "expanded">("standard");
   const [isOffline, setIsOffline] = useState<boolean>(
@@ -616,17 +631,18 @@ export function App() {
           treatment: batchTreatment,
           title,
           ...(batchTreatment === "headline" ? { headline: title } : {}),
-          prompt: `4:5 editorial product photography for ${title}`,
+          prompt:
+            batchTreatment === "headline"
+              ? "4:5 editorial product photography of the product in a real setting that suits it"
+              : `4:5 editorial product photography for ${title}`,
         });
         if (authSessionRef.current !== sid) return;
         let productionState = res.draft.productionState;
         try {
           await api.queueRender(activeOrgId, res.draft.id);
           productionState = "queued";
-        } catch {
-          setAuthStatusNote(
-            "Brief saved. Add a fal.ai key in Settings, then open a draft and tap Make image.",
-          );
+        } catch (err) {
+          setAuthStatusNote(`Brief saved. ${renderBlockerNote(err)}`);
         }
         if (authSessionRef.current !== sid) return;
         setBatches((prev) => [{ id: res.batch.id, title: res.batch.title }, ...prev]);
@@ -759,9 +775,9 @@ export function App() {
       );
       setAuthStatusNote(null);
       pushAudit("creative.render_queued", draftTitle(id));
-    } catch {
+    } catch (err) {
       if (authSessionRef.current === sid) {
-        setAuthStatusNote("Add a fal.ai key in Settings first.");
+        setAuthStatusNote(renderBlockerNote(err));
       }
     } finally {
       queuingRenderIdsRef.current.delete(id);
@@ -774,7 +790,7 @@ export function App() {
       if (approvalState === "pending") return;
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
-        const res = await api.setApproval(activeOrgId, id, approvalState);
+        const res = await api.setApproval(activeOrgId, id, approvalState, shownMediaKeysRef.current[id]);
         if (authSessionRef.current !== sid) return;
         setCreatives((prev) =>
           prev.map((c) =>
@@ -790,9 +806,14 @@ export function App() {
         );
         pushAudit(approvalState === "approved" ? "creative.approved" : "creative.changes_requested", draftTitle(id));
         return;
-      } catch {
+      } catch (err) {
         if (authSessionRef.current === sid) {
-          setAuthStatusNote("Couldn't save your decision. Try again.");
+          if (err instanceof ApiRequestError && err.status === 409) {
+            setAuthStatusNote("This image changed. Look at the new one, then approve.");
+            void handleOpenLightbox(id);
+          } else {
+            setAuthStatusNote("Couldn't save your decision. Try again.");
+          }
         }
         return;
       }
@@ -865,8 +886,9 @@ export function App() {
     const targetBrandId = activeBrandId || brands[0]?.id;
     if (label.length < 2 || !targetBrandId) return;
     const brandProductsList = products.filter((p) => p.brandId === targetBrandId);
-    const targetProductId =
-      brandProductsList.find((p) => p.id === refProductId)?.id ?? brandProductsList[0]?.id;
+    const chosenProductId = brandProductsList.find((p) => p.id === refProductId)?.id;
+    // A logo is for all products of the brand unless the user picks one product.
+    const targetProductId = refKind === "logo" ? chosenProductId : (chosenProductId ?? brandProductsList[0]?.id);
     if (refKind === "product_lock" && !targetProductId) {
       setAuthStatusNote("Add a product first.");
       return;
@@ -1325,6 +1347,9 @@ export function App() {
         delete next[creativeId];
         return next;
       });
+      // The key counts as seen only when the browser has drawn this image (see onLoad).
+      delete shownMediaKeysRef.current[creativeId];
+      pendingMediaKeysRef.current[creativeId] = { url: res.url, mediaKey: res.mediaKey };
       setMediaUrls((prev) => ({ ...prev, [creativeId]: res.url }));
     } catch {
       if (authSessionRef.current !== sid) return;
@@ -1628,7 +1653,7 @@ export function App() {
                     >
                       <button
                         type="button"
-                        aria-label={`Open ${item.title}${item.variantLabel ? `, ${item.variantLabel}` : ""} (${item.treatment.toUpperCase()})`}
+                        aria-label={`Open ${item.title}${item.variantLabel ? `, ${item.variantLabel}` : ""} (${TREATMENT_LABEL[item.treatment]})`}
                         onClick={() => void handleOpenLightbox(item.id)}
                         className="relative aspect-[4/5] w-full overflow-hidden rounded-[14px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3659CF]"
                       >
@@ -1644,7 +1669,7 @@ export function App() {
                         ) : isLiveConnected ? (
                           <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#0B0C0B] p-6 text-center text-[#F5F3EE]">
                             <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-medium uppercase tracking-[0.08em]">
-                              {item.treatment} · {item.stage}
+                              {TREATMENT_LABEL[item.treatment]} · {item.stage}
                             </span>
                             <p className="text-[14px] font-medium">No image yet</p>
                             <p className="text-[12px] text-[#B5B2AA]">
@@ -1729,15 +1754,15 @@ export function App() {
 
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div className="space-y-1.5">
-                      <Label htmlFor="batch-treatment">Style</Label>
+                      <Label htmlFor="batch-treatment">Kind of ad</Label>
                       <select
                         id="batch-treatment"
                         value={batchTreatment}
                         onChange={(e) => setBatchTreatment(e.target.value as Treatment)}
                         className="flex h-9 w-full rounded-[10px] border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
-                        <option value="wild">WILD (no text)</option>
-                        <option value="headline">HEADLINE (your words)</option>
+                        <option value="wild">Image only</option>
+                        <option value="headline">Image with headline</option>
                       </select>
                     </div>
 
@@ -2145,6 +2170,7 @@ export function App() {
                               aria-label="Product"
                               className="h-9 w-full min-w-0 rounded-lg border border-input bg-card px-2.5 text-[13px]"
                             >
+                              {refKind === "logo" && <option value="">All products</option>}
                               {brandProducts.map((p) => (
                                 <option key={p.id} value={p.id}>
                                   {p.name}
@@ -2632,6 +2658,12 @@ export function App() {
                       src={mediaUrls[lightboxCreative.id]}
                       alt={lightboxCreative.title}
                       className="h-full w-full object-cover"
+                      onLoad={(event) => {
+                        const pending = pendingMediaKeysRef.current[lightboxCreative.id];
+                        if (pending && pending.url === event.currentTarget.src) {
+                          shownMediaKeysRef.current[lightboxCreative.id] = pending.mediaKey;
+                        }
+                      }}
                       onError={() =>
                         setBrokenMedia((prev) => ({ ...prev, [lightboxCreative.id]: true }))
                       }
@@ -2639,7 +2671,7 @@ export function App() {
                   ) : isLiveConnected ? (
                     <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#0B0C0B] p-6 text-center text-[#F5F3EE]">
                       <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-medium uppercase tracking-[0.08em]">
-                        {lightboxCreative.treatment} · {lightboxCreative.stage}
+                        {TREATMENT_LABEL[lightboxCreative.treatment]} · {lightboxCreative.stage}
                       </span>
                       <p className="text-[15px] font-medium">No image yet</p>
                       <p className="text-[12px] text-[#B5B2AA]">

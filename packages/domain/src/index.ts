@@ -107,14 +107,28 @@ export const QaDefectSchema = z.object({
 });
 export type QaDefect = z.infer<typeof QaDefectSchema>;
 
+/**
+ * Copy the pixel service can place with the bundled font: Latin letters, digits, punctuation and common symbols.
+ * Checked before any paid render. The pixel service checks each glyph again.
+ * Copy is stored in NFC, because pasted text can hold one accent as two code points.
+ */
+const PLACEABLE_COPY = /^[\p{Script=Latin}\p{N}\p{P}\p{Sc}\p{Sm}\p{Zs}°™®©]*$/u;
+
+const placeableCopy = (max: number) =>
+  z
+    .string()
+    // One space between words: the placed copy and the stored copy are then the same string.
+    .transform((text) => text.trim().replace(/[ \t\r\n]+/g, " ").normalize("NFC"))
+    .pipe(z.string().max(max).regex(PLACEABLE_COPY, "Use Latin letters, digits and common punctuation."));
+
 export const CreateBatchInputSchema = z
   .object({
     brandId: z.string().uuid(),
     productId: z.string().uuid(),
     treatment: TreatmentSchema,
     title: z.string().trim().min(2).max(140),
-    headline: z.string().trim().max(120).optional(),
-    subline: z.string().trim().max(200).optional(),
+    headline: placeableCopy(120).optional(),
+    subline: placeableCopy(200).optional(),
     prompt: z.string().trim().min(10).max(2000),
     verifiedFactIds: z.array(z.string().uuid()).default([]),
   })
@@ -138,6 +152,8 @@ export type RecordQaResultInput = z.infer<typeof RecordQaResultInputSchema>;
 export const SetApprovalInputSchema = z.object({
   approvalState: ApprovalStateSchema,
   note: z.string().trim().max(500).optional(),
+  /** The mediaKey of the image the reviewer saw. An approval of a rendered creative must name it. */
+  reviewedMediaKey: z.string().max(200).optional(),
 });
 export type SetApprovalInput = z.infer<typeof SetApprovalInputSchema>;
 

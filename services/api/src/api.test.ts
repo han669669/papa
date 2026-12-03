@@ -1,3 +1,4 @@
+import { CreateBatchInputSchema } from "@papa/domain";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -5,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { canPromoteToFinal, OUTPUT_TARGETS } from "@papa/domain";
 import { createApp } from "./app.js";
 import { withTenantTx, type PapaDb } from "./db/rls.js";
-import { processRenderMessage } from "./render-worker.js";
+import { buildScenePrompt, processRenderMessage } from "./render-worker.js";
 import { buildSearchDocId, processSearchOutboxForOrg, sanitizeSearchDocument } from "./search-indexer.js";
 import { createTestEnvelopeVault, maskKeyHint } from "./security/kms-vault.js";
 import { MemoryPapaStore } from "./store/repository.js";
@@ -459,6 +460,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       enqueueRender: async (msg) => {
         enqueued.push(msg);
       },
+      invokePixels: async () => ({ ok: true, placeable: true }),
       exportStorage: {
         async writeArtifact(key, body) {
           writtenArtifacts.set(key, new TextDecoder().decode(body));
@@ -537,6 +539,25 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       body: JSON.stringify({ apiKey: "fal_live_secret_12345678" }),
     });
 
+    // No verified product photo: the render is refused before any paid call.
+    const noPhotoRes = await app.request(`https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/render`, {
+      method: "POST",
+      headers: { authorization: "Bearer owner-web" },
+    });
+    expect(noPhotoRes.status).toBe(409);
+    const packRef = (await store.createVisualReference(org.id, "user-owner", {
+      brandId: brand.id,
+      productId: product.id,
+      kind: "product_lock",
+      label: "Espresso pack",
+      contentType: "image/png",
+    }))!;
+    await store.verifyVisualReference(org.id, "user-owner", packRef.id, {
+      width: 1024,
+      height: 1280,
+      aspectRatio: "4:5",
+      status: "verified",
+    });
     const queueRes = await app.request(`https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/render`, {
       method: "POST",
       headers: { authorization: "Bearer owner-web" },
@@ -548,14 +569,18 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const uploadedKeys: string[] = [];
     const pixelActions: string[] = [];
     let falCalls = 0;
-    const workerDeps = {
+    const composeInputs: Record<string, unknown>[] = [];
+    const baseDeps = {
       store,
       falClient: {
-        async renderFourByFive(apiKey: string, req: { prompt: string; stage: "draft" | "final" }) {
+        async renderFourByFive(apiKey: string, req: { prompt: string; stage: "draft" | "final"; productImage: string }) {
           falCalls += 1;
           expect(apiKey).toBe("fal_live_secret_12345678");
           expect(req.stage).toBe("draft");
-          expect(req.prompt).toContain("Freshly roasted.");
+          // The model gets the real product photo and never the ad copy.
+          expect(req.productImage.startsWith("data:image/png;base64,")).toBe(true);
+          expect(req.prompt).not.toContain("Freshly roasted.");
+          expect(req.prompt).toContain("Do not add, change or invent any text");
           return { imageUrl: "https://cdn.example.test/draft.png", width: 1024, height: 1280, stage: req.stage };
         },
       },
@@ -563,18 +588,25 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       uploadMedia: async (key: string) => {
         uploadedKeys.push(key);
       },
+      readMedia: async () => ({ bytes: new Uint8Array([137, 80, 78, 71]), contentType: "image/png" }),
       invokePixels: async (payload: Record<string, unknown>) => {
         pixelActions.push(String(payload.action));
-        if (payload.action === "check_headline_contrast") return { ok: true, apca_lc: 81.2, passes_lc40: true };
-        return { ok: true };
+        if (payload.action === "compose_s3") {
+          composeInputs.push(payload);
+          return { ok: true, apca_lc: 81.2, copy_exact: true };
+        }
+        return { ok: true, passes_product_lock: true, placeable: true };
       },
     };
+    const workerDeps = baseDeps;
+
     await processRenderMessage(workerDeps, enqueued[0]!);
-    // Redelivered SQS message must be a no-op (zero extra fal.ai charges)
+    // Redelivery of the same message is a no-op.
     await processRenderMessage(workerDeps, enqueued[0]!);
+    expect(composeInputs[0]?.headline).toBe("Freshly roasted.");
     expect(falCalls).toBe(1);
     expect(uploadedKeys).toHaveLength(1);
-    expect(pixelActions).toEqual(["verify_s3_4x5", "photo_finish_s3", "check_headline_contrast"]);
+    expect(pixelActions).toEqual(["check_copy", "verify_s3_4x5", "photo_finish_s3", "compose_s3", "check_product_lock_s3"]);
     const updatedCreatives = await store.listCreatives(org.id, batch.id);
     expect(updatedCreatives[0]?.mediaKey).toMatch(/^obj\/[a-f0-9-]+\.png$/);
     expect(updatedCreatives[0]?.qaStatus).toBe("pass");
@@ -615,10 +647,26 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     });
     expect(edExport.status).toBe(403);
 
-    const okExport = await app.request(`https://api.example.test/v1/orgs/${org.id}/exports`, {
+    // A pack needs a finished final image. Drafts alone are refused and no record is made.
+    const earlyPack = await app.request(`https://api.example.test/v1/orgs/${org.id}/exports`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
       body: JSON.stringify({ scope: "batch_pack", batchId: batch.id }),
+    });
+    expect(earlyPack.status).toBe(409);
+    expect(((await earlyPack.json()) as { error: string }).error).toBe("no_finals_ready");
+    expect(await store.listExports(org.id)).toHaveLength(0);
+
+    // An export whose ZIP was never written leaves no record to download.
+    const orphan = await store.createExport(org.id, "owner-sub", { scope: "batch_pack", batchId: batch.id });
+    expect(await store.listExports(org.id)).toHaveLength(1);
+    await store.deleteExport(org.id, orphan!.id);
+    expect(await store.listExports(org.id)).toHaveLength(0);
+
+    const okExport = await app.request(`https://api.example.test/v1/orgs/${org.id}/exports`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+      body: JSON.stringify({ scope: "org_snapshot" }),
     });
     expect(okExport.status).toBe(201);
     const exportBody = (await okExport.json()) as {
@@ -671,7 +719,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
         if (payload.action === "verify_reference_s3") {
           return { ok: true, width: 1200, height: 1500, aspect_ratio: "0.8000" };
         }
-        return { ok: true };
+        return { ok: true, placeable: true };
       },
       exportStorage: {
         async writeArtifact() {},
@@ -833,6 +881,9 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
           },
         },
         async uploadMedia() {},
+        async readMedia() {
+          return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
+        },
         async fetchImageBytes() {
           return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
         },
@@ -841,7 +892,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
             productLockChecked = true;
             return { ok: true, passes_product_lock: false };
           }
-          return { ok: true };
+          return { ok: true, placeable: true };
         },
       },
       { orgId: orgA.id, jobId: job.id, creativeId: createdBatch.draft.id },
@@ -849,7 +900,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(productLockChecked).toBe(true);
     const postCreatives = await store.listCreatives(orgA.id, createdBatch.batch.id);
     expect(postCreatives[0]?.qaStatus).toBe("fail");
-    expect(postCreatives[0]?.qaDefects[0]?.code).toBe("PRODUCT_LOCK_MISMATCH");
+    expect(postCreatives[0]?.qaDefects.map((d) => d.code)).toContain("PRODUCT_LOCK_MISMATCH");
 
     // Deletion propagates to S3 and search_outbox delete
     const delRefRes = await app.request(
@@ -886,5 +937,21 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(sqlText).toContain("ALTER TABLE search_outbox FORCE ROW LEVEL SECURITY;");
     expect(sqlText).toContain("idx_visual_references_org_status");
     expect(sqlText).toContain("GRANT SELECT, INSERT, UPDATE, DELETE ON visual_references, search_outbox TO papa_app;");
+  });
+
+  it("keeps approved copy out of the scene prompt without cutting other words", () => {
+    expect(buildScenePrompt("GOLDEN hour. GO", true, ["GO"])).toMatch(/^GOLDEN hour\./);
+    expect(buildScenePrompt("Bottle on slate. Steeped 18 hours. Soft light", true, ["Steeped 18 hours."])).not.toContain(
+      "Steeped",
+    );
+    const parsed = CreateBatchInputSchema.parse({
+      brandId: "00000000-0000-4000-8000-000000000001",
+      productId: "00000000-0000-4000-8000-000000000000",
+      treatment: "headline",
+      title: "Accent test",
+      prompt: "Bottle on slate in soft morning light",
+      headline: "Cafe\u0301 2 \u00d7 250 ml",
+    });
+    expect(parsed.headline).toBe("Caf\u00e9 2 \u00d7 250 ml");
   });
 });

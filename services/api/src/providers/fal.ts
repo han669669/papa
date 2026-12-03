@@ -3,6 +3,8 @@ import { OUTPUT_TARGETS, type CreativeStage } from "@papa/domain";
 export interface FalRenderRequest {
   prompt: string;
   stage: CreativeStage;
+  /** The authoritative product photograph as a data URI. The model edits around it. */
+  productImage: string;
 }
 
 export interface FalRenderResult {
@@ -26,9 +28,9 @@ export function createFalClient(fetchImpl: typeof fetch = fetch): FalClient {
       const target = OUTPUT_TARGETS[req.stage];
       const quality = req.stage === "final" ? "high" : "low";
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 45_000);
+      const timer = setTimeout(() => controller.abort(), 120_000);
       try {
-        const res = await fetchImpl("https://fal.run/openai/gpt-image-2.5/sunburst/text-to-image", {
+        const res = await fetchImpl("https://fal.run/openai/gpt-image-2.5/sunburst/edit", {
           method: "POST",
           headers: {
             "content-type": "application/json",
@@ -36,6 +38,7 @@ export function createFalClient(fetchImpl: typeof fetch = fetch): FalClient {
           },
           body: JSON.stringify({
             prompt: req.prompt,
+            image_urls: [req.productImage],
             image_size: { width: target.width, height: target.height },
             quality,
             num_images: 1,
