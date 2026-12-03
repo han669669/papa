@@ -122,6 +122,8 @@ export function App() {
   const [batchTitle, setBatchTitle] = useState("");
   const [batchTreatment, setBatchTreatment] = useState<Treatment>("wild");
   const [batchProductId, setBatchProductId] = useState("p-1");
+  const [batches, setBatches] = useState<Array<{ id: string; title: string }>>([]);
+  const [selectedBatchId, setSelectedBatchId] = useState("");
   const [brands, setBrands] = useState<BrandItem[]>([
     { id: "b-1", name: "Kopi Lab", slug: "kopi-lab" },
   ]);
@@ -226,6 +228,11 @@ export function App() {
           }));
           setProducts(loadedProducts);
           setBatchProductId(loadedProducts[0]?.id ?? "");
+        }
+        if (batchRes.status === "fulfilled") {
+          const loadedBatches = batchRes.value.batches.map((b) => ({ id: b.id, title: b.title }));
+          setBatches(loadedBatches);
+          setSelectedBatchId(loadedBatches[0]?.id ?? "");
         }
         if (batchRes.status === "fulfilled" && creativeRes.status === "fulfilled") {
           const titleByBatch = new Map(batchRes.value.batches.map((b) => [b.id, b.title]));
@@ -341,6 +348,8 @@ export function App() {
           setAuthStatusNote("Draft saved. Add a fal.ai key in BYOK Vault and click Queue Render to render.");
         }
         if (authSessionRef.current !== sid) return;
+        setBatches((prev) => [{ id: res.batch.id, title: res.batch.title }, ...prev]);
+        setSelectedBatchId(res.batch.id);
         setCreatives((prev) => [
           {
             id: res.draft.id,
@@ -519,10 +528,38 @@ export function App() {
     pushAudit("creative.promote_final", `${item.title} (${finalItem.width}x${finalItem.height})`);
   }
 
-  function handleCreateShare(e: FormEvent) {
+  async function handleCreateShare(e: FormEvent) {
     e.preventDefault();
     const label = shareLabel.trim();
     if (label.length < 2) return;
+    const sid = authSessionRef.current;
+    if (liveConfig && accessToken && activeOrgId) {
+      const targetBatchId = selectedBatchId || batches[0]?.id;
+      if (!targetBatchId) {
+        setAuthStatusNote("Create a creative batch first before creating a live client review link.");
+        return;
+      }
+      try {
+        const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
+        const res = await api.createShare(activeOrgId, targetBatchId, label);
+        if (authSessionRef.current !== sid) return;
+        setShares((prev) => [
+          {
+            id: res.share.id,
+            label: res.share.label,
+            status: res.share.status,
+            reviewPath: res.reviewPath,
+          },
+          ...prev,
+        ]);
+        setShareLabel("");
+        pushAudit("share.create", label);
+        return;
+      } catch {
+        if (authSessionRef.current === sid) setAuthStatusNote("Could not create live client review link.");
+        return;
+      }
+    }
     const item: ShareItem = {
       id: `sh-${Date.now()}`,
       label,
@@ -535,12 +572,14 @@ export function App() {
   }
 
   async function handleRevokeShare(id: string) {
+    const sid = authSessionRef.current;
     if (liveConfig && accessToken && activeOrgId) {
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         await api.revokeShare(activeOrgId, id);
+        if (authSessionRef.current !== sid) return;
       } catch {
-        setAuthStatusNote("Could not revoke review link against live API.");
+        if (authSessionRef.current === sid) setAuthStatusNote("Could not revoke review link against live API.");
         return;
       }
     }
@@ -549,14 +588,17 @@ export function App() {
   }
 
   async function handleCreateExport(scope: "org_snapshot" | "batch_pack") {
+    const sid = authSessionRef.current;
     if (liveConfig && accessToken && activeOrgId) {
-      if (scope === "batch_pack") {
-        setAuthStatusNote("Select a live batch from Creative Studio to export a batch pack.");
+      const targetBatchId = scope === "batch_pack" ? selectedBatchId || batches[0]?.id : undefined;
+      if (scope === "batch_pack" && !targetBatchId) {
+        setAuthStatusNote("Create a live batch in Creative Studio before exporting a batch pack.");
         return;
       }
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
-        const res = await api.createExport(activeOrgId, "org_snapshot");
+        const res = await api.createExport(activeOrgId, scope, targetBatchId);
+        if (authSessionRef.current !== sid) return;
         setExportsList((prev) => [
           {
             id: res.export.id,
@@ -570,7 +612,7 @@ export function App() {
         pushAudit("export.create", scope);
         return;
       } catch {
-        setAuthStatusNote("Could not create live export.");
+        if (authSessionRef.current === sid) setAuthStatusNote("Could not create live export.");
         return;
       }
     }
@@ -586,12 +628,14 @@ export function App() {
 
   async function handleDownloadExport(exportId: string) {
     if (!liveConfig || !accessToken || !activeOrgId) return;
+    const sid = authSessionRef.current;
     try {
       const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
       const { downloadUrl } = await api.getExportDownload(activeOrgId, exportId);
+      if (authSessionRef.current !== sid) return;
       window.open(downloadUrl, "_blank", "noopener,noreferrer");
     } catch {
-      setAuthStatusNote("Could not refresh export download URL.");
+      if (authSessionRef.current === sid) setAuthStatusNote("Could not refresh export download URL.");
     }
   }
 
@@ -711,12 +755,14 @@ export function App() {
   }
 
   async function handleDeleteKey(provider: ProviderName) {
+    const sid = authSessionRef.current;
     if (liveConfig && accessToken && activeOrgId) {
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         await api.deleteByok(activeOrgId, provider);
+        if (authSessionRef.current !== sid) return;
       } catch {
-        setAuthStatusNote("Could not delete BYOK key against live API.");
+        if (authSessionRef.current === sid) setAuthStatusNote("Could not delete BYOK key against live API.");
         return;
       }
     }
@@ -728,14 +774,16 @@ export function App() {
     e.preventDefault();
     const url = grantUrl.trim();
     if (!url.startsWith("https://")) return;
+    const sid = authSessionRef.current;
     let id = `g-${Date.now()}`;
     if (liveConfig && accessToken && activeOrgId) {
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         const res = await api.createGrant(activeOrgId, url, grantScope);
+        if (authSessionRef.current !== sid) return;
         id = res.grant.id;
       } catch {
-        setAuthStatusNote("Could not create agent grant against live API.");
+        if (authSessionRef.current === sid) setAuthStatusNote("Could not create agent grant against live API.");
         return;
       }
     }
@@ -748,12 +796,14 @@ export function App() {
   }
 
   async function handleRevokeGrant(id: string) {
+    const sid = authSessionRef.current;
     if (liveConfig && accessToken && activeOrgId) {
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         await api.revokeGrant(activeOrgId, id);
+        if (authSessionRef.current !== sid) return;
       } catch {
-        setAuthStatusNote("Could not revoke agent grant against live API.");
+        if (authSessionRef.current === sid) setAuthStatusNote("Could not revoke agent grant against live API.");
         return;
       }
     }
@@ -857,6 +907,8 @@ export function App() {
                   setFalKeyInput("");
                   setBatchTitle("");
                   setBatchProductId("");
+                  setBatches([]);
+                  setSelectedBatchId("");
                   setBrandName("");
                   setProductName("");
                   setFactClaim("");
@@ -1379,6 +1431,20 @@ export function App() {
 
             <div style={{ ...cardStyle, display: "grid", gap: "10px" }}>
               <h2 style={{ margin: 0, fontSize: "1.05rem" }}>Workspace Exports</h2>
+              {batches.length > 0 && (
+                <select
+                  aria-label="Target batch for shares and exports"
+                  value={selectedBatchId}
+                  onChange={(e) => setSelectedBatchId(e.target.value)}
+                  style={inputStyle}
+                >
+                  {batches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      Batch: {b.title}
+                    </option>
+                  ))}
+                </select>
+              )}
               <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
                 <button type="button" onClick={() => handleCreateExport("org_snapshot")} style={primaryBtnStyle}>
                   Export Org Snapshot
