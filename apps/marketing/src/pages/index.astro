@@ -4,6 +4,9 @@ import AdCard from "../components/AdCard.astro";
 import WorkflowSteps from "../components/WorkflowSteps.astro";
 import { sample, sampleNote, samples, type SampleImage } from "../data/samples";
 
+// The hero word rolls through the niche, one product type every 1.8 seconds.
+const rollWords = ["snacks", "coffee", "skincare", "cakes", "vitamins", "drinks", "serums"];
+
 const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "https://app.heypapa.pro";
 
 const fan = [
@@ -82,7 +85,16 @@ const brandCount = new Set(samples.map((s) => s.brand)).size;
         ))}
       </div>
 
-      <p class="mt-10 inline-flex h-8 items-center centred-label rounded-full bg-[#85CED1]/12 px-3.5 text-[14px] text-[#85CED1] ring-1 ring-inset ring-[#85CED1]/30 sm:mt-24">Static ads for food, drink, beauty, and wellness</p>
+      <p class="mt-10 text-[17px] text-[#FBFAF7]/60 sm:mt-24">
+        <span class="sr-only">Static ads for food, drink, beauty, and wellness</span>
+        <span aria-hidden="true" class="inline-flex items-baseline justify-center">
+          Static ads for&nbsp;<span data-roll class="relative inline-block h-[1.3em] overflow-hidden text-left align-bottom transition-[width] duration-500 ease-[cubic-bezier(0.65,0,0.35,1)]">
+            <span data-roll-track class="flex flex-col items-start text-[#85CED1] transition-transform duration-500 ease-[cubic-bezier(0.65,0,0.35,1)]">
+              {[...rollWords, rollWords[0]].map((w) => <span class="h-[1.3em] whitespace-nowrap">{w}.</span>)}
+            </span>
+          </span>
+        </span>
+      </p>
       <h1 class="display mx-auto mt-5 max-w-[15em]">
         Make more <span class="whitespace-nowrap">on-brand</span> ads for every brand you manage.
       </h1>
@@ -247,6 +259,32 @@ const brandCount = new Set(samples.map((s) => s.brand)).size;
     document.querySelectorAll("[data-start-centre]").forEach((row) => {
       const middle = row.children[Math.floor(row.children.length / 2)];
       row.scrollLeft = middle.offsetLeft - row.offsetLeft - (row.clientWidth - middle.clientWidth) / 2;
+    });
+
+    document.querySelectorAll("[data-roll]").forEach((slot) => {
+      const track = slot.querySelector("[data-roll-track]");
+      const words = [...track.children];
+      let i = 0;
+      const fit = () => { slot.style.width = `${words[i].scrollWidth}px`; };
+      fit();
+      document.fonts?.ready.then(fit);
+      if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      setInterval(() => {
+        if (document.hidden) return;
+        i++;
+        track.style.transform = `translateY(-${i * 1.3}em)`;
+        fit();
+        // The last word repeats the first, so the roll jumps back without a visible step.
+        if (i === words.length - 1) {
+          setTimeout(() => {
+            track.style.transition = "none";
+            i = 0;
+            track.style.transform = "translateY(0)";
+            void track.offsetHeight;
+            track.style.transition = "";
+          }, 520);
+        }
+      }, 1800);
     });
   </script>
 </BaseLayout>

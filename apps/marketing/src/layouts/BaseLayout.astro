@@ -84,7 +84,7 @@ const footerGroups = [
           <nav
             aria-label="Primary navigation"
             class:list={[
-              "absolute left-1/2 hidden -translate-x-1/2 items-center rounded-full p-1 lg:flex",
+              "absolute left-1/2 hidden -translate-x-1/2 items-center rounded-full p-1 xl:flex",
               darkHero ? "bg-[rgba(38,38,35,0.6)]" : "border border-[#E6E3DB] bg-[#F4F2ED]",
             ]}
           >
@@ -95,7 +95,7 @@ const footerGroups = [
                   href={item.href}
                   aria-current={active ? "page" : undefined}
                   class:list={[
-                    "inline-flex h-8 items-center centred-label rounded-full px-3.5 text-[14px] transition-colors",
+                    "inline-flex h-8 items-center whitespace-nowrap centred-label rounded-full px-3.5 text-[14px] transition-colors",
                     darkHero
                       ? active ? "bg-white/10 text-[#FBFAF7]" : "text-[#FBFAF7]/55 hover:text-[#FBFAF7]"
                       : active ? "bg-white text-[#191B19] shadow-[0_1px_2px_rgba(25,27,25,0.08)]" : "text-[#6B6D66] hover:text-[#191B19]",
@@ -111,17 +111,17 @@ const footerGroups = [
             <a
               href={workspaceUrl}
               class:list={[
-                "hidden h-9 items-center centred-label px-3 text-[14px] transition-colors sm:inline-flex",
+                "hidden h-11 items-center centred-label px-3 text-[14px] transition-colors sm:inline-flex xl:h-9",
                 darkHero ? "text-[#FBFAF7]/60 hover:text-[#FBFAF7]" : "text-[#6B6D66] hover:text-[#191B19]",
               ]}
             >
               Sign in
             </a>
-            <a href="/pricing" class:list={["btn !h-11 !px-4 !text-[15px] lg:!h-9 lg:!px-3.5 lg:!text-[14px]", darkHero ? "btn-chalk" : "btn-ink"]}>
+            <a href="/pricing" class:list={["btn !h-11 !px-4 !text-[15px] xl:!h-9 xl:!px-3.5 xl:!text-[14px]", darkHero ? "btn-chalk" : "btn-ink"]}>
               Get started
             </a>
 
-            <div class="lg:hidden" data-menu>
+            <div class="xl:hidden" data-menu>
               <button
                 type="button"
                 data-menu-button
@@ -237,7 +237,7 @@ const footerGroups = [
             button.focus();
           }
         });
-        window.matchMedia("(min-width: 1024px)").addEventListener("change", () => set(false));
+        window.matchMedia("(min-width: 1280px)").addEventListener("change", () => set(false));
       })();
     </script>
   </body>
