@@ -875,4 +875,16 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     );
     expect(indexedDocs.has(buildSearchDocId({ orgId: orgA.id, entityType: "visual_reference", entityId: reference.id }))).toBe(false);
   });
+
+  it("verifies Phase 10 migration SQL defines RLS, status index, and prerequisites", () => {
+    const sqlText = readFileSync(
+      path.resolve(__dirname, "db/migrations/0004_phase10_refs_and_outbox.sql"),
+      "utf8",
+    );
+    expect(sqlText).toContain("Prerequisites:");
+    expect(sqlText).toContain("ALTER TABLE visual_references FORCE ROW LEVEL SECURITY;");
+    expect(sqlText).toContain("ALTER TABLE search_outbox FORCE ROW LEVEL SECURITY;");
+    expect(sqlText).toContain("idx_visual_references_org_status");
+    expect(sqlText).toContain("GRANT SELECT, INSERT, UPDATE, DELETE ON visual_references, search_outbox TO papa_app;");
+  });
 });

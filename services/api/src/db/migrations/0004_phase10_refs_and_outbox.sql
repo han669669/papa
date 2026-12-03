@@ -1,4 +1,8 @@
 -- Phase 10: Visual reference library (with product-lock metadata) and transactional search outbox.
+-- Prerequisites:
+--   1. Base RLS schema and papa_app role applied (services/api/src/db/rls-init.sql)
+--   2. Prior migrations applied (0001_phase2_core.sql, 0002_phase3_creative.sql, 0003_phase4_shares_exports.sql)
+-- Apply this migration before deploying Phase 10 API/worker code.
 -- Every tenant-owned table enforces FORCE ROW LEVEL SECURITY via app.org_id.
 
 CREATE TABLE IF NOT EXISTS visual_references (
@@ -25,6 +29,9 @@ CREATE INDEX IF NOT EXISTS idx_visual_references_org_brand
 CREATE INDEX IF NOT EXISTS idx_visual_references_org_product
   ON visual_references (org_id, product_id)
   WHERE product_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_visual_references_org_status
+  ON visual_references (org_id, status);
 
 ALTER TABLE visual_references ENABLE ROW LEVEL SECURITY;
 ALTER TABLE visual_references FORCE ROW LEVEL SECURITY;
