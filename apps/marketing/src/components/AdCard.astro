@@ -1,7 +1,9 @@
 ---
-/** A sample ad made by the Papa. render pipeline. The words and the logo are part of the image. */
+/** A sample ad. The words and the logo are part of the image. */
+import type { SampleImage } from "../data/samples";
+
 interface Props {
-  image: "coldbrew" | "matcha" | "serum" | "hydration" | "granola" | "oatlatte";
+  image: SampleImage;
   alt: string;
   eager?: boolean;
   class?: string;
