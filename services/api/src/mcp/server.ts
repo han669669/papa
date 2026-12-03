@@ -561,7 +561,8 @@ export async function handleMcpMessage(
       return textResult(id, { creative: result.finalCreative });
     }
     const production = ctx.production;
-    const failed = (f: Failure) => rpcError(id, f.status === 400 || f.status === 404 ? -32602 : -32002, f.message ?? f.error);
+    // Only "not found" is an argument problem. A missing provider key or a refused state is a workspace condition.
+    const failed = (f: Failure) => rpcError(id, f.status === 404 ? -32602 : -32002, f.message ?? f.error);
     const canEdit = !isReadOnly && Boolean(ctx.actorRole && canEditWorkspaceEntities(ctx.actorRole));
     const canAdmin = Boolean(ctx.actorRole && canManageSecretsAndGrants(ctx.actorRole));
     if (name === "creative_render" || name === "creative_media_url") {
