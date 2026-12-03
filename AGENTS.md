@@ -26,7 +26,7 @@ Operating rules for AI agents working on `han669669/papa` (Papa.). Plain words, 
 2. Run `npm run check` before pushing.
 3. All AWS infrastructure lives in `infra/` via AWS CDK. Do not create production resources manually in the console.
 4. Keep `a11-wild` and `a11-adgen` untouched. To read a11-wild showcase assets, use the active `a11-wild` MCP server, never the legacy `a11-adgen` one.
-5. No Parallel or fal spend without the owner's yes.
+5. No Parallel or fal spend without the owner's yes. The live E2E (`npm run test:e2e:live`) is exempt (owner, 04-12-2026).
 6. Merge your own pull request, without asking, when CI, Devin Review (0 open findings on the newest commit) and the live test (`npm run test:e2e:live` on `a11-dev`) are clean. Never claim a merge or a deploy you have not seen confirmed by a tool.
 7. Before you push a visible change, check it at 320, 390, 768, 1024 and 1440px wide: no sideways scrolling, no clipped or wrapped labels, no broken images. Measure alignment from screenshots (4x zoom); do not judge it by eye.
 
