@@ -597,6 +597,8 @@ export function createApp(config: AppConfig) {
       (cr) => cr.id === creativeId && cr.mediaKey && imageVersion(cr.mediaKey) === parsed.data.imageVersion,
     );
     if (!view) return c.json({ error: "not_found" }, 404);
+    const viewOnly = () => c.json({ error: "view_only", message: "This link is for viewing only." }, 403);
+    if (!view.canApprove) return viewOnly();
     const stale = () =>
       c.json({ error: "stale_image", message: "This image changed. Look at the new one, then decide." }, 409);
     if (!seen) return view.creatives.some((cr) => cr.id === creativeId) ? stale() : c.json({ error: "not_found" }, 404);
@@ -607,6 +609,7 @@ export function createApp(config: AppConfig) {
     });
     if (!creative) return c.json({ error: "not_found" }, 404);
     if (creative === "stale") return stale();
+    if (creative === "view_only") return viewOnly();
     return c.json({ creative: { id: creative.id, approvalState: creative.approvalState } });
   });
 

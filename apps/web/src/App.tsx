@@ -53,6 +53,7 @@ interface ShareItem {
   id: string;
   label: string;
   status: "active" | "revoked";
+  viewOnly: boolean;
   reviewPath: string;
 }
 
@@ -314,6 +315,7 @@ export function App() {
   ]);
   const [shares, setShares] = useState<ShareItem[]>([]);
   const [shareLabel, setShareLabel] = useState("");
+  const [shareViewOnly, setShareViewOnly] = useState(false);
   const [exportsList, setExportsList] = useState<ExportItem[]>([]);
   const [liveConfig] = useState(() => readLiveAuthConfig());
   const [accessToken, setAccessToken] = useState<string | null>(() => getStoredAccessToken());
@@ -506,6 +508,7 @@ export function App() {
               id: s.id,
               label: s.label,
               status: s.status,
+              viewOnly: !s.canApprove,
               reviewPath: "Link shown once, when made",
             })),
           );
@@ -613,6 +616,7 @@ export function App() {
     setFactUrl("");
     setGrantUrl("");
     setShareLabel("");
+    setShareViewOnly(false);
     setLightboxCreativeId(null);
     setMediaUrls({});
     setAuthStatusNote(null);
@@ -1053,18 +1057,20 @@ export function App() {
       }
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
-        const res = await api.createShare(activeOrgId, targetBatchId, label);
+        const res = await api.createShare(activeOrgId, targetBatchId, label, !shareViewOnly);
         if (authSessionRef.current !== sid) return;
         setShares((prev) => [
           {
             id: res.share.id,
             label: res.share.label,
             status: res.share.status,
+            viewOnly: !res.share.canApprove,
             reviewPath: `${window.location.origin}${res.reviewPath}`,
           },
           ...prev,
         ]);
         setShareLabel("");
+        setShareViewOnly(false);
         pushAudit("share.create", label);
         return;
       } catch {
@@ -1076,10 +1082,12 @@ export function App() {
       id: `sh-${Date.now()}`,
       label,
       status: "active",
+      viewOnly: shareViewOnly,
       reviewPath: `${window.location.origin}/r/papa_sh_demo_${Math.random().toString(36).slice(2, 12)}`,
     };
     setShares((prev) => [item, ...prev]);
     setShareLabel("");
+    setShareViewOnly(false);
     pushAudit("share.create", label);
   }
 
@@ -1497,7 +1505,7 @@ export function App() {
                   type="button"
                   aria-current={active ? "page" : undefined}
                   onClick={() => setTab(id)}
-                  className={`inline-flex h-8 flex-1 items-center justify-center rounded-full px-4 text-[14px] transition-colors focus-visible:outline-white md:flex-none ${
+                  className={`inline-flex h-8 min-w-0 flex-1 items-center justify-center rounded-full px-2 text-[14px] min-[360px]:px-4 transition-colors focus-visible:outline-white md:flex-none ${
                     active ? "bg-[#FBFAF7] text-[#191B19]" : "text-[#FBFAF7]/60 hover:text-[#FBFAF7]"
                   }`}
                 >
@@ -2326,7 +2334,7 @@ export function App() {
 
             <div className="grid gap-6 lg:grid-cols-2">
               {/* Review Links */}
-              <div className="rounded-[20px] bg-secondary p-5 space-y-4">
+              <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-4">
                 <div>
                   <h2 className="text-[17px] font-medium tracking-[-0.01em]">Review links</h2>
                   <p className="text-[13px] text-muted-foreground">
@@ -2345,6 +2353,15 @@ export function App() {
                     Create link
                   </Button>
                 </form>
+                <label className="flex min-h-11 cursor-pointer items-center gap-2.5 text-[13px]">
+                  <input
+                    type="checkbox"
+                    checked={shareViewOnly}
+                    onChange={(e) => setShareViewOnly(e.target.checked)}
+                    className="size-4 shrink-0 accent-foreground"
+                  />
+                  View only. The client cannot decide.
+                </label>
 
                 <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card">
                   {shares.length === 0 ? (
@@ -2355,8 +2372,8 @@ export function App() {
                     shares.map((s) => (
                       <div key={s.id} className="flex items-center justify-between gap-3 p-3.5">
                         <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <p className="truncate text-[13px] font-medium">{s.label}</p>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                            <p className="max-w-full truncate text-[13px] font-medium">{s.label}</p>
                             <Badge
                               variant="dot"
                               size="compact"
@@ -2364,6 +2381,11 @@ export function App() {
                             >
                               {s.status === "active" ? "Active" : "Off"}
                             </Badge>
+                            {s.viewOnly && (
+                              <Badge variant="dot" size="compact" color="gray">
+                                View only
+                              </Badge>
+                            )}
                           </div>
                           <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
                             {s.reviewPath}
@@ -2401,7 +2423,7 @@ export function App() {
               </div>
 
               {/* Exports */}
-              <div className="rounded-[20px] bg-secondary p-5 space-y-4">
+              <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-4">
                 <div>
                   <h2 className="text-[17px] font-medium tracking-[-0.01em]">Exports</h2>
                   <p className="text-[13px] text-muted-foreground">

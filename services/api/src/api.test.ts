@@ -630,6 +630,31 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(publicText).not.toContain("INTERNAL_SECRET_PROMPT");
     expect(publicText).not.toContain("fal_live_secret");
 
+    // A view-only link shows the same ads and refuses every decision.
+    const viewOnlyRes = await app.request(`https://api.example.test/v1/orgs/${org.id}/shares`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+      body: JSON.stringify({ batchId: batch.id, label: "View only", canApprove: false }),
+    });
+    expect(viewOnlyRes.status).toBe(201);
+    const viewOnly = (await viewOnlyRes.json()) as { share: { canApprove: boolean }; token: string };
+    expect(viewOnly.share.canApprove).toBe(false);
+    const viewOnlyView = (await (await app.request(`https://api.example.test/r/${viewOnly.token}`)).json()) as {
+      canApprove: boolean;
+      creatives: Array<{ id: string }>;
+    };
+    expect(viewOnlyView.canApprove).toBe(false);
+    const viewOnlyDecision = await app.request(
+      `https://api.example.test/r/${viewOnly.token}/creatives/${viewOnlyView.creatives[0]!.id}/decision`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ decision: "approved", imageVersion: "0".repeat(32) }),
+      },
+    );
+    expect(viewOnlyDecision.status).toBe(403);
+    expect((await ((await app.request(`https://api.example.test/r/${token}`)).json() as Promise<{ canApprove: boolean }>)).canApprove).toBe(true);
+
     // Revoking share link immediately invalidates /r/:token
     const revokeShare = await app.request(`https://api.example.test/v1/orgs/${org.id}/shares/${share.id}/revoke`, {
       method: "POST",

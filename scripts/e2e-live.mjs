@@ -440,6 +440,34 @@ try {
       expect(exp.status === 409, `export with an unapproved final -> ${exp.status}`);
     });
 
+    await step("review: a view-only link shows the ads and refuses a decision", async () => {
+      const share = await post("/shares", { batchId, label: "E2E view only", canApprove: false });
+      expect(share.status === 201 && share.json.share.canApprove === false, `view-only share -> ${share.status}`);
+      const link = `${API}${share.json.reviewPath}`;
+      const view = await (await fetch(link)).json();
+      const final = view.creatives?.find((c) => c.id === finalId);
+      expect(view.canApprove === false && final?.imageUrl && final.imageVersion, "the view-only link shows no image for the final");
+      const before = (await get(`/creatives?batchId=${batchId}`)).json.creatives.find((c) => c.id === finalId).approvalState;
+      const refused = await fetch(`${link}/creatives/${finalId}/decision`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ decision: "approved", imageVersion: final.imageVersion }),
+      });
+      expect(refused.status === 403, `decision on a view-only link -> ${refused.status}`);
+      const after = (await get(`/creatives?batchId=${batchId}`)).json.creatives.find((c) => c.id === finalId).approvalState;
+      expect(after === before, `a view-only link changed the final from ${before} to ${after}`);
+
+      const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+      const page = await phone.newPage();
+      await page.goto(`${WEB}${share.json.reviewPath}`, { waitUntil: "networkidle" });
+      await page.getByText("This link is for viewing only.").waitFor({ timeout: 15000 });
+      expect((await page.getByRole("button", { name: "Approve", exact: true }).count()) === 0, "a view-only page shows Approve");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "the view-only page scrolls sideways");
+      await page.screenshot({ path: "e2e-live-review-view-only.png" });
+      await phone.close();
+      expect((await post(`/shares/${share.json.share.id}/revoke`)).status === 200, "view-only link did not switch off");
+    });
+
     await step("review: a client sees the ads on the link, approves the final, and the link revokes", async () => {
       const share = await post("/shares", { batchId, label: "E2E client review" });
       expect(share.status === 201, `share -> ${share.status}`);

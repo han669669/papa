@@ -289,13 +289,15 @@ const MCP_TOOLS = [
   },
   {
     name: "share_link_create",
-    description: "Create a revocable client-safe review link for a batch (raw token returned once).",
+    description:
+      "Create a revocable client-safe review link for a batch (raw token returned once). Set canApprove to false for a view-only link: the client sees the ads and cannot approve or ask for changes.",
     inputSchema: {
       type: "object",
       properties: {
         batchId: { type: "string" },
         label: { type: "string" },
         expiresInHours: { type: "number" },
+        canApprove: { type: "boolean", description: "Default true. False makes the link view-only." },
       },
       required: ["batchId", "label"],
       additionalProperties: false,

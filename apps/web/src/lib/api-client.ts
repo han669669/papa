@@ -458,18 +458,18 @@ export class PapaApiClient {
 
   listShares(orgId: string) {
     return this.request<{
-      shares: Array<{ id: string; label: string; status: "active" | "revoked"; expiresAt: string }>;
+      shares: Array<{ id: string; label: string; status: "active" | "revoked"; canApprove: boolean; expiresAt: string }>;
     }>(`/v1/orgs/${orgId}/shares`);
   }
 
-  createShare(orgId: string, batchId: string, label: string) {
+  createShare(orgId: string, batchId: string, label: string, canApprove = true) {
     return this.request<{
-      share: { id: string; label: string; status: "active" | "revoked" };
+      share: { id: string; label: string; status: "active" | "revoked"; canApprove: boolean };
       token: string;
       reviewPath: string;
     }>(`/v1/orgs/${orgId}/shares`, {
       method: "POST",
-      body: JSON.stringify({ batchId, label }),
+      body: JSON.stringify({ batchId, label, canApprove }),
     });
   }
 

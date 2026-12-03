@@ -13,6 +13,8 @@ interface ReviewAd {
 
 interface ReviewView {
   label: string;
+  /** False on a view-only link. Missing means the link can decide. */
+  canApprove?: boolean;
   batch: { title: string };
   creatives: ReviewAd[];
 }
@@ -224,7 +226,9 @@ export function ReviewPage({ token }: { token: string }) {
         {message && (
           <p role="alert" className="mb-3 text-[14px] text-[#B45309]">{message}</p>
         )}
-        {asking ? (
+        {view.canApprove === false ? (
+          <p className="py-3 text-center text-[14px] text-[#6B6D66]">This link is for viewing only.</p>
+        ) : asking ? (
           <form
             onSubmit={(event) => {
               event.preventDefault();
