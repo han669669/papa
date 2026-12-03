@@ -247,6 +247,12 @@ export class PapaApiClient {
     );
   }
 
+  getCreativeMedia(orgId: string, creativeId: string) {
+    return this.request<{ url: string; expiresInSeconds: number }>(
+      `/v1/orgs/${orgId}/creatives/${creativeId}/media`,
+    );
+  }
+
   setApproval(orgId: string, creativeId: string, approvalState: "approved" | "changes_requested" | "rejected") {
     return this.request<{
       creative: {

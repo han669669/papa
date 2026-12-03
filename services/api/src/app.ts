@@ -492,6 +492,21 @@ export function createApp(config: AppConfig) {
     return c.json({ shares: await store!.listShareLinks(member.orgId, batchId) });
   });
 
+  app.get("/v1/orgs/:orgId/creatives/:creativeId/media", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member) return c.json({ error: "forbidden" }, 403);
+    const creativeId = c.req.param("creativeId");
+    if (!UUID_RE.test(creativeId)) return c.json({ error: "invalid_creative_id" }, 400);
+    const found = await store!.getCreativeWithBatch(member.orgId, creativeId);
+    if (!found || !found.creative.mediaKey) return c.json({ error: "media_not_found" }, 404);
+    if (!config.exportStorage) return c.json({ error: "media_storage_not_configured" }, 503);
+    const url = await config.exportStorage.presignDownload(found.creative.mediaKey, 300);
+    c.header("Cache-Control", "no-store");
+    return c.json({ url, expiresInSeconds: 300 });
+  });
+
   app.post("/v1/orgs/:orgId/shares", async (c) => {
     const user = await requireUser(c.req.header("authorization"));
     if (!user) return c.json({ error: "unauthorized" }, 401);
