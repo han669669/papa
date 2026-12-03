@@ -18,7 +18,7 @@ import {
   startCognitoPkceLogin,
 } from "./lib/api-client.js";
 
-type TabId = "studio" | "brands" | "shares" | "byok" | "grants" | "audit";
+type TabId = "studio" | "brands" | "shares" | "settings";
 
 interface ShareItem {
   id: string;
@@ -126,6 +126,7 @@ export function App() {
   const [selectedBatchId, setSelectedBatchId] = useState("");
   const [lightboxCreativeId, setLightboxCreativeId] = useState<string | null>(null);
   const [mediaUrls, setMediaUrls] = useState<Record<string, string>>({});
+  const [showNewDraft, setShowNewDraft] = useState(false);
   const [brands, setBrands] = useState<BrandItem[]>([
     { id: "b-1", name: "Kopi Lab", slug: "kopi-lab" },
   ]);
@@ -388,6 +389,7 @@ export function App() {
           ...prev,
         ]);
         setBatchTitle("");
+        setShowNewDraft(false);
         pushAudit("batch.create", `${title} (${batchTreatment})`);
         return;
       } catch {
@@ -408,6 +410,7 @@ export function App() {
     };
     setCreatives((prev) => [item, ...prev]);
     setBatchTitle("");
+    setShowNewDraft(false);
     pushAudit("batch.create", `${title} (${batchTreatment})`);
   }
 
@@ -872,17 +875,15 @@ export function App() {
   }
 
   const cardStyle = {
-    background: PAPA_TOKENS.colors.chalkElevated,
-    border: `1px solid ${PAPA_TOKENS.colors.stone}`,
-    borderRadius: "20px",
-    padding: "22px",
+    paddingBottom: "32px",
+    borderBottom: `1px solid ${PAPA_TOKENS.colors.stone}`,
   };
 
   const inputStyle = {
     width: "100%",
     padding: "11px 14px",
-    borderRadius: "12px",
-    border: `1px solid ${PAPA_TOKENS.colors.stone}`,
+    borderRadius: "10px",
+    border: `1px solid ${PAPA_TOKENS.colors.stoneStrong}`,
     background: PAPA_TOKENS.colors.surface,
     color: PAPA_TOKENS.colors.deepInk,
     fontFamily: PAPA_TOKENS.typography.fontFamily,
@@ -893,7 +894,7 @@ export function App() {
     background: PAPA_TOKENS.colors.signalCobalt,
     color: "#FFFFFF",
     border: "none",
-    borderRadius: "11px",
+    borderRadius: "10px",
     padding: "10px 18px",
     fontWeight: 600,
     fontSize: "0.9rem",
@@ -929,230 +930,230 @@ export function App() {
     <div className="studio-shell">
       <header className="studio-topbar">
         <div className="studio-topbar-inner">
-          <div className="studio-header-row">
-            <div style={{ display: "flex", alignItems: "center", gap: "14px", flexWrap: "wrap" }}>
-              <span className="studio-wordmark">
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                  <rect x="3" y="2" width="18" height="20" rx="4.5" stroke="#F5F3EE" strokeWidth="2.2" />
-                  <circle cx="12" cy="12" r="3.5" fill="#3659CF" />
-                </svg>
-                <span>
-                  Papa<span className="studio-wordmark-dot">.</span>
-                </span>
+          <div className="studio-left">
+            <span className="studio-wordmark">
+              <svg width="24" height="24" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+                <rect x="12" y="8" width="12" height="48" fill="#F5F3EE" />
+                <path d="M29 8H37.5C46.6127 8 54 15.3873 54 24.5C54 33.6127 46.6127 41 37.5 41H29V29.5H37C40.0376 29.5 42.5 27.2614 42.5 24.5C42.5 21.7386 40.0376 19.5 37 19.5H29V8Z" fill="#F5F3EE" />
+                <circle cx="46.5" cy="49.5" r="6.5" fill="#3659CF" />
+              </svg>
+              <span>
+                Papa<span className="studio-wordmark-dot">.</span>
               </span>
-              <span className="studio-status-pill">
-                <span
-                  className={
-                    liveConfig && accessToken
-                      ? "studio-status-dot"
-                      : "studio-status-dot studio-status-dot--preview"
-                  }
-                />
-                {liveConfig && accessToken ? "Live API Connected" : "Preview Workspace"}
-              </span>
-            </div>
+            </span>
 
-            <div className="studio-meta">
-              <span className="studio-status-pill">
-                BYOK Mode · Draft {OUTPUT_TARGETS.draft.width}×{OUTPUT_TARGETS.draft.height} · Final{" "}
-                {OUTPUT_TARGETS.final.width}×{OUTPUT_TARGETS.final.height}
-              </span>
-              {liveConfig && !accessToken && (
-                <button
-                  type="button"
-                  onClick={() => void startCognitoPkceLogin(liveConfig)}
-                  className="btn-primary"
-                >
-                  Sign in with Cognito
-                </button>
-              )}
-              {liveConfig && accessToken && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    authSessionRef.current += 1;
-                    clearStoredAccessToken();
-                    setAccessToken(null);
-                    setActiveOrgId(null);
-                    setBrands([]);
-                    setProducts([]);
-                    setFacts([]);
-                    setCreatives([]);
-                    setShares([]);
-                    setExportsList([]);
-                    setByok([]);
-                    setGrants([]);
-                    setAudits([]);
-                    setParallelKeyInput("");
-                    setFalKeyInput("");
-                    setBatchTitle("");
-                    setBatchProductId("");
-                    setBatches([]);
-                    setSelectedBatchId("");
-                    setBrandName("");
-                    setProductName("");
-                    setFactClaim("");
-                    setFactUrl("");
-                    setGrantUrl("");
-                    setShareLabel("");
-                    setLightboxCreativeId(null);
-                    setMediaUrls({});
-                    setAuthStatusNote(null);
-                  }}
-                  style={{
-                    background: "rgba(245, 243, 238, 0.1)",
-                    color: "#F5F3EE",
-                    border: "1px solid rgba(245, 243, 238, 0.18)",
-                    borderRadius: "10px",
-                    padding: "8px 14px",
-                    fontSize: "0.84rem",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                  }}
-                >
-                  Sign out
-                </button>
-              )}
-            </div>
-          </div>
-
-          <nav className="studio-nav-pills" aria-label="Workspace sections">
-            {(
-              [
-                ["studio", "Creative Studio"],
-                ["brands", "Brands & Truth"],
-                ["shares", "Shares & Exports"],
-                ["byok", "BYOK Vault"],
-                ["grants", "Agent Grants"],
-                ["audit", "Audit Log"],
-              ] as const
-            ).map(([id, label]) => {
-              const active = tab === id;
-              return (
+            <nav className="studio-nav" aria-label="Workspace sections">
+              {(
+                [
+                  ["studio", "Studio"],
+                  ["brands", "Brands"],
+                  ["shares", "Shares"],
+                  ["settings", "Settings"],
+                ] as const
+              ).map(([id, label]) => (
                 <button
                   key={id}
                   type="button"
                   onClick={() => setTab(id)}
-                  className={active ? "studio-tab studio-tab--active" : "studio-tab"}
+                  className={tab === id ? "studio-tab studio-tab--active" : "studio-tab"}
                 >
                   {label}
                 </button>
-              );
-            })}
-          </nav>
+              ))}
+            </nav>
+          </div>
+
+          <div className="studio-right">
+            <span className="studio-env-label">
+              {liveConfig && accessToken ? "Live" : "Preview"}
+            </span>
+            {liveConfig && !accessToken && (
+              <button
+                type="button"
+                onClick={() => void startCognitoPkceLogin(liveConfig)}
+                className="btn-chalk-sm"
+              >
+                Sign in
+              </button>
+            )}
+            {liveConfig && accessToken && (
+              <button
+                type="button"
+                onClick={() => {
+                  authSessionRef.current += 1;
+                  clearStoredAccessToken();
+                  setAccessToken(null);
+                  setActiveOrgId(null);
+                  setBrands([]);
+                  setProducts([]);
+                  setFacts([]);
+                  setCreatives([]);
+                  setShares([]);
+                  setExportsList([]);
+                  setByok([]);
+                  setGrants([]);
+                  setAudits([]);
+                  setParallelKeyInput("");
+                  setFalKeyInput("");
+                  setBatchTitle("");
+                  setBatchProductId("");
+                  setBatches([]);
+                  setSelectedBatchId("");
+                  setBrandName("");
+                  setProductName("");
+                  setFactClaim("");
+                  setFactUrl("");
+                  setGrantUrl("");
+                  setShareLabel("");
+                  setLightboxCreativeId(null);
+                  setMediaUrls({});
+                  setAuthStatusNote(null);
+                }}
+                style={{
+                  background: "transparent",
+                  color: "#F5F3EE",
+                  border: "1px solid rgba(245, 243, 238, 0.24)",
+                  borderRadius: "9px",
+                  padding: "7px 13px",
+                  fontSize: "0.86rem",
+                  fontWeight: 500,
+                  cursor: "pointer",
+                }}
+              >
+                Sign out
+              </button>
+            )}
+          </div>
         </div>
       </header>
 
-      <div className="studio-sheet">
-        <div className="studio-container">
-          {authStatusNote && (
-            <div role="status" className="studio-banner">
-              {authStatusNote}
-            </div>
-          )}
+      <main className="studio-main">
+        {authStatusNote && (
+          <div role="status" className="studio-banner">
+            {authStatusNote}
+          </div>
+        )}
 
         {tab === "studio" && (
-          <section style={{ display: "grid", gap: "16px" }}>
-            <form onSubmit={handleCreateCreative} style={{ ...cardStyle, display: "grid", gap: "10px" }}>
-              <h2 style={{ margin: 0, fontSize: "1.05rem" }}>Create 4:5 Creative Batch</h2>
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-                  gap: "10px",
-                }}
-              >
-                <input
-                  id="batch-title"
-                  name="batchTitle"
-                  aria-label="Batch title"
-                  placeholder="Concept title (e.g. Ice Glass Condensation)"
-                  value={batchTitle}
-                  onChange={(e) => setBatchTitle(e.target.value)}
-                  style={inputStyle}
-                />
-                <select
-                  id="batch-treatment"
-                  name="batchTreatment"
-                  aria-label="Treatment"
-                  value={batchTreatment}
-                  onChange={(e) => setBatchTreatment(e.target.value as Treatment)}
-                  style={inputStyle}
-                >
-                  <option value="wild">WILD (pure visual)</option>
-                  <option value="headline">HEADLINE (APCA Lc &gt;= 40)</option>
-                </select>
-                <select
-                  id="batch-product"
-                  name="batchProductId"
-                  aria-label="Product"
-                  value={batchProductId}
-                  onChange={(e) => setBatchProductId(e.target.value)}
-                  style={inputStyle}
-                >
-                  {products.length === 0 ? (
-                    <option value="">No products yet</option>
-                  ) : (
-                    products.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))
-                  )}
-                </select>
-              </div>
+          <section style={{ display: "grid", gap: "28px" }}>
+            <div className="toolbar">
               <div>
-                <button type="submit" style={primaryBtnStyle}>
-                  Queue 1024 × 1280 Draft
-                </button>
+                <h1>Studio</h1>
+                <p className="muted">
+                  {creatives.length} {creatives.length === 1 ? "creative" : "creatives"} · 4:5
+                  standard
+                </p>
               </div>
-            </form>
-
-            <div style={{ ...cardStyle, display: "grid", gap: "12px" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-                <h2 style={{ margin: 0, fontSize: "1.05rem" }}>
-                  Creatives ({creatives.length})
-                </h2>
+              <div className="toolbar-actions">
                 {liveConfig && accessToken && activeOrgId && (
                   <button
                     type="button"
+                    className="btn-ghost"
                     onClick={() => void refreshLiveCreatives()}
-                    style={{
-                      background: "transparent",
-                      border: `1px solid ${PAPA_TOKENS.colors.stone}`,
-                      borderRadius: "6px",
-                      padding: "5px 10px",
-                      cursor: "pointer",
-                      color: PAPA_TOKENS.colors.deepInk,
-                      fontSize: "0.82rem",
-                    }}
                   >
-                    Refresh Status
+                    Refresh
                   </button>
                 )}
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => setShowNewDraft((open) => !open)}
+                >
+                  {showNewDraft ? "Close" : "+ New draft"}
+                </button>
               </div>
+            </div>
+
+            {showNewDraft && (
+              <form
+                onSubmit={(e) => {
+                  void handleCreateCreative(e);
+                }}
+                className="drawer-form"
+              >
+                {products.length === 0 ? (
+                  <div className="empty-state" style={{ padding: "8px 0" }}>
+                    <p>Add a brand and product first before creating a draft.</p>
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      onClick={() => {
+                        setShowNewDraft(false);
+                        setTab("brands");
+                      }}
+                    >
+                      Go to Brands
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="form-grid">
+                      <input
+                        id="batch-title"
+                        name="batchTitle"
+                        aria-label="Batch title"
+                        placeholder="Concept title (e.g. Ice Glass Condensation)"
+                        value={batchTitle}
+                        onChange={(e) => setBatchTitle(e.target.value)}
+                        className="studio-input"
+                      />
+                      <select
+                        id="batch-treatment"
+                        name="batchTreatment"
+                        aria-label="Treatment"
+                        value={batchTreatment}
+                        onChange={(e) => setBatchTreatment(e.target.value as Treatment)}
+                        className="studio-input"
+                      >
+                        <option value="wild">WILD — pure visual</option>
+                        <option value="headline">HEADLINE — APCA Lc ≥ 40</option>
+                      </select>
+                      <select
+                        id="batch-product"
+                        name="batchProductId"
+                        aria-label="Product"
+                        value={batchProductId}
+                        onChange={(e) => setBatchProductId(e.target.value)}
+                        className="studio-input"
+                      >
+                        {products.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <button type="submit" className="btn-ink">
+                        Create 1024 × 1280 draft
+                      </button>
+                    </div>
+                  </>
+                )}
+              </form>
+            )}
+
+            {creatives.length === 0 ? (
+              <div className="empty-state">
+                <p>No creatives yet. Start with a 1024 × 1280 draft.</p>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => setShowNewDraft(true)}
+                >
+                  + New draft
+                </button>
+              </div>
+            ) : (
               <div className="creative-grid">
                 {creatives.map((c) => {
-                  const eligible = c.stage === "draft" && !c.promoted && canPromoteToFinal(c);
                   const previewUrl = mediaUrls[c.id];
-                  const qaBadgeClass =
-                    c.qaStatus === "pass"
-                      ? "badge badge--pass"
-                      : c.qaStatus === "fail"
-                        ? "badge badge--fail"
-                        : "badge badge--warn";
-                  const approvalBadgeClass =
-                    c.approvalState === "approved"
-                      ? "badge badge--pass"
-                      : c.approvalState === "changes_requested" || c.approvalState === "rejected"
-                        ? "badge badge--fail"
-                        : "badge";
                   return (
-                    <article key={c.id} className="creative-card">
+                    <article key={c.id} className="creative-item">
                       <div
                         role="button"
                         tabIndex={0}
-                        aria-label={`Preview ${c.title}`}
+                        aria-label={`Inspect ${c.title}`}
                         onClick={() => void handleOpenLightbox(c.id)}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" || e.key === " ") {
@@ -1170,140 +1171,42 @@ export function App() {
                           <img src={previewUrl} alt={c.title} />
                         ) : (
                           <>
-                            <div
-                              style={{
-                                display: "flex",
-                                justifyContent: "space-between",
-                                fontFamily: PAPA_TOKENS.typography.monoFamily,
-                                fontSize: "0.7rem",
-                                letterSpacing: "0.04em",
-                                opacity: 0.82,
-                              }}
-                            >
-                              <span>{c.treatment.toUpperCase()}</span>
+                            <div className="stage-meta">
+                              <span>{c.treatment}</span>
                               <span>
                                 {c.width}×{c.height}
                               </span>
                             </div>
-                            <div
-                              style={{
-                                fontSize: "1.12rem",
-                                fontWeight: 700,
-                                letterSpacing: "-0.025em",
-                                lineHeight: 1.15,
-                                overflowWrap: "anywhere",
-                              }}
-                            >
-                              {c.title}
-                            </div>
-                            <div
-                              style={{
-                                display: "flex",
-                                justifyContent: "space-between",
-                                fontFamily: PAPA_TOKENS.typography.monoFamily,
-                                fontSize: "0.68rem",
-                                opacity: 0.78,
-                              }}
-                            >
-                              <span>{c.stage.toUpperCase()}</span>
+                            <div className="stage-title">{c.title}</div>
+                            <div className="stage-meta">
+                              <span>{c.stage}</span>
                               <span>
-                                {typeof c.apcaLc === "number" ? `APCA Lc ${c.apcaLc}` : c.productionState}
+                                {typeof c.apcaLc === "number"
+                                  ? `Lc ${c.apcaLc}`
+                                  : c.productionState}
                               </span>
                             </div>
                           </>
                         )}
                       </div>
 
-                      <div style={{ display: "grid", gap: "8px", padding: "2px 4px" }}>
-                        <strong style={{ fontSize: "0.95rem", overflowWrap: "anywhere" }}>{c.title}</strong>
-                        <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
-                          <span className="badge badge--cobalt">{c.productionState}</span>
-                          <span className={qaBadgeClass}>
-                            QA: {c.qaStatus}
-                            {typeof c.apcaLc === "number" ? ` · Lc ${c.apcaLc}` : ""}
-                          </span>
-                          <span className={approvalBadgeClass}>{c.approvalState}</span>
+                      <div className="creative-caption">
+                        <div className="creative-caption-row">
+                          <strong style={{ fontSize: "0.95rem", overflowWrap: "anywhere" }}>
+                            {c.title}
+                          </strong>
+                          <span className="creative-status">{c.approvalState}</span>
                         </div>
-                        <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "4px" }}>
-                          <button
-                            type="button"
-                            className="btn-ghost"
-                            onClick={() => void handleOpenLightbox(c.id)}
-                          >
-                            Inspect 4:5
-                          </button>
-                          {liveConfig && accessToken && activeOrgId ? (
-                            (() => {
-                              const renderInFlight =
-                                c.productionState === "queued" ||
-                                c.productionState === "generating" ||
-                                c.productionState === "pixel_processing" ||
-                                c.productionState === "qa";
-                              return (
-                                <button
-                                  type="button"
-                                  disabled={renderInFlight}
-                                  onClick={() => void handleQueueLiveRender(c.id)}
-                                  className="btn-ghost"
-                                >
-                                  {renderInFlight
-                                    ? "Render Queued"
-                                    : c.productionState === "failed"
-                                      ? "Retry Render"
-                                      : "Queue Render"}
-                                </button>
-                              );
-                            })()
-                          ) : c.stage === "draft" ? (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => handleRunQa(c.id, true)}
-                                className="btn-ghost"
-                              >
-                                Pass QA
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleRunQa(c.id, false)}
-                                className="btn-ghost"
-                              >
-                                Flag Defect
-                              </button>
-                            </>
-                          ) : null}
-                          <button
-                            type="button"
-                            onClick={() => handleSetApproval(c.id, "approved")}
-                            className="btn-ghost"
-                          >
-                            Approve
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleSetApproval(c.id, "changes_requested")}
-                            className="btn-ghost"
-                          >
-                            Request Changes
-                          </button>
-                          {c.stage === "draft" && (
-                            <button
-                              type="button"
-                              disabled={!eligible}
-                              onClick={() => handlePromoteFinal(c)}
-                              className="btn-primary"
-                              style={{ padding: "7px 12px", fontSize: "0.82rem" }}
-                            >
-                              Promote to 1536 × 1920 Final
-                            </button>
-                          )}
-                        </div>
+                        <span className="creative-status">
+                          {c.productionState} · QA {c.qaStatus}
+                          {typeof c.apcaLc === "number" ? ` · Lc ${c.apcaLc}` : ""}
+                        </span>
                       </div>
                     </article>
                   );
                 })}
               </div>
-            </div>
+            )}
           </section>
         )}
 
@@ -1579,8 +1482,8 @@ export function App() {
           </section>
         )}
 
-        {tab === "byok" && (
-          <section style={{ display: "grid", gap: "16px" }}>
+        {tab === "settings" && (
+          <section style={{ display: "grid", gap: "36px" }}>
             <div style={cardStyle}>
               <h2 style={{ margin: "0 0 6px", fontSize: "1.05rem" }}>Write-Only BYOK Provider Vault</h2>
               <p style={{ margin: "0 0 14px", color: PAPA_TOKENS.colors.mutedInk, fontSize: "0.9rem" }}>
@@ -1683,8 +1586,8 @@ export function App() {
           </section>
         )}
 
-        {tab === "grants" && (
-          <section style={{ display: "grid", gap: "16px" }}>
+        {tab === "settings" && (
+          <section style={{ display: "grid", gap: "36px" }}>
             <form onSubmit={handleAddGrant} style={{ ...cardStyle, display: "grid", gap: "10px" }}>
               <h2 style={{ margin: 0, fontSize: "1.05rem" }}>Authorise Remote MCP Agent</h2>
               <input
@@ -1753,32 +1656,23 @@ export function App() {
           </section>
         )}
 
-        {tab === "audit" && (
+        {tab === "settings" && (
           <section style={{ ...cardStyle, display: "grid", gap: "10px" }}>
-            <h2 style={{ margin: 0, fontSize: "1.05rem" }}>Organisation Audit Trail</h2>
+            <h2 style={{ margin: 0, fontSize: "1.15rem" }}>Audit Trail</h2>
             {audits.map((a) => (
               <div
                 key={a.id}
-                style={{
-                  display: "flex",
-                  flexWrap: "wrap",
-                  justifyContent: "space-between",
-                  gap: "6px 12px",
-                  borderTop: `1px solid ${PAPA_TOKENS.colors.stone}`,
-                  paddingTop: "8px",
-                  fontSize: "0.9rem",
-                }}
+                className="list-row"
               >
                 <div style={{ overflowWrap: "anywhere", minWidth: 0 }}>
                   <strong>{a.action}</strong> — {a.target}
                 </div>
-                <span style={{ color: PAPA_TOKENS.colors.mutedInk, whiteSpace: "nowrap" }}>{a.at}</span>
+                <span className="muted" style={{ whiteSpace: "nowrap" }}>{a.at}</span>
               </div>
             ))}
           </section>
         )}
-      </div>
-      </div>
+      </main>
 
       {lightboxCreative && (
         <div
@@ -1801,43 +1695,28 @@ export function App() {
                 <img src={mediaUrls[lightboxCreative.id]} alt={lightboxCreative.title} />
               ) : (
                 <>
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      fontFamily: PAPA_TOKENS.typography.monoFamily,
-                      fontSize: "0.75rem",
-                      opacity: 0.85,
-                    }}
-                  >
-                    <span>{lightboxCreative.treatment.toUpperCase()}</span>
+                  <div className="stage-meta">
+                    <span>{lightboxCreative.treatment}</span>
                     <span>
                       {lightboxCreative.width}×{lightboxCreative.height}
                     </span>
                   </div>
-                  <div style={{ fontSize: "1.45rem", fontWeight: 700, letterSpacing: "-0.03em" }}>
-                    {lightboxCreative.title}
-                  </div>
-                  <div
-                    style={{
-                      fontFamily: PAPA_TOKENS.typography.monoFamily,
-                      fontSize: "0.75rem",
-                      opacity: 0.8,
-                    }}
-                  >
-                    {liveConfig && accessToken
-                      ? "Waiting for rendered S3 asset — click Queue Render or Refresh Status."
-                      : "Preview workspace placeholder (4:5 safe frame)."}
+                  <div className="stage-title">{lightboxCreative.title}</div>
+                  <div className="stage-meta">
+                    <span>{lightboxCreative.stage}</span>
+                    <span>
+                      {liveConfig && accessToken ? "Waiting for S3 render" : "Preview frame"}
+                    </span>
                   </div>
                 </>
               )}
             </div>
 
-            <div style={{ display: "grid", gap: "14px" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "start", gap: "10px" }}>
-                <h3 style={{ margin: 0, fontSize: "1.2rem", letterSpacing: "-0.025em" }}>
+            <div style={{ display: "grid", gap: "18px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "start", gap: "12px" }}>
+                <h2 style={{ fontSize: "1.25rem", fontWeight: 600, letterSpacing: "-0.025em" }}>
                   {lightboxCreative.title}
-                </h3>
+                </h2>
                 <button
                   ref={lightboxCloseRef}
                   type="button"
@@ -1847,19 +1726,67 @@ export function App() {
                   Close
                 </button>
               </div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
-                <span className="badge badge--cobalt">{lightboxCreative.stage.toUpperCase()}</span>
-                <span className="badge">{lightboxCreative.productionState}</span>
-                <span className="badge">QA: {lightboxCreative.qaStatus}</span>
-                <span className="badge">{lightboxCreative.approvalState}</span>
+
+              <div className="mono muted" style={{ display: "grid", gap: "6px" }}>
+                <div>
+                  Stage: {lightboxCreative.stage} · {lightboxCreative.width} × {lightboxCreative.height}
+                </div>
+                <div>
+                  Status: {lightboxCreative.productionState} · QA {lightboxCreative.qaStatus}
+                  {typeof lightboxCreative.apcaLc === "number"
+                    ? ` (Lc ${lightboxCreative.apcaLc})`
+                    : ""}
+                </div>
+                <div>Approval: {lightboxCreative.approvalState}</div>
               </div>
-              <p className="studio-muted" style={{ margin: 0 }}>
-                Target geometry: {lightboxCreative.width} × {lightboxCreative.height} (4:5).
-                {typeof lightboxCreative.apcaLc === "number"
-                  ? ` Deterministic APCA Lc ${lightboxCreative.apcaLc}.`
-                  : ""}
-              </p>
+
+              {authStatusNote && (
+                <div role="status" className="studio-banner">
+                  {authStatusNote}
+                </div>
+              )}
+
               <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                {liveConfig && accessToken && activeOrgId ? (
+                  (() => {
+                    const renderInFlight =
+                      lightboxCreative.productionState === "queued" ||
+                      lightboxCreative.productionState === "generating" ||
+                      lightboxCreative.productionState === "pixel_processing" ||
+                      lightboxCreative.productionState === "qa";
+                    return (
+                      <button
+                        type="button"
+                        disabled={renderInFlight}
+                        onClick={() => void handleQueueLiveRender(lightboxCreative.id)}
+                        className="btn-ghost"
+                      >
+                        {renderInFlight
+                          ? "Render queued"
+                          : lightboxCreative.productionState === "failed"
+                            ? "Retry render"
+                            : "Queue render"}
+                      </button>
+                    );
+                  })()
+                ) : lightboxCreative.stage === "draft" ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      onClick={() => handleRunQa(lightboxCreative.id, true)}
+                    >
+                      Pass QA
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      onClick={() => handleRunQa(lightboxCreative.id, false)}
+                    >
+                      Flag defect
+                    </button>
+                  </>
+                ) : null}
                 <button
                   type="button"
                   className="btn-ink"
@@ -1872,8 +1799,20 @@ export function App() {
                   className="btn-ghost"
                   onClick={() => handleSetApproval(lightboxCreative.id, "changes_requested")}
                 >
-                  Request Changes
+                  Request changes
                 </button>
+                {lightboxCreative.stage === "draft" && (
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={
+                      lightboxCreative.promoted || !canPromoteToFinal(lightboxCreative)
+                    }
+                    onClick={() => handlePromoteFinal(lightboxCreative)}
+                  >
+                    Promote to 1536 × 1920 final
+                  </button>
+                )}
               </div>
             </div>
           </div>

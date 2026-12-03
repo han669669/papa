@@ -20,8 +20,8 @@ export const PAPA_TOKENS = {
     dangerSoft: "#FCECEB",
   },
   typography: {
-    fontFamily: "'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, sans-serif",
-    monoFamily: "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace",
+    fontFamily: "'Albert Sans', system-ui, -apple-system, BlinkMacSystemFont, sans-serif",
+    monoFamily: "'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace",
   },
   radii: {
     sm: "8px",
