@@ -326,6 +326,16 @@ export class PapaStack extends Stack {
 
     const marketingRewriteFn = new cloudfront.Function(this, "MarketingIndexRewriteFn", {
       code: cloudfront.FunctionCode.fromInline(`
+function queryString(qs) {
+  var parts = [];
+  for (var key in qs) {
+    var items = qs[key].multiValue || [qs[key]];
+    for (var i = 0; i < items.length; i++) {
+      parts.push(items[i].value === '' ? key : key + '=' + items[i].value);
+    }
+  }
+  return parts.length ? '?' + parts.join('&') : '';
+}
 function handler(event) {
   var request = event.request;
   var uri = request.uri;
@@ -334,7 +344,7 @@ function handler(event) {
     return {
       statusCode: 301,
       statusDescription: 'Moved Permanently',
-      headers: { location: { value: 'https://' + host.slice(4) + uri } },
+      headers: { location: { value: 'https://' + host.slice(4) + uri + queryString(request.querystring) } },
     };
   }
   if (uri.endsWith('/')) {
