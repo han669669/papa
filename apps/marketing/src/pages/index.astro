@@ -275,10 +275,10 @@ const draftGrid = ["coldbrew", "oatlatte", "granola", "matcha", "serum", "hydrat
                 {group.items.map((item) => (
                   <li class="flex flex-col items-start gap-2.5 border-t border-[#191B19]/10 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                     <span class="text-[16px]">{item.type}</span>
-                    <span class="flex shrink-0 gap-1.5">
+                    <span class="grid w-full grid-cols-3 gap-1.5 sm:flex sm:w-auto sm:shrink-0">
                       {item.like.map((b) => (
-                        <span class="flex h-11 w-[88px] items-center justify-center rounded-[10px] bg-white">
-                          <img src={`/logos/brands/${b.file}.webp`} alt={b.name} title={b.name} width={b.w} height={b.h} loading="lazy" decoding="async" style={`width:${b.w}px;height:${b.h}px`} />
+                        <span class="flex h-11 w-full min-w-0 items-center justify-center rounded-[10px] bg-white sm:w-[88px]">
+                          <img src={`/logos/brands/${b.file}.webp`} alt={b.name} title={b.name} width={b.w} height={b.h} loading="lazy" decoding="async" style={`width:${b.w}px;max-width:88%;height:auto`} />
                         </span>
                       ))}
                     </span>
