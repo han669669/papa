@@ -25,6 +25,18 @@ const replaced = [
   { tool: "A chat thread", flaw: "Nobody knows which version got the yes." },
 ];
 
+// Each line states what the company's own site says the product is for (read 3 and 4 December 2026).
+// `makes` marks the tools whose site says they also make ad creative, the one job Papa. does.
+const others = [
+  { name: "Superscale", logo: "superscale.webp", does: "Research, static ads, and analytics in your AI chat.", makes: true },
+  { name: "Parker", logo: "parker.webp", does: "Creative strategy and briefs from your ad data.", makes: false },
+  { name: "Air", logo: "air.webp", does: "An agent that organises your library and scales creative.", makes: true },
+  { name: "Runway Ads", logo: "runway.webp", does: "Makes ad variants and publishes them to your ad accounts.", makes: true },
+  { name: "Runneth", logo: "runneth.webp", does: "A marketing agent for angles, statics, launches, and reports.", makes: true },
+  { name: "ElevenCreative", logo: "elevenlabs.webp", does: "A brand kit that styles AI images and video.", makes: true },
+  { name: "Motion", logo: "motion.webp", does: "Creative analytics for your ad accounts.", makes: false },
+];
+
 const categories = [
   { name: "Food and drink", items: ["Packaged food", "Snacks and sweets", "Coffee, tea, and soft drinks", "Cakes and desserts"] },
   { name: "Beauty and wellness", items: ["Skincare", "Cosmetics and beauty", "Vitamins", "Everyday supplements"] },
@@ -267,7 +279,22 @@ const draftGrid = ["coldbrew", "oatlatte", "granola", "matcha", "serum", "hydrat
 
       <section class="pb-24 sm:pb-32">
         <h2 class="display max-w-[12em]">Not another AI marketing brain.</h2>
-        <p class="lede mt-4 max-w-[32rem]">Other tools plan, publish, and report. Papa. does one job: it produces the ad, to the same standard every time. It does not post ads or buy media.</p>
+        <p class="lede mt-4 max-w-[32rem]">They do a bit of everything. Papa. does production, properly.</p>
+        <ul class="mt-10 grid gap-x-10 sm:grid-cols-2">
+          {others.map((item) => (
+            <li class="flex items-center gap-4 border-t border-[#191B19]/15 py-4">
+              <img src={`/logos/${item.logo}`} alt="" width="36" height="36" loading="lazy" decoding="async" class="h-9 w-9 shrink-0 rounded-[9px]" />
+              <div class="flex min-w-0 flex-1 flex-col items-start gap-2 xl:flex-row xl:items-center xl:justify-between xl:gap-4">
+                <p class="text-[16px] leading-[1.35] text-[#6B6D66]"><span class="text-[#191B19]">{item.name}.</span> {item.does}</p>
+                {item.makes && <span class="shrink-0 whitespace-nowrap rounded-full bg-[#F1EFEA] px-2.5 py-1 text-[12px] text-[#191B19]">Papa. does the making</span>}
+              </div>
+            </li>
+          ))}
+          <li class="flex items-center gap-4 border-t border-[#191B19]/15 py-4">
+            <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] bg-[#191B19] text-[15px] font-semibold text-[#FBFAF7]">P<span class="ml-px inline-block h-[4px] w-[4px] self-end mb-[11px] rounded-full bg-[#3659CF]"></span></span>
+            <p class="text-[16px] leading-[1.35] text-[#191B19]">Papa. Production you can depend on. Keep your other tools for data, publishing, and storage.</p>
+          </li>
+        </ul>
       </section>
 
       <section class="pb-28 pt-4 text-center sm:pb-36">
