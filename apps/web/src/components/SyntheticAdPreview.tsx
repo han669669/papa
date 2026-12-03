@@ -18,6 +18,7 @@ function pickVariant(
   treatment: Treatment,
 ): "coldbrew" | "matcha" | "serum" | "sachet" {
   const text = `${productName ?? ""} ${id} ${title}`.toLowerCase();
+  if (text.includes("cold brew") || text.includes("coffee") || text.includes("brew")) return "coldbrew";
   if (text.includes("matcha") || text.includes("tea")) return "matcha";
   if (text.includes("serum") || text.includes("skin")) return "serum";
   if (text.includes("latte") || text.includes("oat") || text.includes("electrolyte") || text.includes("sachet")) {

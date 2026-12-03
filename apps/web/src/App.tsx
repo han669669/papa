@@ -643,11 +643,11 @@ export function App() {
         brandId: activeBrandId || undefined,
         productName: selectedProduct?.name,
         directionIndex: dirIdx,
-        title: `${title} (Dir ${dirIdx + 1}, Draft ${(idx % 2) + 1})`,
+        title: batchTreatment === "headline" ? title : `${title} (Dir ${dirIdx + 1}, Draft ${(idx % 2) + 1})`,
         subtitle:
           batchTreatment === "wild"
             ? `${dirLabel}. Pure image concept, zero overlay copy.`
-            : `${dirLabel}. Approved headline lock with deterministic APCA check.`,
+            : undefined,
         treatment: batchTreatment,
         stage: "draft",
         width: OUTPUT_TARGETS.draft.width,
