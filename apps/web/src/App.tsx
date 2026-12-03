@@ -126,6 +126,7 @@ interface AuditItem {
   id: string;
   action: string;
   target: string;
+  targetId?: string;
   at: string;
 }
 
@@ -534,6 +535,7 @@ export function App() {
               id: ev.id,
               action: ev.action,
               target: ev.targetType.replace(/_/g, " "),
+              targetId: ev.targetId,
               at: new Date(ev.createdAt).toLocaleTimeString(),
             })),
           );
@@ -551,6 +553,20 @@ export function App() {
       cancelled = true;
     };
   }, [liveConfig]);
+
+  function auditTargetName(ev: AuditItem): string {
+    if (!ev.targetId) return ev.target;
+    const id = ev.targetId;
+    return (
+      shares.find((x) => x.id === id)?.label ??
+      creatives.find((x) => x.id === id)?.title ??
+      brands.find((x) => x.id === id)?.name ??
+      products.find((x) => x.id === id)?.name ??
+      visualRefs.find((x) => x.id === id)?.label ??
+      grants.find((x) => x.id === id)?.clientIdUrl ??
+      `${ev.target} ${id.slice(0, 8)}`
+    );
+  }
 
   function draftTitle(id: string) {
     return creatives.find((c) => c.id === id)?.title ?? "Draft";
@@ -2595,7 +2611,7 @@ export function App() {
                   <div key={ev.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
                     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
                       <span className="font-semibold text-foreground">{activityLabel(ev.action)}</span>
-                      <span dir="auto" className="break-words [overflow-wrap:anywhere] text-muted-foreground first-letter:uppercase">{ev.target}</span>
+                      <span dir="auto" className="break-words [overflow-wrap:anywhere] text-muted-foreground first-letter:uppercase">{auditTargetName(ev)}</span>
                     </div>
                     <span className="shrink-0 text-[11px] text-muted-foreground">{ev.at}</span>
                   </div>
