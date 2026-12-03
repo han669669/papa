@@ -31,7 +31,7 @@ const flowOut = [
     <div class="mx-auto max-w-[1320px] px-5 pb-20 pt-8 text-center sm:px-10 sm:pb-28 sm:pt-12">
       <div class="mx-auto flex max-w-[980px] items-start justify-center" aria-label="Sample ads">
         {fan.map((ad, i) => (
-          <div class:list={["w-[30%] shrink-0 sm:w-[21%]", i > 0 && "-ml-[9%] sm:-ml-[2.5%]", (i === 0 || i === 4) && "hidden sm:block", ad.cls]}>
+          <div class:list={["w-[40%] shrink-0 sm:w-[21%]", i > 0 && "-ml-[12%] sm:-ml-[2.5%]", (i === 0 || i === 4) && "hidden sm:block", ad.cls]}>
             <AdCard {...ad} eager={true} class="shadow-[0_30px_60px_-24px_rgba(0,0,0,0.9)] ring-1 ring-white/10 text-[10px] sm:text-[13px]" />
           </div>
         ))}
