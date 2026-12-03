@@ -223,6 +223,9 @@ const footerGroups = [
         document.addEventListener("pointerdown", (event) => {
           if (!panel.hidden && !root.contains(event.target)) set(false);
         });
+        root.addEventListener("focusout", (event) => {
+          if (!panel.hidden && event.relatedTarget && !root.contains(event.relatedTarget)) set(false);
+        });
         document.addEventListener("keydown", (event) => {
           if (event.key === "Escape" && !panel.hidden) {
             set(false);
