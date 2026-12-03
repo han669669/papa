@@ -8,10 +8,12 @@ Security invariants:
 
 from __future__ import annotations
 
+import io
 import os
 import re
 import sys
 import tempfile
+import zipfile
 from typing import Any
 
 import numpy as np
@@ -27,6 +29,31 @@ OPAQUE_KEY_RE = re.compile(r"^obj/[a-f0-9-]{16,64}\.(?:jpg|jpeg|png|webp)$")
 
 class Refused(ValueError):
     """Raised when an input violates pixel safety or 4:5 invariants."""
+
+
+ZIP_KEY_RE = re.compile(r"^obj/[a-f0-9-]{16,64}\.zip$")
+PACK_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,79}$")
+MAX_PACK_ITEMS = 20
+MAX_MANIFEST_CHARS = 2_000_000
+
+
+def build_pack(items: list[tuple[str, str]], manifest: str, dst_path: str) -> dict[str, Any]:
+    """Write a campaign pack: each final as PNG and JPEG, plus the manifest."""
+    files: list[str] = []
+    with zipfile.ZipFile(dst_path, "w", compression=zipfile.ZIP_DEFLATED) as pack:
+        for path, name in items:
+            verify_four_by_five(path)
+            with Image.open(path, formats=FORMATS) as img:
+                rgb = img.convert("RGB")
+            png = io.BytesIO()
+            rgb.save(png, format="PNG", optimize=True)
+            pack.writestr(f"png/{name}.png", png.getvalue(), compress_type=zipfile.ZIP_STORED)
+            jpg = io.BytesIO()
+            rgb.save(jpg, format="JPEG", quality=92, subsampling=0, optimize=True)
+            pack.writestr(f"jpeg/{name}.jpg", jpg.getvalue(), compress_type=zipfile.ZIP_STORED)
+            files += [f"png/{name}.png", f"jpeg/{name}.jpg"]
+        pack.writestr("manifest.json", manifest)
+    return {"ok": True, "files": files + ["manifest.json"]}
 
 
 def is_opaque_key(key: Any) -> bool:
@@ -373,6 +400,45 @@ def _safe_s3_download(s3_client: Any, bucket: str, key: str, dest: str) -> None:
     s3_client.download_file(bucket, key, dest)
 
 
+def _pack_s3(event: dict[str, Any]) -> dict[str, Any]:
+    bucket = os.environ.get("MEDIA_BUCKET", "")
+    items = event.get("items")
+    manifest = event.get("manifest")
+    out_key = event.get("output_key")
+    try:
+        if not bucket:
+            raise Refused("Media bucket is not configured.")
+        if not isinstance(out_key, str) or ".." in out_key or not ZIP_KEY_RE.match(out_key):
+            raise Refused("Invalid opaque output_key.")
+        if not isinstance(manifest, str) or len(manifest) > MAX_MANIFEST_CHARS:
+            raise Refused("Invalid manifest.")
+        if not isinstance(items, list) or not 1 <= len(items) <= MAX_PACK_ITEMS:
+            raise Refused("A pack holds 1 to 20 finals.")
+        names: set[str] = set()
+        for item in items:
+            if not isinstance(item, dict) or not is_opaque_key(item.get("key")):
+                raise Refused("Invalid opaque key.")
+            name = item.get("name")
+            if not isinstance(name, str) or not PACK_NAME_RE.match(name) or name in names:
+                raise Refused("Invalid file name.")
+            names.add(name)
+        import boto3
+
+        s3 = boto3.client("s3")
+        with tempfile.TemporaryDirectory() as td:
+            local: list[tuple[str, str]] = []
+            for index, item in enumerate(items):
+                path = os.path.join(td, f"{index}.img")
+                _safe_s3_download(s3, bucket, item["key"], path)
+                local.append((path, item["name"]))
+            dst = os.path.join(td, "pack.zip")
+            res = build_pack(local, manifest, dst)
+            s3.upload_file(dst, bucket, out_key, ExtraArgs={"ContentType": "application/zip"})
+            return {**res, "output_key": out_key}
+    except Refused as exc:
+        return {"ok": False, "error": "refused", "message": str(exc)}
+
+
 def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any]:
     action = event.get("action")
     if action == "health":
@@ -381,6 +447,8 @@ def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any
             "service": "papa-pixels",
             "python": sys.version.split()[0],
         }
+    if action == "pack_s3":
+        return _pack_s3(event)
 
     if action in (
         "verify_s3_4x5",

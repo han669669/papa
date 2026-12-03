@@ -40,6 +40,7 @@ import {
   clearStoredAccessToken,
   completeCognitoPkceCallback,
   getStoredAccessToken,
+  ApiRequestError,
   PapaApiClient,
   readLiveAuthConfig,
   startCognitoPkceLogin,
@@ -226,6 +227,8 @@ export function App() {
   const [selectedBatchId, setSelectedBatchId] = useState("");
   const [lightboxCreativeId, setLightboxCreativeId] = useState<string | null>(null);
   const [mediaUrls, setMediaUrls] = useState<Record<string, string>>({});
+  // The image version on screen for each ad. An approval names it, so an unseen new image cannot be approved.
+  const shownMediaKeysRef = useRef<Record<string, string>>({});
   const [showNewDraft, setShowNewDraft] = useState(false);
   const [batchPreset, setBatchPreset] = useState<"focused" | "standard" | "expanded">("standard");
   const [isOffline, setIsOffline] = useState<boolean>(
@@ -774,7 +777,7 @@ export function App() {
       if (approvalState === "pending") return;
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
-        const res = await api.setApproval(activeOrgId, id, approvalState);
+        const res = await api.setApproval(activeOrgId, id, approvalState, shownMediaKeysRef.current[id]);
         if (authSessionRef.current !== sid) return;
         setCreatives((prev) =>
           prev.map((c) =>
@@ -790,9 +793,14 @@ export function App() {
         );
         pushAudit(approvalState === "approved" ? "creative.approved" : "creative.changes_requested", draftTitle(id));
         return;
-      } catch {
+      } catch (err) {
         if (authSessionRef.current === sid) {
-          setAuthStatusNote("Couldn't save your decision. Try again.");
+          if (err instanceof ApiRequestError && err.status === 409) {
+            setAuthStatusNote("This image changed. Look at the new one, then approve.");
+            void handleOpenLightbox(id);
+          } else {
+            setAuthStatusNote("Couldn't save your decision. Try again.");
+          }
         }
         return;
       }
@@ -1325,6 +1333,7 @@ export function App() {
         delete next[creativeId];
         return next;
       });
+      shownMediaKeysRef.current[creativeId] = res.mediaKey;
       setMediaUrls((prev) => ({ ...prev, [creativeId]: res.url }));
     } catch {
       if (authSessionRef.current !== sid) return;

@@ -138,6 +138,8 @@ export type RecordQaResultInput = z.infer<typeof RecordQaResultInputSchema>;
 export const SetApprovalInputSchema = z.object({
   approvalState: ApprovalStateSchema,
   note: z.string().trim().max(500).optional(),
+  /** The mediaKey of the image the reviewer saw. An approval of a rendered creative must name it. */
+  reviewedMediaKey: z.string().max(200).optional(),
 });
 export type SetApprovalInput = z.infer<typeof SetApprovalInputSchema>;
 

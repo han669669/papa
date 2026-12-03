@@ -405,7 +405,7 @@ export interface PapaStore {
     actorSub: string,
     creativeId: string,
     input: SetApprovalInput,
-  ): Promise<CreativeRecord | null>;
+  ): Promise<CreativeRecord | "stale" | null>;
   promoteToFinal(
     orgId: string,
     actorSub: string,
@@ -812,9 +812,10 @@ export class MemoryPapaStore implements PapaStore {
     actorSub: string,
     creativeId: string,
     input: SetApprovalInput,
-  ): Promise<CreativeRecord | null> {
+  ): Promise<CreativeRecord | "stale" | null> {
     const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
     if (!creative) return null;
+    if (input.approvalState === "approved" && creative.mediaKey && creative.mediaKey !== input.reviewedMediaKey) return "stale";
     creative.approvalState = input.approvalState;
     creative.approvalNote = input.note ?? null;
     creative.updatedAt = new Date().toISOString();
@@ -1092,7 +1093,7 @@ export class MemoryPapaStore implements PapaStore {
       scope: input.scope,
       batchId: scopedBatchId,
       status: "completed",
-      artifactKey: `obj/${randomUUID()}.json`,
+      artifactKey: `obj/${randomUUID()}.${input.scope === "batch_pack" ? "zip" : "json"}`,
       createdAt: now,
       completedAt: now,
     };
@@ -1918,14 +1919,29 @@ export class PgPapaStore implements PapaStore {
     actorSub: string,
     creativeId: string,
     input: SetApprovalInput,
-  ): Promise<CreativeRecord | null> {
+  ): Promise<CreativeRecord | "stale" | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const [updated] = await tx
         .update(creatives)
         .set({ approvalState: input.approvalState, approvalNote: input.note ?? null, updatedAt: new Date() })
-        .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)))
+        .where(
+          and(
+            eq(creatives.orgId, orgId),
+            eq(creatives.id, creativeId),
+            // The check and the write are one statement, so a render that lands in between cannot be approved unseen.
+            input.approvalState === "approved"
+              ? sql`(${creatives.mediaKey} IS NULL OR ${creatives.mediaKey} = ${input.reviewedMediaKey ?? ""})`
+              : undefined,
+          ),
+        )
         .returning();
-      if (!updated) return null;
+      if (!updated) {
+        const [exists] = await tx
+          .select({ id: creatives.id })
+          .from(creatives)
+          .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)));
+        return exists ? "stale" : null;
+      }
 
       await tx.insert(auditEvents).values({
         orgId,
@@ -2480,7 +2496,7 @@ export class PgPapaStore implements PapaStore {
           scope: input.scope,
           batchId: scopedBatchId,
           status: "completed",
-          artifactKey: `obj/${randomUUID()}.json`,
+          artifactKey: `obj/${randomUUID()}.${input.scope === "batch_pack" ? "zip" : "json"}`,
           completedAt: now,
         })
         .returning();

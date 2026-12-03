@@ -171,13 +171,15 @@ const MCP_TOOLS = [
   },
   {
     name: "creative_set_approval",
-    description: "Set human approval state independently from production state.",
+    description:
+      "Set human approval state independently from production state. To approve a rendered creative, pass reviewedMediaKey: the mediaKey of the image that was reviewed.",
     inputSchema: {
       type: "object",
       properties: {
         creativeId: { type: "string" },
         approvalState: { type: "string", enum: ["pending", "approved", "rejected", "changes_requested"] },
         note: { type: "string" },
+        reviewedMediaKey: { type: "string" },
       },
       required: ["creativeId", "approvalState"],
       additionalProperties: false,
@@ -451,10 +453,17 @@ export async function handleMcpMessage(
       if (isReadOnly) return rpcError(id, -32001, "Agent grant is read-only.");
       const creativeId = typeof args.creativeId === "string" ? args.creativeId : "";
       if (!UUID_RE.test(creativeId)) return rpcError(id, -32602, "creativeId must be a valid UUID.");
-      const parsed = SetApprovalInputSchema.safeParse({ approvalState: args.approvalState, note: args.note });
+      const parsed = SetApprovalInputSchema.safeParse({
+        approvalState: args.approvalState,
+        note: args.note,
+        reviewedMediaKey: args.reviewedMediaKey,
+      });
       if (!parsed.success) return rpcError(id, -32602, parsed.error.issues[0]?.message ?? "Invalid arguments.");
       const creative = await ctx.store.setCreativeApproval(ctx.orgId, ctx.actorSub, creativeId, parsed.data);
       if (!creative) return rpcError(id, -32602, "Creative not found in active organisation.");
+      if (creative === "stale") {
+        return rpcError(id, -32002, "The image changed or reviewedMediaKey is missing. Read the creative again, look at the image, then approve with its mediaKey.");
+      }
       return textResult(id, { creative });
     }
     if (name === "creative_promote_final") {

@@ -121,6 +121,12 @@ export async function completeCognitoPkceCallback(config: LiveAuthConfig): Promi
   return payload.access_token;
 }
 
+export class ApiRequestError extends Error {
+  constructor(readonly status: number) {
+    super(`API request failed (${status})`);
+  }
+}
+
 export class PapaApiClient {
   constructor(
     private readonly baseUrl: string,
@@ -137,7 +143,7 @@ export class PapaApiClient {
       },
     });
     if (!res.ok) {
-      throw new Error(`API request failed (${res.status})`);
+      throw new ApiRequestError(res.status);
     }
     return (await res.json()) as T;
   }
@@ -249,12 +255,17 @@ export class PapaApiClient {
   }
 
   getCreativeMedia(orgId: string, creativeId: string) {
-    return this.request<{ url: string; expiresInSeconds: number }>(
+    return this.request<{ url: string; mediaKey: string; expiresInSeconds: number }>(
       `/v1/orgs/${orgId}/creatives/${creativeId}/media`,
     );
   }
 
-  setApproval(orgId: string, creativeId: string, approvalState: "approved" | "changes_requested" | "rejected") {
+  setApproval(
+    orgId: string,
+    creativeId: string,
+    approvalState: "approved" | "changes_requested" | "rejected",
+    reviewedMediaKey?: string,
+  ) {
     return this.request<{
       creative: {
         id: string;
@@ -264,7 +275,7 @@ export class PapaApiClient {
       };
     }>(`/v1/orgs/${orgId}/creatives/${creativeId}/approval`, {
       method: "POST",
-      body: JSON.stringify({ approvalState }),
+      body: JSON.stringify({ approvalState, reviewedMediaKey }),
     });
   }
 

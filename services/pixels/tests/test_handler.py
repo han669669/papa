@@ -133,6 +133,31 @@ class TestPixelsHandler(unittest.TestCase):
             res = handler.compose_ad(src, dst, None, None, None)
             self.assertNotIn("headline_lines", res)
 
+    def test_pack_holds_png_jpeg_and_manifest(self) -> None:
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as td:
+            src, dst = os.path.join(td, "a.png"), os.path.join(td, "pack.zip")
+            Image.new("RGB", (1536, 1920), (40, 90, 60)).save(src)
+            res = handler.build_pack([(src, "final-01")], '{"version":"papa.export.v1"}', dst)
+            self.assertEqual(res["files"], ["png/final-01.png", "jpeg/final-01.jpg", "manifest.json"])
+            with zipfile.ZipFile(dst) as pack:
+                self.assertEqual(sorted(pack.namelist()), ["jpeg/final-01.jpg", "manifest.json", "png/final-01.png"])
+                for name, fmt in (("png/final-01.png", "PNG"), ("jpeg/final-01.jpg", "JPEG")):
+                    with Image.open(pack.open(name)) as img:
+                        self.assertEqual((img.format, img.size), (fmt, (1536, 1920)))
+        # Path tricks in file names and keys are refused before any download.
+        os.environ["MEDIA_BUCKET"] = "test-bucket"
+        bad = handler.lambda_handler(
+            {
+                "action": "pack_s3",
+                "items": [{"key": "obj/9f86d081-884c-7d65-9a2f-eaa0c55ad015.png", "name": "../x"}],
+                "manifest": "{}",
+                "output_key": "obj/9f86d081-884c-7d65-9a2f-eaa0c55ad015.zip",
+            }
+        )
+        self.assertEqual(bad["error"], "refused")
+
     def test_safe_s3_download_rejects_oversized(self) -> None:
         class FakeS3:
             def head_object(self, **_kwargs):
