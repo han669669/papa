@@ -159,6 +159,7 @@ export function App() {
   const [activeOrgId, setActiveOrgId] = useState<string | null>(null);
   const [authStatusNote, setAuthStatusNote] = useState<string | null>(null);
   const authSessionRef = useRef(0);
+  const queuingRenderIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (!liveConfig) return;
@@ -428,6 +429,8 @@ export function App() {
 
   async function handleQueueLiveRender(id: string) {
     if (!liveConfig || !accessToken || !activeOrgId) return;
+    if (queuingRenderIdsRef.current.has(id)) return;
+    queuingRenderIdsRef.current.add(id);
     const sid = authSessionRef.current;
     try {
       const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
@@ -439,6 +442,8 @@ export function App() {
       if (authSessionRef.current === sid) {
         setAuthStatusNote("Save a fal.ai BYOK key in BYOK Vault before queueing a live render.");
       }
+    } finally {
+      queuingRenderIdsRef.current.delete(id);
     }
   }
 
