@@ -318,11 +318,16 @@ export function App() {
   const [refFile, setRefFile] = useState<File | null>(null);
   const refFileInputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
-    if (tab !== "brands") {
+    if (tab !== "brands" || brandSubTab !== "visuals") {
       setRefFile(null);
       if (refFileInputRef.current) refFileInputRef.current.value = "";
     }
-  }, [tab]);
+  }, [tab, brandSubTab]);
+
+  useEffect(() => {
+    const firstProduct = products.find((p) => p.brandId === activeBrandId);
+    setBatchProductId(firstProduct?.id ?? "");
+  }, [activeBrandId, products]);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchHits, setSearchHits] = useState<
     Array<{ entityType: string; entityId: string; title: string; snippet: string }>
@@ -562,11 +567,11 @@ export function App() {
         setAuthStatusNote("Sign in with Cognito to create a live creative batch.");
         return;
       }
+      const activeBrandProducts = products.filter((p) => p.brandId === activeBrandId);
       const targetProduct =
-        products.find((p) => p.id === batchProductId && brands.some((b) => b.id === p.brandId)) ??
-        products.find((p) => brands.some((b) => b.id === p.brandId));
+        activeBrandProducts.find((p) => p.id === batchProductId) ?? activeBrandProducts[0];
       if (!targetProduct) {
-        setAuthStatusNote("Create a brand and product in Brands before queueing a live draft.");
+        setAuthStatusNote("Add a product to the selected brand in Brands before creating a live brief.");
         return;
       }
       try {
@@ -615,9 +620,11 @@ export function App() {
         return;
       }
     }
-    const item: CreativeItem = {
-      id: `c-${Date.now()}`,
-      title,
+    const count = batchPreset === "focused" ? 2 : batchPreset === "expanded" ? 10 : 6;
+    const now = Date.now();
+    const items: CreativeItem[] = Array.from({ length: count }, (_, idx) => ({
+      id: `c-${now}-${idx + 1}`,
+      title: `${title} (Draft ${idx + 1}/${count})`,
       subtitle:
         batchTreatment === "wild"
           ? "Pure image concept, zero overlay copy."
@@ -630,11 +637,11 @@ export function App() {
       qaStatus: "pending",
       approvalState: "pending",
       palette: batchTreatment === "wild" ? ["#18241C", "#2E4735", "#F5F3EE"] : ["#1C1A17", "#3A2D21", "#F5F3EE"],
-    };
-    setCreatives((prev) => [item, ...prev]);
+    }));
+    setCreatives((prev) => [...items, ...prev]);
     setBatchTitle("");
     setShowNewDraft(false);
-    pushAudit("batch.create", `${title} (${batchTreatment})`);
+    pushAudit("batch.create", `${title} (${batchTreatment}, ${count} drafts)`);
   }
 
   function handleRunQa(id: string, pass: boolean) {
@@ -1258,6 +1265,12 @@ export function App() {
       const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
       const res = await api.getCreativeMedia(activeOrgId, creativeId);
       if (authSessionRef.current !== sid) return;
+      setBrokenMedia((prev) => {
+        if (!prev[creativeId]) return prev;
+        const next = { ...prev };
+        delete next[creativeId];
+        return next;
+      });
       setMediaUrls((prev) => ({ ...prev, [creativeId]: res.url }));
     } catch {
       if (authSessionRef.current !== sid) return;
@@ -1543,6 +1556,7 @@ export function App() {
                     >
                       <button
                         type="button"
+                        aria-label={`Inspect ${item.title} (${item.treatment.toUpperCase()})`}
                         onClick={() => void handleOpenLightbox(item.id)}
                         className="relative aspect-[4/5] w-full overflow-hidden text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3659CF]"
                       >
@@ -1555,6 +1569,16 @@ export function App() {
                             }
                             className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
                           />
+                        ) : isLiveConnected ? (
+                          <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#161716] p-6 text-center text-[#F5F3EE]">
+                            <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em]">
+                              {item.treatment} · {item.stage}
+                            </span>
+                            <p className="text-[14px] font-semibold">Artwork not rendered yet</p>
+                            <p className="text-[12px] text-[#B5B2AA]">
+                              Open to queue a live render before approval.
+                            </p>
+                          </div>
                         ) : (
                           <SyntheticAdPreview
                             id={item.id}
@@ -1597,9 +1621,17 @@ export function App() {
                     New creative brief
                   </DialogTitle>
                   <DialogDescription className="text-[13px] text-muted-foreground">
-                    Choose a product, treatment, and batch size for {selectedBrand?.name ?? "your brand"}.
+                    Choose a product and treatment for {selectedBrand?.name ?? "your brand"}.
                   </DialogDescription>
                 </DialogHeader>
+
+                {authStatusNote && (
+                  <div className="mt-3" role="alert">
+                    <Banner status="warning" onDismiss={() => setAuthStatusNote(null)}>
+                      <BannerDescription>{authStatusNote}</BannerDescription>
+                    </Banner>
+                  </div>
+                )}
 
                 <form onSubmit={(e) => void handleCreateCreative(e)} className="mt-4 space-y-4">
                   <div className="space-y-1.5">
@@ -1628,21 +1660,23 @@ export function App() {
                       </select>
                     </div>
 
-                    <div className="space-y-1.5">
-                      <Label htmlFor="batch-preset">Batch size</Label>
-                      <select
-                        id="batch-preset"
-                        value={batchPreset}
-                        onChange={(e) =>
-                          setBatchPreset(e.target.value as "focused" | "standard" | "expanded")
-                        }
-                        className="flex h-9 w-full rounded-md border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                      >
-                        <option value="focused">Focused (1 direction x 2 drafts)</option>
-                        <option value="standard">Standard (3 directions x 2 drafts)</option>
-                        <option value="expanded">Expanded (5 directions x 2 drafts)</option>
-                      </select>
-                    </div>
+                    {!isLiveConnected && (
+                      <div className="space-y-1.5">
+                        <Label htmlFor="batch-preset">Batch size</Label>
+                        <select
+                          id="batch-preset"
+                          value={batchPreset}
+                          onChange={(e) =>
+                            setBatchPreset(e.target.value as "focused" | "standard" | "expanded")
+                          }
+                          className="flex h-9 w-full rounded-md border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <option value="focused">Focused (1 direction x 2 drafts)</option>
+                          <option value="standard">Standard (3 directions x 2 drafts)</option>
+                          <option value="expanded">Expanded (5 directions x 2 drafts)</option>
+                        </select>
+                      </div>
+                    )}
                   </div>
 
                   <div className="space-y-1.5">
@@ -1653,10 +1687,10 @@ export function App() {
                       onChange={(e) => setBatchProductId(e.target.value)}
                       className="flex h-9 w-full rounded-md border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
-                      {products.length === 0 ? (
-                        <option value="">Add a product in Brands first</option>
+                      {brandProducts.length === 0 ? (
+                        <option value="">Add a product to {selectedBrand?.name ?? "this brand"} first</option>
                       ) : (
-                        products.map((p) => (
+                        brandProducts.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.name}
                           </option>
@@ -2517,6 +2551,16 @@ export function App() {
                         setBrokenMedia((prev) => ({ ...prev, [lightboxCreative.id]: true }))
                       }
                     />
+                  ) : isLiveConnected ? (
+                    <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#161716] p-6 text-center text-[#F5F3EE]">
+                      <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em]">
+                        {lightboxCreative.treatment} · {lightboxCreative.stage}
+                      </span>
+                      <p className="text-[15px] font-semibold">Live artwork unavailable</p>
+                      <p className="text-[12px] text-[#B5B2AA]">
+                        Queue a live render or wait for the image to finish before approving.
+                      </p>
+                    </div>
                   ) : (
                     <SyntheticAdPreview
                       id={lightboxCreative.id}
@@ -2612,6 +2656,10 @@ export function App() {
                       variant="primary"
                       size="default"
                       leadingIcon={CheckCircle2}
+                      disabled={
+                        isLiveConnected &&
+                        (!mediaUrls[lightboxCreative.id] || Boolean(brokenMedia[lightboxCreative.id]))
+                      }
                       onClick={() => void handleSetApproval(lightboxCreative.id, "approved")}
                     >
                       Approve
