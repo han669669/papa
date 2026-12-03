@@ -1435,7 +1435,7 @@ export function App() {
     <div className="min-h-screen bg-[#0B0C0B] text-foreground flex flex-col">
       <a
         href="#workspace-main"
-        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-[#3659CF] focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-white"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-[#1F7A7E] focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-white"
       >
         Skip to workspace
       </a>
@@ -1454,7 +1454,7 @@ export function App() {
               className="inline-flex shrink-0 items-center gap-2 text-[18px] font-medium tracking-[-0.04em]"
             >
               <span>
-                Papa<span className="text-[#3659CF]">.</span>
+                Papa<span className="text-[#1F7A7E]">.</span>
               </span>
             </a>
 
@@ -1685,7 +1685,7 @@ export function App() {
                         type="button"
                         aria-label={`Open ${item.title}${item.variantLabel ? `, ${item.variantLabel}` : ""} (${TREATMENT_LABEL[item.treatment]})`}
                         onClick={() => void handleOpenLightbox(item.id)}
-                        className="relative aspect-[4/5] w-full overflow-hidden rounded-[14px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3659CF]"
+                        className="relative aspect-[4/5] w-full overflow-hidden rounded-[14px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F7A7E]"
                       >
                         {previewUrl ? (
                           <img
@@ -2030,7 +2030,7 @@ export function App() {
                                     href={p.productUrl}
                                     target="_blank"
                                     rel="noreferrer"
-                                    className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] text-[#3659CF] hover:underline"
+                                    className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] text-[#1F7A7E] hover:underline"
                                   >
                                     source <ExternalLink className="h-3 w-3" />
                                   </a>
@@ -2089,7 +2089,7 @@ export function App() {
                                       href={f.sourceUrl}
                                       target="_blank"
                                       rel="noreferrer"
-                                      className="inline-flex max-w-full items-center gap-1 break-all font-mono text-[11px] text-muted-foreground hover:text-[#3659CF]"
+                                      className="inline-flex max-w-full items-center gap-1 break-all font-mono text-[11px] text-muted-foreground hover:text-[#1F7A7E]"
                                     >
                                       {f.sourceUrl} <ExternalLink className="h-3 w-3 shrink-0" />
                                     </a>
