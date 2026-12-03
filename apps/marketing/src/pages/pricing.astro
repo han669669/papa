@@ -58,32 +58,34 @@ const plans = [
 
     <div class="mt-16 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
       {plans.map((plan) => (
-        <article class:list={["tile flex min-h-[420px] flex-col p-5", plan.highlight && "tile-dark"]}>
-          <h2 class="tile-title">{plan.name}</h2>
-          <p class="tile-sub">{plan.fit}</p>
-
-          <p class="mt-10 flex items-baseline gap-1">
+        <article class:list={["tile flex flex-col p-6", plan.highlight && "tile-dark"]}>
+          <div class="flex h-7 items-center justify-between gap-3">
+            <h2 class="tile-title">{plan.name}</h2>
+            {plan.highlight && <span class="rounded-full bg-white/10 px-2.5 py-1 text-[12px]">Our pick</span>}
+          </div>
+          <p class="mt-8 flex items-baseline gap-1">
             <span class="text-[44px] leading-none tracking-[-0.05em]">{plan.price}</span>
             {plan.period && <span class="tile-sub !text-[14px]">{plan.period}</span>}
           </p>
+          <p class="tile-sub mt-4 !text-[15px] lg:min-h-[2.6em]">{plan.fit}</p>
 
-          <ul class:list={["mt-8 space-y-0 text-[15px]", plan.highlight ? "divide-y divide-white/10" : "divide-y divide-[#191B19]/[0.08]"]}>
-            <li class="py-2.5">{plan.brands}</li>
-            <li class="py-2.5">{plan.concurrency}</li>
-            <li class="py-2.5">Unlimited seats</li>
-            <li class="py-2.5">WILD and HEADLINE</li>
-            <li class="py-2.5">MCP included</li>
+          <ul class:list={["mt-6 text-[15px]", plan.highlight ? "divide-y divide-white/10 border-y border-white/10" : "divide-y divide-[#191B19]/[0.08] border-y border-[#191B19]/[0.08]"]}>
+            <li class="py-3">{plan.brands}</li>
+            <li class="py-3">{plan.concurrency}</li>
           </ul>
 
           <a
             href={plan.name === "Agency Scale" ? "/contact" : workspaceUrl}
-            class:list={["btn mt-auto w-full", plan.highlight ? "btn-chalk" : "btn-ink"]}
+            class:list={["btn mt-8 w-full", plan.highlight ? "btn-chalk" : "btn-line"]}
           >
             {plan.name === "Agency Scale" ? "Talk to us" : "Try the demo"}
           </a>
         </article>
       ))}
     </div>
+    <p class="mt-6 text-center text-[15px] text-[#6B6D66]">
+      Every plan: unlimited seats, WILD and HEADLINE, client review links, exports, and MCP.
+    </p>
 
     <div class="mx-auto mt-24 max-w-[60rem]">
       {[
@@ -96,12 +98,11 @@ const plans = [
           <p class="text-[17px] leading-[1.5] text-[#55574F]">{b}</p>
         </section>
       ))}
-      <section class="grid gap-3 border-t border-[#E6E3DB] py-8 md:grid-cols-[2fr_3fr] md:gap-12">
+      <section class="grid gap-3 border-y border-[#E6E3DB] py-8 md:grid-cols-[2fr_3fr] md:gap-12">
         <h2 class="text-[22px] leading-tight tracking-[-0.025em]">Want us to make the ads?</h2>
-        <div>
-          <p class="text-[17px] leading-[1.5] text-[#55574F]">a11 Studio is our done-for-you service, art directed by people.</p>
-          <a href="https://a11studio.pro" target="_blank" rel="noreferrer" class="btn btn-line mt-4">Try a11 Studio</a>
-        </div>
+        <p class="text-[17px] leading-[1.5] text-[#55574F]">
+          <a href="https://a11studio.pro" target="_blank" rel="noreferrer" class="ulink text-[#191B19]">a11 Studio</a> is our done-for-you service, art directed by people.
+        </p>
       </section>
     </div>
   </section>

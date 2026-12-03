@@ -18,7 +18,6 @@ import {
   Link2,
   Plus,
   RefreshCw,
-  Sparkles,
   Trash2,
   WifiOff,
 } from "lucide-react";
@@ -165,19 +164,6 @@ const ACTIVITY_LABELS: Record<string, string> = {
 function activityLabel(action: string): string {
   const label = ACTIVITY_LABELS[action] ?? action.replace(/[._]/g, " ");
   return label.charAt(0).toUpperCase() + label.slice(1);
-}
-
-function PapaMark({ className = "h-5 w-5" }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 64 64" fill="none" aria-hidden="true">
-      <rect x="12" y="8" width="12" height="48" fill="currentColor" />
-      <path
-        d="M29 8H37.5C46.6127 8 54 15.3873 54 24.5C54 33.6127 46.6127 41 37.5 41H29V29.5H37C40.0376 29.5 42.5 27.2614 42.5 24.5C42.5 21.7386 40.0376 19.5 37 19.5H29V8Z"
-        fill="currentColor"
-      />
-      <circle cx="46.5" cy="49.5" r="6.5" fill="#3659CF" />
-    </svg>
-  );
 }
 
 const DEMO_CREATIVES: CreativeItem[] = [
@@ -1412,8 +1398,7 @@ export function App() {
               }}
               className="inline-flex shrink-0 items-center gap-2 text-[18px] font-medium tracking-[-0.04em]"
             >
-              <PapaMark className="h-[21px] w-[21px]" />
-              <span className="hidden sm:inline">
+              <span>
                 Papa<span className="text-[#3659CF]">.</span>
               </span>
             </a>
@@ -1427,7 +1412,7 @@ export function App() {
                   setProductBrandId(e.target.value);
                   setFactBrandId(e.target.value);
                 }}
-                className="h-9 max-w-[150px] truncate rounded-full border-0 bg-[rgba(38,38,35,0.8)] px-3.5 text-[13px] text-[#FBFAF7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+                className="h-9 max-w-[170px] appearance-none truncate rounded-full border-0 bg-[rgba(38,38,35,0.8)] bg-[url('data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2012%2012%22%20fill=%22none%22%20stroke=%22%23FBFAF7%22%20stroke-width=%221.5%22%20stroke-linecap=%22round%22%20stroke-linejoin=%22round%22%3E%3Cpath%20d=%22M3%204.5l3%203%203-3%22/%3E%3C/svg%3E')] bg-[length:12px_12px] bg-[right_12px_center] bg-no-repeat pl-3.5 pr-9 text-[13px] text-[#FBFAF7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
               >
                 {brands.map((b) => (
                   <option key={b.id} value={b.id}>
@@ -1572,7 +1557,7 @@ export function App() {
 
             {/* Filter strip */}
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex max-w-full items-center overflow-x-auto rounded-full bg-secondary p-1">
+              <div className="flex max-w-full items-center overflow-x-auto rounded-full bg-secondary p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                 {(
                   [
                     ["all", `All (${creatives.length})`],
@@ -1804,7 +1789,7 @@ export function App() {
                     >
                       Cancel
                     </Button>
-                    <Button type="submit" variant="primary" size="default" leadingIcon={Sparkles}>
+                    <Button type="submit" variant="primary" size="default">
                       Make drafts
                     </Button>
                   </div>
@@ -1946,7 +1931,7 @@ export function App() {
                     onValueChange={(v) => setBrandSubTab(v as "truth" | "visuals" | "search")}
                     className="min-w-0 space-y-4"
                   >
-                    <TabsList className="w-full justify-start overflow-x-auto">
+                    <TabsList className="w-full justify-start overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                       <TabsTrigger value="truth">Products and facts</TabsTrigger>
                       <TabsTrigger value="visuals">
                         Photos ({brandVisualRefs.length})

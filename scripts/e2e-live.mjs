@@ -314,7 +314,7 @@ try {
       const res = await rest(webToken, `/v1/orgs/${orgId}${path}`);
       return { status: res.status, json: await res.json().catch(() => ({})) };
     };
-    let brandId, productId, factId, batchId, creatives, draft, finalCreative;
+    let brandId, productId, factId, batchId, creatives, draft;
 
     await step("make: brand, product and one verified fact", async () => {
       const brand = await post("/brands", { name: "E2E Test Brand", slug: `e2e-${Date.now()}` });
@@ -390,7 +390,7 @@ try {
       const promote = early.status === 201 ? early : await post(`/creatives/${draft.id}/promote-final`);
       expect(promote.status === 201, `promote -> ${promote.status} ${JSON.stringify(promote.json).slice(0, 200)}`);
       expect(early.status !== 201, "an unapproved draft became a final");
-      finalCreative = promote.json.creative;
+      expect(promote.json.creative?.stage === "final", "final missing");
     });
 
     await step("review: link shows the work without internal fields, then revokes", async () => {
