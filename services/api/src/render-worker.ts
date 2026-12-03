@@ -86,6 +86,23 @@ export async function processRenderMessage(
   const finalKey = `obj/${randomUUID()}.png`;
   try {
     const isHeadline = record.creative.treatment === "headline";
+    if (isHeadline) {
+      // Ask before the paid call: a headline the font cannot draw or fit would waste the scene.
+      const copy = await deps.invokePixels({
+        action: "check_copy",
+        headline: record.batch.headline,
+        ...(record.batch.subline ? { subline: record.batch.subline } : {}),
+      });
+      if (copy.placeable !== true) {
+        await deps.store.failRenderJob(
+          msg.orgId,
+          msg.jobId,
+          msg.creativeId,
+          "The headline has a character or a word that cannot be placed. Change it, then make the image again.",
+        );
+        return;
+      }
+    }
     const product = await deps.readMedia(productLockRef.mediaKey);
     const rendered = await deps.falClient.renderFourByFive(falKey, {
       prompt: buildScenePrompt(record.batch.prompt, isHeadline, isHeadline ? [record.batch.headline, record.batch.subline] : []),
@@ -99,15 +116,14 @@ export async function processRenderMessage(
     await deps.invokePixels({ action: "photo_finish_s3", key: rawKey, output_key: finishedKey });
 
     // Copy and logo are placed by code. The model never draws them.
-    // This product's logo first, then a brand-wide logo, then the brand's only logo.
-    // When two products each have their own logo, a third product gets none: a guess could be wrong.
+    // This product's logo first, then a brand-wide logo. Never another product's logo: the ad gets none
+    // and a LOGO_MISSING warning instead.
     const logos = (await deps.store.listVisualReferences(msg.orgId, record.batch.brandId)).filter(
       (ref) => ref.kind === "logo" && ref.status === "verified" && ref.mediaKey,
     );
     const logoRef =
       logos.find((ref) => ref.productId === record.batch.productId) ??
-      logos.find((ref) => !ref.productId) ??
-      (logos.length === 1 ? logos[0] : undefined);
+      logos.find((ref) => !ref.productId);
     const composed = await deps.invokePixels({
       action: "compose_s3",
       key: finishedKey,
