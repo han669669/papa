@@ -355,7 +355,15 @@ export class PapaApiClient {
 
   listAuditEvents(orgId: string) {
     return this.request<{
-      events: Array<{ id: string; action: string; targetType: string; targetId: string; createdAt: string }>;
+      events: Array<{
+        id: string;
+        action: string;
+        targetType: string;
+        targetId: string;
+        outcome?: string;
+        metadata?: { shareLabel?: unknown };
+        createdAt: string;
+      }>;
     }>(`/v1/orgs/${orgId}/audit`);
   }
 
