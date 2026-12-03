@@ -176,18 +176,18 @@ export class PapaApiClient {
     );
   }
 
-  listFacts(orgId: string) {
+  listFacts(orgId: string, brandId: string) {
     return this.request<{
       facts: Array<{ id: string; brandId: string; claim: string; sourceUrl?: string | null; verified: boolean }>;
-    }>(`/v1/orgs/${orgId}/facts`);
+    }>(`/v1/orgs/${orgId}/brands/${brandId}/facts`);
   }
 
   addFact(orgId: string, brandId: string, claim: string, sourceUrl?: string) {
     return this.request<{
       fact: { id: string; brandId: string; claim: string; sourceUrl?: string | null; verified: boolean };
-    }>(`/v1/orgs/${orgId}/facts`, {
+    }>(`/v1/orgs/${orgId}/brands/${brandId}/facts`, {
       method: "POST",
-      body: JSON.stringify({ brandId, claim, ...(sourceUrl ? { sourceUrl } : {}) }),
+      body: JSON.stringify({ claim, ...(sourceUrl ? { sourceUrl } : {}) }),
     });
   }
 
@@ -248,10 +248,17 @@ export class PapaApiClient {
   }
 
   setApproval(orgId: string, creativeId: string, approvalState: "approved" | "changes_requested" | "rejected") {
-    return this.request<{ creative: { id: string; approvalState: string } }>(
-      `/v1/orgs/${orgId}/creatives/${creativeId}/approval`,
-      { method: "POST", body: JSON.stringify({ approvalState }) },
-    );
+    return this.request<{
+      creative: {
+        id: string;
+        productionState: ProductionState;
+        qaStatus: QaStatus;
+        approvalState: ApprovalState;
+      };
+    }>(`/v1/orgs/${orgId}/creatives/${creativeId}/approval`, {
+      method: "POST",
+      body: JSON.stringify({ approvalState }),
+    });
   }
 
   promoteFinal(orgId: string, creativeId: string) {
@@ -260,12 +267,12 @@ export class PapaApiClient {
         id: string;
         batchId: string;
         stage: "final";
-        treatment: "wild" | "headline";
+        treatment: Treatment;
         width: number;
         height: number;
-        productionState: "completed";
-        qaStatus: "pass";
-        approvalState: "approved";
+        productionState: ProductionState;
+        qaStatus: QaStatus;
+        approvalState: ApprovalState;
       };
     }>(`/v1/orgs/${orgId}/creatives/${creativeId}/promote-final`, { method: "POST" });
   }

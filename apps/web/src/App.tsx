@@ -178,11 +178,10 @@ export function App() {
         }
         if (isStale()) return;
         setActiveOrgId(firstOrgId);
-        const [brandRes, prodRes, factRes, batchRes, creativeRes, shareRes, exportRes, byokRes, grantRes, auditRes] =
+        const [brandRes, prodRes, batchRes, creativeRes, shareRes, exportRes, byokRes, grantRes, auditRes] =
           await Promise.allSettled([
             api.listBrands(firstOrgId),
             api.listProducts(firstOrgId),
-            api.listFacts(firstOrgId),
             api.listBatches(firstOrgId),
             api.listCreatives(firstOrgId),
             api.listShares(firstOrgId),
@@ -192,10 +191,30 @@ export function App() {
             api.listAuditEvents(firstOrgId),
           ]);
         if (isStale()) return;
-        if (brandRes.status === "fulfilled" && brandRes.value.brands.length > 0) {
+        if (brandRes.status === "fulfilled") {
           setBrands(brandRes.value.brands);
-          setProductBrandId(brandRes.value.brands[0]!.id);
-          setFactBrandId(brandRes.value.brands[0]!.id);
+          if (brandRes.value.brands.length > 0) {
+            setProductBrandId(brandRes.value.brands[0]!.id);
+            setFactBrandId(brandRes.value.brands[0]!.id);
+            const factResults = await Promise.allSettled(
+              brandRes.value.brands.map((b) => api.listFacts(firstOrgId, b.id)),
+            );
+            if (isStale()) return;
+            const loadedFacts = factResults.flatMap((r) =>
+              r.status === "fulfilled"
+                ? r.value.facts.map((f) => ({
+                    id: f.id,
+                    brandId: f.brandId,
+                    claim: f.claim,
+                    sourceUrl: f.sourceUrl ?? undefined,
+                    verified: f.verified,
+                  }))
+                : [],
+            );
+            setFacts(loadedFacts);
+          } else {
+            setFacts([]);
+          }
         }
         if (prodRes.status === "fulfilled") {
           setProducts(
@@ -204,17 +223,6 @@ export function App() {
               brandId: p.brandId,
               name: p.name,
               productUrl: p.productUrl ?? undefined,
-            })),
-          );
-        }
-        if (factRes.status === "fulfilled") {
-          setFacts(
-            factRes.value.facts.map((f) => ({
-              id: f.id,
-              brandId: f.brandId,
-              claim: f.claim,
-              sourceUrl: f.sourceUrl ?? undefined,
-              verified: f.verified,
             })),
           );
         }
@@ -304,6 +312,7 @@ export function App() {
     e.preventDefault();
     const title = batchTitle.trim();
     if (title.length < 2) return;
+    const sid = authSessionRef.current;
     if (liveConfig && accessToken && activeOrgId) {
       const targetProduct = products.find((p) => brands.some((b) => b.id === p.brandId));
       if (!targetProduct) {
@@ -320,7 +329,15 @@ export function App() {
           ...(batchTreatment === "headline" ? { headline: title } : {}),
           prompt: `4:5 editorial product photography for ${title}`,
         });
-        void api.queueRender(activeOrgId, res.draft.id).catch(() => {});
+        if (authSessionRef.current !== sid) return;
+        let productionState = res.draft.productionState;
+        try {
+          await api.queueRender(activeOrgId, res.draft.id);
+          productionState = "queued";
+        } catch {
+          setAuthStatusNote("Draft saved. Add a fal.ai key in BYOK Vault and click Queue Render to render.");
+        }
+        if (authSessionRef.current !== sid) return;
         setCreatives((prev) => [
           {
             id: res.draft.id,
@@ -329,7 +346,7 @@ export function App() {
             stage: res.draft.stage,
             width: res.draft.width,
             height: res.draft.height,
-            productionState: res.draft.productionState,
+            productionState,
             qaStatus: res.draft.qaStatus,
             approvalState: res.draft.approvalState,
           },
@@ -339,7 +356,7 @@ export function App() {
         pushAudit("batch.create", `${title} (${batchTreatment})`);
         return;
       } catch {
-        setAuthStatusNote("Could not create live creative batch.");
+        if (authSessionRef.current === sid) setAuthStatusNote("Could not create live creative batch.");
         return;
       }
     }
@@ -368,25 +385,74 @@ export function App() {
     pushAudit("creative.qa", `${id} (${pass ? "pass" : "fail"})`);
   }
 
+  async function refreshLiveCreatives() {
+    if (!liveConfig || !accessToken || !activeOrgId) return;
+    const sid = authSessionRef.current;
+    try {
+      const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
+      const [batchRes, creativeRes] = await Promise.all([
+        api.listBatches(activeOrgId),
+        api.listCreatives(activeOrgId),
+      ]);
+      if (authSessionRef.current !== sid) return;
+      const titleByBatch = new Map(batchRes.batches.map((b) => [b.id, b.title]));
+      setCreatives(
+        creativeRes.creatives.map((c) => ({
+          id: c.id,
+          title: titleByBatch.get(c.batchId) ?? c.batchId,
+          treatment: c.treatment,
+          stage: c.stage,
+          width: c.width,
+          height: c.height,
+          productionState: c.productionState,
+          qaStatus: c.qaStatus,
+          approvalState: c.approvalState,
+        })),
+      );
+    } catch {
+      if (authSessionRef.current === sid) setAuthStatusNote("Could not refresh creatives from live API.");
+    }
+  }
+
   async function handleQueueLiveRender(id: string) {
     if (!liveConfig || !accessToken || !activeOrgId) return;
+    const sid = authSessionRef.current;
     try {
       const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
       await api.queueRender(activeOrgId, id);
+      if (authSessionRef.current !== sid) return;
       setCreatives((prev) => prev.map((c) => (c.id === id ? { ...c, productionState: "queued" } : c)));
       pushAudit("creative.render_queued", id);
     } catch {
-      setAuthStatusNote("Save a fal.ai BYOK key in BYOK Vault before queueing a live render.");
+      if (authSessionRef.current === sid) {
+        setAuthStatusNote("Save a fal.ai BYOK key in BYOK Vault before queueing a live render.");
+      }
     }
   }
 
   async function handleSetApproval(id: string, approvalState: ApprovalState) {
+    const sid = authSessionRef.current;
     if (liveConfig && accessToken && activeOrgId && approvalState !== "pending") {
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
-        await api.setApproval(activeOrgId, id, approvalState);
+        const res = await api.setApproval(activeOrgId, id, approvalState);
+        if (authSessionRef.current !== sid) return;
+        setCreatives((prev) =>
+          prev.map((c) =>
+            c.id === id
+              ? {
+                  ...c,
+                  productionState: res.creative.productionState,
+                  qaStatus: res.creative.qaStatus,
+                  approvalState: res.creative.approvalState,
+                }
+              : c,
+          ),
+        );
+        pushAudit("creative.approval", `${id} (${approvalState})`);
+        return;
       } catch {
-        setAuthStatusNote("Could not update approval state against live API.");
+        if (authSessionRef.current === sid) setAuthStatusNote("Could not update approval state against live API.");
         return;
       }
     }
@@ -396,20 +462,45 @@ export function App() {
 
   async function handlePromoteFinal(item: CreativeItem) {
     if (!canPromoteToFinal(item) || item.stage !== "draft" || item.promoted) return;
-    let finalId = `c-${Date.now()}`;
+    const sid = authSessionRef.current;
     if (liveConfig && accessToken && activeOrgId) {
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         const res = await api.promoteFinal(activeOrgId, item.id);
-        finalId = res.creative.id;
+        if (authSessionRef.current !== sid) return;
+        let finalState: ProductionState = res.creative.productionState;
+        try {
+          await api.queueRender(activeOrgId, res.creative.id);
+          finalState = "queued";
+        } catch {
+          setAuthStatusNote("Final promoted; click Queue Render once a fal.ai key is saved.");
+        }
+        if (authSessionRef.current !== sid) return;
+        const liveFinal: CreativeItem = {
+          ...item,
+          id: res.creative.id,
+          stage: "final",
+          width: res.creative.width,
+          height: res.creative.height,
+          productionState: finalState,
+          qaStatus: res.creative.qaStatus,
+          approvalState: res.creative.approvalState,
+          promoted: true,
+        };
+        setCreatives((prev) => [
+          liveFinal,
+          ...prev.map((c) => (c.id === item.id ? { ...c, promoted: true } : c)),
+        ]);
+        pushAudit("creative.promote_final", `${item.title} (${liveFinal.width}x${liveFinal.height})`);
+        return;
       } catch {
-        setAuthStatusNote("Could not promote final creative against live API.");
+        if (authSessionRef.current === sid) setAuthStatusNote("Could not promote final creative against live API.");
         return;
       }
     }
     const finalItem: CreativeItem = {
       ...item,
-      id: finalId,
+      id: `c-${Date.now()}`,
       stage: "final",
       width: OUTPUT_TARGETS.final.width,
       height: OUTPUT_TARGETS.final.height,
@@ -505,16 +596,18 @@ export function App() {
     e.preventDefault();
     const name = brandName.trim();
     if (name.length < 2) return;
+    const sid = authSessionRef.current;
     let id = `b-${Date.now()}`;
     let slug = slugify(name) || id;
     if (liveConfig && accessToken && activeOrgId) {
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         const res = await api.createBrand(activeOrgId, name, slug);
+        if (authSessionRef.current !== sid) return;
         id = res.brand.id;
         slug = res.brand.slug;
       } catch {
-        setAuthStatusNote("Could not create brand against live API.");
+        if (authSessionRef.current === sid) setAuthStatusNote("Could not create brand against live API.");
         return;
       }
     }
@@ -529,14 +622,16 @@ export function App() {
     e.preventDefault();
     const name = productName.trim();
     if (name.length < 2 || !productBrandId) return;
+    const sid = authSessionRef.current;
     let id = `p-${Date.now()}`;
     if (liveConfig && accessToken && activeOrgId) {
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         const res = await api.createProduct(activeOrgId, productBrandId, name, slugify(name) || `prod-${Date.now()}`);
+        if (authSessionRef.current !== sid) return;
         id = res.product.id;
       } catch {
-        setAuthStatusNote("Could not create product against live API.");
+        if (authSessionRef.current === sid) setAuthStatusNote("Could not create product against live API.");
         return;
       }
     }
@@ -554,14 +649,30 @@ export function App() {
     }
   }
 
-  function handleAddFact(e: FormEvent) {
+  async function handleAddFact(e: FormEvent) {
     e.preventDefault();
     const claim = factClaim.trim();
     if (claim.length < 3 || !factBrandId) return;
+    const sid = authSessionRef.current;
     const rawUrl = factUrl.trim();
-    const verified = rawUrl.length > 0 && isValidHttpUrl(rawUrl);
+    let verified = rawUrl.length > 0 && isValidHttpUrl(rawUrl);
+    let id = `f-${Date.now()}`;
+    let sourceUrl: string | undefined = verified ? rawUrl : undefined;
+    if (liveConfig && accessToken && activeOrgId) {
+      try {
+        const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
+        const res = await api.addFact(activeOrgId, factBrandId, claim, sourceUrl);
+        if (authSessionRef.current !== sid) return;
+        id = res.fact.id;
+        verified = res.fact.verified;
+        sourceUrl = res.fact.sourceUrl ?? undefined;
+      } catch {
+        if (authSessionRef.current === sid) setAuthStatusNote("Could not save brand fact against live API.");
+        return;
+      }
+    }
     setFacts((prev) => [
-      { id: `f-${Date.now()}`, brandId: factBrandId, claim, sourceUrl: verified ? rawUrl : undefined, verified },
+      { id, brandId: factBrandId, claim, sourceUrl, verified },
       ...prev,
     ]);
     setFactClaim("");
@@ -572,16 +683,18 @@ export function App() {
   async function handleSaveKey(provider: ProviderName, raw: string, clear: () => void) {
     const trimmed = raw.trim();
     if (trimmed.length < 8) return;
+    const sid = authSessionRef.current;
     let hint = maskKey(trimmed);
     let updatedAt = new Date().toLocaleTimeString();
     if (liveConfig && accessToken && activeOrgId) {
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         const res = await api.saveByok(activeOrgId, provider, trimmed);
+        if (authSessionRef.current !== sid) return;
         hint = res.credential.keyHint;
         updatedAt = new Date(res.credential.updatedAt).toLocaleTimeString();
       } catch {
-        setAuthStatusNote("Could not save BYOK key against live API.");
+        if (authSessionRef.current === sid) setAuthStatusNote("Could not save BYOK key against live API.");
         return;
       }
     }
@@ -868,9 +981,28 @@ export function App() {
             </form>
 
             <div style={{ ...cardStyle, display: "grid", gap: "12px" }}>
-              <h2 style={{ margin: 0, fontSize: "1.05rem" }}>
-                Creatives ({creatives.length})
-              </h2>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                <h2 style={{ margin: 0, fontSize: "1.05rem" }}>
+                  Creatives ({creatives.length})
+                </h2>
+                {liveConfig && accessToken && activeOrgId && (
+                  <button
+                    type="button"
+                    onClick={() => void refreshLiveCreatives()}
+                    style={{
+                      background: "transparent",
+                      border: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                      borderRadius: "6px",
+                      padding: "5px 10px",
+                      cursor: "pointer",
+                      color: PAPA_TOKENS.colors.deepInk,
+                      fontSize: "0.82rem",
+                    }}
+                  >
+                    Refresh Status
+                  </button>
+                )}
+              </div>
               {creatives.map((c) => {
                 const eligible = c.stage === "draft" && !c.promoted && canPromoteToFinal(c);
                 return (
