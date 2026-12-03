@@ -513,7 +513,7 @@ function handler(event) {
       encryption: sqs.QueueEncryption.KMS,
       encryptionMasterKey: dataKey,
       enforceSSL: true,
-      visibilityTimeout: Duration.minutes(3),
+      visibilityTimeout: Duration.minutes(6),
       deadLetterQueue: { queue: renderDlq, maxReceiveCount: 3 },
       removalPolicy,
     });
@@ -532,7 +532,7 @@ function handler(event) {
       runtime: lambda.Runtime.NODEJS_26_X,
       architecture: lambda.Architecture.ARM_64,
       memorySize: 512,
-      timeout: Duration.seconds(90),
+      timeout: Duration.seconds(240),
       logGroup: renderWorkerLogGroup,
       environment: {
         PAPA_STAGE: props.stage,

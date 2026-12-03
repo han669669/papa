@@ -110,6 +110,29 @@ class TestPixelsHandler(unittest.TestCase):
             rgba_lock = handler.check_product_lock_proportions(good_path, rgba_ref)
             self.assertTrue(rgba_lock["passes_product_lock"])
 
+    def test_compose_places_exact_copy_and_logo(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src, dst, logo = (os.path.join(td, n) for n in ("src.png", "dst.png", "logo.png"))
+            # A mid-grey scene has poor contrast for both inks, so the scrim must act.
+            Image.new("RGB", (1024, 1280), (128, 128, 128)).save(src)
+            Image.new("RGBA", (400, 100), (255, 0, 0, 255)).save(logo)
+            res = handler.compose_ad(src, dst, "Steeped 18 hours. Never bitter.", "Zero sugar.", logo)
+            self.assertTrue(res["copy_exact"])
+            self.assertEqual(" ".join(res["headline_lines"]), "Steeped 18 hours. Never bitter.")
+            self.assertGreaterEqual(res["apca_lc"], 40.0)
+            self.assertTrue(res["logo_placed"])
+            with Image.open(dst) as out:
+                self.assertEqual(out.size, (1024, 1280))
+                # The logo is the real pixels, bottom left.
+                self.assertEqual(out.convert("RGB").getpixel((90, 1280 - 80)), (255, 0, 0))
+                # The scene below the copy and scrim is not changed.
+                self.assertEqual(out.convert("RGB").getpixel((512, 900)), (128, 128, 128))
+            with self.assertRaises(handler.Refused):
+                handler.compose_ad(src, dst, "x" * 161, None, None)
+            # A scene-only ad gets no text.
+            res = handler.compose_ad(src, dst, None, None, None)
+            self.assertNotIn("headline_lines", res)
+
     def test_safe_s3_download_rejects_oversized(self) -> None:
         class FakeS3:
             def head_object(self, **_kwargs):

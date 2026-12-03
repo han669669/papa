@@ -489,6 +489,11 @@ export function createApp(config: AppConfig) {
     if (!falKey) {
       return c.json({ error: "byok_key_missing", message: "Configure a fal.ai BYOK API key first." }, 400);
     }
+    const target = await store!.getCreativeWithBatch(member.orgId, creativeId);
+    if (!target) return c.json({ error: "not_found" }, 404);
+    if (!(await store!.getProductLockReference(member.orgId, target.batch.productId))) {
+      return c.json({ error: "product_photo_missing", message: "Add and verify a product photo first." }, 409);
+    }
     const job = await store!.queueRenderJob(member.orgId, user.sub, creativeId);
     if (!job) return c.json({ error: "not_found" }, 404);
     if (config.enqueueRender) {

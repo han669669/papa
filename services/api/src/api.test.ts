@@ -537,6 +537,25 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       body: JSON.stringify({ apiKey: "fal_live_secret_12345678" }),
     });
 
+    // No verified product photo: the render is refused before any paid call.
+    const noPhotoRes = await app.request(`https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/render`, {
+      method: "POST",
+      headers: { authorization: "Bearer owner-web" },
+    });
+    expect(noPhotoRes.status).toBe(409);
+    const packRef = (await store.createVisualReference(org.id, "user-owner", {
+      brandId: brand.id,
+      productId: product.id,
+      kind: "product_lock",
+      label: "Espresso pack",
+      contentType: "image/png",
+    }))!;
+    await store.verifyVisualReference(org.id, "user-owner", packRef.id, {
+      width: 1024,
+      height: 1280,
+      aspectRatio: "4:5",
+      status: "verified",
+    });
     const queueRes = await app.request(`https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/render`, {
       method: "POST",
       headers: { authorization: "Bearer owner-web" },
@@ -579,32 +598,9 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     };
     const workerDeps = baseDeps;
 
-    // No verified product photo: the job fails before any paid call.
     await processRenderMessage(workerDeps, enqueued[0]!);
-    expect(falCalls).toBe(0);
-    expect((await store.listCreatives(org.id, batch.id))[0]?.mediaKey ?? null).toBeNull();
-
-    const packRef = (await store.createVisualReference(org.id, "user-owner", {
-      brandId: brand.id,
-      productId: product.id,
-      kind: "product_lock",
-      label: "Espresso pack",
-      contentType: "image/png",
-    }))!;
-    await store.verifyVisualReference(org.id, "user-owner", packRef.id, {
-      width: 1024,
-      height: 1280,
-      aspectRatio: "4:5",
-      status: "verified",
-    });
-    const requeue = await app.request(`https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/render`, {
-      method: "POST",
-      headers: { authorization: "Bearer owner-web" },
-    });
-    expect(requeue.status).toBe(202);
-    await processRenderMessage(workerDeps, enqueued[1]!);
     // Redelivery of the same message is a no-op.
-    await processRenderMessage(workerDeps, enqueued[1]!);
+    await processRenderMessage(workerDeps, enqueued[0]!);
     expect(composeInputs[0]?.headline).toBe("Freshly roasted.");
     expect(falCalls).toBe(1);
     expect(uploadedKeys).toHaveLength(1);
