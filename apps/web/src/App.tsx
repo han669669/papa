@@ -9,7 +9,6 @@ import {
   type Treatment,
 } from "@papa/domain";
 import {
-  ArrowUpRight,
   Check,
   CheckCircle2,
   Copy,
@@ -26,7 +25,7 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
-  X,
+  WifiOff,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Banner, BannerDescription, BannerTitle } from "@/components/ui/banner";
@@ -41,6 +40,8 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { SyntheticAdPreview } from "@/components/SyntheticAdPreview";
 import {
   clearStoredAccessToken,
   completeCognitoPkceCallback,
@@ -70,6 +71,9 @@ interface ExportItem {
 
 interface CreativeItem {
   id: string;
+  brandId?: string;
+  productName?: string;
+  directionIndex?: number;
   title: string;
   treatment: Treatment;
   stage: "draft" | "final";
@@ -154,7 +158,8 @@ function PapaMark({ className = "h-5 w-5" }: { className?: string }) {
 const DEMO_CREATIVES: CreativeItem[] = [
   {
     id: "c-1",
-    title: "Cold Brew Concentrate — 18h Steep",
+    brandId: "b-1",
+    title: "Cold Brew Concentrate: 18h Steep",
     subtitle: "Single-origin Arabica, zero sugar, poured over hand-cut ice.",
     treatment: "headline",
     stage: "draft",
@@ -168,7 +173,8 @@ const DEMO_CREATIVES: CreativeItem[] = [
   },
   {
     id: "c-2",
-    title: "Ceremonial Matcha — Morning Ritual",
+    brandId: "b-1",
+    title: "Ceremonial Matcha: Morning Ritual",
     subtitle: "Pure image, zero overlay copy. Exact tin proportion lock.",
     treatment: "wild",
     stage: "draft",
@@ -182,7 +188,8 @@ const DEMO_CREATIVES: CreativeItem[] = [
   },
   {
     id: "c-3",
-    title: "Oat Latte Pack — Subscription Launch",
+    brandId: "b-1",
+    title: "Oat Latte Pack: Subscription Launch",
     subtitle: "Verified price claim from source URL. Ready for client handoff.",
     treatment: "headline",
     stage: "final",
@@ -209,6 +216,23 @@ export function App() {
   const [lightboxCreativeId, setLightboxCreativeId] = useState<string | null>(null);
   const [mediaUrls, setMediaUrls] = useState<Record<string, string>>({});
   const [showNewDraft, setShowNewDraft] = useState(false);
+  const [batchPreset, setBatchPreset] = useState<"focused" | "standard" | "expanded">("standard");
+  const [isOffline, setIsOffline] = useState<boolean>(
+    typeof navigator !== "undefined" ? !navigator.onLine : false,
+  );
+  const [brokenMedia, setBrokenMedia] = useState<Record<string, boolean>>({});
+  const [brandSubTab, setBrandSubTab] = useState<"truth" | "visuals" | "search">("truth");
+
+  useEffect(() => {
+    const onOnline = () => setIsOffline(false);
+    const onOffline = () => setIsOffline(true);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, []);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const [brands, setBrands] = useState<BrandItem[]>([
@@ -289,7 +313,7 @@ export function App() {
       brandId: "b-1",
       productId: "p-1",
       kind: "product_lock",
-      label: "Cold Brew 250ml Bottle — Front Packshot",
+      label: "Cold Brew 250ml Bottle (Front Packshot)",
       status: "verified",
       dimensions: "1200 × 1500",
     },
@@ -300,11 +324,16 @@ export function App() {
   const [refFile, setRefFile] = useState<File | null>(null);
   const refFileInputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
-    if (tab !== "brands") {
+    if (tab !== "brands" || brandSubTab !== "visuals") {
       setRefFile(null);
       if (refFileInputRef.current) refFileInputRef.current.value = "";
     }
-  }, [tab]);
+  }, [tab, brandSubTab]);
+
+  useEffect(() => {
+    const firstProduct = products.find((p) => p.brandId === activeBrandId);
+    setBatchProductId(firstProduct?.id ?? "");
+  }, [activeBrandId, products]);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchHits, setSearchHits] = useState<
     Array<{ entityType: string; entityId: string; title: string; snippet: string }>
@@ -423,9 +452,11 @@ export function App() {
         }
         if (batchRes.status === "fulfilled" && creativeRes.status === "fulfilled") {
           const titleByBatch = new Map(batchRes.value.batches.map((b) => [b.id, b.title]));
+          const brandByBatch = new Map(batchRes.value.batches.map((b) => [b.id, b.brandId]));
           setCreatives(
             creativeRes.value.creatives.map((c) => ({
               id: c.id,
+              brandId: brandByBatch.get(c.batchId),
               title: titleByBatch.get(c.batchId) ?? c.batchId,
               treatment: c.treatment,
               stage: c.stage,
@@ -484,7 +515,7 @@ export function App() {
           clearStoredAccessToken();
           setAccessToken(null);
           setActiveOrgId(null);
-          setAuthStatusNote("Live API session expired — sign in again.");
+          setAuthStatusNote("Live API session expired. Sign in again to continue.");
         }
       }
     })();
@@ -539,16 +570,12 @@ export function App() {
     const title = batchTitle.trim();
     if (title.length < 2) return;
     const sid = authSessionRef.current;
-    if (liveConfig) {
-      if (!accessToken || !activeOrgId) {
-        setAuthStatusNote("Sign in with Cognito to create a live creative batch.");
-        return;
-      }
+    if (liveConfig && accessToken && activeOrgId) {
+      const activeBrandProducts = products.filter((p) => p.brandId === activeBrandId);
       const targetProduct =
-        products.find((p) => p.id === batchProductId && brands.some((b) => b.id === p.brandId)) ??
-        products.find((p) => brands.some((b) => b.id === p.brandId));
+        activeBrandProducts.find((p) => p.id === batchProductId) ?? activeBrandProducts[0];
       if (!targetProduct) {
-        setAuthStatusNote("Create a brand and product in Brands before queueing a live draft.");
+        setAuthStatusNote("Add a product to the selected brand in Brands before creating a live brief.");
         return;
       }
       try {
@@ -577,6 +604,7 @@ export function App() {
         setCreatives((prev) => [
           {
             id: res.draft.id,
+            brandId: targetProduct.brandId,
             title: res.batch.title,
             treatment: res.draft.treatment,
             stage: res.draft.stage,
@@ -597,26 +625,52 @@ export function App() {
         return;
       }
     }
-    const item: CreativeItem = {
-      id: `c-${Date.now()}`,
-      title,
-      subtitle:
-        batchTreatment === "wild"
-          ? "Pure image concept, zero overlay copy."
-          : "Approved headline lock with deterministic APCA check.",
-      treatment: batchTreatment,
-      stage: "draft",
-      width: OUTPUT_TARGETS.draft.width,
-      height: OUTPUT_TARGETS.draft.height,
-      productionState: "review_ready",
-      qaStatus: "pending",
-      approvalState: "pending",
-      palette: batchTreatment === "wild" ? ["#18241C", "#2E4735", "#F5F3EE"] : ["#1C1A17", "#3A2D21", "#F5F3EE"],
-    };
-    setCreatives((prev) => [item, ...prev]);
+    const count = batchPreset === "focused" ? 2 : batchPreset === "expanded" ? 10 : 6;
+    const selectedProduct = brandProducts.find((p) => p.id === batchProductId) ?? brandProducts[0];
+    if (!selectedProduct) {
+      setAuthStatusNote("Add a product to the selected brand in Brands before creating a brief.");
+      return;
+    }
+    const now = Date.now();
+    const directionLabels = [
+      "Studio table lighting",
+      "Morning window key light",
+      "Warm stone plinth",
+      "Editorial cobalt contrast",
+      "Soft amber rim light",
+    ];
+    const items: CreativeItem[] = Array.from({ length: count }, (_, idx) => {
+      const dirIdx = Math.floor(idx / 2);
+      const dirLabel = directionLabels[dirIdx % directionLabels.length];
+      return {
+        id: `c-${now}-${idx + 1}`,
+        brandId: activeBrandId || undefined,
+        productName: selectedProduct?.name,
+        directionIndex: dirIdx,
+        title: batchTreatment === "headline" ? title : `${title} (Dir ${dirIdx + 1}, Draft ${(idx % 2) + 1})`,
+        subtitle:
+          batchTreatment === "wild"
+            ? `${dirLabel}. Pure image concept, zero overlay copy.`
+            : undefined,
+        treatment: batchTreatment,
+        stage: "draft",
+        width: OUTPUT_TARGETS.draft.width,
+        height: OUTPUT_TARGETS.draft.height,
+        productionState: "review_ready",
+        qaStatus: "pending",
+        approvalState: "pending",
+        palette: batchTreatment === "wild" ? ["#18241C", "#2E4735", "#F5F3EE"] : ["#1C1A17", "#3A2D21", "#F5F3EE"],
+      };
+    });
+    setCreatives((prev) => [...items, ...prev]);
     setBatchTitle("");
     setShowNewDraft(false);
-    pushAudit("batch.create", `${title} (${batchTreatment})`);
+    if (liveConfig) {
+      setAuthStatusNote(
+        `Created ${count} interactive demo drafts. Sign in to save and render via live API.`,
+      );
+    }
+    pushAudit("batch.create", `${title} (${batchTreatment}, ${count} drafts)`);
   }
 
   function handleRunQa(id: string, pass: boolean) {
@@ -640,9 +694,11 @@ export function App() {
       ]);
       if (authSessionRef.current !== sid) return;
       const titleByBatch = new Map(batchRes.batches.map((b) => [b.id, b.title]));
+      const brandByBatch = new Map(batchRes.batches.map((b) => [b.id, b.brandId]));
       setCreatives(
         creativeRes.creatives.map((c) => ({
           id: c.id,
+          brandId: brandByBatch.get(c.batchId),
           title: titleByBatch.get(c.batchId) ?? c.batchId,
           treatment: c.treatment,
           stage: c.stage,
@@ -683,11 +739,7 @@ export function App() {
 
   async function handleSetApproval(id: string, approvalState: ApprovalState) {
     const sid = authSessionRef.current;
-    if (liveConfig) {
-      if (!accessToken || !activeOrgId) {
-        setAuthStatusNote("Sign in with Cognito to update approvals.");
-        return;
-      }
+    if (liveConfig && accessToken && activeOrgId) {
       if (approvalState === "pending") return;
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
@@ -721,11 +773,7 @@ export function App() {
   async function handlePromoteFinal(item: CreativeItem) {
     if (!canPromoteToFinal(item) || item.stage !== "draft" || item.promoted) return;
     const sid = authSessionRef.current;
-    if (liveConfig) {
-      if (!accessToken || !activeOrgId) {
-        setAuthStatusNote("Sign in with Cognito to promote finals.");
-        return;
-      }
+    if (liveConfig && accessToken && activeOrgId) {
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         const res = await api.promoteFinal(activeOrgId, item.id);
@@ -871,7 +919,7 @@ export function App() {
     ]);
     pushAudit("visual_reference.create", `${label} (${refKind})`);
     if (liveConfig && !accessToken) {
-      setAuthStatusNote("Added to local preview — sign in with Cognito to upload to S3.");
+      setAuthStatusNote("Added to interactive demo preview. Sign in to upload to private S3.");
     }
     setRefLabel("");
     setRefFile(null);
@@ -1240,6 +1288,12 @@ export function App() {
       const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
       const res = await api.getCreativeMedia(activeOrgId, creativeId);
       if (authSessionRef.current !== sid) return;
+      setBrokenMedia((prev) => {
+        if (!prev[creativeId]) return prev;
+        const next = { ...prev };
+        delete next[creativeId];
+        return next;
+      });
       setMediaUrls((prev) => ({ ...prev, [creativeId]: res.url }));
     } catch {
       if (authSessionRef.current !== sid) return;
@@ -1262,38 +1316,80 @@ export function App() {
     ? creatives.find((item) => item.id === lightboxCreativeId) ?? null
     : null;
 
-  const filteredCreatives = creatives.filter((item) => {
-    if (studioFilter === "ready") return item.productionState === "review_ready";
+  const isLiveConnected = Boolean(liveConfig && accessToken);
+  const selectedBrand = brands.find((b) => b.id === activeBrandId) ?? brands[0] ?? null;
+  const brandProducts = selectedBrand ? products.filter((p) => p.brandId === selectedBrand.id) : [];
+  const brandFacts = selectedBrand ? facts.filter((f) => f.brandId === selectedBrand.id) : [];
+  const brandVisualRefs = selectedBrand ? visualRefs.filter((r) => r.brandId === selectedBrand.id) : [];
+  const hasVerifiedPackshot = brandVisualRefs.some(
+    (r) => r.status === "verified" && r.kind === "product_lock",
+  );
+  const brandCreatives = creatives.filter(
+    (item) => !selectedBrand || !item.brandId || item.brandId === selectedBrand.id,
+  );
+  const isNeedsDecision = (item: CreativeItem) =>
+    item.approvalState === "pending" &&
+    (!isLiveConnected ||
+      item.productionState === "review_ready" ||
+      item.productionState === "completed");
+
+  const filteredCreatives = brandCreatives.filter((item) => {
+    if (studioFilter === "ready") return isNeedsDecision(item);
     if (studioFilter === "approved") return item.approvalState === "approved";
     if (studioFilter === "finals") return item.stage === "final";
     return true;
   });
 
-  const selectedBrand = brands.find((b) => b.id === activeBrandId) ?? brands[0] ?? null;
-  const brandProducts = selectedBrand ? products.filter((p) => p.brandId === selectedBrand.id) : [];
-  const brandFacts = selectedBrand ? facts.filter((f) => f.brandId === selectedBrand.id) : [];
-
-  const isLiveConnected = Boolean(liveConfig && accessToken);
+  const pendingDecisionCount = brandCreatives.filter(isNeedsDecision).length;
+  const finalsReadyCount = brandCreatives.filter(
+    (c) => c.stage === "final" && c.approvalState === "approved",
+  ).length;
 
   return (
     <div className="min-h-screen bg-background text-foreground flex flex-col">
+      <a
+        href="#workspace-main"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-[#3659CF] focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white"
+      >
+        Skip to workspace
+      </a>
+
       {/* Studio Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-border bg-background/90 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-border bg-background/92 backdrop-blur-md">
         <div className="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2 sm:px-6 lg:px-8">
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 min-w-0">
             <a
               href="/"
               onClick={(e) => {
                 e.preventDefault();
                 setTab("studio");
               }}
-              className="inline-flex items-center gap-2 text-[17px] font-bold tracking-[-0.03em] text-foreground"
+              className="inline-flex items-center gap-2 text-[17px] font-bold tracking-[-0.03em] text-foreground shrink-0"
             >
               <PapaMark className="h-5 w-5 text-foreground" />
               <span>
                 Papa<span className="text-[#3659CF]">.</span>
               </span>
             </a>
+
+            {brands.length > 0 && (
+              <select
+                aria-label="Active brand"
+                value={selectedBrand?.id ?? ""}
+                onChange={(e) => {
+                  setActiveBrandId(e.target.value);
+                  setProductBrandId(e.target.value);
+                  setFactBrandId(e.target.value);
+                }}
+                className="h-8 max-w-[160px] truncate rounded-lg border border-border bg-card px-2.5 text-[12px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3659CF]"
+              >
+                {brands.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            )}
 
             <Separator orientation="vertical" className="hidden h-5 sm:block" />
 
@@ -1326,14 +1422,14 @@ export function App() {
             </nav>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
             <Badge
               variant="dot"
               size="compact"
               color={isLiveConnected ? "green" : "accent"}
               className="hidden sm:inline-flex"
             >
-              {isLiveConnected ? "a11-dev live" : "Synthetic demo"}
+              {isLiveConnected ? "Live workspace" : "Interactive demo"}
             </Badge>
 
             {liveConfig && !accessToken && (
@@ -1356,9 +1452,22 @@ export function App() {
       </header>
 
       {/* Main Canvas */}
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 lg:px-8">
+      <main id="workspace-main" className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 lg:px-8">
+        {isOffline && (
+          <div className="mb-6" role="alert">
+            <Banner status="error">
+              <BannerTitle className="inline-flex items-center gap-1.5">
+                <WifiOff className="h-3.5 w-3.5" /> You are offline
+              </BannerTitle>
+              <BannerDescription>
+                Changes cannot be saved to the workspace until your connection returns.
+              </BannerDescription>
+            </Banner>
+          </div>
+        )}
+
         {authStatusNote && (
-          <div className="mb-6">
+          <div className="mb-6" role="status">
             <Banner status="warning" onDismiss={() => setAuthStatusNote(null)}>
               <BannerTitle>Workspace notice</BannerTitle>
               <BannerDescription>{authStatusNote}</BannerDescription>
@@ -1369,17 +1478,27 @@ export function App() {
         {/* STUDIO TAB */}
         {tab === "studio" && (
           <section aria-label="Creative Studio" className="space-y-6">
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-              <div>
-                <p className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">
-                  4:5 Static Ad Production
+            {/* Overview-first Urgent Status Bar + One Primary Action */}
+            <div className="flex flex-col gap-4 rounded-2xl border border-border bg-card p-5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0 space-y-1">
+                <p className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#3659CF]">
+                  {selectedBrand ? selectedBrand.name : "Workspace"} · Studio
                 </p>
-                <h1 className="mt-1 text-2xl font-semibold tracking-[-0.025em] text-foreground">
-                  Creative contact sheet
+                <h1 className="text-xl font-semibold tracking-[-0.025em] text-foreground sm:text-2xl">
+                  {pendingDecisionCount > 0
+                    ? `${pendingDecisionCount} ${pendingDecisionCount === 1 ? "draft needs" : "drafts need"} your decision`
+                    : finalsReadyCount > 0
+                      ? `${finalsReadyCount} ${finalsReadyCount === 1 ? "final is" : "finals are"} ready to share`
+                      : "Start your next static ad batch"}
                 </h1>
+                <p className="text-[13px] text-muted-foreground">
+                  {pendingDecisionCount > 0
+                    ? "Open any draft below to inspect accuracy checks, approve your pick, or promote to final."
+                    : "All current drafts are decided. Queue a new brief or share finals with your client."}
+                </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
                 {isLiveConnected && (
                   <Button
                     variant="secondary"
@@ -1393,38 +1512,35 @@ export function App() {
                 <Button
                   variant="primary"
                   size="default"
-                  leadingIcon={showNewDraft ? X : Plus}
-                  onClick={() => setShowNewDraft((open) => !open)}
+                  leadingIcon={Plus}
+                  onClick={() => setShowNewDraft(true)}
                 >
-                  {showNewDraft ? "Close brief" : "New draft"}
+                  New brief
                 </Button>
               </div>
             </div>
 
             {/* Filter strip */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1">
                 {(
                   [
                     ["all", `All (${creatives.length})`],
-                    [
-                      "ready",
-                      `Review ready (${creatives.filter((c) => c.productionState === "review_ready").length})`,
-                    ],
+                    ["ready", `Needs decision (${pendingDecisionCount})`],
                     [
                       "approved",
                       `Approved (${creatives.filter((c) => c.approvalState === "approved").length})`,
                     ],
-                    ["finals", `Finals (${creatives.filter((c) => c.stage === "final").length})`],
+                    ["finals", `Finals (${finalsReadyCount})`],
                   ] as const
                 ).map(([id, label]) => (
                   <button
                     key={id}
                     type="button"
                     onClick={() => setStudioFilter(id)}
-                    className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors ${
+                    className={`rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors ${
                       studioFilter === id
-                        ? "bg-accent text-foreground"
+                        ? "bg-foreground text-background"
                         : "text-muted-foreground hover:text-foreground"
                     }`}
                   >
@@ -1432,92 +1548,15 @@ export function App() {
                   </button>
                 ))}
               </div>
-              <p className="font-mono text-[11px] text-muted-foreground">
-                Draft 1024 × 1280 · Final 1536 × 1920
-              </p>
+              <p className="text-[12px] text-muted-foreground">4:5 static format</p>
             </div>
 
-            {/* Progressive disclosure New Draft Drawer */}
-            {showNewDraft && (
-              <form
-                onSubmit={(e) => void handleCreateCreative(e)}
-                className="rounded-xl border border-border bg-card p-5 shadow-[0_1px_2px_rgba(25,27,25,0.04)]"
-              >
-                <div className="mb-4 flex items-center justify-between">
-                  <div>
-                    <h2 className="text-[15px] font-semibold tracking-[-0.01em]">
-                      Queue a 4:5 draft batch
-                    </h2>
-                    <p className="text-[13px] text-muted-foreground">
-                      Choose WILD (pure image) or HEADLINE (deterministic copy + APCA contrast lock).
-                    </p>
-                  </div>
-                </div>
-                <div className="grid gap-4 sm:grid-cols-12">
-                  <div className="sm:col-span-5 space-y-1.5">
-                    <Label htmlFor="batch-title">Creative brief / headline</Label>
-                    <Input
-                      id="batch-title"
-                      value={batchTitle}
-                      onChange={(e) => setBatchTitle(e.target.value)}
-                      placeholder="e.g. Cold Brew — 18h Single-Origin Steep"
-                      required
-                    />
-                  </div>
-                  <div className="sm:col-span-3 space-y-1.5">
-                    <Label htmlFor="batch-treatment">Treatment</Label>
-                    <select
-                      id="batch-treatment"
-                      value={batchTreatment}
-                      onChange={(e) => setBatchTreatment(e.target.value as Treatment)}
-                      className="flex h-9 w-full rounded-md border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      <option value="wild">WILD — visual only</option>
-                      <option value="headline">HEADLINE — copy + APCA</option>
-                    </select>
-                  </div>
-                  <div className="sm:col-span-4 space-y-1.5">
-                    <Label htmlFor="batch-product">Product</Label>
-                    <select
-                      id="batch-product"
-                      value={batchProductId}
-                      onChange={(e) => setBatchProductId(e.target.value)}
-                      className="flex h-9 w-full rounded-md border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      {products.length === 0 ? (
-                        <option value="">Add a product in Brands first</option>
-                      ) : (
-                        products.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name}
-                          </option>
-                        ))
-                      )}
-                    </select>
-                  </div>
-                </div>
-                <div className="mt-4 flex items-center justify-end gap-2">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="default"
-                    onClick={() => setShowNewDraft(false)}
-                  >
-                    Cancel
-                  </Button>
-                  <Button type="submit" variant="primary" size="default" leadingIcon={Sparkles}>
-                    Create 4:5 draft
-                  </Button>
-                </div>
-              </form>
-            )}
-
-            {/* 4:5 Creative Contact Sheet */}
+            {/* 4:5 Creative Contact Sheet (Max 2 elements per card footer: title + 1 status badge) */}
             {filteredCreatives.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-border bg-card/50 px-6 py-16 text-center">
-                <p className="text-[15px] font-medium text-foreground">No creatives in this view yet.</p>
+              <div className="rounded-2xl border border-dashed border-border bg-card/60 px-6 py-16 text-center">
+                <p className="text-[15px] font-semibold text-foreground">No creatives match this filter.</p>
                 <p className="mt-1 text-[13px] text-muted-foreground">
-                  Start a new 4:5 draft or connect an external AI agent via Remote MCP.
+                  Switch filters or create a new brief to generate 4:5 drafts.
                 </p>
                 <div className="mt-5 flex justify-center">
                   <Button
@@ -1526,137 +1565,267 @@ export function App() {
                     leadingIcon={Plus}
                     onClick={() => setShowNewDraft(true)}
                   >
-                    New draft
+                    New brief
                   </Button>
                 </div>
               </div>
             ) : (
               <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
                 {filteredCreatives.map((item) => {
-                  const previewUrl = mediaUrls[item.id];
-                  const [bgA, bgB] = item.palette ?? ["#191B19", "#282C28"];
+                  const previewUrl = !brokenMedia[item.id] ? mediaUrls[item.id] : undefined;
+                  const statusInfo =
+                    item.stage === "final"
+                      ? { label: "Final ready", color: "green" as const }
+                      : item.qaStatus === "fail"
+                        ? { label: "QA check failed", color: "red" as const }
+                        : item.approvalState === "approved"
+                          ? { label: "Ready for final", color: "blue" as const }
+                          : item.approvalState === "changes_requested"
+                            ? { label: "Changes requested", color: "amber" as const }
+                            : { label: "Needs approval", color: "amber" as const };
                   return (
                     <article
                       key={item.id}
-                      className="group flex flex-col overflow-hidden rounded-xl border border-border bg-card transition-all duration-150 hover:-translate-y-0.5 hover:border-foreground/25 hover:shadow-[0_10px_28px_-12px_rgba(25,27,25,0.14)]"
+                      className="group flex min-w-0 flex-col overflow-hidden rounded-2xl border border-border bg-card transition-all duration-150 hover:-translate-y-0.5 hover:border-foreground/25 hover:shadow-[0_12px_28px_-14px_rgba(25,27,25,0.16)]"
                     >
                       <button
                         type="button"
+                        aria-label={`Inspect ${item.title} (${item.treatment.toUpperCase()})`}
                         onClick={() => void handleOpenLightbox(item.id)}
-                        className="relative aspect-[4/5] w-full overflow-hidden text-left focus-visible:outline-none"
-                        style={{
-                          background: previewUrl
-                            ? "#111211"
-                            : `linear-gradient(155deg, ${bgA} 0%, ${bgB} 100%)`,
-                        }}
+                        className="relative aspect-[4/5] w-full overflow-hidden text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3659CF]"
                       >
                         {previewUrl ? (
                           <img
                             src={previewUrl}
                             alt={item.title}
+                            onError={() =>
+                              setBrokenMedia((prev) => ({ ...prev, [item.id]: true }))
+                            }
                             className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
                           />
-                        ) : (
-                          <div className="flex h-full flex-col justify-between p-5 text-[#F5F3EE]">
-                            <div className="flex items-center justify-between">
-                              <span className="rounded bg-white/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[#F5F3EE]/90">
-                                {item.treatment} · {item.stage}
-                              </span>
-                              <span className="font-mono text-[10px] text-[#F5F3EE]/65">
-                                {item.width}×{item.height}
-                              </span>
-                            </div>
-
-                            <div className="my-auto py-4">
-                              <p className="text-[20px] font-semibold leading-[1.2] tracking-[-0.025em] text-[#F5F3EE]">
-                                {item.title}
-                              </p>
-                              {item.subtitle && (
-                                <p className="mt-2.5 text-[13px] leading-relaxed text-[#F5F3EE]/70">
-                                  {item.subtitle}
-                                </p>
-                              )}
-                            </div>
-
-                            <div className="flex items-center justify-between border-t border-white/12 pt-3 font-mono text-[11px] text-[#F5F3EE]/70">
-                              <span>
-                                {item.apcaLc ? `APCA Lc ${item.apcaLc.toFixed(1)}` : "4:5 Studio Proof"}
-                              </span>
-                              <span className="inline-flex items-center gap-1 text-[#F5F3EE] opacity-80 transition-opacity group-hover:opacity-100">
-                                Inspect <ArrowUpRight className="h-3 w-3" />
-                              </span>
-                            </div>
+                        ) : isLiveConnected ? (
+                          <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#161716] p-6 text-center text-[#F5F3EE]">
+                            <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em]">
+                              {item.treatment} · {item.stage}
+                            </span>
+                            <p className="text-[14px] font-semibold">Artwork not rendered yet</p>
+                            <p className="text-[12px] text-[#B5B2AA]">
+                              Open to queue a live render before approval.
+                            </p>
                           </div>
+                        ) : (
+                          <SyntheticAdPreview
+                            id={item.id}
+                            brand={selectedBrand?.name ?? "Kopi Lab"}
+                            productName={item.productName}
+                            title={item.title}
+                            subtitle={item.subtitle}
+                            treatment={item.treatment}
+                            directionIndex={item.directionIndex}
+                            compact={true}
+                          />
                         )}
                       </button>
 
-                      <div className="flex flex-1 flex-col justify-between gap-3 p-4">
-                        <div className="flex items-start justify-between gap-2">
-                          <h3 className="text-[14px] font-semibold leading-snug tracking-[-0.01em] text-foreground line-clamp-1">
-                            {item.title}
-                          </h3>
-                          <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-                            {item.stage === "final" ? "FINAL" : "DRAFT"}
-                          </span>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge
-                            variant="solid"
-                            size="compact"
-                            color={
-                              item.qaStatus === "pass"
-                                ? "green"
-                                : item.qaStatus === "fail"
-                                  ? "red"
-                                  : "gray"
-                            }
-                          >
-                            QA {item.qaStatus}
-                          </Badge>
-                          <Badge
-                            variant="dot"
-                            size="compact"
-                            color={
-                              item.approvalState === "approved"
-                                ? "green"
-                                : item.approvalState === "changes_requested"
-                                  ? "amber"
-                                  : "gray"
-                            }
-                          >
-                            {item.approvalState.replace("_", " ")}
-                          </Badge>
-                          <Badge variant="ghost" size="compact" color="gray" className="ml-auto">
-                            {item.productionState.replace("_", " ")}
-                          </Badge>
-                        </div>
+                      <div className="flex items-center justify-between gap-3 px-4 py-3.5 min-w-0">
+                        <h3
+                          dir="auto"
+                          className="min-w-0 truncate text-[14px] font-semibold tracking-[-0.01em] text-foreground"
+                        >
+                          {item.title}
+                        </h3>
+                        <Badge
+                          variant="dot"
+                          size="compact"
+                          color={statusInfo.color}
+                          className="shrink-0"
+                        >
+                          {statusInfo.label}
+                        </Badge>
                       </div>
                     </article>
                   );
                 })}
               </div>
             )}
+
+            {/* Quick Create Brief Modal (Radix Dialog) */}
+            <Dialog open={showNewDraft} onOpenChange={setShowNewDraft}>
+              <DialogContent className="max-h-[90dvh] max-w-lg overflow-y-auto bg-card p-6">
+                <DialogHeader>
+                  <DialogTitle className="text-lg font-semibold tracking-[-0.02em]">
+                    New creative brief
+                  </DialogTitle>
+                  <DialogDescription className="text-[13px] text-muted-foreground">
+                    Choose a product and treatment for {selectedBrand?.name ?? "your brand"}.
+                  </DialogDescription>
+                </DialogHeader>
+
+                {authStatusNote && (
+                  <div className="mt-3" role="alert">
+                    <Banner status="warning" onDismiss={() => setAuthStatusNote(null)}>
+                      <BannerDescription>{authStatusNote}</BannerDescription>
+                    </Banner>
+                  </div>
+                )}
+
+                <form onSubmit={(e) => void handleCreateCreative(e)} className="mt-4 space-y-4">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="batch-title">Brief title or approved headline</Label>
+                    <Input
+                      id="batch-title"
+                      dir="auto"
+                      value={batchTitle}
+                      onChange={(e) => setBatchTitle(e.target.value)}
+                      placeholder="e.g. Cold Brew 18h Steep"
+                      required
+                    />
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="batch-treatment">Treatment</Label>
+                      <select
+                        id="batch-treatment"
+                        value={batchTreatment}
+                        onChange={(e) => setBatchTreatment(e.target.value as Treatment)}
+                        className="flex h-9 w-full rounded-md border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <option value="wild">WILD (visual-led, no copy)</option>
+                        <option value="headline">HEADLINE (exact approved copy)</option>
+                      </select>
+                    </div>
+
+                    {!isLiveConnected && (
+                      <div className="space-y-1.5">
+                        <Label htmlFor="batch-preset">Batch size</Label>
+                        <select
+                          id="batch-preset"
+                          value={batchPreset}
+                          onChange={(e) =>
+                            setBatchPreset(e.target.value as "focused" | "standard" | "expanded")
+                          }
+                          className="flex h-9 w-full rounded-md border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <option value="focused">Focused (1 direction x 2 drafts)</option>
+                          <option value="standard">Standard (3 directions x 2 drafts)</option>
+                          <option value="expanded">Expanded (5 directions x 2 drafts)</option>
+                        </select>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label htmlFor="batch-product">Product</Label>
+                    <select
+                      id="batch-product"
+                      value={batchProductId}
+                      onChange={(e) => setBatchProductId(e.target.value)}
+                      className="flex h-9 w-full rounded-md border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {brandProducts.length === 0 ? (
+                        <option value="">Add a product to {selectedBrand?.name ?? "this brand"} first</option>
+                      ) : (
+                        brandProducts.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="default"
+                      onClick={() => setShowNewDraft(false)}
+                    >
+                      Cancel
+                    </Button>
+                    <Button type="submit" variant="primary" size="default" leadingIcon={Sparkles}>
+                      Create draft batch
+                    </Button>
+                  </div>
+                </form>
+              </DialogContent>
+            </Dialog>
           </section>
         )}
 
         {/* BRANDS TAB */}
         {tab === "brands" && (
           <section aria-label="Brand Brain and Truth" className="space-y-6">
-            <div>
-              <p className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">
-                Brand Brain & Provenance
-              </p>
-              <h1 className="mt-1 text-2xl font-semibold tracking-[-0.025em]">
-                Brands, products, and verified facts
-              </h1>
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+              <div>
+                <p className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#3659CF]">
+                  Brand Brain
+                </p>
+                <h1 className="mt-1 text-2xl font-semibold tracking-[-0.025em]">
+                  {selectedBrand ? selectedBrand.name : "Brands and product truth"}
+                </h1>
+              </div>
+              {selectedBrand && (
+                <p className="text-[13px] text-muted-foreground">
+                  {brandProducts.length} products · {brandFacts.filter((f) => f.verified).length} verified facts · {brandVisualRefs.filter((r) => r.status === "verified").length} packshots
+                </p>
+              )}
             </div>
+
+            {/* Production Readiness Gate (Blueprint Sec 5.2) */}
+            {selectedBrand && (
+              <div className="rounded-2xl border border-border bg-card p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[13px] font-semibold text-foreground">
+                    Production readiness checklist
+                  </p>
+                  <Badge
+                    variant="solid"
+                    size="compact"
+                    color={
+                      brandProducts.length > 0 &&
+                      brandFacts.some((f) => f.verified) &&
+                      hasVerifiedPackshot
+                        ? "green"
+                        : "amber"
+                    }
+                  >
+                    {brandProducts.length > 0 &&
+                    brandFacts.some((f) => f.verified) &&
+                    hasVerifiedPackshot
+                      ? "Ready to produce"
+                      : "Setup incomplete"}
+                  </Badge>
+                </div>
+                <div className="mt-3 grid gap-2 sm:grid-cols-4 text-[12px]">
+                  {[
+                    ["Brand profile", Boolean(selectedBrand)],
+                    ["At least 1 product", brandProducts.length > 0],
+                    ["Verified packshot", hasVerifiedPackshot],
+                    ["Verified product claim", brandFacts.some((f) => f.verified)],
+                  ].map(([label, ok]) => (
+                    <div
+                      key={String(label)}
+                      className="flex items-center gap-2 rounded-lg border border-border bg-background/60 px-3 py-2"
+                    >
+                      <CheckCircle2
+                        className={`h-3.5 w-3.5 shrink-0 ${ok ? "text-[#16794B]" : "text-muted-foreground/40"}`}
+                      />
+                      <span className={ok ? "font-medium text-foreground" : "text-muted-foreground"}>
+                        {label}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="grid gap-6 lg:grid-cols-12">
               {/* Brand list sidebar */}
-              <div className="lg:col-span-4 space-y-4">
-                <div className="rounded-xl border border-border bg-card p-4">
-                  <h2 className="text-[13px] font-semibold text-foreground">Workspaces</h2>
+              <div className="min-w-0 lg:col-span-4 space-y-4">
+                <div className="rounded-2xl border border-border bg-card p-4">
+                  <h2 className="text-[13px] font-semibold text-foreground">Active brands</h2>
                   <div className="mt-3 space-y-1">
                     {brands.map((b) => (
                       <button
@@ -1705,175 +1874,198 @@ export function App() {
                 </div>
               </div>
 
-              {/* Active brand detail */}
-              <div className="lg:col-span-8 space-y-6">
+              {/* Active brand detail with Radix Tabs + overflow-safe wrapping */}
+              <div className="min-w-0 lg:col-span-8 space-y-6">
                 {!selectedBrand ? (
-                  <div className="rounded-xl border border-dashed border-border bg-card/50 p-10 text-center text-[13px] text-muted-foreground">
-                    Create your first brand to store products and sourced claims.
+                  <div className="rounded-2xl border border-dashed border-border bg-card/50 p-10 text-center text-[13px] text-muted-foreground">
+                    Create your first brand to store products and verified claims.
                   </div>
                 ) : (
-                  <>
-                    {/* Products */}
-                    <div className="rounded-xl border border-border bg-card p-5 space-y-4">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <h2 className="text-[15px] font-semibold">
-                            Products — {selectedBrand.name}
-                          </h2>
-                          <p className="text-[12px] text-muted-foreground">
-                            Authoritative product records linked to every 4:5 batch.
-                          </p>
+                  <Tabs
+                    value={brandSubTab}
+                    onValueChange={(v) => setBrandSubTab(v as "truth" | "visuals" | "search")}
+                    className="min-w-0 space-y-4"
+                  >
+                    <TabsList className="w-full justify-start overflow-x-auto">
+                      <TabsTrigger value="truth">Products &amp; Facts</TabsTrigger>
+                      <TabsTrigger value="visuals">
+                        Visual Library ({brandVisualRefs.length})
+                      </TabsTrigger>
+                      <TabsTrigger value="search">Search</TabsTrigger>
+                    </TabsList>
+
+                    <TabsContent value="truth" className="min-w-0 space-y-6">
+                      {/* Products */}
+                      <div className="min-w-0 rounded-2xl border border-border bg-card p-5 space-y-4">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <h2 className="truncate text-[15px] font-semibold">
+                              Products ({selectedBrand.name})
+                            </h2>
+                            <p className="text-[12px] text-muted-foreground">
+                              Authoritative product records linked to creative briefs.
+                            </p>
+                          </div>
+                          <Badge variant="solid" size="compact" color="gray" className="shrink-0">
+                            {brandProducts.length} products
+                          </Badge>
                         </div>
-                        <Badge variant="solid" size="compact" color="gray">
-                          {brandProducts.length} products
-                        </Badge>
-                      </div>
 
-                      <div className="divide-y divide-border rounded-lg border border-border">
-                        {brandProducts.length === 0 ? (
-                          <p className="p-4 text-[13px] text-muted-foreground">
-                            No products added yet.
-                          </p>
-                        ) : (
-                          brandProducts.map((p) => (
-                            <div
-                              key={p.id}
-                              className="flex items-center justify-between px-3.5 py-2.5 text-[13px]"
-                            >
-                              <span className="font-medium">{p.name}</span>
-                              {p.productUrl && (
-                                <a
-                                  href={p.productUrl}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="inline-flex items-center gap-1 font-mono text-[11px] text-[#3659CF] hover:underline"
-                                >
-                                  source <ExternalLink className="h-3 w-3" />
-                                </a>
-                              )}
-                            </div>
-                          ))
-                        )}
-                      </div>
-
-                      <form onSubmit={(e) => void handleAddProduct(e)} className="flex gap-2">
-                        <Input
-                          value={productName}
-                          onChange={(e) => setProductName(e.target.value)}
-                          placeholder="Add product name..."
-                          required
-                        />
-                        <Button type="submit" variant="secondary" size="default" leadingIcon={Plus}>
-                          Add product
-                        </Button>
-                      </form>
-                    </div>
-
-                    {/* Verified Facts */}
-                    <div className="rounded-xl border border-border bg-card p-5 space-y-4">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <h2 className="text-[15px] font-semibold">Verified brand facts</h2>
-                          <p className="text-[12px] text-muted-foreground">
-                            Every claim with an HTTPS source URL is marked verified. Unsourced claims stay flagged.
-                          </p>
-                        </div>
-                        <Badge variant="solid" size="compact" color="green">
-                          {brandFacts.filter((f) => f.verified).length} verified
-                        </Badge>
-                      </div>
-
-                      <div className="divide-y divide-border rounded-lg border border-border">
-                        {brandFacts.length === 0 ? (
-                          <p className="p-4 text-[13px] text-muted-foreground">
-                            No claims recorded yet.
-                          </p>
-                        ) : (
-                          brandFacts.map((f) => (
-                            <div
-                              key={f.id}
-                              className="flex flex-col gap-1.5 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between"
-                            >
-                              <div className="space-y-0.5">
-                                <p className="text-[13px] text-foreground">{f.claim}</p>
-                                {f.sourceUrl && (
+                        <div className="divide-y divide-border rounded-lg border border-border">
+                          {brandProducts.length === 0 ? (
+                            <p className="p-4 text-[13px] text-muted-foreground">
+                              No products added yet.
+                            </p>
+                          ) : (
+                            brandProducts.map((p) => (
+                              <div
+                                key={p.id}
+                                className="flex min-w-0 items-center justify-between gap-3 px-3.5 py-2.5 text-[13px]"
+                              >
+                                <span dir="auto" className="min-w-0 break-words [overflow-wrap:anywhere] font-medium">
+                                  {p.name}
+                                </span>
+                                {p.productUrl && (
                                   <a
-                                    href={f.sourceUrl}
+                                    href={p.productUrl}
                                     target="_blank"
                                     rel="noreferrer"
-                                    className="inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground hover:text-[#3659CF]"
+                                    className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] text-[#3659CF] hover:underline"
                                   >
-                                    {f.sourceUrl} <ExternalLink className="h-3 w-3" />
+                                    source <ExternalLink className="h-3 w-3" />
                                   </a>
                                 )}
                               </div>
-                              <Badge
-                                variant="dot"
-                                size="compact"
-                                color={f.verified ? "green" : "amber"}
-                              >
-                                {f.verified ? "Verified" : "Unverified"}
-                              </Badge>
-                            </div>
-                          ))
-                        )}
-                      </div>
+                            ))
+                          )}
+                        </div>
 
-                      <form onSubmit={(e) => void handleAddFact(e)} className="grid gap-2.5 sm:grid-cols-12">
-                        <div className="sm:col-span-6">
+                        <form onSubmit={(e) => void handleAddProduct(e)} className="flex min-w-0 gap-2">
                           <Input
-                            value={factClaim}
-                            onChange={(e) => setFactClaim(e.target.value)}
-                            placeholder="Claim (e.g. Zero refined sugar, 140 kcal per bottle)"
+                            dir="auto"
+                            className="min-w-0 flex-1"
+                            value={productName}
+                            onChange={(e) => setProductName(e.target.value)}
+                            placeholder="Add product name..."
                             required
                           />
-                        </div>
-                        <div className="sm:col-span-4">
-                          <Input
-                            value={factUrl}
-                            onChange={(e) => setFactUrl(e.target.value)}
-                            placeholder="https://source-url (optional)"
-                          />
-                        </div>
-                        <div className="sm:col-span-2">
-                          <Button type="submit" variant="primary" size="default" className="w-full">
-                            Save
+                          <Button type="submit" variant="secondary" size="default" leadingIcon={Plus} className="shrink-0">
+                            Add
                           </Button>
-                        </div>
-                      </form>
-                    </div>
-
-                    <Separator />
-
-                    {/* Visual References & Product-Lock Uploads */}
-                    <div className="space-y-3">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <h3 className="text-[14px] font-semibold">Visual references & product lock</h3>
-                          <p className="text-[12px] text-muted-foreground">
-                            Packshots and logos stored in private SSE-KMS S3 to enforce product proportions in QA.
-                          </p>
-                        </div>
-                        <Badge variant="solid" size="compact" color="blue">
-                          {visualRefs.filter((r) => r.brandId === activeBrandId && r.status === "verified").length} verified
-                        </Badge>
+                        </form>
                       </div>
 
-                      <div className="divide-y divide-border rounded-lg border border-border">
-                        {visualRefs.filter((r) => r.brandId === activeBrandId).length === 0 ? (
-                          <p className="p-4 text-[13px] text-muted-foreground">
-                            No visual references uploaded yet.
-                          </p>
-                        ) : (
-                          visualRefs
-                            .filter((r) => r.brandId === activeBrandId)
-                            .map((r) => (
+                      {/* Verified Facts */}
+                      <div className="min-w-0 rounded-2xl border border-border bg-card p-5 space-y-4">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <h2 className="text-[15px] font-semibold">Verified product facts</h2>
+                            <p className="text-[12px] text-muted-foreground">
+                              Claims with an HTTPS source URL are marked verified. Unsourced claims stay flagged.
+                            </p>
+                          </div>
+                          <Badge variant="solid" size="compact" color="green" className="shrink-0">
+                            {brandFacts.filter((f) => f.verified).length} verified
+                          </Badge>
+                        </div>
+
+                        <div className="divide-y divide-border rounded-lg border border-border">
+                          {brandFacts.length === 0 ? (
+                            <p className="p-4 text-[13px] text-muted-foreground">
+                              No claims recorded yet.
+                            </p>
+                          ) : (
+                            brandFacts.map((f) => (
+                              <div
+                                key={f.id}
+                                className="flex min-w-0 flex-col gap-1.5 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between"
+                              >
+                                <div className="min-w-0 space-y-0.5">
+                                  <p dir="auto" className="break-words [overflow-wrap:anywhere] text-[13px] text-foreground">
+                                    {f.claim}
+                                  </p>
+                                  {f.sourceUrl && (
+                                    <a
+                                      href={f.sourceUrl}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="inline-flex max-w-full items-center gap-1 break-all font-mono text-[11px] text-muted-foreground hover:text-[#3659CF]"
+                                    >
+                                      {f.sourceUrl} <ExternalLink className="h-3 w-3 shrink-0" />
+                                    </a>
+                                  )}
+                                </div>
+                                <Badge
+                                  variant="dot"
+                                  size="compact"
+                                  color={f.verified ? "green" : "amber"}
+                                  className="w-fit shrink-0"
+                                >
+                                  {f.verified ? "Verified" : "Unverified"}
+                                </Badge>
+                              </div>
+                            ))
+                          )}
+                        </div>
+
+                        <form onSubmit={(e) => void handleAddFact(e)} className="grid gap-2.5 sm:grid-cols-12">
+                          <div className="min-w-0 sm:col-span-6">
+                            <Input
+                              dir="auto"
+                              value={factClaim}
+                              onChange={(e) => setFactClaim(e.target.value)}
+                              placeholder="Claim (e.g. Zero refined sugar, 140 kcal)"
+                              required
+                            />
+                          </div>
+                          <div className="min-w-0 sm:col-span-4">
+                            <Input
+                              value={factUrl}
+                              onChange={(e) => setFactUrl(e.target.value)}
+                              placeholder="https://source-url (optional)"
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <Button type="submit" variant="primary" size="default" className="w-full">
+                              Save
+                            </Button>
+                          </div>
+                        </form>
+                      </div>
+                    </TabsContent>
+
+                    <TabsContent value="visuals" className="min-w-0">
+                      <div className="min-w-0 rounded-2xl border border-border bg-card p-5 space-y-4">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <h2 className="text-[15px] font-semibold">Visual reference library</h2>
+                            <p className="text-[12px] text-muted-foreground">
+                              Authoritative packshots and logos used to verify packaging accuracy.
+                            </p>
+                          </div>
+                          <Badge variant="solid" size="compact" color="blue" className="shrink-0">
+                            {brandVisualRefs.filter((r) => r.status === "verified").length} verified
+                          </Badge>
+                        </div>
+
+                        <div className="divide-y divide-border rounded-lg border border-border">
+                          {brandVisualRefs.length === 0 ? (
+                            <p className="p-4 text-[13px] text-muted-foreground">
+                              No visual references uploaded yet.
+                            </p>
+                          ) : (
+                            brandVisualRefs.map((r) => (
                               <div
                                 key={r.id}
-                                className="flex flex-col gap-1.5 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                                className="flex min-w-0 flex-col gap-1.5 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
                               >
-                                <div className="space-y-0.5">
-                                  <p className="text-[13px] font-medium text-foreground">{r.label}</p>
+                                <div className="min-w-0 space-y-0.5">
+                                  <p
+                                    dir="auto"
+                                    className="break-words [overflow-wrap:anywhere] text-[13px] font-medium text-foreground"
+                                  >
+                                    {r.label}
+                                  </p>
                                   <p className="font-mono text-[11px] text-muted-foreground">
                                     {r.kind} {r.dimensions ? `· ${r.dimensions}` : ""}
                                   </p>
@@ -1882,106 +2074,116 @@ export function App() {
                                   variant="dot"
                                   size="compact"
                                   color={r.status === "verified" ? "green" : r.status === "rejected" ? "red" : "amber"}
+                                  className="w-fit shrink-0"
                                 >
                                   {r.status}
                                 </Badge>
                               </div>
                             ))
-                        )}
-                      </div>
-
-                      <form onSubmit={(e) => void handleAddVisualRef(e)} className="grid gap-2.5 sm:grid-cols-12">
-                        <div className="sm:col-span-3">
-                          <Input
-                            value={refLabel}
-                            onChange={(e) => setRefLabel(e.target.value)}
-                            placeholder="Label (e.g. Bottle Front Packshot)"
-                            required
-                          />
+                          )}
                         </div>
-                        <div className="sm:col-span-3">
-                          <select
-                            value={refProductId}
-                            onChange={(e) => setRefProductId(e.target.value)}
-                            aria-label="Target product for visual reference"
-                            className="h-9 w-full rounded-lg border border-input bg-card px-2.5 text-[13px]"
-                          >
-                            {products
-                              .filter((p) => p.brandId === activeBrandId)
-                              .map((p) => (
+
+                        <form onSubmit={(e) => void handleAddVisualRef(e)} className="grid gap-2.5 sm:grid-cols-12">
+                          <div className="min-w-0 sm:col-span-4">
+                            <Input
+                              dir="auto"
+                              value={refLabel}
+                              onChange={(e) => setRefLabel(e.target.value)}
+                              placeholder="Label (e.g. Bottle Front Packshot)"
+                              required
+                            />
+                          </div>
+                          <div className="min-w-0 sm:col-span-3">
+                            <select
+                              value={refProductId}
+                              onChange={(e) => setRefProductId(e.target.value)}
+                              aria-label="Target product for visual reference"
+                              className="h-9 w-full min-w-0 rounded-lg border border-input bg-card px-2.5 text-[13px]"
+                            >
+                              {brandProducts.map((p) => (
                                 <option key={p.id} value={p.id}>
                                   {p.name}
                                 </option>
                               ))}
-                          </select>
-                        </div>
-                        <div className="sm:col-span-2">
-                          <select
-                            value={refKind}
-                            onChange={(e) =>
-                              setRefKind(e.target.value as "product_lock" | "packaging" | "logo")
-                            }
-                            className="h-9 w-full rounded-lg border border-input bg-card px-2.5 text-[13px]"
-                          >
-                            <option value="product_lock">Product lock</option>
-                            <option value="packaging">Packaging</option>
-                            <option value="logo">Logo</option>
-                          </select>
-                        </div>
-                        <div className="sm:col-span-2">
-                          <input
-                            ref={refFileInputRef}
-                            type="file"
-                            accept="image/png,image/jpeg,image/webp"
-                            onChange={(e) => setRefFile(e.target.files?.[0] ?? null)}
-                            className="block w-full min-w-0 text-[11px] text-muted-foreground file:mr-2 file:rounded-md file:border file:border-border file:bg-secondary file:px-2 file:py-1.5 file:text-[11px] file:font-medium"
-                          />
-                        </div>
-                        <div className="sm:col-span-2">
-                          <Button type="submit" variant="primary" size="default" className="w-full">
-                            Upload
-                          </Button>
-                        </div>
-                      </form>
-                    </div>
-
-                    <Separator />
-
-                    {/* Tenant-scoped Workspace Search */}
-                    <div className="space-y-3">
-                      <div>
-                        <h3 className="text-[14px] font-semibold">Search Brand Brain</h3>
-                        <p className="text-[12px] text-muted-foreground">
-                          Tenant-isolated search across brands, products, verified claims, and visual references.
-                        </p>
+                            </select>
+                          </div>
+                          <div className="min-w-0 sm:col-span-2">
+                            <select
+                              value={refKind}
+                              onChange={(e) =>
+                                setRefKind(e.target.value as "product_lock" | "packaging" | "logo")
+                              }
+                              aria-label="Visual reference type"
+                              className="h-9 w-full min-w-0 rounded-lg border border-input bg-card px-2.5 text-[13px]"
+                            >
+                              <option value="product_lock">Product lock</option>
+                              <option value="packaging">Packaging</option>
+                              <option value="logo">Logo</option>
+                            </select>
+                          </div>
+                          <div className="min-w-0 sm:col-span-3">
+                            <input
+                              ref={refFileInputRef}
+                              type="file"
+                              accept="image/png,image/jpeg,image/webp"
+                              onChange={(e) => setRefFile(e.target.files?.[0] ?? null)}
+                              className="block w-full min-w-0 text-[11px] text-muted-foreground file:mr-2 file:rounded-md file:border file:border-border file:bg-secondary file:px-2 file:py-1.5 file:text-[11px] file:font-medium"
+                            />
+                          </div>
+                          <div className="sm:col-span-12 flex justify-end">
+                            <Button type="submit" variant="primary" size="default">
+                              Upload reference
+                            </Button>
+                          </div>
+                        </form>
                       </div>
-                      <form onSubmit={(e) => void handleWorkspaceSearch(e)} className="flex gap-2">
-                        <Input
-                          value={searchQuery}
-                          onChange={(e) => setSearchQuery(e.target.value)}
-                          placeholder="Search claims, products, packshots..."
-                        />
-                        <Button type="submit" variant="secondary" size="default">
-                          Search
-                        </Button>
-                      </form>
-                      {searchHits.length > 0 && (
-                        <div className="divide-y divide-border rounded-lg border border-border">
-                          {searchHits.map((h) => (
-                            <div key={`${h.entityType}-${h.entityId}`} className="flex items-center justify-between px-3.5 py-2">
-                              <div>
-                                <p className="text-[13px] font-medium text-foreground">{h.title}</p>
-                                <p className="text-[11px] text-muted-foreground">{h.snippet}</p>
-                              </div>
-                              <Badge variant="solid" size="compact" color="gray">
-                                {h.entityType}
-                              </Badge>
-                            </div>
-                          ))}
+                    </TabsContent>
+
+                    <TabsContent value="search" className="min-w-0">
+                      <div className="min-w-0 rounded-2xl border border-border bg-card p-5 space-y-4">
+                        <div>
+                          <h2 className="text-[15px] font-semibold">Search Brand Brain</h2>
+                          <p className="text-[12px] text-muted-foreground">
+                            Search across brands, products, verified claims, and visual references.
+                          </p>
                         </div>
-                      )}
-                    </div>
-                  </>
+                        <form onSubmit={(e) => void handleWorkspaceSearch(e)} className="flex min-w-0 gap-2">
+                          <Input
+                            dir="auto"
+                            className="min-w-0 flex-1"
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                            placeholder="Search claims, products, packshots..."
+                          />
+                          <Button type="submit" variant="secondary" size="default" className="shrink-0">
+                            Search
+                          </Button>
+                        </form>
+                        {searchHits.length > 0 && (
+                          <div className="divide-y divide-border rounded-lg border border-border">
+                            {searchHits.map((h) => (
+                              <div
+                                key={`${h.entityType}-${h.entityId}`}
+                                className="flex min-w-0 items-center justify-between gap-3 px-3.5 py-2.5"
+                              >
+                                <div className="min-w-0">
+                                  <p dir="auto" className="break-words [overflow-wrap:anywhere] text-[13px] font-medium text-foreground">
+                                    {h.title}
+                                  </p>
+                                  <p dir="auto" className="break-words [overflow-wrap:anywhere] text-[11px] text-muted-foreground">
+                                    {h.snippet}
+                                  </p>
+                                </div>
+                                <Badge variant="solid" size="compact" color="gray" className="shrink-0">
+                                  {h.entityType}
+                                </Badge>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </TabsContent>
+                  </Tabs>
                 )}
               </div>
             </div>
@@ -2027,7 +2229,7 @@ export function App() {
                 <div>
                   <h2 className="text-[15px] font-semibold">Revocable client review links</h2>
                   <p className="text-[13px] text-muted-foreground">
-                    Clients view only approved batch creatives — prompts, BYOK keys, and internal notes stay hidden.
+                    Clients view only approved batch creatives. Prompts, provider keys, and internal notes stay hidden.
                   </p>
                 </div>
 
@@ -2035,7 +2237,7 @@ export function App() {
                   <Input
                     value={shareLabel}
                     onChange={(e) => setShareLabel(e.target.value)}
-                    placeholder="e.g. Q4 Client Review — Kopi Lab"
+                    placeholder="e.g. Q4 Client Review (Kopi Lab)"
                     required
                   />
                   <Button type="submit" variant="primary" size="default" leadingIcon={Link2}>
@@ -2376,39 +2578,35 @@ export function App() {
               {/* Artwork Canvas */}
               <div className="flex items-center justify-center bg-[#111211] p-6 md:col-span-7">
                 <div className="aspect-[4/5] w-full max-w-[380px] overflow-hidden rounded-lg border border-white/10">
-                  {mediaUrls[lightboxCreative.id] ? (
+                  {!brokenMedia[lightboxCreative.id] && mediaUrls[lightboxCreative.id] ? (
                     <img
                       src={mediaUrls[lightboxCreative.id]}
                       alt={lightboxCreative.title}
                       className="h-full w-full object-cover"
+                      onError={() =>
+                        setBrokenMedia((prev) => ({ ...prev, [lightboxCreative.id]: true }))
+                      }
                     />
-                  ) : (
-                    <div
-                      className="flex h-full flex-col justify-between p-6 text-[#F5F3EE]"
-                      style={{
-                        background: `linear-gradient(155deg, ${lightboxCreative.palette?.[0] ?? "#191B19"} 0%, ${lightboxCreative.palette?.[1] ?? "#2A2E2A"} 100%)`,
-                      }}
-                    >
-                      <span className="w-fit rounded bg-white/10 px-2.5 py-0.5 font-mono text-[11px] uppercase tracking-[0.12em]">
-                        {lightboxCreative.treatment} · {lightboxCreative.width}×
-                        {lightboxCreative.height}
+                  ) : isLiveConnected ? (
+                    <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#161716] p-6 text-center text-[#F5F3EE]">
+                      <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em]">
+                        {lightboxCreative.treatment} · {lightboxCreative.stage}
                       </span>
-                      <div>
-                        <p className="text-2xl font-semibold leading-tight tracking-[-0.025em]">
-                          {lightboxCreative.title}
-                        </p>
-                        {lightboxCreative.subtitle && (
-                          <p className="mt-3 text-[13px] leading-relaxed text-[#F5F3EE]/75">
-                            {lightboxCreative.subtitle}
-                          </p>
-                        )}
-                      </div>
-                      <span className="font-mono text-[11px] text-[#F5F3EE]/60">
-                        {isLiveConnected
-                          ? "Presigned S3 preview loads automatically once rendered."
-                          : "Synthetic studio specimen"}
-                      </span>
+                      <p className="text-[15px] font-semibold">Live artwork unavailable</p>
+                      <p className="text-[12px] text-[#B5B2AA]">
+                        Queue a live render or wait for the image to finish before approving.
+                      </p>
                     </div>
+                  ) : (
+                    <SyntheticAdPreview
+                      id={lightboxCreative.id}
+                      brand={selectedBrand?.name ?? "Kopi Lab"}
+                      productName={lightboxCreative.productName}
+                      title={lightboxCreative.title}
+                      subtitle={lightboxCreative.subtitle}
+                      treatment={lightboxCreative.treatment}
+                      directionIndex={lightboxCreative.directionIndex}
+                    />
                   )}
                 </div>
               </div>
@@ -2417,7 +2615,7 @@ export function App() {
               <div className="flex flex-col justify-between gap-5 p-6 md:col-span-5">
                 <div className="space-y-4">
                   <DialogHeader>
-                    <DialogTitle className="text-lg font-semibold tracking-[-0.02em]">
+                    <DialogTitle dir="auto" className="text-lg font-semibold tracking-[-0.02em]">
                       {lightboxCreative.title}
                     </DialogTitle>
                     <DialogDescription className="font-mono text-[12px]">
@@ -2452,7 +2650,7 @@ export function App() {
                     <div>
                       <p className="text-muted-foreground">APCA Contrast</p>
                       <p className="mt-0.5 font-mono font-medium">
-                        {lightboxCreative.apcaLc ? `Lc ${lightboxCreative.apcaLc.toFixed(1)}` : "—"}
+                        {lightboxCreative.apcaLc ? `Lc ${lightboxCreative.apcaLc.toFixed(1)}` : "N/A"}
                       </p>
                     </div>
                   </div>
@@ -2496,6 +2694,10 @@ export function App() {
                       variant="primary"
                       size="default"
                       leadingIcon={CheckCircle2}
+                      disabled={
+                        isLiveConnected &&
+                        (!mediaUrls[lightboxCreative.id] || Boolean(brokenMedia[lightboxCreative.id]))
+                      }
                       onClick={() => void handleSetApproval(lightboxCreative.id, "approved")}
                     >
                       Approve

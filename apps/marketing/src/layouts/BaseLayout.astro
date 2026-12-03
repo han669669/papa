@@ -9,12 +9,12 @@ interface Props {
 
 const { title, description, darkHero = false } = Astro.props;
 const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "https://app.heypapa.pro";
-const pathname = Astro.url.pathname;
+const pathname = Astro.url.pathname.replace(/\/$/, "") || "/";
 
 const navLinks = [
   { href: "/product", label: "Product" },
   { href: "/agencies", label: "Solutions" },
-  { href: "/examples", label: "Examples" },
+  { href: "/examples", label: "Creative examples" },
   { href: "/mcp", label: "MCP" },
   { href: "/pricing", label: "Pricing" },
 ];
@@ -29,21 +29,28 @@ const navLinks = [
     <meta name="description" content={description} />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   </head>
-  <body class="min-h-screen flex flex-col bg-[#F5F3EE] text-[#191B19]">
+  <body class="min-h-screen flex flex-col bg-[#F5F3EE] text-[#191B19] antialiased selection:bg-[#3659CF] selection:text-white">
+    <a
+      href="#main-content"
+      class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-[#3659CF] focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white"
+    >
+      Skip to content
+    </a>
+
     <header
       class:list={[
         "sticky top-0 z-40 border-b backdrop-blur-md transition-colors",
         darkHero
-          ? "bg-[#111211]/90 border-white/10 text-[#F5F3EE]"
-          : "bg-[#F5F3EE]/90 border-[#DDDAD1] text-[#191B19]",
+          ? "bg-[#141514]/92 border-white/10 text-[#F5F3EE]"
+          : "bg-[#F5F3EE]/92 border-[#DDDAD1] text-[#191B19]",
       ]}
     >
       <div class="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-5 sm:px-8">
         <a
           href="/"
-          class="inline-flex items-center gap-2.5 text-[18px] font-bold tracking-[-0.03em]"
+          class="inline-flex items-center gap-2.5 text-[18px] font-bold tracking-[-0.03em] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#3659CF]"
         >
-          <svg class="h-6 w-6" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <svg class="h-6 w-6 shrink-0" viewBox="0 0 64 64" fill="none" aria-hidden="true">
             <rect x="12" y="8" width="12" height="48" fill="currentColor" />
             <path
               d="M29 8H37.5C46.6127 8 54 15.3873 54 24.5C54 33.6127 46.6127 41 37.5 41H29V29.5H37C40.0376 29.5 42.5 27.2614 42.5 24.5C42.5 21.7386 40.0376 19.5 37 19.5H29V8Z"
@@ -61,11 +68,11 @@ const navLinks = [
               <a
                 href={item.href}
                 class:list={[
-                  "rounded-lg px-3 py-1.5 text-[14px] font-medium transition-colors",
+                  "rounded-lg px-3 py-1.5 text-[14px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3659CF]",
                   darkHero
                     ? active
                       ? "bg-white/12 text-[#F5F3EE]"
-                      : "text-[#A8A69F] hover:text-[#F5F3EE]"
+                      : "text-[#B5B2AA] hover:text-[#F5F3EE]"
                     : active
                       ? "bg-[#191B19] text-[#F5F3EE]"
                       : "text-[#585B55] hover:text-[#191B19]",
@@ -77,33 +84,79 @@ const navLinks = [
           })}
         </nav>
 
-        <div class="flex items-center gap-2.5">
+        <div class="flex items-center gap-2">
           <a
             href={workspaceUrl}
             class:list={[
-              "rounded-lg px-3 py-1.5 text-[14px] font-medium transition-colors",
+              "hidden rounded-lg px-3 py-1.5 text-[14px] font-medium transition-colors sm:inline-flex focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3659CF]",
               darkHero
-                ? "text-[#F5F3EE]/80 hover:text-[#F5F3EE]"
+                ? "text-[#F5F3EE]/85 hover:text-[#F5F3EE]"
                 : "text-[#585B55] hover:text-[#191B19]",
             ]}
           >
             Login
           </a>
           <a
-            href={workspaceUrl}
-            class="inline-flex items-center rounded-lg bg-[#3659CF] px-4 py-2 text-[14px] font-semibold text-white transition-colors hover:bg-[#2947AD]"
+            href="/pricing"
+            class="inline-flex items-center rounded-lg bg-[#3659CF] px-4 py-2 text-[14px] font-semibold text-white transition-colors hover:bg-[#2947AD] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3659CF]"
           >
             Get started
           </a>
+
+          <details class="relative md:hidden">
+            <summary
+              aria-label="Open navigation menu"
+              class:list={[
+                "flex h-9 w-9 cursor-pointer list-none items-center justify-center rounded-lg border text-sm font-medium",
+                darkHero
+                  ? "border-white/15 text-[#F5F3EE]"
+                  : "border-[#DDDAD1] text-[#191B19]",
+              ]}
+            >
+              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M4 7h16M4 12h16M4 17h16" stroke-linecap="round" />
+              </svg>
+            </summary>
+            <div
+              class:list={[
+                "absolute right-0 mt-2 w-56 rounded-xl border p-2 shadow-lg",
+                darkHero
+                  ? "border-white/15 bg-[#191B19] text-[#F5F3EE]"
+                  : "border-[#DDDAD1] bg-white text-[#191B19]",
+              ]}
+            >
+              {navLinks.map((item) => (
+                <a
+                  href={item.href}
+                  class="block rounded-lg px-3 py-2 text-[14px] font-medium hover:bg-[#3659CF]/10"
+                >
+                  {item.label}
+                </a>
+              ))}
+              <a
+                href="/in-house"
+                class="block rounded-lg px-3 py-2 text-[14px] font-medium hover:bg-[#3659CF]/10"
+              >
+                For in-house teams
+              </a>
+              <div class="my-1.5 border-t border-current/10"></div>
+              <a
+                href={workspaceUrl}
+                class="block rounded-lg px-3 py-2 text-[14px] font-semibold text-[#3659CF]"
+              >
+                Login to workspace
+              </a>
+            </div>
+          </details>
         </div>
       </div>
     </header>
 
-    <main class="flex-1">
+    <main id="main-content" class="flex-1">
       <slot />
     </main>
 
-    <footer class="border-t border-[#DDDAD1] bg-[#ECE8DF]/60 text-[#191B19]">
+    <footer class="border-t border-[#DDDAD1] bg-[#ECE8DF]/55 text-[#191B19]">
       <div class="mx-auto max-w-6xl px-5 py-16 sm:px-8">
         <div class="grid gap-10 sm:grid-cols-2 lg:grid-cols-5">
           <div class="lg:col-span-2 space-y-4">
@@ -119,8 +172,8 @@ const navLinks = [
               <span>Papa<span class="text-[#3659CF]">.</span></span>
             </a>
             <p class="max-w-sm text-[14px] leading-relaxed text-[#585B55]">
-              On-brand static paid-social ad production with verified brand truth, pixel-checked
-              4:5 outputs, and remote MCP for agencies and in-house teams.
+              A creative production workspace for agencies and in-house teams making on-brand
+              static paid-social ads for packaged food, beverage, skincare, and wellness brands.
             </p>
             <p class="text-[13px] text-[#585B55]">
               Prefer a done-for-you service?{" "}
@@ -137,19 +190,19 @@ const navLinks = [
           </div>
 
           <div class="space-y-3">
-            <p class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#585B55]">Product</p>
+            <p class="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#585B55]">Product</p>
             <ul class="space-y-2 text-[14px]">
-              <li><a href="/product" class="hover:text-[#3659CF]">Workflow</a></li>
+              <li><a href="/product" class="hover:text-[#3659CF]">Product &amp; workflow</a></li>
               <li><a href="/agencies" class="hover:text-[#3659CF]">For agencies</a></li>
               <li><a href="/in-house" class="hover:text-[#3659CF]">For in-house teams</a></li>
               <li><a href="/examples" class="hover:text-[#3659CF]">Creative examples</a></li>
-              <li><a href="/mcp" class="hover:text-[#3659CF]">MCP & integrations</a></li>
+              <li><a href="/mcp" class="hover:text-[#3659CF]">MCP &amp; integrations</a></li>
               <li><a href="/pricing" class="hover:text-[#3659CF]">Pricing</a></li>
             </ul>
           </div>
 
           <div class="space-y-3">
-            <p class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#585B55]">Resources</p>
+            <p class="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#585B55]">Company</p>
             <ul class="space-y-2 text-[14px]">
               <li><a href="/docs" class="hover:text-[#3659CF]">Documentation</a></li>
               <li><a href="/about" class="hover:text-[#3659CF]">About</a></li>
@@ -160,12 +213,12 @@ const navLinks = [
           </div>
 
           <div class="space-y-3">
-            <p class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#585B55]">Legal & Trust</p>
+            <p class="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#585B55]">Trust &amp; Legal</p>
             <ul class="space-y-2 text-[14px]">
               <li><a href="/terms" class="hover:text-[#3659CF]">Terms of Service</a></li>
               <li><a href="/privacy" class="hover:text-[#3659CF]">Privacy Policy</a></li>
               <li><a href="/acceptable-use" class="hover:text-[#3659CF]">Acceptable use</a></li>
-              <li><a href="/refund-policy" class="hover:text-[#3659CF]">Refund & billing</a></li>
+              <li><a href="/refund-policy" class="hover:text-[#3659CF]">Refund &amp; billing</a></li>
               <li><a href="/subprocessors" class="hover:text-[#3659CF]">Subprocessors</a></li>
               <li><a href="/security" class="hover:text-[#3659CF]">Security reporting</a></li>
             </ul>
@@ -174,7 +227,7 @@ const navLinks = [
 
         <div class="mt-12 flex flex-col gap-2 border-t border-[#DDDAD1] pt-6 text-[13px] text-[#585B55] sm:flex-row sm:items-center sm:justify-between">
           <p>Papa. is run by a11 Studio &amp; han (UEN 53534572X), registered in Singapore.</p>
-          <p class="font-mono text-[12px]">Hosted in AWS Sydney (ap-southeast-2)</p>
+          <p>Primary data region: Sydney (ap-southeast-2)</p>
         </div>
       </div>
     </footer>

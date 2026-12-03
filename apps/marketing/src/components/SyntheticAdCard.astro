@@ -1,0 +1,194 @@
+---
+interface Props {
+  variant: "serum" | "coldbrew" | "matcha" | "sachet";
+  brand: string;
+  product: string;
+  treatment: "WILD" | "HEADLINE";
+  headline?: string;
+  subline?: string;
+  caption?: string;
+  size?: "hero" | "gallery";
+}
+
+const {
+  variant,
+  brand,
+  product,
+  treatment,
+  headline,
+  subline,
+  caption,
+  size = "gallery",
+} = Astro.props;
+
+const themes = {
+  serum: {
+    canvas: "linear-gradient(165deg, #EFEBE3 0%, #DFD8CB 55%, #CFC6B6 100%)",
+    ink: "#191B19",
+    muted: "#4F4D47",
+    tagBg: "rgba(25, 27, 25, 0.08)",
+    plinth: "#C5BBAA",
+  },
+  coldbrew: {
+    canvas: "linear-gradient(160deg, #1E1813 0%, #3A291C 58%, #15120F 100%)",
+    ink: "#F5F3EE",
+    muted: "rgba(245, 243, 238, 0.78)",
+    tagBg: "rgba(245, 243, 238, 0.12)",
+    plinth: "#251C14",
+  },
+  matcha: {
+    canvas: "linear-gradient(165deg, #16261C 0%, #264231 58%, #101C15 100%)",
+    ink: "#F5F3EE",
+    muted: "rgba(245, 243, 238, 0.75)",
+    tagBg: "rgba(245, 243, 238, 0.12)",
+    plinth: "#1B3023",
+  },
+  sachet: {
+    canvas: "linear-gradient(160deg, #E8ECF6 0%, #D3DCF0 58%, #C1CEEA 100%)",
+    ink: "#191B19",
+    muted: "#444B5C",
+    tagBg: "rgba(25, 27, 25, 0.08)",
+    plinth: "#B6C3E0",
+  },
+} as const;
+
+const t = themes[variant];
+---
+
+<figure class="flex flex-col">
+  <div
+    class="relative aspect-[4/5] w-full overflow-hidden rounded-2xl border border-black/10 flex flex-col justify-between"
+    style={`background: ${t.canvas}; color: ${t.ink};`}
+  >
+    {/* Top safe zone: Headline treatment or understated brand signature for WILD */}
+    <div class={size === "hero" ? "relative z-10 p-7 pb-0" : "relative z-10 p-5 pb-0"}>
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-[11px] font-semibold uppercase tracking-[0.14em] opacity-80">
+          {brand}
+        </span>
+        <span
+          class="rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em]"
+          style={`background: ${t.tagBg};`}
+        >
+          {treatment}
+        </span>
+      </div>
+
+      {treatment === "HEADLINE" && headline && (
+        <div class={size === "hero" ? "mt-5 space-y-2" : "mt-3.5 space-y-1.5"}>
+          <p
+            class={
+              size === "hero"
+                ? "text-[30px] font-semibold leading-[1.08] tracking-[-0.03em]"
+                : "text-[20px] font-semibold leading-[1.12] tracking-[-0.025em]"
+            }
+          >
+            {headline}
+          </p>
+          {subline && (
+            <p
+              class={size === "hero" ? "max-w-xs text-[13px] leading-snug" : "text-[12px] leading-snug"}
+              style={`color: ${t.muted};`}
+            >
+              {subline}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+
+    {/* Editorial Product Composition (Real packaging proportions) */}
+    <div class="relative flex flex-1 items-end justify-center px-6 pb-5 pt-4">
+      <div
+        class="pointer-events-none absolute inset-x-0 bottom-0 h-[34%]"
+        style={`background: linear-gradient(180deg, transparent 0%, ${t.plinth} 100%); opacity: 0.7;`}
+      ></div>
+
+      {variant === "serum" && (
+        <svg
+          viewBox="0 0 220 260"
+          class={size === "hero" ? "relative z-10 h-56 w-auto drop-shadow-xl" : "relative z-10 h-44 w-auto drop-shadow-lg"}
+          role="img"
+          aria-label="Synthetic skincare dropper bottle"
+        >
+          <ellipse cx="110" cy="242" rx="64" ry="10" fill="#191B19" opacity="0.16" />
+          <rect x="97" y="14" width="26" height="30" rx="12" fill="#232422" />
+          <rect x="88" y="42" width="44" height="22" rx="3" fill="#D5D0C6" stroke="#A9A295" stroke-width="1" />
+          <line x1="88" y1="53" x2="132" y2="53" stroke="#A9A295" stroke-width="1" />
+          <path d="M68 88 C68 72 84 64 110 64 C136 64 152 72 152 88 L152 224 C152 234 144 240 134 240 L86 240 C76 240 68 234 68 224 Z" fill="#8C5327" />
+          <path d="M74 90 C74 78 86 70 100 70 L94 232 L78 232 C74 232 74 226 74 220 Z" fill="#B87A46" opacity="0.45" />
+          <rect x="75" y="106" width="70" height="104" rx="2" fill="#F7F5F0" />
+          <text x="110" y="130" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="9" font-weight="700" letter-spacing="1.8" fill="#191B19">SOLA SKIN</text>
+          <line x1="86" y1="140" x2="134" y2="140" stroke="#DDDAD1" stroke-width="1" />
+          <text x="110" y="158" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="8" font-weight="600" fill="#191B19">BARRIER SERUM</text>
+          <text x="110" y="172" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="6.5" fill="#585B55">2% CENTELLA</text>
+          <text x="110" y="198" text-anchor="middle" font-family="monospace" font-size="6" fill="#585B55">30 ML / 1.0 FL OZ</text>
+        </svg>
+      )}
+
+      {variant === "coldbrew" && (
+        <svg
+          viewBox="0 0 220 260"
+          class={size === "hero" ? "relative z-10 h-56 w-auto drop-shadow-2xl" : "relative z-10 h-44 w-auto drop-shadow-xl"}
+          role="img"
+          aria-label="Synthetic cold brew glass bottle"
+        >
+          <ellipse cx="110" cy="242" rx="68" ry="10" fill="#000000" opacity="0.4" />
+          <rect x="92" y="16" width="36" height="16" rx="3" fill="#191B19" />
+          <rect x="95" y="32" width="30" height="32" fill="#2A1E15" />
+          <path d="M64 102 C64 78 86 64 95 64 L125 64 C134 64 156 78 156 102 L156 226 C156 235 148 240 138 240 L82 240 C72 240 64 235 64 226 Z" fill="#1A120C" />
+          <path d="M72 104 C72 88 86 74 96 74 L92 232 L76 232 Z" fill="#5A3E28" opacity="0.35" />
+          <rect x="70" y="112" width="80" height="96" rx="2" fill="#F5F3EE" />
+          <text x="110" y="136" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="10" font-weight="700" letter-spacing="1.6" fill="#191B19">KOPI LAB</text>
+          <line x1="82" y1="146" x2="138" y2="146" stroke="#DDDAD1" stroke-width="1" />
+          <text x="110" y="164" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="8" font-weight="600" fill="#191B19">18H COLD BREW</text>
+          <text x="110" y="177" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="6.5" fill="#585B55">SINGLE-ORIGIN ARABICA</text>
+          <text x="110" y="198" text-anchor="middle" font-family="monospace" font-size="6" fill="#585B55">250 ML · ZERO SUGAR</text>
+        </svg>
+      )}
+
+      {variant === "matcha" && (
+        <svg
+          viewBox="0 0 220 260"
+          class={size === "hero" ? "relative z-10 h-56 w-auto drop-shadow-2xl" : "relative z-10 h-48 w-auto drop-shadow-xl"}
+          role="img"
+          aria-label="Synthetic ceremonial matcha tin"
+        >
+          <ellipse cx="110" cy="236" rx="74" ry="12" fill="#000000" opacity="0.42" />
+          <rect x="56" y="72" width="108" height="24" rx="6" fill="#3D5944" />
+          <rect x="58" y="94" width="104" height="136" rx="6" fill="#2E4735" />
+          <rect x="64" y="96" width="22" height="130" fill="#507359" opacity="0.32" />
+          <rect x="68" y="118" width="84" height="84" rx="2" fill="#F5F3EE" />
+          <circle cx="110" cy="144" r="12" fill="#3B6B47" />
+          <text x="110" y="174" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="9" font-weight="700" letter-spacing="1.6" fill="#191B19">UJI WORKS</text>
+          <text x="110" y="188" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="6.5" fill="#585B55">FIRST-HARVEST MATCHA · 30G</text>
+        </svg>
+      )}
+
+      {variant === "sachet" && (
+        <svg
+          viewBox="0 0 220 260"
+          class={size === "hero" ? "relative z-10 h-56 w-auto drop-shadow-xl" : "relative z-10 h-48 w-auto drop-shadow-lg"}
+          role="img"
+          aria-label="Synthetic electrolyte sachet"
+        >
+          <ellipse cx="110" cy="238" rx="72" ry="11" fill="#191B19" opacity="0.16" />
+          <rect x="52" y="42" width="116" height="190" rx="10" fill="#3659CF" />
+          <rect x="52" y="42" width="116" height="16" rx="4" fill="#2947AD" />
+          <rect x="52" y="216" width="116" height="16" rx="4" fill="#2947AD" />
+          <path d="M62 66 L158 66 L158 208 L62 208 Z" fill="#F5F3EE" opacity="0.96" />
+          <text x="110" y="100" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="10" font-weight="700" letter-spacing="1.8" fill="#191B19">SOLIS</text>
+          <text x="110" y="128" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="13" font-weight="700" fill="#3659CF">DAILY HYDRATION</text>
+          <line x1="78" y1="142" x2="142" y2="142" stroke="#DDDAD1" stroke-width="1" />
+          <text x="110" y="162" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="7.5" fill="#585B55">1000MG SODIUM · 0G SUGAR</text>
+          <text x="110" y="190" text-anchor="middle" font-family="monospace" font-size="6.5" fill="#585B55">CITRUS SALT · 6G SACHET</text>
+        </svg>
+      )}
+    </div>
+  </div>
+
+  <figcaption class="mt-2.5 flex items-center justify-between gap-2 px-0.5 text-[12px] text-[#585B55]">
+    <span class="truncate font-medium text-[#191B19]">{product}</span>
+    <span class="shrink-0">{caption ?? "Synthetic example · 4:5"}</span>
+  </figcaption>
+</figure>
