@@ -99,12 +99,15 @@ export async function processRenderMessage(
     await deps.invokePixels({ action: "photo_finish_s3", key: rawKey, output_key: finishedKey });
 
     // Copy and logo are placed by code. The model never draws them.
-    // This product's logo first, then a brand-wide logo. Never the logo of a different product.
+    // This product's logo first, then a brand-wide logo, then the brand's only logo.
+    // When two products each have their own logo, a third product gets none: a guess could be wrong.
     const logos = (await deps.store.listVisualReferences(msg.orgId, record.batch.brandId)).filter(
       (ref) => ref.kind === "logo" && ref.status === "verified" && ref.mediaKey,
     );
     const logoRef =
-      logos.find((ref) => ref.productId === record.batch.productId) ?? logos.find((ref) => !ref.productId);
+      logos.find((ref) => ref.productId === record.batch.productId) ??
+      logos.find((ref) => !ref.productId) ??
+      (logos.length === 1 ? logos[0] : undefined);
     const composed = await deps.invokePixels({
       action: "compose_s3",
       key: finishedKey,

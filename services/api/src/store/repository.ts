@@ -440,6 +440,8 @@ export interface PapaStore {
   listExports(orgId: string): Promise<ExportRequestRecord[]>;
   getExport(orgId: string, exportId: string): Promise<ExportRequestRecord | null>;
   createExport(orgId: string, actorSub: string, input: CreateExportInput): Promise<ExportRequestRecord | null>;
+  /** Removes the record of an export whose artifact was never written. */
+  deleteExport(orgId: string, exportId: string): Promise<void>;
   buildExportBundle(
     orgId: string,
     scope: "org_snapshot" | "batch_pack",
@@ -1100,6 +1102,11 @@ export class MemoryPapaStore implements PapaStore {
     this.exportsList.unshift(rec);
     this.logAudit(orgId, "export.create", "export_request", rec.id, "ok", { actorSub, scope: input.scope });
     return rec;
+  }
+
+  async deleteExport(orgId: string, exportId: string): Promise<void> {
+    this.exportsList = this.exportsList.filter((e) => !(e.orgId === orgId && e.id === exportId));
+    this.logAudit(orgId, "export.create", "export_request", exportId, "failed", {});
   }
 
   async deleteOrg(
@@ -2519,6 +2526,20 @@ export class PgPapaStore implements PapaStore {
         createdAt: row.createdAt.toISOString(),
         completedAt: row.completedAt ? row.completedAt.toISOString() : null,
       };
+    });
+  }
+
+  async deleteExport(orgId: string, exportId: string): Promise<void> {
+    await withTenantTx(this.db, orgId, async (tx) => {
+      await tx.delete(exportRequests).where(and(eq(exportRequests.orgId, orgId), eq(exportRequests.id, exportId)));
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "export.create",
+        targetType: "export_request",
+        targetId: exportId,
+        outcome: "failed",
+        metadata: {},
+      });
     });
   }
 

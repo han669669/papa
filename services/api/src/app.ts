@@ -596,7 +596,15 @@ export function createApp(config: AppConfig) {
       if (!config.invokePixels) return c.json({ error: "pixel_service_not_configured" }, 503);
       const creatives = await store!.listCreatives(member.orgId, parsed.data.batchId);
       packItems = creatives
-        .filter((cr) => cr.stage === "final" && cr.mediaKey && cr.qaStatus === "pass")
+        // A final that failed its checks, or that a reviewer sent back, does not ship.
+        .filter(
+          (cr) =>
+            cr.stage === "final" &&
+            cr.mediaKey &&
+            cr.qaStatus === "pass" &&
+            cr.approvalState !== "changes_requested" &&
+            cr.approvalState !== "rejected",
+        )
         .slice(0, 20)
         .map((cr, index) => ({ key: cr.mediaKey!, name: `final-${String(index + 1).padStart(2, "0")}` }));
       if (creatives.length === 0) return c.json({ error: "batch_not_found" }, 404);
@@ -611,8 +619,14 @@ export function createApp(config: AppConfig) {
       const bundle = await store!.buildExportBundle(member.orgId, parsed.data.scope, exp.batchId);
       const manifest = JSON.stringify(bundle, null, 2);
       if (parsed.data.scope === "batch_pack") {
-        const packed = await config.invokePixels!({ action: "pack_s3", items: packItems, manifest, output_key: exp.artifactKey });
-        if (packed.ok !== true) return c.json({ error: "pack_failed", message: "The pack could not be built. Try again." }, 502);
+        const packed = await config
+          .invokePixels!({ action: "pack_s3", items: packItems, manifest, output_key: exp.artifactKey })
+          .catch(() => ({ ok: false }));
+        if (packed.ok !== true) {
+          // No ZIP exists, so the history must not offer one.
+          await store!.deleteExport(member.orgId, exp.id);
+          return c.json({ error: "pack_failed", message: "The pack could not be built. Try again." }, 502);
+        }
       } else {
         await config.exportStorage.writeArtifact(exp.artifactKey, new TextEncoder().encode(manifest), "application/json");
       }

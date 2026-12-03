@@ -908,7 +908,8 @@ export function App() {
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         const created = await api.createVisualReference(activeOrgId, targetBrandId, {
-          productId: targetProductId,
+          // A logo belongs to the brand, so every product of the brand gets it.
+          productId: refKind === "logo" ? undefined : targetProductId,
           kind: refKind,
           label,
           contentType,
