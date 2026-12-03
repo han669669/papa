@@ -110,8 +110,15 @@ export type QaDefect = z.infer<typeof QaDefectSchema>;
 /**
  * Copy the pixel service can place with the bundled font: Latin letters, digits, punctuation and common symbols.
  * Checked before any paid render. The pixel service checks each glyph again.
+ * Copy is stored in NFC, because pasted text can hold one accent as two code points.
  */
 const PLACEABLE_COPY = /^[\p{Script=Latin}\p{N}\p{P}\p{Sc}\p{Sm}\p{Zs}°™®©]*$/u;
+
+const placeableCopy = (max: number) =>
+  z
+    .string()
+    .transform((text) => text.trim().normalize("NFC"))
+    .pipe(z.string().max(max).regex(PLACEABLE_COPY, "Use Latin letters, digits and common punctuation."));
 
 export const CreateBatchInputSchema = z
   .object({
@@ -119,8 +126,8 @@ export const CreateBatchInputSchema = z
     productId: z.string().uuid(),
     treatment: TreatmentSchema,
     title: z.string().trim().min(2).max(140),
-    headline: z.string().trim().max(120).regex(PLACEABLE_COPY, "Use Latin letters, digits and common punctuation.").optional(),
-    subline: z.string().trim().max(200).regex(PLACEABLE_COPY, "Use Latin letters, digits and common punctuation.").optional(),
+    headline: placeableCopy(120).optional(),
+    subline: placeableCopy(200).optional(),
     prompt: z.string().trim().min(10).max(2000),
     verifiedFactIds: z.array(z.string().uuid()).default([]),
   })
