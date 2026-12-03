@@ -214,7 +214,7 @@ const MCP_TOOLS = [
   {
     name: "creative_render",
     description:
-      "Make the image for a draft or a final. Uses the workspace's own fal.ai key, and the real product photo. The job runs in the background: read creatives_list until the creative has a mediaKey or a failed state.",
+      "Make the image for a draft or a final. Uses the workspace's own fal.ai key, and the real product photo. The job runs in the background and sets productionState to 'queued'. Read creatives_list until productionState is 'review_ready' (the new image is made) or 'failed'. An earlier image keeps its mediaKey until the new one replaces it.",
     inputSchema: {
       type: "object",
       properties: { creativeId: { type: "string", format: "uuid" } },
@@ -236,11 +236,11 @@ const MCP_TOOLS = [
   {
     name: "export_create",
     description:
-      "Make a download. scope 'batch_pack' is a ZIP of one brief's approved finals as PNG and JPEG with a data file; it needs batchId. scope 'workspace' is all workspace data as JSON. Owners and admins only. Keys are never included.",
+      "Make a download. scope 'batch_pack' is a ZIP of one brief's approved finals as PNG and JPEG with a data file; it needs batchId. scope 'org_snapshot' is all workspace data as JSON. Owners and admins only. Keys are never included.",
     inputSchema: {
       type: "object",
       properties: {
-        scope: { type: "string", enum: ["workspace", "batch_pack"] },
+        scope: { type: "string", enum: ["org_snapshot", "batch_pack"] },
         batchId: { type: "string", format: "uuid" },
       },
       required: ["scope"],

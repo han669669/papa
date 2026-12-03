@@ -541,9 +541,9 @@ try {
       for (let i = 0; i < 60; i += 1) {
         await new Promise((r) => setTimeout(r, 5000));
         made = (await tool("creatives_list", { batchId: mcpBatchId })).data.creatives.find((c) => c.id === other.id);
-        if (made.mediaKey || /fail/.test(made.productionState)) break;
+        if (made.productionState !== "queued") break;
       }
-      expect(made.mediaKey, `no image; state ${made.productionState}`);
+      expect(made.productionState === "review_ready" && made.mediaKey, `no image; state ${made.productionState}`);
       const media = await tool("creative_media_url", { creativeId: other.id });
       expect(media.data?.mediaKey === made.mediaKey, "the link names another image");
       const bytes = Buffer.from(await (await fetch(media.data.url)).arrayBuffer());
@@ -556,6 +556,8 @@ try {
       const again = await tool("export_download_url", { exportId: made.data.export.id });
       const zip = Buffer.from(await (await fetch(again.data.downloadUrl)).arrayBuffer());
       expect(zip.subarray(0, 2).toString() === "PK" && zip.toString("latin1").includes("png/final-01.png"), "the pack is not the ZIP");
+      const snapshot = await tool("export_create", { scope: "org_snapshot" });
+      expect(snapshot.data?.downloadUrl, `export_create org_snapshot -> ${snapshot.error}`);
       const listed = await tool("exports_list");
       expect(listed.data.exports.some((e) => e.id === made.data.export.id), "the download is not in the list");
       expect(!JSON.stringify([made, again, listed]).includes(FAL_KEY), "the provider key came back");
