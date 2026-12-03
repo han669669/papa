@@ -1,200 +1,122 @@
 ---
 import BaseLayout from "../layouts/BaseLayout.astro";
+import SyntheticAdCard from "../components/SyntheticAdCard.astro";
 
 const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "https://app.heypapa.pro";
-
-const specimens = [
-  {
-    brand: "Kopi Lab",
-    treatment: "HEADLINE",
-    dimensions: "1536 × 1920",
-    apca: "APCA Lc 84.2",
-    headline: "Steeped 18 hours. Never bitter.",
-    subcopy: "Single-origin Arabica cold brew concentrate. Verified source claim.",
-    bg: "linear-gradient(155deg, #1A1714 0%, #3B2B1E 100%)",
-    accent: "#E5C199",
-  },
-  {
-    brand: "Uji Works",
-    treatment: "WILD",
-    dimensions: "1536 × 1920",
-    apca: "No overlay text",
-    headline: "Pure image, exact tin lock.",
-    subcopy: "Zero fabricated labels. Deterministic logo and proportion check.",
-    bg: "linear-gradient(155deg, #142219 0%, #2B4A35 100%)",
-    accent: "#A8D5BA",
-  },
-  {
-    brand: "Solis Hydration",
-    treatment: "HEADLINE",
-    dimensions: "1536 × 1920",
-    apca: "APCA Lc 88.6",
-    headline: "Electrolytes without the sugar.",
-    subcopy: "0 g sugar per sachet, sourced directly from product spec sheet.",
-    bg: "linear-gradient(155deg, #151A28 0%, #273A6B 100%)",
-    accent: "#B8CCFF",
-  },
-  {
-    brand: "Kaya House",
-    treatment: "WILD",
-    dimensions: "1024 × 1280",
-    apca: "Draft review",
-    headline: "Art-directed 4:5 scroll stopper.",
-    subcopy: "Rendered at draft quality before human approval unlocks final.",
-    bg: "linear-gradient(155deg, #241914 0%, #4E3422 100%)",
-    accent: "#F2C99B",
-  },
-];
 ---
 
 <BaseLayout
-  title="Papa. — Make more on-brand ads for every brand you manage."
-  description="Multi-tenant 4:5 static ad production with verified Brand Brain truth, deterministic pixel QA, client review links, and remote MCP."
+  title="Papa. | Creative production workspace for paid social"
+  description="Make more client-ready, on-brand static ads across every packaged food, beverage, skincare, and wellness brand you manage."
   darkHero={true}
 >
-  <!-- 1. Outcome-led Hero (Obsidian Studio Canvas) -->
-  <section class="bg-[#111211] text-[#F5F3EE] border-b border-white/10">
+  <!-- 1. Outcome-led Hero -->
+  <section class="bg-[#141514] text-[#F5F3EE] border-b border-white/10">
     <div class="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-28">
       <div class="grid items-center gap-14 lg:grid-cols-12">
         <div class="lg:col-span-7 space-y-7">
-          <div class="inline-flex items-center gap-2 rounded-full border border-white/12 bg-white/[0.04] px-3.5 py-1.5 text-[12px] font-medium text-[#D6D3CB]">
-            <span class="h-1.5 w-1.5 rounded-full bg-[#3659CF]"></span>
-            <span>Static paid-social studio · 4:5 only · Remote MCP</span>
-          </div>
-
-          <h1 class="text-4xl font-semibold leading-[1.06] tracking-[-0.035em] text-[#F5F3EE] sm:text-5xl lg:text-[58px]">
-            Make more on-brand ads for every brand you manage.
+          <h1 class="text-4xl font-semibold leading-[1.06] tracking-[-0.035em] text-[#F5F3EE] sm:text-5xl lg:text-[56px]">
+            Make more client-ready, on-brand static ads for every brand you manage.
           </h1>
 
-          <p class="max-w-xl text-[17px] leading-relaxed text-[#A8A69F]">
-            Papa. pairs verified brand truth with deterministic 4:5 static ad rendering, Python
-            pixel QA, client-safe review links, and one remote MCP endpoint for Claude, ChatGPT,
-            Codex, and Devin.
+          <p class="max-w-xl text-[17px] leading-relaxed text-[#B5B2AA]">
+            A creative production workspace for agencies and in-house teams running paid-social
+            campaigns for packaged food, beverage, skincare, and wellness brands. Keep packaging
+            accurate, claims verified, and approvals in one place.
           </p>
 
           <div class="flex flex-wrap items-center gap-3 pt-1">
             <a
-              href={workspaceUrl}
+              href="/pricing"
               class="inline-flex items-center rounded-xl bg-[#3659CF] px-6 py-3.5 text-[15px] font-semibold text-white transition-colors hover:bg-[#2947AD]"
             >
-              Open Studio Workspace
+              Get started
             </a>
             <a
-              href="/examples"
-              class="inline-flex items-center rounded-xl border border-white/15 bg-white/[0.04] px-6 py-3.5 text-[15px] font-medium text-[#F5F3EE] transition-colors hover:bg-white/[0.08]"
+              href={workspaceUrl}
+              class="inline-flex items-center rounded-xl border border-white/18 bg-white/[0.04] px-6 py-3.5 text-[15px] font-medium text-[#F5F3EE] transition-colors hover:bg-white/[0.09]"
             >
-              Inspect 4:5 examples
+              Try interactive demo
             </a>
           </div>
 
-          <div class="grid grid-cols-3 gap-6 border-t border-white/10 pt-7 text-[13px]">
-            <div>
-              <p class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#8E8C85]">Geometry</p>
-              <p class="mt-1 font-medium text-[#F5F3EE]">1024×1280 → 1536×1920</p>
-            </div>
-            <div>
-              <p class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#8E8C85]">Isolation</p>
-              <p class="mt-1 font-medium text-[#F5F3EE]">Aurora RLS + KMS BYOK</p>
-            </div>
-            <div>
-              <p class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#8E8C85]">Agent Brain</p>
-              <p class="mt-1 font-medium text-[#F5F3EE]">Your AI via Streamable MCP</p>
-            </div>
+          <div class="flex flex-wrap gap-x-6 gap-y-2 border-t border-white/10 pt-6 text-[13px] text-[#B5B2AA]">
+            <span>Built for packaged goods</span>
+            <span>Unlimited team &amp; client seats</span>
+            <span>Works with or without an AI agent</span>
           </div>
         </div>
 
-        <!-- Architectural 4:5 Studio Specimen Stack -->
         <div class="lg:col-span-5">
-          <div class="rounded-2xl border border-white/12 bg-[#171917] p-4 shadow-2xl">
-            <div class="mb-3 flex items-center justify-between px-1">
-              <span class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#A8A69F]">
-                Synthetic studio proof · 4:5
-              </span>
-              <span class="rounded bg-[#16794B]/20 px-2 py-0.5 font-mono text-[11px] text-[#6EE7B7]">
-                QA PASS · Lc 84.2
-              </span>
-            </div>
-            <div
-              class="aspect-[4/5] w-full rounded-xl p-7 flex flex-col justify-between border border-white/10"
-              style="background: linear-gradient(155deg, #1E1A15 0%, #3C2C1E 60%, #171512 100%);"
-            >
-              <div class="flex items-center justify-between">
-                <span class="font-mono text-[11px] uppercase tracking-[0.12em] text-[#E5C199]">
-                  Kopi Lab · HEADLINE
-                </span>
-                <span class="font-mono text-[11px] text-[#F5F3EE]/60">FINAL</span>
-              </div>
-              <div class="space-y-3">
-                <p class="text-3xl font-semibold leading-[1.12] tracking-[-0.03em] text-[#F5F3EE]">
-                  Steeped 18 hours. Never bitter.
-                </p>
-                <p class="text-[14px] leading-relaxed text-[#F5F3EE]/75">
-                  Single-origin Arabica cold brew concentrate. Verified from brand source URL.
-                </p>
-              </div>
-              <div class="flex items-center justify-between border-t border-white/15 pt-4 font-mono text-[11px] text-[#F5F3EE]/70">
-                <span>1536 × 1920 px</span>
-                <span>Approved by owner</span>
-              </div>
-            </div>
+          <div class="rounded-2xl border border-white/12 bg-[#1D1F1D] p-4 shadow-2xl">
+            <SyntheticAdCard
+              variant="serum"
+              brand="Sola Skin"
+              product="Barrier Serum 30 ml"
+              treatment="HEADLINE"
+              headline="Calm redness in 14 days."
+              subline="2% centella extract. Verified from brand product sheet."
+              caption="Synthetic example · 4:5"
+              size="hero"
+            />
           </div>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- 2. Curated Synthetic Creative Gallery -->
+  <!-- 2. Curated Creative Gallery (Honestly labelled synthetic examples) -->
   <section class="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
     <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
       <div>
-        <p class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#585B55]">
-          Synthetic creative gallery
+        <p class="text-[12px] font-semibold uppercase tracking-[0.1em] text-[#3659CF]">
+          Creative examples
         </p>
         <h2 class="mt-2 text-3xl font-semibold tracking-[-0.03em] sm:text-4xl">
-          Two treatments. One 4:5 standard.
+          Static 4:5 ads built to look like the real product.
         </h2>
       </div>
-      <p class="max-w-md text-[14px] text-[#585B55]">
-        All examples below are labelled synthetic studio specimens demonstrating WILD (pure image)
-        and HEADLINE (deterministic copy + APCA contrast) workflows.
+      <p class="max-w-md text-[14px] leading-relaxed text-[#585B55]">
+        All four examples below are labelled synthetic studio proofs showing both WILD and
+        HEADLINE formats for Meta and Instagram feeds.
       </p>
     </div>
 
     <div class="mt-10 grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
-      {specimens.map((item) => (
-        <article class="flex flex-col overflow-hidden rounded-2xl border border-[#DDDAD1] bg-white">
-          <div
-            class="aspect-[4/5] p-5 flex flex-col justify-between text-[#F5F3EE]"
-            style={`background: ${item.bg};`}
-          >
-            <div class="flex items-center justify-between">
-              <span
-                class="font-mono text-[10px] uppercase tracking-[0.12em]"
-                style={`color: ${item.accent};`}
-              >
-                {item.brand}
-              </span>
-              <span class="rounded bg-white/10 px-2 py-0.5 font-mono text-[10px]">
-                {item.treatment}
-              </span>
-            </div>
-            <div>
-              <p class="text-[19px] font-semibold leading-snug tracking-[-0.02em]">
-                {item.headline}
-              </p>
-              <p class="mt-2 text-[12px] leading-relaxed text-[#F5F3EE]/70">{item.subcopy}</p>
-            </div>
-            <div class="flex items-center justify-between border-t border-white/12 pt-3 font-mono text-[10px] text-[#F5F3EE]/65">
-              <span>{item.dimensions}</span>
-              <span>{item.apca}</span>
-            </div>
-          </div>
-          <div class="flex items-center justify-between px-4 py-3 text-[12px] text-[#585B55]">
-            <span>Synthetic specimen</span>
-            <span class="font-mono text-[#191B19]">4:5</span>
-          </div>
-        </article>
-      ))}
+      <SyntheticAdCard
+        variant="coldbrew"
+        brand="Kopi Lab"
+        product="18h Cold Brew · 250 ml"
+        treatment="HEADLINE"
+        headline="Steeped 18 hours. Never bitter."
+        subline="Single-origin Arabica. Zero sugar."
+      />
+      <SyntheticAdCard
+        variant="matcha"
+        brand="Uji Works"
+        product="Ceremonial Matcha Tin · 30 g"
+        treatment="WILD"
+      />
+      <SyntheticAdCard
+        variant="serum"
+        brand="Sola Skin"
+        product="Barrier Serum · 30 ml"
+        treatment="HEADLINE"
+        headline="Calm redness in 14 days."
+        subline="2% centella extract. Verified claim."
+      />
+      <SyntheticAdCard
+        variant="sachet"
+        brand="Solis"
+        product="Daily Hydration · 6 g Sachet"
+        treatment="WILD"
+      />
+    </div>
+
+    <div class="mt-8">
+      <a href="/examples" class="inline-flex text-[14px] font-semibold text-[#3659CF] hover:underline">
+        See all creative examples and production notes &rarr;
+      </a>
     </div>
   </section>
 
@@ -202,114 +124,129 @@ const specimens = [
   <section class="border-y border-[#DDDAD1] bg-white">
     <div class="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
       <div class="max-w-2xl">
-        <p class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#585B55]">
-          Deterministic workflow
+        <p class="text-[12px] font-semibold uppercase tracking-[0.1em] text-[#585B55]">
+          How production works
         </p>
         <h2 class="mt-2 text-3xl font-semibold tracking-[-0.03em] sm:text-4xl">
-          From verified brand truth to approved 1536 × 1920 finals.
+          From brand truth to approved finals without starting over each week.
         </h2>
       </div>
 
       <div class="mt-12 grid gap-8 md:grid-cols-3">
         <div class="border-t-2 border-[#191B19] pt-5 space-y-2.5">
-          <p class="font-mono text-[12px] text-[#3659CF]">01 · Brand Brain</p>
-          <h3 class="text-[18px] font-semibold tracking-[-0.015em]">Grounded facts & references</h3>
+          <p class="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#3659CF]">
+            01. Brand Brain
+          </p>
+          <h3 class="text-[18px] font-semibold tracking-[-0.015em]">
+            Store products, packshots, and verified facts once
+          </h3>
           <p class="text-[14px] leading-relaxed text-[#585B55]">
-            Store products, authoritative packaging references, and source-linked claims per brand.
-            Unsourced numbers stay flagged so copy never invents promises.
+            Keep each brand's products, authoritative packaging photos, approved claims, and
+            restrictions in one versioned workspace that carries across every campaign.
           </p>
         </div>
 
         <div class="border-t-2 border-[#191B19] pt-5 space-y-2.5">
-          <p class="font-mono text-[12px] text-[#3659CF]">02 · Render & Pixel QA</p>
-          <h3 class="text-[18px] font-semibold tracking-[-0.015em]">Draft first, check pixels</h3>
+          <p class="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#3659CF]">
+            02. Drafts &amp; Checks
+          </p>
+          <h3 class="text-[18px] font-semibold tracking-[-0.015em]">
+            Explore distinct directions, then verify accuracy
+          </h3>
           <p class="text-[14px] leading-relaxed text-[#585B55]">
-            Render 1024 × 1280 drafts with your fal.ai BYOK key. Isolated Python 3.13 pixel checks
-            verify 4:5 geometry, photo finish, and APCA contrast before review.
+            Run Focused (1x2), Standard (3x2), or Expanded (5x2) draft batches. Automated checks
+            catch distorted packaging, unreadable headlines, and unsourced claims before review.
           </p>
         </div>
 
         <div class="border-t-2 border-[#191B19] pt-5 space-y-2.5">
-          <p class="font-mono text-[12px] text-[#3659CF]">03 · Approve & Deliver</p>
-          <h3 class="text-[18px] font-semibold tracking-[-0.015em]">Client-safe links & packs</h3>
+          <p class="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#3659CF]">
+            03. Review &amp; Export
+          </p>
+          <h3 class="text-[18px] font-semibold tracking-[-0.015em]">
+            Approve winners and send client-ready packs
+          </h3>
           <p class="text-[14px] leading-relaxed text-[#585B55]">
-            Share revocable review links that hide prompts and keys. Promote QA-passed winners to
-            1536 × 1920 finals and export clean zero-secret packs.
+            Share clean review links where clients see only approved creatives. Promote selected
+            drafts to high-resolution 4:5 finals and download organised campaign packs.
           </p>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- 4. Agency and In-house Use Cases -->
+  <!-- 4. Agency and In-House Use Cases -->
   <section class="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
     <div class="grid gap-8 lg:grid-cols-2">
       <div class="rounded-2xl border border-[#DDDAD1] bg-white p-8 space-y-4">
-        <p class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#3659CF]">For agencies</p>
+        <p class="text-[12px] font-semibold uppercase tracking-[0.1em] text-[#3659CF]">For agencies</p>
         <h3 class="text-2xl font-semibold tracking-[-0.025em]">
-          Keep ten client brands straight without leaking prompts or keys.
+          Manage 5 to 25 client brands in one studio without cross-client leaks.
         </h3>
         <p class="text-[14px] leading-relaxed text-[#585B55]">
-          Every organisation is isolated with PostgreSQL Row-Level Security and KMS-encrypted BYOK
-          vaults. Clients see only explicitly shared review links.
+          Each client brand keeps its own products, packaging references, and creative memory.
+          Invite your whole team and client reviewers with zero per-seat fees.
         </p>
         <a href="/agencies" class="inline-flex text-[14px] font-semibold text-[#3659CF] hover:underline">
-          Explore agency workflow →
+          See how agencies use Papa. &rarr;
         </a>
       </div>
 
       <div class="rounded-2xl border border-[#DDDAD1] bg-white p-8 space-y-4">
-        <p class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#3659CF]">For in-house teams</p>
+        <p class="text-[12px] font-semibold uppercase tracking-[0.1em] text-[#3659CF]">
+          For in-house teams
+        </p>
         <h3 class="text-2xl font-semibold tracking-[-0.025em]">
-          Ship fresh 4:5 creatives every week without off-brand drift.
+          Ship fresh weekly creatives without off-brand drift.
         </h3>
         <p class="text-[14px] leading-relaxed text-[#585B55]">
-          Lock your approved product facts, logo assets, and contrast gates once. Let your
-          marketing team or connected AI agent iterate safely inside guardrails.
+          Lock approved product claims, packaging references, and typography once so growth and
+          creative teams can produce new angles quickly without losing brand standards.
         </p>
         <a href="/in-house" class="inline-flex text-[14px] font-semibold text-[#3659CF] hover:underline">
-          Explore in-house workflow →
+          See how in-house teams use Papa. &rarr;
         </a>
       </div>
     </div>
   </section>
 
-  <!-- 5 & 6. Brand Brain + WILD vs HEADLINE -->
+  <!-- 5 & 6. Brand Brain Fidelity + WILD vs HEADLINE -->
   <section class="border-y border-[#DDDAD1] bg-[#ECE8DF]/55">
     <div class="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
       <div class="grid gap-12 lg:grid-cols-12 items-start">
         <div class="lg:col-span-5 space-y-4">
-          <p class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#585B55]">
-            WILD &amp; HEADLINE treatments
+          <p class="text-[12px] font-semibold uppercase tracking-[0.1em] text-[#585B55]">
+            Two focused treatments
           </p>
           <h2 class="text-3xl font-semibold tracking-[-0.03em]">
-            Choose pure visual impact or deterministic copy lock.
+            Product accuracy comes before decoration.
           </h2>
           <p class="text-[15px] leading-relaxed text-[#585B55]">
-            Every creative batch enforces strict production and approval gates separately. A
-            creative that fails deterministic QA cannot be promoted to final.
+            Generic image tools warp bottles, invent ingredients, and mangle text. Papa. separates
+            the visual scene from your exact product references, brand logo, and approved copy, so
+            every draft can be checked before it reaches a client.
           </p>
         </div>
 
         <div class="lg:col-span-7 grid gap-5 sm:grid-cols-2">
           <div class="rounded-2xl border border-[#DDDAD1] bg-white p-6 space-y-3">
-            <span class="inline-block rounded bg-[#ECE8DF] px-2.5 py-1 font-mono text-[11px] font-semibold">
-              WILD
+            <span class="inline-block rounded-full bg-[#ECE8DF] px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.06em]">
+              WILD · Visual-led
             </span>
-            <h3 class="text-[18px] font-semibold">Pure visual concepts</h3>
+            <h3 class="text-[18px] font-semibold">Pure product-led concepts</h3>
             <p class="text-[14px] leading-relaxed text-[#585B55]">
-              Zero headline overlay. Built for thumb-stopping product photography and surreal
-              editorial scenes where the product and kit logo carry the frame.
+              Bold, product-specific visual concepts with your authentic brand logo and zero
+              headline or subline clutter on the image.
             </p>
           </div>
           <div class="rounded-2xl border border-[#DDDAD1] bg-white p-6 space-y-3">
-            <span class="inline-block rounded bg-[#E9EEFB] px-2.5 py-1 font-mono text-[11px] font-semibold text-[#3659CF]">
-              HEADLINE
+            <span class="inline-block rounded-full bg-[#E9EEFB] px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#3659CF]">
+              HEADLINE · Copy-led
             </span>
-            <h3 class="text-[18px] font-semibold">Verified copy + APCA contrast</h3>
+            <h3 class="text-[18px] font-semibold">Exact approved copy</h3>
             <p class="text-[14px] leading-relaxed text-[#585B55]">
-              Deterministic typography composited over clean frames using only sourced Brand Brain
-              claims, checked against APCA legibility thresholds.
+              Your approved headline, subline, and brand logo placed cleanly over the visual.
+              Papa. never invents or rewrites product claims on its own.
             </p>
           </div>
         </div>
@@ -317,41 +254,42 @@ const specimens = [
     </div>
   </section>
 
-  <!-- 7. Remote MCP Integration Band -->
-  <section class="bg-[#111211] text-[#F5F3EE]">
+  <!-- 7. Optional External AI via Remote MCP -->
+  <section class="bg-[#141514] text-[#F5F3EE]">
     <div class="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
       <div class="grid gap-12 lg:grid-cols-12 items-center">
         <div class="lg:col-span-6 space-y-4">
-          <p class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#8DA9F6]">
-            Remote Streamable HTTP MCP
+          <p class="text-[12px] font-semibold uppercase tracking-[0.1em] text-[#8DA9F6]">
+            Optional AI workflow
           </p>
           <h2 class="text-3xl font-semibold tracking-[-0.03em] sm:text-4xl">
-            Works inside the AI you already use.
+            Use the web workspace directly, or drive it from the AI you already pay for.
           </h2>
-          <p class="text-[15px] leading-relaxed text-[#A8A69F]">
-            Papa. never runs hidden LLM reasoning. Connect Claude, ChatGPT, Codex, or Devin via
-            Cognito OAuth 2.1 CIMD with owner-authorised organisation grants that can be revoked in
-            one click.
+          <p class="text-[15px] leading-relaxed text-[#B5B2AA]">
+            Connect Claude, ChatGPT, Codex, or Devin through one remote MCP connection. You
+            authorise each agent for your organisation and can revoke access in one click. Papa.
+            never resells AI subscriptions or runs hidden model reasoning behind your back.
           </p>
           <div class="pt-2">
             <a href="/mcp" class="inline-flex text-[14px] font-semibold text-[#8DA9F6] hover:underline">
-              Read MCP architecture &amp; security model →
+              Explore MCP &amp; agent permissions &rarr;
             </a>
           </div>
         </div>
 
         <div class="lg:col-span-6">
-          <div class="rounded-2xl border border-white/12 bg-[#171917] p-6 font-mono text-[12px] leading-relaxed text-[#D6D3CB]">
-            <p class="text-[#8E8C85]"># Remote MCP endpoint (Streamable HTTP + OAuth 2.1 PKCE)</p>
-            <p class="mt-2 text-[#F5F3EE]">POST /mcp</p>
-            <p class="mt-4 text-[#8E8C85]"># Shared service layer tools</p>
-            <ul class="mt-2 space-y-1.5 text-[#C8D4F7]">
-              <li>• org_list · brand_create · product_create · fact_add</li>
-              <li>• batch_create · creative_render_queue · creative_approve</li>
-              <li>• share_create · export_create · byok_status (editor+)</li>
+          <div class="rounded-2xl border border-white/12 bg-[#1D1F1D] p-6 space-y-4 text-[14px]">
+            <p class="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#8DA9F6]">
+              What an authorised agent can do
+            </p>
+            <ul class="space-y-2.5 text-[#D6D3CB]">
+              <li>1. Read and update Brand Brain products, facts, and references.</li>
+              <li>2. Create structured briefs, start draft batches, and review QA results.</li>
+              <li>3. Approve selected finals, generate client review links, and export packs.</li>
             </ul>
-            <p class="mt-4 border-t border-white/10 pt-3 text-[#6EE7B7]">
-              ✓ Zero raw provider keys ever returned to MCP clients
+            <p class="border-t border-white/10 pt-4 text-[13px] text-[#B5B2AA]">
+              Hard boundaries always hold: no cross-organisation access and no reading raw
+              provider API keys.
             </p>
           </div>
         </div>
@@ -359,67 +297,104 @@ const specimens = [
     </div>
   </section>
 
-  <!-- 8. Transparent Pricing & BYOK -->
+  <!-- 8. Transparent Pricing Summary -->
   <section class="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
     <div class="rounded-2xl border border-[#DDDAD1] bg-white p-8 sm:p-12">
       <div class="grid gap-8 lg:grid-cols-12 items-center">
         <div class="lg:col-span-8 space-y-3">
-          <p class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#585B55]">
-            Transparent BYOK &amp; paid self-serve
+          <p class="text-[12px] font-semibold uppercase tracking-[0.1em] text-[#3659CF]">
+            Simple, honest pricing
           </p>
           <h2 class="text-3xl font-semibold tracking-[-0.03em]">
-            Bring your own keys. Predictable costs.
+            From US$49/month. Zero per-seat fees.
           </h2>
           <p class="text-[15px] leading-relaxed text-[#585B55]">
-            During internal alpha, Papa. runs strictly in BYOK mode using your own Parallel and
-            fal.ai keys encrypted with AWS KMS. No free trial or hidden LLM markups — paid
-            self-serve plans activate when public launch opens.
+            Solo (US$49, 1 brand), Studio (US$129, 3 brands), Agency (US$299, 10 brands), or
+            Agency Scale (25+ brands). Bring your own provider keys with zero markup, or set a
+            hard monthly spend cap. No free trial, no hidden usage surprises.
           </p>
         </div>
         <div class="lg:col-span-4 flex lg:justify-end">
           <a
             href="/pricing"
-            class="inline-flex items-center rounded-xl bg-[#191B19] px-6 py-3.5 text-[15px] font-semibold text-[#F5F3EE] transition-colors hover:bg-[#3659CF]"
+            class="inline-flex items-center rounded-xl bg-[#3659CF] px-6 py-3.5 text-[15px] font-semibold text-white transition-colors hover:bg-[#2947AD]"
           >
-            View pricing &amp; BYOK details
+            Compare plans &amp; pricing
           </a>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- 9. FAQ & Final CTA -->
+  <!-- 9. Plain-English FAQ & Final CTA -->
   <section class="border-t border-[#DDDAD1] bg-white">
     <div class="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
       <div class="grid gap-12 lg:grid-cols-12">
-        <div class="lg:col-span-5">
-          <p class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#585B55]">FAQ</p>
-          <h2 class="mt-2 text-3xl font-semibold tracking-[-0.03em]">Common questions</h2>
+        <div class="lg:col-span-5 space-y-3">
+          <p class="text-[12px] font-semibold uppercase tracking-[0.1em] text-[#585B55]">FAQ</p>
+          <h2 class="text-3xl font-semibold tracking-[-0.03em]">Common questions</h2>
+          <p class="text-[14px] leading-relaxed text-[#585B55]">
+            Straight answers about what Papa. does and does not do.
+          </p>
         </div>
 
         <div class="lg:col-span-7 divide-y divide-[#DDDAD1]">
           <div class="py-5 first:pt-0">
-            <h3 class="text-[16px] font-semibold">Does Papa. call its own LLM?</h3>
+            <h3 class="text-[16px] font-semibold">Do I need an external AI agent to use Papa.?</h3>
             <p class="mt-2 text-[14px] leading-relaxed text-[#585B55]">
-              No. Your connected AI agent (Claude, ChatGPT, Codex, or Devin) handles strategy,
-              copy, and critique through MCP. Papa. enforces truth, rendering, deterministic pixel
-              QA, approvals, and tenant isolation.
+              No. You can manage brands, upload packshots, fill out creative briefs, supply your
+              own headlines, run image generation and accuracy checks, approve drafts, and export
+              finals directly in the web app.
             </p>
           </div>
           <div class="py-5">
-            <h3 class="text-[16px] font-semibold">Can an AI agent read my fal.ai or Parallel API key?</h3>
+            <h3 class="text-[16px] font-semibold">Does Papa. promise higher ROAS or winning ads?</h3>
             <p class="mt-2 text-[14px] leading-relaxed text-[#585B55]">
-              Never. Keys are encrypted with AWS KMS envelope encryption bound to your organisation
-              ID and decrypted only inside authorised backend render/research workers.
+              No. Papa. is a creative production workspace, not a media buyer. It helps your team
+              produce more accurate, on-brand static ads faster so you can test better creative
+              directions with less rework.
             </p>
           </div>
           <div class="py-5">
-            <h3 class="text-[16px] font-semibold">Does Papa. publish directly to Meta Ads?</h3>
+            <h3 class="text-[16px] font-semibold">Does Papa. publish ads directly to Meta Ads Manager?</h3>
             <p class="mt-2 text-[14px] leading-relaxed text-[#585B55]">
-              No. Papa. focuses purely on producing verified, pixel-checked 4:5 static ad packs and
-              clean client review handoffs — never media buying.
+              No. Papa. never touches your ad accounts or media budgets. You export clean 4:5
+              finals and approved copy packs for your team or client to launch.
             </p>
           </div>
+          <div class="py-5">
+            <h3 class="text-[16px] font-semibold">Which product categories are supported?</h3>
+            <p class="mt-2 text-[14px] leading-relaxed text-[#585B55]">
+              Packaged food and snacks, coffee, tea, non-alcoholic beverages, skincare, cosmetics,
+              beauty products, and eligible conventional supplements. Alcohol, tobacco, cannabis,
+              medicines, and medical devices are excluded.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div class="mt-16 flex flex-col items-start justify-between gap-6 rounded-2xl bg-[#141514] p-8 text-[#F5F3EE] sm:flex-row sm:items-center sm:p-10">
+        <div class="space-y-1.5">
+          <h3 class="text-2xl font-semibold tracking-[-0.025em]">
+            Ready to inspect the workspace?
+          </h3>
+          <p class="text-[14px] text-[#B5B2AA]">
+            Explore the pre-seeded interactive demo or review plans for your team.
+          </p>
+        </div>
+        <div class="flex flex-wrap gap-3">
+          <a
+            href="/pricing"
+            class="inline-flex items-center rounded-xl bg-[#3659CF] px-5 py-3 text-[14px] font-semibold text-white transition-colors hover:bg-[#2947AD]"
+          >
+            Get started
+          </a>
+          <a
+            href={workspaceUrl}
+            class="inline-flex items-center rounded-xl border border-white/20 px-5 py-3 text-[14px] font-medium text-[#F5F3EE] transition-colors hover:bg-white/10"
+          >
+            Try interactive demo
+          </a>
         </div>
       </div>
     </div>

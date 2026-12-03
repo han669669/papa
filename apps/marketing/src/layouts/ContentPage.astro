@@ -21,10 +21,10 @@ const { title, eyebrow, headline, lead, description, sections, ctaLabel, ctaHref
 ---
 
 <BaseLayout title={title} description={description}>
-  <article class="mx-auto max-w-4xl px-5 py-16 sm:px-8 lg:py-24">
+  <article class="mx-auto max-w-3xl px-5 py-16 sm:px-8 lg:py-24">
     <header class="border-b border-[#DDDAD1] pb-10">
-      <p class="font-mono text-[11px] uppercase tracking-[0.12em] text-[#3659CF]">{eyebrow}</p>
-      <h1 class="mt-3 text-3xl font-semibold leading-[1.12] tracking-[-0.03em] sm:text-5xl">
+      <p class="text-[12px] font-semibold uppercase tracking-[0.1em] text-[#3659CF]">{eyebrow}</p>
+      <h1 class="mt-3 text-3xl font-semibold leading-[1.12] tracking-[-0.03em] sm:text-[44px]">
         {headline}
       </h1>
       <p class="mt-5 max-w-2xl text-[17px] leading-relaxed text-[#585B55]">{lead}</p>
@@ -32,7 +32,7 @@ const { title, eyebrow, headline, lead, description, sections, ctaLabel, ctaHref
 
     <div class="mt-12 space-y-12">
       {sections.map((section) => (
-        <section class="space-y-3">
+        <section class="space-y-3.5">
           <h2 class="text-xl font-semibold tracking-[-0.02em] text-[#191B19]">
             {section.heading}
           </h2>
@@ -47,7 +47,7 @@ const { title, eyebrow, headline, lead, description, sections, ctaLabel, ctaHref
       <div class="mt-14 border-t border-[#DDDAD1] pt-8">
         <a
           href={ctaHref}
-          class="inline-flex items-center rounded-xl bg-[#191B19] px-6 py-3 text-[14px] font-semibold text-[#F5F3EE] transition-colors hover:bg-[#3659CF]"
+          class="inline-flex items-center rounded-xl bg-[#3659CF] px-6 py-3 text-[14px] font-semibold text-white transition-colors hover:bg-[#2947AD]"
         >
           {ctaLabel}
         </a>

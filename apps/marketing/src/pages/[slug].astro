@@ -16,404 +16,371 @@ interface PageDef {
 export function getStaticPaths() {
   const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "https://app.heypapa.pro";
   const pages: PageDef[] = [
-  {
-    slug: "product",
-    title: "Product & Workflow — Papa.",
-    eyebrow: "Product",
-    headline: "Deterministic 4:5 static ad production from Brand Brain to export.",
-    lead: "Every creative moves through separate production and approval state machines so failed QA outputs never reach clients.",
-    description: "How Papa. produces verified, pixel-checked 4:5 static ads.",
-    ctaLabel: "Open Studio Workspace",
-    ctaHref: workspaceUrl,
-    sections: [
-      {
-        heading: "1. Brand Brain & Verified Facts",
-        body: [
-          "Organisations store brands, products, authoritative visual references, and source-linked claims in Aurora PostgreSQL with Row-Level Security.",
-          "Claims with valid HTTPS source URLs are marked verified; unsourced numbers remain flagged so copy never hallucinates promises.",
-        ],
-      },
-      {
-        heading: "2. WILD & HEADLINE Treatments",
-        body: [
-          "WILD produces pure visual 4:5 frames with zero overlay text. HEADLINE composites approved copy with deterministic APCA contrast checks.",
-          "Drafts render at 1024 × 1280 before human or authorised-agent approval unlocks 1536 × 1920 finals.",
-        ],
-      },
-      {
-        heading: "3. Isolated Python 3.13 Pixel QA",
-        body: [
-          "An isolated Python 3.13 container Lambda checks 4:5 geometry, photo finish, and APCA contrast. It holds least-privilege S3/KMS access to media objects only.",
-        ],
-      },
-    ],
-  },
-  {
-    slug: "agencies",
-    title: "For Agencies — Papa.",
-    eyebrow: "Solutions · Agencies",
-    headline: "Manage multiple client brands with hard tenant isolation.",
-    lead: "Keep every client's Brand Brain, visual references, BYOK keys, and review links strictly isolated inside one studio.",
-    description: "How performance creative agencies run multi-brand 4:5 static ad production in Papa.",
-    ctaLabel: "Open Studio Workspace",
-    ctaHref: workspaceUrl,
-    sections: [
-      {
-        heading: "Hard multi-tenant isolation",
-        body: [
-          "Every tenant-owned table enforces PostgreSQL FORCE ROW LEVEL SECURITY scoped to the authenticated organisation inside each transaction.",
-          "Client review links expose only approved batch creatives — prompts, BYOK credentials, and internal notes are never exposed.",
-        ],
-      },
-      {
-        heading: "Clean client handoff",
-        body: [
-          "Generate revocable SHA-256 review links for client sign-off and export zero-secret packs directly from SSE-KMS S3.",
-        ],
-      },
-    ],
-  },
-  {
-    slug: "in-house",
-    title: "For In-House Teams — Papa.",
-    eyebrow: "Solutions · In-House",
-    headline: "Ship weekly 4:5 creatives without losing brand accuracy.",
-    lead: "Lock your approved claims, packaging references, and APCA legibility thresholds once so every campaign stays on-brand.",
-    description: "How in-house growth and brand teams use Papa. for weekly static ad refreshes.",
-    ctaLabel: "Open Studio Workspace",
-    ctaHref: workspaceUrl,
-    sections: [
-      {
-        heading: "Zero drift across campaigns",
-        body: [
-          "Your product facts and visual references stay versioned in Brand Brain. Every creative batch references those exact records.",
-        ],
-      },
-      {
-        heading: "Works with your existing AI tools",
-        body: [
-          "Connect Claude, ChatGPT, Codex, or Devin via Remote MCP so your team can direct creative batches from the tools they already use.",
-        ],
-      },
-    ],
-  },
-  {
-    slug: "mcp",
-    title: "MCP & Integrations — Papa.",
-    eyebrow: "Remote MCP",
-    headline: "One Streamable HTTP MCP endpoint for every external AI agent.",
-    lead: "Papa. never runs hidden LLM reasoning. Your connected agent brings the intelligence; Papa. enforces brand truth, rendering, QA, and permissions.",
-    description: "Remote Streamable HTTP MCP architecture, Cognito OAuth 2.1 CIMD, and security boundaries.",
-    ctaLabel: "Configure Agent Grants",
-    ctaHref: workspaceUrl,
-    sections: [
-      {
-        heading: "OAuth 2.1 + Cognito CIMD",
-        body: [
-          "External MCP clients (Claude, ChatGPT, Codex, Devin) authenticate using Authorization Code + PKCE against Cognito Essentials.",
-          "Owners grant organisation-level scope (`owner_equivalent` or `read_only`) and can revoke any agent client immediately.",
-        ],
-      },
-      {
-        heading: "Zero credential exposure",
-        body: [
-          "MCP tools call the exact same shared service layer as the web workspace. Raw Parallel and fal.ai BYOK keys are never returned in any API or MCP response.",
-        ],
-      },
-    ],
-  },
-  {
-    slug: "pricing",
-    title: "Pricing — Papa.",
-    eyebrow: "Pricing",
-    headline: "Transparent paid self-serve with BYOK control.",
-    lead: "No free plan, no free trial, and no hidden LLM markups. During internal alpha, Papa. operates strictly in BYOK mode using your own Parallel and fal.ai keys.",
-    description: "Papa. pricing model, BYOK provider credentials, and a11 Studio done-for-you option.",
-    ctaLabel: "Open Studio Workspace",
-    ctaHref: workspaceUrl,
-    sections: [
-      {
-        heading: "Bring Your Own Keys (BYOK)",
-        body: [
-          "Connect your own Parallel and fal.ai keys inside the KMS-encrypted BYOK Vault. You pay providers directly at cost with zero markup.",
-        ],
-      },
-      {
-        heading: "Paid public launch",
-        body: [
-          "Self-serve subscription and metered usage plans via Stripe Managed Payments will open at public launch. There is no free production tier.",
-        ],
-      },
-      {
-        heading: "Prefer a done-for-you service?",
-        body: [
-          "If you want our team to produce and art-direct your static paid-social creatives end-to-end, explore a11 Studio at https://a11studio.pro (billed separately from Papa.).",
-        ],
-      },
-    ],
-  },
-  {
-    slug: "docs",
-    title: "Documentation — Papa.",
-    eyebrow: "Documentation",
-    headline: "Getting started with Papa. Studio and Remote MCP.",
-    lead: "Quick reference for setting up your organisation, Brand Brain, BYOK provider keys, and MCP agent grants.",
-    description: "Documentation and help centre for Papa. Studio.",
-    sections: [
-      {
-        heading: "Quickstart checklist",
-        body: [
-          "1. Sign in via Cognito Hosted UI — your first organisation is provisioned automatically.",
-          "2. Create a Brand, add a Product, and record source-linked Facts in the Brands tab.",
-          "3. Save your fal.ai and Parallel keys in Settings → BYOK Vault.",
-          "4. Queue a 4:5 draft in Studio, review deterministic Pixel QA, approve, and promote to 1536 × 1920 final.",
-        ],
-      },
-      {
-        heading: "Support targets",
-        body: [
-          "Product support (support@heypapa.pro): first response within two Singapore business days.",
-          "Billing questions (billing@heypapa.pro): first response within one Singapore business day.",
-        ],
-      },
-    ],
-  },
-  {
-    slug: "about",
-    title: "About — Papa.",
-    eyebrow: "About",
-    headline: "Built out of a11 Studio's real static ad production workflow.",
-    lead: "Papa. turns the guardrails we built to ship high-taste static ads for Singapore F&B and wellness brands into a calm, multi-tenant studio.",
-    description: "The story behind Papa. and a11 Studio.",
-    sections: [
-      {
-        heading: "Why we built Papa.",
-        body: [
-          "Most AI ad generators invent product claims, warp packaging, and ship illegible text. Papa. separates reasoning (your AI agent) from deterministic truth, rendering, pixel QA, and human approval.",
-        ],
-      },
-      {
-        heading: "Operator",
-        body: [
-          "Papa. is run by a11 Studio & han (UEN 53534572X), registered in Singapore.",
-        ],
-      },
-    ],
-  },
-  {
-    slug: "contact",
-    title: "Contact — Papa.",
-    eyebrow: "Contact",
-    headline: "Reach the Papa. team in Singapore.",
-    lead: "Use the dedicated inbox below so your message reaches the right owner directly.",
-    description: "Support, billing, privacy, and security contact details for Papa.",
-    sections: [
-      {
-        heading: "Support & Operations",
-        body: [
-          "Product support: support@heypapa.pro (first response target: 2 Singapore business days).",
-          "Billing enquiries: billing@heypapa.pro (first response target: 1 Singapore business day).",
-          "Privacy & Data Protection Officer (DPO): privacy@heypapa.pro.",
-          "Private security vulnerability reports: security@heypapa.pro.",
-        ],
-      },
-    ],
-  },
-  {
-    slug: "terms",
-    title: "Terms of Service — Papa.",
-    eyebrow: "Legal",
-    headline: "Terms of Service",
-    lead: "Plain-language terms governing access to Papa. Studio and Remote MCP.",
-    description: "Papa. Terms of Service.",
-    sections: [
-      {
-        heading: "1. Operator & Scope",
-        body: [
-          "Papa. is operated by a11 Studio & han (UEN 53534572X), registered in Singapore. Papa. provides multi-tenant static creative production software and remote MCP tooling.",
-        ],
-      },
-      {
-        heading: "2. Customer Ownership & BYOK",
-        body: [
-          "You retain ownership of your Brand Brain records, uploaded visual references, and generated creative outputs. When using BYOK credentials, you are responsible for compliance with Parallel and fal.ai terms.",
-        ],
-      },
-      {
-        heading: "3. No Media Buying",
-        body: [
-          "Papa. does not manage ad accounts, publish media campaigns, or guarantee advertising performance outcomes.",
-        ],
-      },
-    ],
-  },
-  {
-    slug: "privacy",
-    title: "Privacy Policy — Papa.",
-    eyebrow: "Legal · PDPA",
-    headline: "Privacy Policy & Data Protection",
-    lead: "How Papa. collects, isolates, stores, and deletes organisation data in accordance with Singapore PDPA.",
-    description: "Papa. Privacy Policy and Singapore PDPA compliance summary.",
-    sections: [
-      {
-        heading: "Data Hosting & Encryption",
-        body: [
-          "Primary data and private media objects are hosted in AWS Sydney (ap-southeast-2) using Aurora PostgreSQL Row-Level Security and SSE-KMS encrypted S3 buckets.",
-          "BYOK provider keys are envelope-encrypted with AWS KMS bound to organisation context and are never logged or returned.",
-        ],
-      },
-      {
-        heading: "Data Protection Officer (DPO)",
-        body: [
-          "Contact our Data Protection Officer at privacy@heypapa.pro for access, correction, export, or deletion requests.",
-        ],
-      },
-    ],
-  },
-  {
-    slug: "acceptable-use",
-    title: "Acceptable Use Policy — Papa.",
-    eyebrow: "Legal",
-    headline: "Acceptable Use & Category Policy",
-    lead: "Standards for lawful, truthful commercial advertising production on Papa.",
-    description: "Papa. Acceptable Use and Category Policy.",
-    sections: [
-      {
-        heading: "Prohibited Content",
-        body: [
-          "You may not use Papa. to generate deceptive claims, counterfeit branded goods, unlawful regulated-category ads, hate speech, or content infringing third-party intellectual property.",
-        ],
-      },
-      {
-        heading: "Truthfulness Standard",
-        body: [
-          "All factual claims used in HEADLINE creatives should be backed by verifiable source URLs stored in your Brand Brain.",
-        ],
-      },
-    ],
-  },
-  {
-    slug: "refund-policy",
-    title: "Refund & Billing Policy — Papa.",
-    eyebrow: "Legal · Billing",
-    headline: "Refund & Billing Policy",
-    lead: "Clear billing rules for subscriptions, metered usage, and BYOK provider spend.",
-    description: "Papa. Refund and Billing Policy.",
-    sections: [
-      {
-        heading: "BYOK Provider Spend",
-        body: [
-          "Charges incurred on your own Parallel or fal.ai API keys are billed directly by those providers and cannot be refunded by Papa.",
-        ],
-      },
-      {
-        heading: "Platform Subscriptions",
-        body: [
-          "Once paid self-serve plans launch via Stripe Managed Payments, subscriptions renew monthly until cancelled. Contact billing@heypapa.pro within one Singapore business day for billing disputes.",
-        ],
-      },
-    ],
-  },
-  {
-    slug: "subprocessors",
-    title: "Subprocessors — Papa.",
-    eyebrow: "Trust",
-    headline: "Subprocessor List",
-    lead: "Infrastructure and optional customer-authorised providers used to deliver Papa.",
-    description: "List of infrastructure subprocessors for Papa.",
-    sections: [
-      {
-        heading: "Core Infrastructure",
-        body: [
-          "Amazon Web Services (AWS) — ap-southeast-2 (Sydney): Aurora PostgreSQL, Lambda, API Gateway, S3, CloudFront, Cognito, KMS, SQS, Step Functions.",
-          "Cloudflare — DNS management.",
-        ],
-      },
-      {
-        heading: "Customer-Authorised BYOK Providers",
-        body: [
-          "fal.ai — 4:5 static image generation (invoked only with customer-configured BYOK credentials).",
-          "Parallel — web research and entity extraction (invoked only with customer-configured BYOK credentials).",
-        ],
-      },
-    ],
-  },
-  {
-    slug: "security",
-    title: "Security Reporting — Papa.",
-    eyebrow: "Trust · Security",
-    headline: "Security Architecture & Vulnerability Reporting",
-    lead: "Report security vulnerabilities privately to security@heypapa.pro. Critical issues are prioritised immediately.",
-    description: "How to report security issues to Papa. and summary of security controls.",
-    sections: [
-      {
-        heading: "Key Controls",
-        body: [
-          "PostgreSQL FORCE ROW LEVEL SECURITY on all tenant-owned tables with per-transaction tenant context.",
-          "AWS KMS envelope encryption with organisation/provider EncryptionContext and AES-GCM AAD for BYOK credentials.",
-          "SHA-256 hashed revocable client review links with Cache-Control: no-store.",
-        ],
-      },
-      {
-        heading: "Responsible Disclosure",
-        body: [
-          "Email security@heypapa.pro with reproduction steps. Please do not test against other customers' data or run destructive scans.",
-        ],
-      },
-    ],
-  },
-  {
-    slug: "changelog",
-    title: "Changelog — Papa.",
-    eyebrow: "Changelog",
-    headline: "Product Changelog",
-    lead: "Verified engineering milestones shipped to Papa. Studio.",
-    description: "Release history and product updates for Papa.",
-    sections: [
-      {
-        heading: "Phase 9 — Fluid Functionalism Studio & Full Public Site",
-        body: [
-          "Migrated Papa. Studio to Tailwind CSS v4, shadcn/ui, and Fluid Functionalism (@fluid Radix) with Plus Jakarta Sans.",
-          "Published all Blueprint Section 10.3 public, trust, and legal pages.",
-        ],
-      },
-      {
-        heading: "Phases 1–8 — Multi-Tenant Platform Foundation",
-        body: [
-          "Shipped Aurora PostgreSQL RLS, Cognito PKCE + CIMD OAuth 2.1, KMS BYOK vault, Streamable HTTP MCP, async SQS render worker, Python 3.13 APCA pixel QA, revocable review links, S3 exports, and CloudFront OAC hosting in AWS Sydney.",
-        ],
-      },
-    ],
-  },
-  {
-    slug: "status",
-    title: "Service Status — Papa.",
-    eyebrow: "Status",
-    headline: "Service Status",
-    lead: "Current operational status for Papa. Studio components in AWS Sydney (ap-southeast-2).",
-    description: "Operational status for Papa. Studio, API, MCP, and Render Worker.",
-    sections: [
-      {
-        heading: "Component Health (a11-dev)",
-        body: [
-          "REST API & Remote MCP (Node.js 26 Lambda): Operational.",
-          "Aurora PostgreSQL Serverless v2 (RLS): Operational.",
-          "Python 3.13 Pixel QA & Render Worker: Operational.",
-          "CloudFront Web & Marketing Hosting: Operational.",
-        ],
-      },
-    ],
-  },
-];
+    {
+      slug: "product",
+      title: "Product & Workflow | Papa.",
+      eyebrow: "Product",
+      headline: "One production workspace from Brand Brain to approved finals.",
+      lead: "Papa. keeps product facts, packaging references, creative drafts, accuracy checks, and client approvals connected in one place.",
+      description: "How Papa. helps agencies and in-house teams produce accurate 4:5 static paid-social ads.",
+      ctaLabel: "Try interactive demo",
+      ctaHref: workspaceUrl,
+      sections: [
+        {
+          heading: "1. Persistent, versioned Brand Brain",
+          body: [
+            "Store each brand's products, authoritative packaging photographs, verified claims, and restrictions once. Only source-backed claims are marked verified so copy never invents promises.",
+            "Brand knowledge carries across every campaign without repeating onboarding each week.",
+          ],
+        },
+        {
+          heading: "2. WILD and HEADLINE creative treatments",
+          body: [
+            "WILD produces visual-led 4:5 concepts with your authentic logo and no overlay text. HEADLINE places your exact approved headline, subline, and logo cleanly over the visual.",
+            "Choose Focused (1 direction x 2 drafts), Standard (3 x 2), or Expanded (5 x 2) batches. Drafts are reviewed first before approved winners are promoted to high-resolution 4:5 finals.",
+          ],
+        },
+        {
+          heading: "3. Automated accuracy checks and human approval",
+          body: [
+            "Every draft is checked for 4:5 geometry, packaging proportions, text contrast, and file integrity before review. Technical completion is kept separate from creative approval so failed checks never slip into client exports.",
+          ],
+        },
+      ],
+    },
+    {
+      slug: "agencies",
+      title: "For Agencies | Papa.",
+      eyebrow: "Solutions · Agencies",
+      headline: "Produce more client-ready ads across every account you manage.",
+      lead: "Built for specialist performance and creative agencies managing 5 to 25 packaged-goods brands at once.",
+      description: "How performance creative agencies manage multi-brand static ad production in Papa.",
+      ctaLabel: "Compare agency plans",
+      ctaHref: "/pricing",
+      sections: [
+        {
+          heading: "Clean separation for every client brand",
+          body: [
+            "Every organisation and client brand stays strictly isolated. Your client's product photos, brand facts, creative memory, and assets are never shared across organisations or used to train other customers' work.",
+          ],
+        },
+        {
+          heading: "Unlimited team and client reviewer seats",
+          body: [
+            "Media buyers, strategists, designers, and client reviewers never cost extra seats. Share revocable review links so clients see only the approved creatives you choose to show them.",
+          ],
+        },
+      ],
+    },
+    {
+      slug: "in-house",
+      title: "For In-House Teams | Papa.",
+      eyebrow: "Solutions · In-House",
+      headline: "Keep weekly ad testing moving without losing brand standards.",
+      lead: "Lock your approved product claims, packaging references, and logo rules once so every new campaign stays recognisably yours.",
+      description: "How in-house growth and creative teams use Papa. for weekly static ad production.",
+      ctaLabel: "Compare plans",
+      ctaHref: "/pricing",
+      sections: [
+        {
+          heading: "Consistent packaging and verified claims",
+          body: [
+            "Generic generators drift off-brand within days. Papa. anchors every creative brief to your authoritative product references and verified claims.",
+          ],
+        },
+        {
+          heading: "Direct web workflow or external AI",
+          body: [
+            "Use the web workspace directly with your own briefs and copy, or connect Claude, ChatGPT, Codex, or Devin when you want an external AI agent to help structure concepts and orchestrate batches.",
+          ],
+        },
+      ],
+    },
+    {
+      slug: "mcp",
+      title: "MCP & Integrations | Papa.",
+      eyebrow: "Remote MCP",
+      headline: "Connect the AI agent you already pay for.",
+      lead: "Papa. is agent-native via one remote Streamable HTTP MCP endpoint. External agents bring optional reasoning; Papa. owns brand truth, rendering, checks, approvals, and exports.",
+      description: "Remote MCP integration, OAuth 2.1 CIMD authorisation, and security boundaries in Papa.",
+      ctaLabel: "Try interactive demo",
+      ctaHref: workspaceUrl,
+      sections: [
+        {
+          heading: "Owner-authorised, instantly revocable access",
+          body: [
+            "Connect Claude, ChatGPT, Codex, or Devin using OAuth 2.1 Authorization Code + PKCE. Organisation owners grant organisation-scoped authority and can revoke any connected agent in one click.",
+            "Every agent action is attributed to the authorising owner, client, and outcome in your organisation audit trail.",
+          ],
+        },
+        {
+          heading: "Hard security boundaries",
+          body: [
+            "Connected agents use the exact same application service layer as the web workspace. No agent can cross organisation boundaries, bypass tenant permissions, or read decrypted provider API keys.",
+          ],
+        },
+      ],
+    },
+    {
+      slug: "docs",
+      title: "Documentation | Papa.",
+      eyebrow: "Documentation",
+      headline: "Getting started with Papa.",
+      lead: "Everything your team needs to set up a Brand Brain, run your first batch, and connect an optional MCP agent.",
+      description: "Papa. documentation and quick-start workflow guide.",
+      ctaLabel: "Open interactive demo",
+      ctaHref: workspaceUrl,
+      sections: [
+        {
+          heading: "1. Production readiness checklist",
+          body: [
+            "Before running live production, confirm your brand name, at least one product, one authoritative product photograph, one verified product claim, and your logo (or confirm a no-logo layout).",
+          ],
+        },
+        {
+          heading: "2. Running drafts and promoting finals",
+          body: [
+            "Create a brief in Studio, pick WILD or HEADLINE, and generate 4:5 drafts. Inspect each draft in the Lightbox, review automated accuracy checks, approve your picks, and promote passed winners to high-resolution finals.",
+          ],
+        },
+        {
+          heading: "3. Support response targets",
+          body: [
+            "Product support (support@heypapa.pro) targets a first response within two Singapore business days. Billing questions (billing@heypapa.pro) target one Singapore business day.",
+          ],
+        },
+      ],
+    },
+    {
+      slug: "about",
+      title: "About | Papa.",
+      eyebrow: "About",
+      headline: "Built from real static-ad production work.",
+      lead: "Papa. grew out of practical lessons learned running a11 Studio for packaged food, beverage, skincare, and wellness brands.",
+      description: "About Papa. and its relationship with a11 Studio.",
+      sections: [
+        {
+          heading: "Why we built Papa.",
+          body: [
+            "Most teams do not need another generic prompt box. They need packaging that stays true to the real bottle, claims backed by real product sheets, and a clean review loop from draft to client sign-off.",
+          ],
+        },
+        {
+          heading: "Operator and relationship with a11 Studio",
+          body: [
+            "Papa. is run by a11 Studio & han (UEN 53534572X), registered in Singapore. Papa. is the self-serve software workspace; a11 Studio remains our separate done-for-you creative service.",
+          ],
+        },
+      ],
+    },
+    {
+      slug: "contact",
+      title: "Contact | Papa.",
+      eyebrow: "Contact",
+      headline: "Talk to the team behind Papa.",
+      lead: "Reach the right inbox directly. No bots, no ticket mazes.",
+      description: "Contact Papa. for product support, Agency Scale plans, billing, privacy, or security.",
+      sections: [
+        {
+          heading: "Direct contacts",
+          body: [
+            "Product support and Agency Scale enquiries: support@heypapa.pro (target first response: two Singapore business days).",
+            "Billing questions: billing@heypapa.pro (target first response: one Singapore business day).",
+            "Privacy and Data Protection Officer (Han): privacy@heypapa.pro.",
+            "Private security disclosures: security@heypapa.pro (prioritised immediately).",
+          ],
+        },
+      ],
+    },
+    {
+      slug: "terms",
+      title: "Terms of Service | Papa.",
+      eyebrow: "Legal",
+      headline: "Terms of Service",
+      lead: "Plain-language terms governing access to the Papa. self-serve creative production workspace.",
+      description: "Papa. Terms of Service.",
+      sections: [
+        {
+          heading: "1. Operator and scope",
+          body: [
+            "Papa. is run by a11 Studio & han (UEN 53534572X), registered in Singapore. These terms cover the Papa. self-serve software workspace and remote MCP service. Done-for-you creative services from a11 Studio are governed separately.",
+          ],
+        },
+        {
+          heading: "2. Customer data and rights",
+          body: [
+            "You retain ownership of your Brand Brain records, uploaded product photos, creative briefs, and generated assets. You confirm that you hold the rights and permissions required for all assets and product claims you upload.",
+          ],
+        },
+        {
+          heading: "3. Honest limits and regulatory responsibility",
+          body: [
+            "Papa. helps verify source-linked facts and catch visual defects, but does not guarantee ad platform approval, legal compliance, or campaign performance. Customers remain responsible for final legal and regulatory review in their target advertising markets.",
+          ],
+        },
+      ],
+    },
+    {
+      slug: "privacy",
+      title: "Privacy Policy | Papa.",
+      eyebrow: "Legal",
+      headline: "Privacy Policy",
+      lead: "How Papa. collects, isolates, processes, and deletes customer workspace data.",
+      description: "Papa. Privacy Policy and data protection commitments.",
+      sections: [
+        {
+          heading: "1. Tenant isolation and no cross-customer training",
+          body: [
+            "Customer Brand Brains, uploaded product photos, briefs, feedback, and generated assets are isolated per organisation and are never used to train another customer's model or populate another tenant's workspace.",
+          ],
+        },
+        {
+          heading: "2. Data region and external providers",
+          body: [
+            "Primary application infrastructure and storage run in AWS Sydney (ap-southeast-2). When you initiate image generation (fal.ai) or research (Parallel), relevant request payloads are processed by those providers in their operating regions.",
+          ],
+        },
+        {
+          heading: "3. Data Protection Officer and deletion",
+          body: [
+            "Organisation owners can export workspace data or delete an organisation and its stored media at any time. Contact our Data Protection Officer at privacy@heypapa.pro for PDPA or privacy requests.",
+          ],
+        },
+      ],
+    },
+    {
+      slug: "acceptable-use",
+      title: "Acceptable Use & Category Policy | Papa.",
+      eyebrow: "Policy",
+      headline: "Supported and prohibited product categories.",
+      lead: "Papa. is designed specifically for eligible packaged consumer goods and does not support high-risk or restricted advertising categories.",
+      description: "Papa. supported categories and acceptable use policy.",
+      sections: [
+        {
+          heading: "Supported categories",
+          body: [
+            "Packaged food, snacks, confectionery, cakes and packaged desserts; coffee, tea and non-alcoholic beverages; skincare and cosmetics; beauty products; and eligible conventional dietary supplements subject to verified claim restrictions.",
+          ],
+        },
+        {
+          heading: "Prohibited categories",
+          body: [
+            "Alcohol, tobacco and nicotine, cannabis and CBD, prescription or over-the-counter medicines, medical devices and clinical treatments, steroids or hormones, and products relying on disease-treatment or unsupported medical claims.",
+          ],
+        },
+      ],
+    },
+    {
+      slug: "refund-policy",
+      title: "Refund & Billing Policy | Papa.",
+      eyebrow: "Billing",
+      headline: "Billing, cancellation, and failed-job credits.",
+      lead: "Clear rules on monthly subscriptions, provider usage caps, and what happens when a provider job fails.",
+      description: "Papa. refund, cancellation, and billing policy.",
+      sections: [
+        {
+          heading: "Subscriptions and cancellations",
+          body: [
+            "Plans are billed monthly in USD (with local-currency display where supported). Upgrades take effect immediately with proration; downgrades and cancellations take effect at the end of the current paid period.",
+          ],
+        },
+        {
+          heading: "Provider usage and failed jobs",
+          body: [
+            "Failed provider operations that produce no usable output are restored and not charged as managed usage. Technically valid creatives rejected for subjective taste count as normal usage. BYOK usage is billed directly by your provider.",
+          ],
+        },
+      ],
+    },
+    {
+      slug: "subprocessors",
+      title: "Subprocessors | Papa.",
+      eyebrow: "Trust",
+      headline: "Subprocessors and infrastructure partners.",
+      lead: "Every third-party service involved in hosting, authentication, billing, image generation, and research.",
+      description: "List of Papa. subprocessors and data-processing roles.",
+      sections: [
+        {
+          heading: "Core infrastructure",
+          body: [
+            "Amazon Web Services (Sydney, ap-southeast-2): application compute, database storage, encrypted media storage, search indexing, and authentication.",
+            "Stripe: subscription billing and payment processing once public checkout is activated.",
+          ],
+        },
+        {
+          heading: "Production providers",
+          body: [
+            "fal.ai: static image generation executed on your behalf.",
+            "Parallel: web and product research executed when requested by your team or connected agent.",
+          ],
+        },
+      ],
+    },
+    {
+      slug: "security",
+      title: "Security & Reporting | Papa.",
+      eyebrow: "Security",
+      headline: "Security architecture and private vulnerability reporting.",
+      lead: "How Papa. isolates customer workspaces, protects provider keys, and handles security disclosures.",
+      description: "Papa. security controls, tenant isolation, and vulnerability reporting.",
+      sections: [
+        {
+          heading: "Tenant isolation and credential protection",
+          body: [
+            "Database tables enforce PostgreSQL Row-Level Security bound to the authenticated organisation inside each transaction. Customer media is stored in private, encrypted S3 buckets using opaque object keys.",
+            "Customer BYOK API keys are encrypted using AWS KMS envelope encryption bound to the organisation and provider, decrypted only inside authorised backend workers, and never returned to browsers or MCP clients.",
+          ],
+        },
+        {
+          heading: "Private vulnerability reporting",
+          body: [
+            "Please report suspected security vulnerabilities privately to security@heypapa.pro rather than opening public GitHub issues. Critical security reports are prioritised immediately.",
+          ],
+        },
+      ],
+    },
+    {
+      slug: "changelog",
+      title: "Changelog | Papa.",
+      eyebrow: "Changelog",
+      headline: "Product updates",
+      lead: "What we have shipped across the Papa. production workspace.",
+      description: "Papa. product changelog.",
+      sections: [
+        {
+          heading: "December 2026: Ground-up workspace and brand truth release",
+          body: [
+            "Launched the redesigned Papa. marketing site and Studio Workspace built on Tailwind CSS v4, shadcn/ui, and Fluid Functionalism.",
+            "Shipped Visual Reference Library with packaging proportion verification, tenant-scoped Brand Brain search, Step Functions render orchestration, and one-click revocable client review links.",
+          ],
+        },
+      ],
+    },
+    {
+      slug: "status",
+      title: "Service Status | Papa.",
+      eyebrow: "Status",
+      headline: "All systems operational",
+      lead: "Current operating status for Papa. web workspace, API, remote MCP endpoint, and image production pipeline in Sydney (ap-southeast-2).",
+      description: "Papa. live service status.",
+      sections: [
+        {
+          heading: "Core services",
+          body: [
+            "Web Workspace & Marketing Site: Operational.",
+            "API & Remote MCP Endpoint: Operational.",
+            "Image Generation & Pixel QA Pipeline: Operational.",
+            "For incident enquiries, contact support@heypapa.pro.",
+          ],
+        },
+      ],
+    },
+  ];
 
   return pages.map((page) => ({
     params: { slug: page.slug },
     props: { page },
   }));
-}
-
-interface Props {
-  page: PageDef;
 }
 
 const { page } = Astro.props;
