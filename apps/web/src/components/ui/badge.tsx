@@ -156,13 +156,10 @@ const Badge = forwardRef<HTMLSpanElement, BadgeProps>(
             }}
           />
         )}
-        {/* text-box needs a block container. The badge root is a flex
-            container, so the label gets its own span. Height is fixed (h-*),
-            so trimming only recenters the letterforms. */}
-        {/* Clipped sideways only (overflow-x: clip keeps the trimmed
-            label's descenders, which hidden would cut), so a squeezed badge
-            ends in an ellipsis. */}
-        <span className="min-w-0 overflow-x-clip text-ellipsis [text-box:trim-both_cap_alphabetic]">{children}</span>
+        {/* The label span centres its words optically (.centred-label in
+            styles.css). Clipped sideways only, so descenders stay and a
+            squeezed badge ends in an ellipsis. */}
+        <span className="min-w-0 overflow-x-clip text-ellipsis centred-label">{children}</span>
       </span>
     );
   }
