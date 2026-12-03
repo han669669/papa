@@ -162,6 +162,17 @@ export function App() {
   const [authStatusNote, setAuthStatusNote] = useState<string | null>(null);
   const authSessionRef = useRef(0);
   const queuingRenderIdsRef = useRef<Set<string>>(new Set());
+  const lightboxCloseRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!lightboxCreativeId) return;
+    lightboxCloseRef.current?.focus();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLightboxCreativeId(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [lightboxCreativeId]);
 
   useEffect(() => {
     if (!liveConfig) return;
@@ -893,7 +904,6 @@ export function App() {
   async function handleOpenLightbox(creativeId: string) {
     setLightboxCreativeId(creativeId);
     if (!liveConfig || !accessToken || !activeOrgId) return;
-    if (mediaUrls[creativeId]) return;
     const sid = authSessionRef.current;
     try {
       const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
@@ -901,7 +911,13 @@ export function App() {
       if (authSessionRef.current !== sid) return;
       setMediaUrls((prev) => ({ ...prev, [creativeId]: res.url }));
     } catch {
-      // Creative has not finished rendering to S3 yet — keep editorial placeholder canvas.
+      if (authSessionRef.current !== sid) return;
+      setMediaUrls((prev) => {
+        if (!(creativeId in prev)) return prev;
+        const next = { ...prev };
+        delete next[creativeId];
+        return next;
+      });
     }
   }
 
@@ -1823,6 +1839,7 @@ export function App() {
                   {lightboxCreative.title}
                 </h3>
                 <button
+                  ref={lightboxCloseRef}
                   type="button"
                   className="btn-ghost"
                   onClick={() => setLightboxCreativeId(null)}
