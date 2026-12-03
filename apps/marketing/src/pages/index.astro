@@ -268,9 +268,9 @@ const brandCount = new Set(samples.map((s) => s.brand)).size;
       const fit = () => { slot.style.width = `${words[i].scrollWidth}px`; };
       fit();
       document.fonts?.ready.then(fit);
-      if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      const still = matchMedia("(prefers-reduced-motion: reduce)");
       setInterval(() => {
-        if (document.hidden) return;
+        if (document.hidden || still.matches) return;
         i++;
         track.style.transform = `translateY(-${i * 1.3}em)`;
         fit();
