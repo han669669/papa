@@ -2417,6 +2417,13 @@ export class PgPapaStore implements PapaStore {
       const [share] = await tx.select().from(shareLinks).where(eq(shareLinks.tokenHash, tokenHash)).limit(1);
       if (!share || share.status !== "active" || share.expiresAt.getTime() <= Date.now()) return null;
       await tx.execute(sql`SELECT set_config('app.org_id', ${share.orgId}, true)`);
+      // Hold the link row until this decision commits, so a revoke cannot land between the check and the write.
+      const [live] = await tx
+        .select({ id: shareLinks.id })
+        .from(shareLinks)
+        .where(and(eq(shareLinks.id, share.id), eq(shareLinks.status, "active"), sql`${shareLinks.expiresAt} > now()`))
+        .for("update");
+      if (!live) return null;
       // Only an image of the shared brief that passed its checks. The link gives no other reach.
       const inShare = and(
         eq(creatives.orgId, share.orgId),
