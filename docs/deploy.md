@@ -25,7 +25,7 @@ Production needs the owner's approval each time. It is not deployed from a workf
 
 ## Alarms, budget and backups
 
-- `PapaDevStack` and `PapaProdStack` hold the alarms: API server errors, function errors and throttles, dead-letter queues, a slow image queue and failed image jobs. Each alarm emails the address in the context value `alarmEmail`.
+- `PapaDevStack` and `PapaProdStack` hold the alarms: API server errors, function errors and throttles, dead-letter queues, a slow image queue and failed image jobs. Each alarm emails the address in the context value `alarmEmail`. Every deploy by hand must pass `-c alarmEmail=<address>`: a deploy without it removes the email subscription.
 - `PapaGithubDeployStack` holds the monthly cost budget. It emails at 80% and 100% of the amount, and when the forecast passes 100%. Deploy it by hand with `-c alarmEmail=<address>`.
 - The database keeps daily backups with point-in-time restore: 7 days on a11-dev, 35 days on production.
 - A new alarm address must confirm the subscription email from AWS.
