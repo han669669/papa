@@ -1,0 +1,339 @@
+#!/usr/bin/env node
+/* global Buffer, fetch, setTimeout, URLSearchParams, sessionStorage, localStorage */
+// Live end-to-end check of signed-in flows and an outside MCP client against a deployed stage.
+// It creates one temporary Cognito user and one temporary app client, and removes both
+// (and the test workspace) at the end. Needs AWS credentials for the target account.
+//
+//   PAPA_E2E_STACK=PapaDevStack AWS_PROFILE=... node scripts/e2e-live.mjs
+import { execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { chromium } from "playwright";
+
+const STACK = process.env.PAPA_E2E_STACK ?? "PapaDevStack";
+const REGION = process.env.AWS_REGION ?? "ap-southeast-2";
+const REPORT = process.env.PAPA_E2E_REPORT ?? "e2e-live-report.json";
+const EXT_REDIRECT = "http://localhost:8976/callback";
+if (STACK.includes("Prod") && process.env.PAPA_E2E_ALLOW_PROD !== "yes") {
+  throw new Error("Refusing to run against a production stack without PAPA_E2E_ALLOW_PROD=yes");
+}
+
+const aws = (...args) =>
+  JSON.parse(execFileSync("aws", [...args, "--region", REGION, "--output", "json"], { encoding: "utf8" }) || "null");
+
+const results = [];
+async function step(name, fn) {
+  try {
+    const detail = await fn();
+    results.push({ name, ok: true, detail: detail ?? null });
+    console.log(`ok    ${name}`);
+  } catch (err) {
+    results.push({ name, ok: false, detail: String(err?.message ?? err).slice(0, 400) });
+    console.log(`FAIL  ${name}: ${String(err?.message ?? err).slice(0, 400)}`);
+  }
+}
+function expect(cond, message) {
+  if (!cond) throw new Error(message);
+}
+
+const outputs = Object.fromEntries(
+  aws("cloudformation", "describe-stacks", "--stack-name", STACK).Stacks[0].Outputs.map((o) => [o.OutputKey, o.OutputValue]),
+);
+const WEB = process.env.PAPA_E2E_WEB_URL ?? outputs.WebUrl;
+const API = outputs.ApiUrl;
+const POOL = outputs.UserPoolId;
+const COGNITO = outputs.CognitoDomainUrl;
+
+const email = `e2e-${Date.now()}@example.com`;
+const password = `E2e-${randomBytes(12).toString("base64url")}9aA`;
+let extClientId;
+let webToken;
+let extToken;
+let orgId;
+let grantId;
+let orgSlug;
+
+const b64url = (buf) => Buffer.from(buf).toString("base64url");
+const jwtClaims = (t) => JSON.parse(Buffer.from(t.split(".")[1], "base64url").toString("utf8"));
+
+async function mcp(token, org, body) {
+  const res = await fetch(`${API}/mcp`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(org ? { "x-papa-org-id": org } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    /* not JSON */
+  }
+  return { status: res.status, headers: res.headers, json };
+}
+const rest = (token, path, init = {}) =>
+  fetch(`${API}${path}`, {
+    ...init,
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}`, ...(init.headers ?? {}) },
+  });
+
+async function fillHostedUi(page) {
+  const user = page.locator('input[name="username"]:visible').first();
+  await user.waitFor({ timeout: 30000 });
+  await user.fill(email);
+  const pass = page.locator('input[name="password"]:visible').first();
+  if (!(await pass.isVisible().catch(() => false))) {
+    await page.locator('button[type="submit"]:visible, input[type="submit"]:visible').first().click();
+    await pass.waitFor({ timeout: 30000 });
+  }
+  await pass.fill(password);
+  await page.locator('button[type="submit"]:visible, input[type="submit"]:visible').first().click();
+}
+
+const browser = await chromium.launch();
+const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+const page = await context.newPage();
+const consoleErrors = [];
+page.on("console", (m) => m.type() === "error" && consoleErrors.push(m.text().slice(0, 200)));
+
+try {
+  await step("setup: temporary Cognito user", async () => {
+    aws("cognito-idp", "admin-create-user", "--user-pool-id", POOL, "--username", email, "--message-action", "SUPPRESS",
+      "--user-attributes", `Name=email,Value=${email}`, "Name=email_verified,Value=true");
+    execFileSync("aws", ["cognito-idp", "admin-set-user-password", "--user-pool-id", POOL, "--username", email,
+      "--password", password, "--permanent", "--region", REGION]);
+  });
+
+  await step("setup: temporary outside-client app registration", async () => {
+    const res = aws("cognito-idp", "create-user-pool-client", "--user-pool-id", POOL, "--client-name", `e2e-mcp-${Date.now()}`,
+      "--no-generate-secret", "--allowed-o-auth-flows", "code", "--allowed-o-auth-flows-user-pool-client",
+      "--allowed-o-auth-scopes", "openid", "email", "papa/org", "--callback-urls", EXT_REDIRECT,
+      "--supported-identity-providers", "COGNITO");
+    extClientId = res.UserPoolClient.ClientId;
+  });
+
+  await step("web: signed-out workspace loads in demo mode", async () => {
+    await page.goto(WEB, { waitUntil: "networkidle" });
+    await page.getByRole("button", { name: "Sign in", exact: true }).waitFor({ timeout: 20000 });
+    expect(await page.getByText("Demo", { exact: true }).first().isVisible(), "Demo indicator missing");
+  });
+
+  await step("web: Cognito hosted sign-in returns to /auth/callback and goes live", async () => {
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page.waitForURL((u) => u.hostname.endsWith("amazoncognito.com"), { timeout: 30000 });
+    const authUrl = new URL(page.url());
+    await fillHostedUi(page);
+    await page.waitForURL((u) => u.origin === new URL(WEB).origin && !u.pathname.startsWith("/auth/callback"), { timeout: 45000 });
+    await page.getByRole("button", { name: "Sign out", exact: true }).waitFor({ timeout: 30000 });
+    await page.getByText("Live", { exact: true }).first().waitFor({ timeout: 30000 });
+    return { pkce: authUrl.searchParams.get("code_challenge_method") ?? "see authorize redirect" };
+  });
+
+  await step("web: session token is a Cognito access token with the org scope", async () => {
+    const values = await page.evaluate(() => {
+      const out = [];
+      for (const s of [sessionStorage, localStorage]) {
+        for (let i = 0; i < s.length; i += 1) out.push(s.getItem(s.key(i)) ?? "");
+      }
+      return out;
+    });
+    const jwts = values.flatMap((v) => v.match(/eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+/g) ?? []);
+    webToken = jwts.find((t) => {
+      try {
+        return jwtClaims(t).token_use === "access";
+      } catch {
+        return false;
+      }
+    });
+    expect(webToken, "no access token found in browser storage");
+    const claims = jwtClaims(webToken);
+    expect(claims.client_id === outputs.WebClientId, "token client_id is not the web client");
+    expect(String(claims.scope).split(" ").includes("papa/org"), "papa/org scope missing");
+  });
+
+  await step("api: signed-in user has an auto-made workspace", async () => {
+    // The workspace is made by the web app right after the first sign-in, so allow it a moment.
+    let orgs = [];
+    for (let i = 0; i < 20 && orgs.length === 0; i += 1) {
+      if (i) await new Promise((r) => setTimeout(r, 1500));
+      const res = await rest(webToken, "/v1/orgs");
+      expect(res.status === 200, `GET /v1/orgs -> ${res.status}`);
+      const body = await res.json();
+      orgs = body.orgs ?? body.organisations ?? body;
+    }
+    expect(Array.isArray(orgs) && orgs.length >= 1, "no workspace returned");
+    orgId = orgs[0].id ?? orgs[0].orgId;
+    orgSlug = orgs[0].slug;
+    expect(orgId, "workspace id missing");
+  });
+
+  await step("web: session survives a reload", async () => {
+    await page.reload({ waitUntil: "networkidle" });
+    await page.getByRole("button", { name: "Sign out", exact: true }).waitFor({ timeout: 30000 });
+  });
+
+  await step("api: no token and a forged token are both refused", async () => {
+    const none = await fetch(`${API}/v1/orgs`);
+    const forged = await rest(`${webToken.slice(0, -6)}AAAAAA`, "/v1/orgs");
+    expect(none.status === 401 && forged.status === 401, `got ${none.status} and ${forged.status}`);
+  });
+
+  await step("mcp: no token gets 401 with a resource-metadata challenge", async () => {
+    const res = await mcp(null, null, { jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+    expect(res.status === 401, `status ${res.status}`);
+    expect((res.headers.get("www-authenticate") ?? "").includes("resource_metadata="), "challenge header missing");
+  });
+
+  let issuer;
+  await step("mcp: protected-resource metadata points at a reachable authorisation server", async () => {
+    const meta = await (await fetch(`${API}/.well-known/oauth-protected-resource`)).json();
+    expect(meta.resource === `${API}/mcp`, "resource mismatch");
+    issuer = meta.authorization_servers?.[0];
+    expect(issuer, "no authorisation server listed");
+    const oidc = await fetch(`${issuer}/.well-known/openid-configuration`);
+    expect(oidc.status === 200, `openid-configuration -> ${oidc.status}`);
+    const conf = await oidc.json();
+    return {
+      authorization_endpoint: Boolean(conf.authorization_endpoint),
+      registration_endpoint: conf.registration_endpoint ?? null,
+      client_id_metadata_document_supported: conf.client_id_metadata_document_supported ?? null,
+    };
+  });
+
+  await step("mcp: outside client completes OAuth code + PKCE and gets its own token", async () => {
+    const verifier = b64url(randomBytes(32));
+    const challenge = b64url(createHash("sha256").update(verifier).digest());
+    const state = b64url(randomBytes(8));
+    const url = `${COGNITO}/oauth2/authorize?${new URLSearchParams({
+      response_type: "code", client_id: extClientId, redirect_uri: EXT_REDIRECT, scope: "openid email papa/org",
+      state, code_challenge: challenge, code_challenge_method: "S256",
+    })}`;
+    // A real outside client listens on a loopback address for the redirect.
+    let callback;
+    const server = createServer((req, res) => {
+      callback = new URL(req.url, EXT_REDIRECT);
+      res.end("ok");
+    }).listen(8976, "127.0.0.1");
+    const extPage = await context.newPage();
+    try {
+      await extPage.goto(url);
+      for (let i = 0; i < 60 && !callback; i += 1) {
+        if (i === 4 && (await extPage.locator('input[name="username"]:visible').count())) await fillHostedUi(extPage);
+        await extPage.waitForTimeout(500);
+      }
+    } finally {
+      await extPage.close();
+      server.close();
+    }
+    expect(callback, "outside client never received a redirect");
+    expect(callback.searchParams.get("state") === state, "state mismatch");
+    const tokenRes = await fetch(`${COGNITO}/oauth2/token`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code", client_id: extClientId, code: callback.searchParams.get("code"),
+        redirect_uri: EXT_REDIRECT, code_verifier: verifier,
+      }),
+    });
+    expect(tokenRes.status === 200, `token endpoint -> ${tokenRes.status}`);
+    extToken = (await tokenRes.json()).access_token;
+    expect(jwtClaims(extToken).client_id === extClientId, "token is not for the outside client");
+  });
+
+  await step("mcp: outside client is refused before the owner connects it", async () => {
+    const res = await mcp(extToken, orgId, { jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+    expect(res.status === 403, `status ${res.status}`);
+  });
+
+  await step("api: outside client token cannot use the workspace REST API", async () => {
+    const res = await rest(extToken, "/v1/orgs");
+    expect(res.status === 401, `status ${res.status}`);
+  });
+
+  await step("web owner: connects the outside client with read-only access", async () => {
+    const res = await rest(webToken, `/v1/orgs/${orgId}/agent-grants`, {
+      method: "POST", body: JSON.stringify({ clientIdUrl: extClientId, scopeMode: "read_only" }),
+    });
+    expect(res.status === 201, `status ${res.status}`);
+    grantId = (await res.json()).grant.id;
+  });
+
+  await step("mcp: connected client initialises and lists tools", async () => {
+    const init = await mcp(extToken, orgId, {
+      jsonrpc: "2.0", id: 1, method: "initialize",
+      params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "papa-e2e", version: "1.0.0" } },
+    });
+    expect(init.status === 200 && init.json?.result?.serverInfo?.name === "papa", `initialize -> ${init.status}`);
+    const tools = await mcp(extToken, orgId, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+    const names = (tools.json?.result?.tools ?? []).map((t) => t.name);
+    expect(names.includes("brands_list"), "brands_list tool missing");
+    return { protocolVersion: init.json.result.protocolVersion, tools: names.length };
+  });
+
+  await step("mcp: read-only client can read", async () => {
+    const res = await mcp(extToken, orgId, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "brands_list", arguments: {} } });
+    expect(res.status === 200 && res.json?.result && !res.json.result.isError, `brands_list -> ${res.status}`);
+  });
+
+  await step("mcp: read-only client cannot write", async () => {
+    const res = await mcp(extToken, orgId, {
+      jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "brand_create", arguments: { name: "E2E should not exist" } },
+    });
+    expect(Boolean(res.json?.error) || res.json?.result?.isError === true, "write was not refused");
+    const brands = await mcp(extToken, orgId, { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "brands_list", arguments: {} } });
+    expect(!JSON.stringify(brands.json).includes("E2E should not exist"), "brand was created");
+  });
+
+  await step("mcp: client cannot reach another workspace", async () => {
+    const res = await mcp(extToken, "00000000-0000-4000-8000-000000000000", { jsonrpc: "2.0", id: 6, method: "tools/list", params: {} });
+    expect(res.status === 403, `status ${res.status}`);
+  });
+
+  await step("web owner: revoke takes effect at once", async () => {
+    const revoke = await rest(webToken, `/v1/orgs/${orgId}/agent-grants/${grantId}/revoke`, { method: "POST" });
+    expect(revoke.status < 300, `revoke -> ${revoke.status}`);
+    const res = await mcp(extToken, orgId, { jsonrpc: "2.0", id: 7, method: "tools/list", params: {} });
+    expect(res.status === 403, `status after revoke ${res.status}`);
+  });
+
+  await step("web: sign out returns to demo mode", async () => {
+    await page.bringToFront();
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await page.getByRole("button", { name: "Sign in", exact: true }).waitFor({ timeout: 30000 });
+  });
+
+  await step("web: no browser console errors", async () => {
+    expect(consoleErrors.length === 0, consoleErrors.slice(0, 3).join(" | "));
+  });
+} finally {
+  await browser.close();
+  await step("cleanup: test workspace, outside client and user removed", async () => {
+    const problems = [];
+    if (orgId && webToken) {
+      const res = await rest(webToken, `/v1/orgs/${orgId}`, { method: "DELETE", body: JSON.stringify({ confirmSlug: orgSlug }) });
+      if (res.status >= 300) problems.push(`delete workspace -> ${res.status}`);
+    }
+    for (const args of [
+      extClientId && ["cognito-idp", "delete-user-pool-client", "--user-pool-id", POOL, "--client-id", extClientId],
+      ["cognito-idp", "admin-delete-user", "--user-pool-id", POOL, "--username", email],
+    ]) {
+      if (!args) continue;
+      try {
+        execFileSync("aws", [...args, "--region", REGION], { stdio: "pipe" });
+      } catch (err) {
+        problems.push(String(err.stderr ?? err.message).slice(0, 160));
+      }
+    }
+    expect(problems.length === 0, problems.join(" | "));
+  });
+  const failed = results.filter((r) => !r.ok);
+  writeFileSync(REPORT, JSON.stringify({ stack: STACK, web: WEB, ranAt: new Date().toISOString(), passed: results.length - failed.length, failed: failed.length, results }, null, 2));
+  console.log(`\n${results.length - failed.length}/${results.length} passed. Report: ${REPORT}`);
+  process.exitCode = failed.length ? 1 : 0;
+}

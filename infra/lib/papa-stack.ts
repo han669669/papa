@@ -41,8 +41,8 @@ export interface PapaStackProps extends StackProps {
 
 export interface PapaDomainProps {
   hostedZone: route53.IHostedZone;
-  /** ACM certificate in us-east-1 covering the apex, www and app hosts. */
-  certificate: acm.ICertificate;
+  /** Id of the ACM certificate in us-east-1 covering the apex, www and app hosts. */
+  certificateId: string;
   /** Marketing host, for example `heypapa.pro`. `www.` redirects to it. */
   apexHost: string;
   /** Workspace host, for example `app.heypapa.pro`. */
@@ -291,11 +291,18 @@ export class PapaStack extends Stack {
     });
 
     const domain = props.domain;
+    const certificate = domain
+      ? acm.Certificate.fromCertificateArn(
+          this,
+          "CloudFrontCertificate",
+          `arn:${this.partition}:acm:us-east-1:${this.account}:certificate/${domain.certificateId}`,
+        )
+      : undefined;
     const wwwHost = domain ? `www.${domain.apexHost}` : undefined;
 
     const webDistribution = new cloudfront.Distribution(this, "WebDistribution", {
       domainNames: domain ? [domain.appHost] : undefined,
-      certificate: domain?.certificate,
+      certificate,
       defaultRootObject: "index.html",
       defaultBehavior: {
         origin: origins.S3BucketOrigin.withOriginAccessControl(webBucket),
@@ -342,7 +349,7 @@ function handler(event) {
 
     const marketingDistribution = new cloudfront.Distribution(this, "MarketingDistribution", {
       domainNames: domain && wwwHost ? [domain.apexHost, wwwHost] : undefined,
-      certificate: domain?.certificate,
+      certificate,
       defaultRootObject: "index.html",
       defaultBehavior: {
         origin: origins.S3BucketOrigin.withOriginAccessControl(marketingBucket),

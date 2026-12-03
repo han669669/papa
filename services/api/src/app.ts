@@ -111,6 +111,9 @@ export function createApp(config: AppConfig) {
   const store = config.store;
   const parallelClient = config.parallelClient ?? createParallelClient();
 
+  // API Gateway adds the CORS headers. The preflight itself must still answer 2xx, or browsers block every call.
+  app.options("*", (c) => c.body(null, 204));
+
   app.get("/health", (c) =>
     c.json({
       ok: true,

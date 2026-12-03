@@ -13,3 +13,4 @@ __pycache__/
 coverage/
 *.tsbuildinfo
 .DS_Store
+e2e-live-report.json
