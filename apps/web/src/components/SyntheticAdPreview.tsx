@@ -25,12 +25,17 @@ const LIGHT_TEXT: Record<Sample, boolean> = {
 
 function matchSample(text: string): Sample | null {
   const lower = text.toLowerCase();
-  if (lower.includes("serum") || lower.includes("skin")) return "serum";
-  if (lower.includes("matcha") || lower.includes("tea")) return "matcha";
-  if (lower.includes("latte") || lower.includes("oat")) return "oatlatte";
-  if (lower.includes("electrolyte") || lower.includes("sachet") || lower.includes("hydration")) return "hydration";
-  if (lower.includes("granola") || lower.includes("snack") || lower.includes("cereal")) return "granola";
-  if (lower.includes("cold brew") || lower.includes("coffee") || lower.includes("brew")) return "coldbrew";
+  const has = (...words: string[]) => words.some((w) => lower.includes(w));
+  // Specific product names first, loose category words last: "Oat Granola" is granola, not an oat latte.
+  if (has("serum", "skin")) return "serum";
+  if (has("matcha")) return "matcha";
+  if (has("cold brew")) return "coldbrew";
+  if (has("granola")) return "granola";
+  if (has("latte", "oat")) return "oatlatte";
+  if (has("electrolyte", "sachet", "hydration")) return "hydration";
+  if (has("snack", "cereal")) return "granola";
+  if (has("coffee", "brew")) return "coldbrew";
+  if (has("tea")) return "matcha";
   return null;
 }
 
