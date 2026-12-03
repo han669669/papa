@@ -37,9 +37,28 @@ const others = [
 
 const specialist = ["granola", "coldbrew", "serum"] as const;
 
+// Well-known brands shown only to illustrate each product type. None is a Papa. customer. Removed on request.
+// w and h give every logo about the same visual weight in its tile.
+const brand = (name: string, file: string, w: number, h: number) => ({ name, file, w, h });
 const categories = [
-  { name: "Food and drink", items: ["Packaged food", "Snacks and sweets", "Coffee, tea, and soft drinks", "Cakes and desserts"] },
-  { name: "Beauty and wellness", items: ["Skincare", "Cosmetics and beauty", "Vitamins", "Everyday supplements"] },
+  {
+    name: "Food and drink",
+    items: [
+      { type: "Packaged food", like: [brand("Barilla", "barilla", 59, 21), brand("Heinz", "heinz", 56, 22), brand("Maggi", "maggi", 46, 27)] },
+      { type: "Snacks and sweets", like: [brand("KitKat", "kitkat", 44, 29), brand("Oreo", "oreo", 59, 21), brand("Pringles", "pringles", 24, 30)] },
+      { type: "Coffee, tea, and soft drinks", like: [brand("Starbucks", "starbucks", 30, 30), brand("Nescafé", "nescafe", 67, 19), brand("Coca-Cola", "coca-cola", 63, 20)] },
+      { type: "Cakes and desserts", like: [brand("Magnum", "magnum", 67, 19), brand("Häagen-Dazs", "haagen-dazs", 51, 24), brand("Ben & Jerry's", "ben-jerrys", 66, 19)] },
+    ],
+  },
+  {
+    name: "Beauty and wellness",
+    items: [
+      { type: "Skincare", like: [brand("Nivea", "nivea", 30, 30), brand("CeraVe", "cerave", 59, 21), brand("La Roche-Posay", "la-roche-posay", 54, 23)] },
+      { type: "Cosmetics and beauty", like: [brand("L'Oréal Paris", "loreal", 76, 14), brand("Maybelline", "maybelline", 76, 11), brand("Clinique", "clinique", 67, 19)] },
+      { type: "Vitamins", like: [brand("Centrum", "centrum", 64, 20), brand("Blackmores", "blackmores", 76, 8), brand("Swisse", "swisse", 58, 21)] },
+      { type: "Everyday supplements", like: [brand("Herbalife", "herbalife", 76, 12), brand("GNC", "gnc", 76, 14), brand("Myprotein", "myprotein", 50, 25)] },
+    ],
+  },
 ];
 const tick = `<svg class="h-4 w-4 shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="8" fill="currentColor"/><path d="m4.8 8.2 2.1 2.1 4.3-4.6" stroke="var(--tick, #FBFAF7)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const draftGrid = ["coldbrew", "oatlatte", "granola", "matcha", "serum", "hydration"] as const;
@@ -246,21 +265,30 @@ const draftGrid = ["coldbrew", "oatlatte", "granola", "matcha", "serum", "hydrat
           <h2 class="display max-w-[12em]">Built for products people pick up.</h2>
           <div class="max-w-[22rem]">
             <p class="lede">Packs with real labels and claims you can check.</p>
-            <a href="/acceptable-use" class="btn btn-line mt-4">What we don't support</a>
           </div>
         </div>
         <div class="mt-10 grid gap-2.5 lg:grid-cols-2">
           {categories.map((group) => (
             <article class="tile p-6">
               <h3 class="tile-title">{group.name}</h3>
-              <ul class="mt-6 text-[16px]">
+              <ul class="mt-6">
                 {group.items.map((item) => (
-                  <li class="border-t border-[#191B19]/10 py-3">{item}</li>
+                  <li class="flex flex-col items-start gap-2.5 border-t border-[#191B19]/10 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                    <span class="text-[16px]">{item.type}</span>
+                    <span class="grid w-full grid-cols-3 gap-1.5 sm:flex sm:w-auto sm:shrink-0">
+                      {item.like.map((b) => (
+                        <span class="flex h-11 w-full min-w-0 items-center justify-center rounded-[10px] bg-white sm:w-[88px]">
+                          <img src={`/logos/brands/${b.file}.webp`} alt={b.name} title={b.name} width={b.w} height={b.h} loading="lazy" decoding="async" style={`width:${b.w}px;max-width:88%;height:auto`} />
+                        </span>
+                      ))}
+                    </span>
+                  </li>
                 ))}
               </ul>
             </article>
           ))}
         </div>
+        <p class="mt-4 max-w-[44rem] text-[13px] leading-snug text-[#6B6D66]">Brands shown only as examples of each product type. They are not Papa. customers and do not endorse Papa. Logos belong to their owners. Want yours removed? Email <a class="underline" href="mailto:support@heypapa.pro">support@heypapa.pro</a>.</p>
       </section>
 
       <section class="py-16 text-center sm:py-24">
