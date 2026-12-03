@@ -5,7 +5,8 @@ import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const EXAMPLE_EMAIL_DOMAINS = new Set(["example.com", "example.org", "example.net"]);
-const PUBLIC_ROLE_LOCALS = new Set(["support", "billing", "privacy", "security"]);
+// The one public contact address. Every other heypapa.pro address fails the check.
+const PUBLIC_CONTACT = "han@heypapa.pro";
 const RESERVED_TLD = /\.(?:example|test|invalid)$/i;
 
 export const RULES = [
@@ -30,7 +31,7 @@ export const RULES = [
         EXAMPLE_EMAIL_DOMAINS.has(domain.toLowerCase()) ||
         RESERVED_TLD.test(domain) ||
         (local === "git" && domain === "github.com") ||
-        (domain.toLowerCase() === "heypapa.pro" && PUBLIC_ROLE_LOCALS.has(local.toLowerCase()))
+        match.toLowerCase() === PUBLIC_CONTACT
       );
     },
   },
