@@ -26,5 +26,5 @@ Production needs the owner's approval each time. It is not deployed from a workf
 
 - `PapaDevStack` and `PapaProdStack` hold the alarms: API server errors, function errors and throttles, dead-letter queues, a slow image queue and failed image jobs. Each alarm emails the address in the Parameter Store value `/papa/alarm-email`, which CloudFormation reads at deploy time.
 - `PapaGithubDeployStack` holds the monthly cost budget. It emails at 80% and 100% of the amount, and when the forecast passes 100%. It also holds `/papa/alarm-email`. Deploy it by hand, before the stage stacks, with `-c alarmEmail=<address>`. The address is never in the repository or in a GitHub log.
-- The database keeps daily backups with point-in-time restore: 7 days on a11-dev, 35 days on production.
+- The database keeps automatic backups with point-in-time restore: 1 day on a11-dev, 35 days on production. The AWS Free account plan refuses more than 1 day, so a longer period on a11-dev needs a paid account plan.
 - A new alarm address must confirm the subscription email from AWS.

@@ -178,6 +178,8 @@ export class PapaStack extends Stack {
         ]),
       });
       writerCleanup.node.addDependency(expressCluster);
+      // Backups on a11-dev: 1 day of point-in-time restore. The AWS Free account plan refuses a longer
+      // period ("exceeds the maximum available to free tier customers"), so 7 days needs a paid account plan.
 
       const devDbSecret = new secretsmanager.Secret(this, "DevAppDbSecret", {
         description: "RDS Data API credentials for Papa a11-dev papa_app (NOBYPASSRLS) role",
@@ -242,7 +244,7 @@ export class PapaStack extends Stack {
         vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
         deletionProtection: true,
         // Daily automatic backups with point-in-time restore. The blueprint caps backup life at 90 days.
-        backup: { retention: Duration.days(isProd ? 35 : 7) },
+        backup: { retention: Duration.days(35) },
         removalPolicy,
       });
 
@@ -577,7 +579,10 @@ function handler(event) {
       retryOnServiceExceptions: true,
       taskTimeout: sfn.Timeout.duration(Duration.minutes(2)),
     });
+    // A worker that throws has already marked the job failed, so a retry would find nothing to do and
+    // report success. Retry only when the worker gave no answer, and let a thrown error fail the run.
     invokeRenderStep.addRetry({
+      errors: [sfn.Errors.TIMEOUT, "Lambda.Unknown"],
       maxAttempts: 2,
       interval: Duration.seconds(120),
       backoffRate: 1.5,
