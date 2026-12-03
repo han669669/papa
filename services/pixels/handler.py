@@ -15,7 +15,7 @@ import tempfile
 from typing import Any
 
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 Image.MAX_IMAGE_PIXELS = 40_000_000
 MAX_BYTES = 12_000_000
@@ -235,6 +235,136 @@ def check_product_lock_proportions(creative_path: str, reference_path: str) -> d
     }
 
 
+FONT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts", "PlusJakartaSans.ttf")
+INK_DARK = (25, 27, 25)
+INK_LIGHT = (250, 250, 248)
+MAX_COPY_CHARS = 160
+
+
+def _font(size: int, weight: int) -> ImageFont.FreeTypeFont:
+    font = ImageFont.truetype(FONT_PATH, size)
+    font.set_variation_by_axes([weight])
+    return font
+
+
+def _wrap(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont, max_width: int) -> list[str]:
+    """Greedy word wrap. Every word of the input appears once, in order."""
+    lines: list[str] = []
+    current = ""
+    for word in text.split():
+        trial = f"{current} {word}".strip()
+        if not current or draw.textlength(trial, font=font) <= max_width:
+            current = trial
+        else:
+            lines.append(current)
+            current = word
+    if current:
+        lines.append(current)
+    return lines
+
+
+def _fit(draw: ImageDraw.ImageDraw, text: str, size: int, min_size: int, weight: int, max_width: int, max_lines: int):
+    while True:
+        font = _font(size, weight)
+        lines = _wrap(draw, text, font, max_width)
+        widest = max((draw.textlength(line, font=font) for line in lines), default=0)
+        if (len(lines) <= max_lines and widest <= max_width) or size <= min_size:
+            if widest > max_width:
+                raise Refused("Copy contains a word that does not fit the ad width.")
+            return font, lines
+        size = max(min_size, int(size * 0.92))
+
+
+def _worst_lc(arr: np.ndarray, ink: tuple[int, int, int]) -> float:
+    cells = [c for row in np.array_split(arr, 2, axis=0) for c in np.array_split(row, 4, axis=1)]
+    return min(
+        apca_contrast_lc(ink, tuple(int(round(float(v))) for v in cell.mean(axis=(0, 1)))) for cell in cells
+    )
+
+
+def compose_ad(
+    src_path: str,
+    dst_path: str,
+    headline: str | None = None,
+    subline: str | None = None,
+    logo_path: str | None = None,
+) -> dict[str, Any]:
+    """Place the exact approved copy and the real logo on a 4:5 scene. No model is involved."""
+    width, height = verify_four_by_five(src_path)
+    for copy in (headline, subline):
+        if copy is not None and (not copy.strip() or len(copy) > MAX_COPY_CHARS or not copy.isprintable()):
+            raise Refused("Copy must be 1 to 160 printable characters.")
+    with Image.open(src_path, formats=FORMATS) as img:
+        canvas = img.convert("RGB")
+
+    margin = int(width * 0.07)
+    result: dict[str, Any] = {"ok": True, "width": width, "height": height, "logo_placed": False}
+
+    if headline:
+        draw = ImageDraw.Draw(canvas)
+        max_width = width - 2 * margin
+        h_font, h_lines = _fit(draw, headline.strip(), int(width * 0.088), int(width * 0.05), 600, max_width, 3)
+        s_font, s_lines = (None, [])
+        if subline:
+            s_font, s_lines = _fit(draw, subline.strip(), int(width * 0.038), int(width * 0.028), 400, max_width, 2)
+        h_step = int(h_font.size * 1.06)
+        s_step = int(s_font.size * 1.3) if s_font else 0
+        gap = int(width * 0.022) if s_lines else 0
+        block_h = h_step * len(h_lines) + gap + s_step * len(s_lines)
+        top = margin
+        zone = (margin, top, width - margin, min(height, top + block_h))
+
+        arr = np.asarray(canvas, dtype=np.float32)
+        band = arr[zone[1] : zone[3], zone[0] : zone[2]]
+        ink = max((INK_LIGHT, INK_DARK), key=lambda candidate: _worst_lc(band, candidate))
+        if _worst_lc(band, ink) < 60.0:
+            # A soft scrim behind the copy. The scene below the copy block is not changed.
+            fade_end = min(height, zone[3] + int(height * 0.12))
+            ramp = np.ones(height, dtype=np.float32)
+            ramp[fade_end:] = 0.0
+            if fade_end > zone[3]:
+                ramp[zone[3] : fade_end] = np.linspace(1.0, 0.0, fade_end - zone[3])
+            strength = (0.55 * ramp)[:, None, None]
+            target = 0.0 if ink == INK_LIGHT else 255.0
+            arr = arr * (1.0 - strength) + target * strength
+            canvas = Image.fromarray(np.clip(np.round(arr), 0, 255).astype(np.uint8), mode="RGB")
+            draw = ImageDraw.Draw(canvas)
+            band = arr[zone[1] : zone[3], zone[0] : zone[2]]
+
+        y = top
+        for line in h_lines:
+            draw.text((margin, y), line, font=h_font, fill=ink)
+            y += h_step
+        y += gap
+        for line in s_lines:
+            draw.text((margin, y), line, font=s_font, fill=ink)
+            y += s_step
+
+        result.update(
+            {
+                "headline_lines": h_lines,
+                "subline_lines": s_lines,
+                "ink_rgb": list(ink),
+                "apca_lc": _worst_lc(band, ink),
+                "copy_exact": " ".join(h_lines) == " ".join(headline.split())
+                and (not subline or " ".join(s_lines) == " ".join(subline.split())),
+            }
+        )
+
+    if logo_path:
+        with Image.open(logo_path, formats=FORMATS) as raw:
+            logo = raw.convert("RGBA")
+        scale = min((width * 0.24) / logo.width, (height * 0.07) / logo.height)
+        size = (max(1, int(round(logo.width * scale))), max(1, int(round(logo.height * scale))))
+        logo = logo.resize(size, Image.LANCZOS)
+        canvas.paste(logo, (margin, height - margin - size[1]), logo)
+        result["logo_placed"] = True
+
+    canvas.save(dst_path, format="PNG", optimize=True)
+    return result
+
+
+
 def _safe_s3_download(s3_client: Any, bucket: str, key: str, dest: str) -> None:
     head = s3_client.head_object(Bucket=bucket, Key=key)
     content_len = int(head.get("ContentLength", 0))
@@ -258,6 +388,7 @@ def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any
         "photo_finish_s3",
         "verify_reference_s3",
         "check_product_lock_s3",
+        "compose_s3",
     ):
         import boto3
 
@@ -302,6 +433,22 @@ def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any
                 zone = str(event.get("zone", "top"))
                 res = check_headline_zone_contrast(src, parsed_rgb, zone)
                 return {**res, "key": key}
+
+            if action == "compose_s3":
+                out_key = event.get("output_key")
+                if not is_opaque_key(out_key):
+                    raise Refused("Invalid opaque output_key.")
+                logo_key = event.get("logo_key")
+                logo_path = None
+                if logo_key is not None:
+                    if not is_opaque_key(logo_key):
+                        raise Refused("Invalid opaque logo_key.")
+                    logo_path = os.path.join(td, "logo.img")
+                    _safe_s3_download(s3, bucket, logo_key, logo_path)
+                dst = os.path.join(td, "dst.png")
+                res = compose_ad(src, dst, event.get("headline"), event.get("subline"), logo_path)
+                s3.upload_file(dst, bucket, out_key, ExtraArgs={"ContentType": "image/png"})
+                return {**res, "key": key, "output_key": out_key}
 
             if action == "photo_finish_s3":
                 out_key = event.get("output_key")
