@@ -20,21 +20,21 @@ export function getStaticPaths() {
       slug: "product",
       title: "How it works | Papa.",
       eyebrow: "Product",
-      headline: "How an ad gets made.",
-      lead: "You bring the product photo and the words. Papa. makes the ad and checks it. Your client says yes.",
-      description: "How Papa. helps agencies and in-house teams make accurate 4:5 static ads.",
+      headline: "One workflow. Brand to final file.",
+      lead: "Build brand context, develop creative directions, produce static ads, and review every detail. The same steps for every brand.",
+      description: "How Papa. takes a brand from setup to production-ready 4:5 static ads for paid social.",
       ctaLabel: "Try the demo",
       ctaHref: workspaceUrl,
       sections: [
         {
-          heading: "1. Set up each brand once",
+          heading: "1. Build brand context",
           body: [
             "Add the product, one clear photo of the pack, your logo, and the facts you can prove.",
             "You do this once. Every ad after that starts from it.",
           ],
         },
         {
-          heading: "2. Describe the scene",
+          heading: "2. Develop creative directions",
           body: [
             "Image only: your product in a scene with your real logo. No words.",
             "Image with headline: the same, with your approved headline placed word for word.",
@@ -42,9 +42,14 @@ export function getStaticPaths() {
           ],
         },
         {
-          heading: "3. Check, then approve",
+          heading: "3. Produce and check",
           body: [
             "Papa. checks every draft: the pack shape, the logo, and that the words are easy to read. A draft that fails never reaches your client.",
+          ],
+        },
+        {
+          heading: "4. Review and approve",
+          body: [
             "Send your client one link. They approve or ask for changes. No account needed.",
           ],
         },
@@ -55,7 +60,7 @@ export function getStaticPaths() {
       title: "For agencies | Papa.",
       eyebrow: "Agencies",
       headline: "Every client wants more ads. Your team is the same size.",
-      lead: "Papa. makes the ads from each client's real product photo, so your designers stop fixing AI mistakes by hand.",
+      lead: "Every client brand gets the same dependable workflow, from brand context to final file. Your designers stop fixing AI mistakes by hand.",
       description: "How agencies run static ad production for many brands in Papa.",
       ctaLabel: "See agency plans",
       ctaHref: "/pricing",
@@ -72,13 +77,19 @@ export function getStaticPaths() {
             "Your whole team joins free. So do your clients, and they see only what you share.",
           ],
         },
+        {
+          heading: "Run it from your AI",
+          body: [
+            "Connect your AI once and do the work for every client from one chat. Each client stays separate.",
+          ],
+        },
       ],
     },
     {
       slug: "in-house",
       title: "For in-house teams | Papa.",
       eyebrow: "In-house",
-      headline: "New ads every week that still look like your brand.",
+      headline: "New ads every week. Always on brand.",
       lead: "Save your product photo, logo, and facts once. Every new ad starts from them.",
       description: "How in-house growth and creative teams use Papa. for weekly static ads.",
       ctaLabel: "See plans",
@@ -100,14 +111,24 @@ export function getStaticPaths() {
     },
     {
       slug: "mcp",
-      title: "MCP | Papa.",
-      eyebrow: "MCP",
-      headline: "Use Papa. from the AI you already use.",
-      lead: "MCP is a standard way to plug a tool into an AI. Connect Papa. once, then ask your AI to set up a brand or write a brief.",
-      description: "Connect Claude, ChatGPT, Codex, or Devin to Papa. over remote MCP.",
+      title: "Use with AI | Papa.",
+      eyebrow: "Use with AI",
+      headline: "Agent native. Do the work from your AI.",
+      lead: "Connect Papa. to Claude, ChatGPT, Codex, or Devin. Your AI can set up brands, write briefs, make drafts, approve them, and send review links. MCP is the standard way to plug a tool into an AI.",
+      description: "Agent native: connect Claude, ChatGPT, Codex, or Devin to Papa. over remote MCP and do the work from your AI.",
       ctaLabel: "Try the demo",
       ctaHref: workspaceUrl,
       sections: [
+        {
+          heading: "What your AI can do",
+          body: [
+            "Set up brands and products. Add the facts you can prove. Save visual references.",
+            "Write briefs and make drafts, image only or with your headline.",
+            "Record checks, approve drafts, and make the full-size finals.",
+            "Make and revoke client review links. Search everything in your workspace.",
+            "Some steps stay in the app for now: uploading your product photo and logo, and downloading the finals. Your provider keys stay in the app on purpose, so no AI can see them.",
+          ],
+        },
         {
           heading: "You approve it. You can revoke it.",
           body: [
@@ -160,13 +181,14 @@ export function getStaticPaths() {
       title: "About | Papa.",
       eyebrow: "About",
       headline: "Built by people who make static ads.",
-      lead: "Papa. comes from running a11 Studio for food, drink, skincare, and wellness brands.",
+      lead: "Papa. comes from running a11 Studio, where we make static ads for food, drink, beauty, and wellness brands.",
       description: "About Papa. and a11 Studio.",
       sections: [
         {
           heading: "Why Papa.",
           body: [
             "AI image tools kept changing our clients' packs and making up label text. We built Papa. so an ad starts from the real product photo, uses your exact words, and gets a clear yes before it ships.",
+            "We did not want another AI marketing brain. We wanted a production workflow we could trust every week.",
           ],
         },
         {
@@ -263,7 +285,8 @@ export function getStaticPaths() {
         {
           heading: "Allowed",
           body: [
-            "Packaged food, snacks, sweets, cakes, and desserts. Coffee, tea, and soft drinks. Skincare, cosmetics, and beauty. Everyday supplements, with claims you can prove.",
+            "Food and drink: packaged food. Snacks and sweets. Coffee, tea, and other soft drinks. Cakes and packaged desserts. Food with specs you can check.",
+            "Beauty and wellness: skincare. Cosmetics. Beauty products. Vitamins. Everyday dietary and health supplements, with claims you can prove.",
           ],
         },
         {
