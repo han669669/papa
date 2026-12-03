@@ -2068,10 +2068,15 @@ export class PgPapaStore implements PapaStore {
 
   async collectOrgMediaKeys(orgId: string): Promise<string[]> {
     return withTenantTx(this.db, orgId, async (tx) => {
-      const [cRows, eRows] = await Promise.all([
-        tx.select({ mediaKey: creatives.mediaKey }).from(creatives).where(eq(creatives.orgId, orgId)),
-        tx.select({ artifactKey: exportRequests.artifactKey }).from(exportRequests).where(eq(exportRequests.orgId, orgId)),
-      ]);
+      // Run sequentially: RDS Data API rejects concurrent statements on one transaction.
+      const cRows = await tx
+        .select({ mediaKey: creatives.mediaKey })
+        .from(creatives)
+        .where(eq(creatives.orgId, orgId));
+      const eRows = await tx
+        .select({ artifactKey: exportRequests.artifactKey })
+        .from(exportRequests)
+        .where(eq(exportRequests.orgId, orgId));
       const keys = new Set<string>();
       for (const r of cRows) {
         if (r.mediaKey) keys.add(r.mediaKey);
