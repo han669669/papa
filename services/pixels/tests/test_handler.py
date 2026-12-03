@@ -72,22 +72,31 @@ class TestPixelsHandler(unittest.TestCase):
 
     def test_verify_reference_and_product_lock(self) -> None:
         with tempfile.TemporaryDirectory() as td:
+            # Tall bottle packshot (foreground aspect ratio ~0.5: 100w x 200h) on light studio background
             ref_path = os.path.join(td, "ref.png")
-            ref_arr = np.zeros((200, 300, 3), dtype=np.uint8)
-            ref_arr[:, :150] = (30, 50, 90)
-            ref_arr[:, 150:] = (210, 200, 180)
+            ref_arr = np.full((300, 300, 3), 245, dtype=np.uint8)
+            ref_arr[50:250, 100:200] = (30, 50, 90)
             Image.fromarray(ref_arr).save(ref_path)
             meta = handler.verify_reference_image(ref_path)
-            self.assertEqual((meta["width"], meta["height"]), (300, 200))
+            self.assertEqual((meta["width"], meta["height"]), (300, 300))
 
-            # Textured 4:5 creative passes product lock; flat blank canvas fails
+            # Matching tall bottle silhouette in 4:5 creative center passes product lock
             good_path = os.path.join(td, "good_4x5.png")
-            good_arr = np.zeros((1280, 1024, 3), dtype=np.uint8)
-            good_arr[200:1000, 200:800] = (200, 160, 120)
+            good_arr = np.full((1280, 1024, 3), 245, dtype=np.uint8)
+            good_arr[340:940, 362:662] = (40, 60, 100)  # 300w x 600h => ratio 0.5
             Image.fromarray(good_arr).save(good_path)
             good_lock = handler.check_product_lock_proportions(good_path, ref_path)
             self.assertTrue(good_lock["passes_product_lock"])
 
+            # Wide horizontal box silhouette in 4:5 creative fails product lock against tall bottle
+            wrong_shape_path = os.path.join(td, "wrong_shape_4x5.png")
+            wrong_arr = np.full((1280, 1024, 3), 245, dtype=np.uint8)
+            wrong_arr[580:700, 260:760] = (40, 60, 100)  # 500w x 120h => ratio ~4.17
+            Image.fromarray(wrong_arr).save(wrong_shape_path)
+            wrong_lock = handler.check_product_lock_proportions(wrong_shape_path, ref_path)
+            self.assertFalse(wrong_lock["passes_product_lock"])
+
+            # Blank canvas also fails product lock
             blank_path = os.path.join(td, "blank_4x5.png")
             Image.new("RGB", (1024, 1280), color=(240, 240, 240)).save(blank_path)
             bad_lock = handler.check_product_lock_proportions(blank_path, ref_path)

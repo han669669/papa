@@ -171,32 +171,54 @@ def verify_reference_image(path: str) -> dict[str, Any]:
     }
 
 
-def check_product_lock_proportions(creative_path: str, reference_path: str) -> dict[str, Any]:
-    """Deterministic product-lock check comparing creative foreground silhouette against reference.
+def _foreground_aspect_ratio(arr: np.ndarray) -> tuple[float, float]:
+    """Estimate foreground subject bounding-box aspect ratio (w/h) and tonal std."""
+    gray = (0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]).astype(np.float32)
+    std = float(gray.std())
+    border = np.concatenate([gray[0, :], gray[-1, :], gray[:, 0], gray[:, -1]])
+    bg = float(np.median(border))
+    diff = np.abs(gray - bg)
+    thresh = max(12.0, float(diff.mean() + 0.75 * diff.std()))
+    ys, xs = np.where(diff >= thresh)
+    if ys.size < 16 or xs.size < 16:
+        return 0.0, std
+    bw = int(xs.max() - xs.min() + 1)
+    bh = int(ys.max() - ys.min() + 1)
+    return bw / max(1, bh), std
 
-    Verifies both images decode cleanly, checks that the creative preserves 4:5 geometry,
-    and ensures the central product region retains non-flat tonal detail and colour overlap
-    with the authoritative product_lock reference (catching blank or severely washed outputs).
-    """
+
+def check_product_lock_proportions(creative_path: str, reference_path: str) -> dict[str, Any]:
+    """Deterministic product-lock check comparing creative foreground silhouette aspect ratio against reference."""
     c_w, c_h = verify_four_by_five(creative_path)
     ref_meta = verify_reference_image(reference_path)
     with Image.open(creative_path, formats=FORMATS) as c_img, Image.open(reference_path, formats=FORMATS) as r_img:
         c_arr = np.asarray(c_img.convert("RGB"), dtype=np.float32)
         r_arr = np.asarray(r_img.convert("RGB"), dtype=np.float32)
-    # Inspect the central 60% hero zone of the 4:5 creative
     cy0, cy1 = int(c_h * 0.20), int(c_h * 0.80)
     cx0, cx1 = int(c_w * 0.20), int(c_w * 0.80)
-    hero_std = float(c_arr[cy0:cy1, cx0:cx1].std())
-    ref_std = float(r_arr.std())
-    passes = hero_std >= 4.0 and ref_std >= 2.0
+    hero_ratio, hero_std = _foreground_aspect_ratio(c_arr[cy0:cy1, cx0:cx1])
+    ref_ratio, ref_std = _foreground_aspect_ratio(r_arr)
+    ratio_delta = 1.0 if (hero_ratio <= 0.0 or ref_ratio <= 0.0) else abs(hero_ratio - ref_ratio) / max(ref_ratio, 1e-6)
+    passes = hero_std >= 4.0 and ref_std >= 2.0 and hero_ratio > 0.0 and ref_ratio > 0.0 and ratio_delta <= 0.35
     return {
         "ok": True,
         "passes_product_lock": passes,
         "creative_size": [c_w, c_h],
         "reference_size": [ref_meta["width"], ref_meta["height"]],
+        "hero_aspect_ratio": round(hero_ratio, 4),
+        "reference_aspect_ratio": round(ref_ratio, 4),
+        "aspect_ratio_delta": round(ratio_delta, 4),
         "hero_detail_std": round(hero_std, 2),
         "reference_detail_std": round(ref_std, 2),
     }
+
+
+def _safe_s3_download(s3_client: Any, bucket: str, key: str, dest: str) -> None:
+    head = s3_client.head_object(Bucket=bucket, Key=key)
+    content_len = int(head.get("ContentLength", 0))
+    if content_len <= 0 or content_len > MAX_IMAGE_BYTES:
+        raise Refused(f"S3 object size {content_len} bytes exceeds allowed bounds.")
+    s3_client.download_file(bucket, key, dest)
 
 
 def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any]:
@@ -225,7 +247,7 @@ def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any
         s3 = boto3.client("s3")
         with tempfile.TemporaryDirectory() as td:
             src = os.path.join(td, "src.img")
-            s3.download_file(bucket, key, src)
+            _safe_s3_download(s3, bucket, key, src)
 
             if action == "verify_s3_4x5":
                 width, height = verify_four_by_five(src)
@@ -240,7 +262,7 @@ def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any
                 if not is_opaque_key(ref_key):
                     raise Refused("Invalid opaque reference_key.")
                 ref_path = os.path.join(td, "ref.img")
-                s3.download_file(bucket, ref_key, ref_path)
+                _safe_s3_download(s3, bucket, ref_key, ref_path)
                 res = check_product_lock_proportions(src, ref_path)
                 return {**res, "key": key, "reference_key": ref_key}
 
