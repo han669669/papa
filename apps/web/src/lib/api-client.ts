@@ -285,7 +285,7 @@ export class PapaApiClient {
   }
 
   listByok(orgId: string) {
-    return this.request<{ credentials: Array<{ provider: "parallel" | "fal"; keyHint: string; updatedAt: string }> }>(
+    return this.request<{ providers: Array<{ provider: "parallel" | "fal"; keyHint: string; updatedAt: string }> }>(
       `/v1/orgs/${orgId}/byok`,
     );
   }

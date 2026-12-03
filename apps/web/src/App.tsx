@@ -248,7 +248,7 @@ export function App() {
         }
         if (byokRes.status === "fulfilled") {
           setByok(
-            byokRes.value.credentials.map((c) => ({
+            byokRes.value.providers.map((c) => ({
               provider: c.provider,
               keyHint: c.keyHint,
               updatedAt: new Date(c.updatedAt).toLocaleTimeString(),
@@ -292,10 +292,49 @@ export function App() {
     setAudits((prev) => [{ id: `a-${Date.now()}`, action, target, at: new Date().toLocaleTimeString() }, ...prev]);
   }
 
-  function handleCreateCreative(e: FormEvent) {
+  async function handleCreateCreative(e: FormEvent) {
     e.preventDefault();
     const title = batchTitle.trim();
     if (title.length < 2) return;
+    if (liveConfig && accessToken && activeOrgId) {
+      const brandId = brands[0]?.id;
+      const productId = products.find((p) => p.brandId === brandId)?.id ?? products[0]?.id;
+      if (!brandId || !productId) {
+        setAuthStatusNote("Create a brand and product in Brands & Truth before queueing a live draft.");
+        return;
+      }
+      try {
+        const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
+        const res = await api.createBatch(activeOrgId, {
+          brandId,
+          productId,
+          treatment: batchTreatment,
+          title,
+          ...(batchTreatment === "headline" ? { headline: title } : {}),
+          prompt: `4:5 editorial product photography for ${title}`,
+        });
+        setCreatives((prev) => [
+          {
+            id: res.draft.id,
+            title: res.batch.title,
+            treatment: res.draft.treatment,
+            stage: res.draft.stage,
+            width: res.draft.width,
+            height: res.draft.height,
+            productionState: res.draft.productionState,
+            qaStatus: res.draft.qaStatus,
+            approvalState: res.draft.approvalState,
+          },
+          ...prev,
+        ]);
+        setBatchTitle("");
+        pushAudit("batch.create", `${title} (${batchTreatment})`);
+        return;
+      } catch {
+        setAuthStatusNote("Could not create live creative batch.");
+        return;
+      }
+    }
     const item: CreativeItem = {
       id: `c-${Date.now()}`,
       title,
@@ -674,6 +713,16 @@ export function App() {
                   clearStoredAccessToken();
                   setAccessToken(null);
                   setActiveOrgId(null);
+                  setBrands([]);
+                  setProducts([]);
+                  setFacts([]);
+                  setCreatives([]);
+                  setShares([]);
+                  setExportsList([]);
+                  setByok([]);
+                  setGrants([]);
+                  setAudits([]);
+                  setAuthStatusNote(null);
                 }}
                 style={{
                   background: "transparent",
