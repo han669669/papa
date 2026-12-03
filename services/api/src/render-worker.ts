@@ -46,7 +46,11 @@ async function defaultFetchImageBytes(url: string): Promise<{ bytes: Uint8Array;
   }
 }
 
-export async function processRenderMessage(deps: RenderWorkerDeps, msg: RenderQueueMessage): Promise<void> {
+export async function processRenderMessage(
+  deps: RenderWorkerDeps,
+  msg: RenderQueueMessage,
+  options?: { rethrowOnError?: boolean },
+): Promise<void> {
   const claimed = await deps.store.claimRenderJob(msg.orgId, msg.jobId);
   if (!claimed) return;
 
@@ -120,8 +124,11 @@ export async function processRenderMessage(deps: RenderWorkerDeps, msg: RenderQu
       defects,
       deriveQaStatus(defects),
     );
-  } catch {
+  } catch (err) {
     await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, "Creative render pipeline failed.");
+    if (options?.rethrowOnError) {
+      throw err;
+    }
   }
 }
 
@@ -180,11 +187,15 @@ export async function handler(event: {
   };
 
   if (event.orgId && event.jobId && event.creativeId) {
-    await processRenderMessage(deps, {
-      orgId: event.orgId,
-      jobId: event.jobId,
-      creativeId: event.creativeId,
-    });
+    await processRenderMessage(
+      deps,
+      {
+        orgId: event.orgId,
+        jobId: event.jobId,
+        creativeId: event.creativeId,
+      },
+      { rethrowOnError: true },
+    );
     return { ok: true };
   }
 

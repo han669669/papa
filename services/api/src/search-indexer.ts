@@ -10,6 +10,7 @@ const MAX_ATTEMPTS = 5;
 export interface SearchIndexSink {
   upsertDocument(index: string, docId: string, body: Record<string, unknown>): Promise<void>;
   deleteDocument(index: string, docId: string): Promise<void>;
+  deleteOrgDocuments?(index: string, orgId: string): Promise<void>;
 }
 
 export interface SearchIndexerDeps {
@@ -21,6 +22,7 @@ export interface SearchIndexerDeps {
 export interface SearchOutboxMessage {
   orgId: string;
   outboxId?: string;
+  purgeOrg?: boolean;
 }
 
 /**
@@ -59,7 +61,7 @@ export function createOpenSearchSink(endpoint: string, region: string): SearchIn
     sha256: Sha256,
   });
 
-  async function signedRequest(method: "PUT" | "DELETE", path: string, body?: string) {
+  async function signedRequest(method: "PUT" | "POST" | "DELETE", path: string, body?: string) {
     const req = {
       method,
       protocol: baseUrl.protocol,
@@ -93,6 +95,13 @@ export function createOpenSearchSink(endpoint: string, region: string): SearchIn
     },
     async deleteDocument(index, docId) {
       await signedRequest("DELETE", `/${encodeURIComponent(index)}/_doc/${encodeURIComponent(docId)}`);
+    },
+    async deleteOrgDocuments(index, orgId) {
+      await signedRequest(
+        "POST",
+        `/${encodeURIComponent(index)}/_delete_by_query`,
+        JSON.stringify({ query: { term: { org_id: orgId } } }),
+      );
     },
   };
 }
@@ -176,6 +185,11 @@ export async function handler(event: {
   for (const rec of event.Records ?? []) {
     if (!rec.body) continue;
     const msg = JSON.parse(rec.body) as SearchOutboxMessage;
+    if (msg.orgId && msg.purgeOrg && deps.sink.deleteOrgDocuments) {
+      await deps.sink.deleteOrgDocuments(deps.indexName ?? "papa-workspace-v1", msg.orgId);
+      processed += 1;
+      continue;
+    }
     if (msg.orgId) {
       const out = await processSearchOutboxForOrg(deps, msg.orgId);
       processed += out.indexed;

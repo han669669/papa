@@ -52,7 +52,7 @@ export interface AppConfig {
   store?: PapaStore;
   parallelClient?: ParallelClient;
   enqueueRender?: (msg: { orgId: string; jobId: string; creativeId: string }) => Promise<void>;
-  enqueueSearchIndex?: (orgId: string) => Promise<void>;
+  enqueueSearchIndex?: (orgId: string, options?: { purgeOrg?: boolean }) => Promise<void>;
   invokePixels?: (payload: Record<string, unknown>) => Promise<Record<string, unknown>>;
   exportStorage?: ExportStorage;
 }
@@ -616,6 +616,9 @@ export function createApp(config: AppConfig) {
     if (!res.ok) return c.json({ error: "confirm_slug_mismatch", message: res.reason }, 400);
     if (config.exportStorage && mediaKeys.length > 0) {
       await config.exportStorage.deleteMediaKeys(mediaKeys).catch(() => {});
+    }
+    if (config.enqueueSearchIndex) {
+      await config.enqueueSearchIndex(member.orgId, { purgeOrg: true }).catch(() => {});
     }
     return c.json({ ok: true, deletedOrgId: member.orgId, deletedMediaCount: mediaKeys.length });
   });

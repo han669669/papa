@@ -63,11 +63,11 @@ const app = createApp({
         : undefined,
   enqueueSearchIndex:
     sqs && searchIndexQueueUrl
-      ? async (orgId) => {
+      ? async (orgId, options) => {
           await sqs.send(
             new SendMessageCommand({
               QueueUrl: searchIndexQueueUrl,
-              MessageBody: JSON.stringify({ orgId }),
+              MessageBody: JSON.stringify({ orgId, ...(options?.purgeOrg ? { purgeOrg: true } : {}) }),
             }),
           );
         }

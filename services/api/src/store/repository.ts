@@ -2821,14 +2821,44 @@ export class PgPapaStore implements PapaStore {
   }
 
   async searchWorkspace(orgId: string, input: SearchQueryInput): Promise<SearchHit[]> {
+    const cap = Math.min(200, Math.max(input.limit * 4, 50));
     return withTenantTx(this.db, orgId, async (tx) => {
-      const bRows = await tx.select().from(brands).where(eq(brands.orgId, orgId));
-      const pRows = await tx.select().from(brandProducts).where(eq(brandProducts.orgId, orgId));
-      const fRows = await tx.select().from(brandFacts).where(eq(brandFacts.orgId, orgId));
+      const bRows = await tx
+        .select()
+        .from(brands)
+        .where(input.brandId ? and(eq(brands.orgId, orgId), eq(brands.id, input.brandId)) : eq(brands.orgId, orgId))
+        .limit(cap);
+      const pRows = await tx
+        .select()
+        .from(brandProducts)
+        .where(
+          input.brandId
+            ? and(eq(brandProducts.orgId, orgId), eq(brandProducts.brandId, input.brandId))
+            : eq(brandProducts.orgId, orgId),
+        )
+        .limit(cap);
+      const fRows = await tx
+        .select()
+        .from(brandFacts)
+        .where(
+          input.brandId
+            ? and(eq(brandFacts.orgId, orgId), eq(brandFacts.brandId, input.brandId))
+            : eq(brandFacts.orgId, orgId),
+        )
+        .limit(cap);
       const rRows = await tx
         .select()
         .from(visualReferences)
-        .where(and(eq(visualReferences.orgId, orgId), eq(visualReferences.status, "verified")));
+        .where(
+          input.brandId
+            ? and(
+                eq(visualReferences.orgId, orgId),
+                eq(visualReferences.status, "verified"),
+                eq(visualReferences.brandId, input.brandId),
+              )
+            : and(eq(visualReferences.orgId, orgId), eq(visualReferences.status, "verified")),
+        )
+        .limit(cap);
       const docs: SearchHit[] = [
         ...bRows.map(brandHit),
         ...pRows.map(productHit),
