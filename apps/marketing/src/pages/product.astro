@@ -1,0 +1,60 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import WorkflowSteps from "../components/WorkflowSteps.astro";
+import { sampleNote } from "../data/samples";
+
+const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "https://app.heypapa.pro";
+
+const steps = [
+  {
+    heading: "1. Build brand context",
+    body: ["Add the product, one clear photo of the product, your logo, and the facts you can prove.", "You do this once. Every ad after that starts from it."],
+  },
+  {
+    heading: "2. Develop creative directions",
+    body: [
+      "Describe each idea: the scene, the props, and what the ad should make people feel.",
+      "Pick image only, or image with your headline. Papa. makes 2, 6, or 10 drafts.",
+    ],
+  },
+  {
+    heading: "3. Papa. checks each one",
+    body: ["Papa. checks the product's shape, the logo, and that the words are easy to read. A draft that fails never reaches your client."],
+  },
+  {
+    heading: "4. Review and approve",
+    body: ["Send your client one link. They approve or ask for changes. No account needed."],
+  },
+  {
+    heading: "5. Download the finals",
+    body: ["Papa. makes each approved draft at full size, 1536 × 1920. Download them one by one or all at once, ready for Meta."],
+  },
+];
+---
+
+<BaseLayout title="How it works | Papa." description="How Papa. takes a food, drink, beauty, or wellness brand from setup to production-ready 4:5 static ads for paid social.">
+  <article class="mx-auto max-w-[1320px] px-5 pb-28 pt-14 sm:px-10 sm:pt-24">
+    <header class="mx-auto max-w-[46rem] text-center">
+      <p class="text-[14px] text-[#6B6D66]">How it works</p>
+      <h1 class="display mt-4">One workflow. Brand to final file.</h1>
+      <p class="lede mx-auto mt-5 max-w-[34rem]">The same five steps for every brand.</p>
+      <a href={workspaceUrl} class="btn btn-ink mt-7">Try the demo</a>
+    </header>
+
+    <WorkflowSteps class="mt-16 sm:mt-20" />
+    <p class="mt-4 text-[13px] text-[#6B6D66]">{sampleNote}</p>
+
+    <div class="mx-auto mt-20 max-w-[60rem] sm:mt-28">
+      {steps.map((step) => (
+        <section class="grid gap-3 border-t border-[#E6E3DB] py-9 md:grid-cols-[2fr_3fr] md:gap-12">
+          <h2 class="text-[22px] leading-tight tracking-[-0.025em] text-[#191B19]">{step.heading}</h2>
+          <div class="space-y-3">
+            {step.body.map((paragraph) => (
+              <p class="text-[17px] leading-[1.5] text-[#55574F]">{paragraph}</p>
+            ))}
+          </div>
+        </section>
+      ))}
+    </div>
+  </article>
+</BaseLayout>

@@ -9,16 +9,16 @@ const plans = [
     price: "US$49",
     period: "/month",
     brands: "1 active brand",
-    concurrency: "1 job at a time",
+    concurrency: "1 batch at a time",
     fit: "Founders and freelancers with one brand.",
     highlight: false,
   },
   {
-    name: "Studio",
+    name: "Team",
     price: "US$129",
     period: "/month",
     brands: "3 active brands",
-    concurrency: "3 jobs at a time",
+    concurrency: "3 batches at a time",
     fit: "In-house teams and small studios.",
     highlight: false,
   },
@@ -27,7 +27,7 @@ const plans = [
     price: "US$299",
     period: "/month",
     brands: "10 active brands",
-    concurrency: "8 jobs at a time",
+    concurrency: "8 batches at a time",
     fit: "Agencies shipping ads every week.",
     highlight: true,
   },
@@ -36,7 +36,7 @@ const plans = [
     price: "Custom",
     period: "",
     brands: "25+ active brands",
-    concurrency: "Jobs at a time to suit you",
+    concurrency: "More batches at a time",
     fit: "Large agencies that need more room.",
     highlight: false,
   },
@@ -78,7 +78,7 @@ const plans = [
             href={plan.name === "Agency Scale" ? "/contact" : workspaceUrl}
             class:list={["btn mt-8 w-full", plan.highlight ? "btn-chalk" : "btn-line"]}
           >
-            {plan.name === "Agency Scale" ? "Talk to us" : "Try the demo"}
+            {plan.name === "Agency Scale" ? "Talk to us" : "Get started"}
           </a>
         </article>
       ))}
@@ -91,7 +91,8 @@ const plans = [
       {[
         ["Need one more brand?", "Add it for US$25 a month. No need to change plans."],
         ["Your keys, no markup", "In alpha, you bring your own fal.ai and Parallel keys. You pay them direct. We add nothing."],
-        ["No trial. No lock-in.", "Real jobs need a paid plan. The demo is free, so try every step first."],
+        ["What one ad costs on fal.ai", "About US$0.02 per draft and US$0.07 per full-size final, at fal.ai prices in December 2026. Six drafts and one final cost about US$0.20."],
+        ["Paid plans open soon", "Until then, the demo is free, so try every step. No lock-in when plans open."],
       ].map(([h, b]) => (
         <section class="grid gap-3 border-t border-[#E6E3DB] py-8 md:grid-cols-[2fr_3fr] md:gap-12">
           <h2 class="text-[22px] leading-tight tracking-[-0.025em]">{h}</h2>
