@@ -1405,9 +1405,13 @@ export function App() {
 
   // In the open ad, a swipe or an arrow key moves to the next ad in the list.
   const lightboxIndex = filteredCreatives.findIndex((item) => item.id === lightboxCreativeId);
+  // A decision can remove the open ad from the filtered list. Its last place still says which ads are next to it.
+  const lastLightboxIndex = useRef(0);
+  if (lightboxIndex >= 0) lastLightboxIndex.current = lightboxIndex;
   const stepLightbox = (step: number) => {
-    const next = filteredCreatives[lightboxIndex + step];
-    if (lightboxIndex >= 0 && next) void handleOpenLightbox(next.id);
+    const from = lightboxIndex >= 0 ? lightboxIndex + step : lastLightboxIndex.current + (step > 0 ? 0 : -1);
+    const next = filteredCreatives[from];
+    if (next) void handleOpenLightbox(next.id);
   };
   const swipeStart = useRef<{ x: number; y: number } | null>(null);
 
