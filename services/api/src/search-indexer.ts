@@ -1,0 +1,133 @@
+import { createDataApiDb } from "./db/rls.js";
+import { createAwsKmsVault } from "./security/kms-vault.js";
+import { PgPapaStore, type PapaStore, type SearchOutboxRecord } from "./store/repository.js";
+
+const MAX_ATTEMPTS = 5;
+
+export interface SearchIndexSink {
+  upsertDocument(index: string, docId: string, body: Record<string, unknown>): Promise<void>;
+  deleteDocument(index: string, docId: string): Promise<void>;
+}
+
+export interface SearchIndexerDeps {
+  store: PapaStore;
+  sink: SearchIndexSink;
+  indexName?: string;
+}
+
+export interface SearchOutboxMessage {
+  orgId: string;
+  outboxId?: string;
+}
+
+/**
+ * Deterministic, tenant-scoped document ID preventing cross-tenant overwrites.
+ */
+export function buildSearchDocId(rec: Pick<SearchOutboxRecord, "orgId" | "entityType" | "entityId">): string {
+  return `${rec.orgId}:${rec.entityType}:${rec.entityId}`;
+}
+
+/**
+ * Strips any accidental credential-like keys so OpenSearch stays strictly privacy-minimised.
+ */
+export function sanitizeSearchDocument(rec: SearchOutboxRecord): Record<string, unknown> {
+  const safe: Record<string, unknown> = {
+    org_id: rec.orgId,
+    entity_type: rec.entityType,
+    entity_id: rec.entityId,
+    updated_at: rec.createdAt,
+  };
+  for (const [k, v] of Object.entries(rec.payload)) {
+    if (/key|secret|token|password|credential/i.test(k)) continue;
+    safe[k] = v;
+  }
+  return safe;
+}
+
+/**
+ * Drains pending search_outbox entries for an organisation with idempotent indexing,
+ * deletion propagation, retry tracking, and dead-letter transition.
+ */
+export async function processSearchOutboxForOrg(
+  deps: SearchIndexerDeps,
+  orgId: string,
+): Promise<{ indexed: number; failed: number; deadLettered: number }> {
+  const indexName = deps.indexName ?? "papa-workspace-v1";
+  const pending = await deps.store.listPendingSearchOutbox(orgId, 50);
+  let indexed = 0;
+  let failed = 0;
+  let deadLettered = 0;
+
+  for (const rec of pending) {
+    const docId = buildSearchDocId(rec);
+    try {
+      if (rec.operation === "delete") {
+        await deps.sink.deleteDocument(indexName, docId);
+      } else {
+        await deps.sink.upsertDocument(indexName, docId, sanitizeSearchDocument(rec));
+      }
+      await deps.store.markSearchOutboxStatus(orgId, rec.id, "indexed", null);
+      indexed += 1;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "OpenSearch indexing failed.";
+      const nextAttempts = rec.attempts + 1;
+      if (nextAttempts >= MAX_ATTEMPTS) {
+        await deps.store.markSearchOutboxStatus(orgId, rec.id, "dead_letter", msg);
+        deadLettered += 1;
+      } else {
+        await deps.store.markSearchOutboxStatus(orgId, rec.id, "failed", msg);
+        failed += 1;
+      }
+    }
+  }
+
+  return { indexed, failed, deadLettered };
+}
+
+function createNoopSink(): SearchIndexSink {
+  return {
+    async upsertDocument() {},
+    async deleteDocument() {},
+  };
+}
+
+export async function handler(event: {
+  Records?: Array<{ body?: string }>;
+  orgId?: string;
+}): Promise<{ processed: number }> {
+  const region = process.env.AWS_REGION ?? "ap-southeast-2";
+  const dbClusterArn = process.env.DB_CLUSTER_ARN;
+  const dbSecretArn = process.env.DB_SECRET_ARN;
+  const dbName = process.env.DB_NAME ?? "papa";
+  const byokKmsKeyArn = process.env.BYOK_KMS_KEY_ARN;
+  if (!dbClusterArn || !dbSecretArn || !byokKmsKeyArn) {
+    throw new Error("Search indexer environment is incomplete.");
+  }
+
+  const store = new PgPapaStore(
+    createDataApiDb({ resourceArn: dbClusterArn, secretArn: dbSecretArn, database: dbName, region }),
+    createAwsKmsVault({ keyArn: byokKmsKeyArn, region }),
+  );
+  // OpenSearch Serverless NextGen endpoint is wired when enabled in the stack;
+  // until enabled, drain outbox cleanly so PostgreSQL remains authoritative with zero backlog.
+  const deps: SearchIndexerDeps = {
+    store,
+    sink: createNoopSink(),
+    indexName: process.env.OPENSEARCH_INDEX ?? "papa-workspace-v1",
+  };
+
+  let processed = 0;
+  if (event.orgId) {
+    const out = await processSearchOutboxForOrg(deps, event.orgId);
+    processed += out.indexed;
+  }
+  for (const rec of event.Records ?? []) {
+    if (!rec.body) continue;
+    const msg = JSON.parse(rec.body) as SearchOutboxMessage;
+    if (msg.orgId) {
+      const out = await processSearchOutboxForOrg(deps, msg.orgId);
+      processed += out.indexed;
+    }
+  }
+  return { processed };
+}

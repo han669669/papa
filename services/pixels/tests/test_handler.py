@@ -70,6 +70,29 @@ class TestPixelsHandler(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertEqual(res["service"], "papa-pixels")
 
+    def test_verify_reference_and_product_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ref_path = os.path.join(td, "ref.png")
+            ref_arr = np.zeros((200, 300, 3), dtype=np.uint8)
+            ref_arr[:, :150] = (30, 50, 90)
+            ref_arr[:, 150:] = (210, 200, 180)
+            Image.fromarray(ref_arr).save(ref_path)
+            meta = handler.verify_reference_image(ref_path)
+            self.assertEqual((meta["width"], meta["height"]), (300, 200))
+
+            # Textured 4:5 creative passes product lock; flat blank canvas fails
+            good_path = os.path.join(td, "good_4x5.png")
+            good_arr = np.zeros((1280, 1024, 3), dtype=np.uint8)
+            good_arr[200:1000, 200:800] = (200, 160, 120)
+            Image.fromarray(good_arr).save(good_path)
+            good_lock = handler.check_product_lock_proportions(good_path, ref_path)
+            self.assertTrue(good_lock["passes_product_lock"])
+
+            blank_path = os.path.join(td, "blank_4x5.png")
+            Image.new("RGB", (1024, 1280), color=(240, 240, 240)).save(blank_path)
+            bad_lock = handler.check_product_lock_proportions(blank_path, ref_path)
+            self.assertFalse(bad_lock["passes_product_lock"])
+
 
 if __name__ == "__main__":
     unittest.main()

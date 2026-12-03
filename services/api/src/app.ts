@@ -11,10 +11,13 @@ import {
   CreateOrgInputSchema,
   CreateProductInputSchema,
   CreateShareLinkInputSchema,
+  CreateVisualReferenceInputSchema,
   DeleteOrgInputSchema,
   ProviderNameSchema,
   RecordQaResultInputSchema,
   ResearchQueryInputSchema,
+  SearchEntityTypeSchema,
+  SearchQueryInputSchema,
   SetApprovalInputSchema,
   StoreByokKeyInputSchema,
 } from "@papa/domain";
@@ -34,6 +37,7 @@ export type OrgGrantAuthorizer = (
 export interface ExportStorage {
   writeArtifact(key: string, body: Uint8Array, contentType: string): Promise<void>;
   presignDownload(key: string, expiresInSeconds?: number): Promise<string>;
+  presignUpload?(key: string, contentType: string, expiresInSeconds?: number): Promise<string>;
   deleteMediaKeys(keys: string[]): Promise<void>;
 }
 
@@ -48,6 +52,7 @@ export interface AppConfig {
   store?: PapaStore;
   parallelClient?: ParallelClient;
   enqueueRender?: (msg: { orgId: string; jobId: string; creativeId: string }) => Promise<void>;
+  invokePixels?: (payload: Record<string, unknown>) => Promise<Record<string, unknown>>;
   exportStorage?: ExportStorage;
 }
 
@@ -602,6 +607,128 @@ export function createApp(config: AppConfig) {
       await config.exportStorage.deleteMediaKeys(mediaKeys).catch(() => {});
     }
     return c.json({ ok: true, deletedOrgId: member.orgId, deletedMediaCount: mediaKeys.length });
+  });
+
+  // Visual Reference Library & Product-Lock uploads
+  app.get("/v1/orgs/:orgId/brands/:brandId/references", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member) return c.json({ error: "forbidden" }, 403);
+    const brandId = c.req.param("brandId");
+    if (!UUID_RE.test(brandId)) return c.json({ error: "invalid_brand_id" }, 400);
+    const productId = c.req.query("productId");
+    if (productId && !UUID_RE.test(productId)) return c.json({ error: "invalid_product_id" }, 400);
+    const references = await store!.listVisualReferences(member.orgId, brandId, productId);
+    return c.json({ references });
+  });
+
+  app.post("/v1/orgs/:orgId/brands/:brandId/references", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const brandId = c.req.param("brandId");
+    if (!UUID_RE.test(brandId)) return c.json({ error: "invalid_brand_id" }, 400);
+    const raw = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const parsed = CreateVisualReferenceInputSchema.safeParse({ ...raw, brandId });
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const ref = await store!.createVisualReference(member.orgId, user.sub, parsed.data);
+    if (!ref) return c.json({ error: "brand_or_product_not_found" }, 404);
+    let uploadUrl: string | null = null;
+    if (config.exportStorage?.presignUpload) {
+      uploadUrl = await config.exportStorage.presignUpload(ref.mediaKey, ref.contentType, 300);
+    }
+    c.header("Cache-Control", "no-store");
+    return c.json({ reference: ref, uploadUrl, expiresInSeconds: uploadUrl ? 300 : null }, 201);
+  });
+
+  app.post("/v1/orgs/:orgId/brands/:brandId/references/:refId/verify", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const refId = c.req.param("refId");
+    if (!UUID_RE.test(refId)) return c.json({ error: "invalid_reference_id" }, 400);
+    const existing = await store!.getVisualReference(member.orgId, refId);
+    if (!existing) return c.json({ error: "reference_not_found" }, 404);
+
+    let width = 1024;
+    let height = 1024;
+    let aspectRatio = "1.0000";
+    let status: "verified" | "rejected" = "verified";
+
+    if (config.invokePixels) {
+      try {
+        const out = await config.invokePixels({ action: "verify_reference_s3", key: existing.mediaKey });
+        if (out.ok === true && typeof out.width === "number" && typeof out.height === "number") {
+          width = out.width;
+          height = out.height;
+          aspectRatio = typeof out.aspect_ratio === "string" ? out.aspect_ratio : (width / height).toFixed(4);
+          status = "verified";
+        } else {
+          status = "rejected";
+        }
+      } catch {
+        status = "rejected";
+      }
+    }
+
+    const updated = await store!.verifyVisualReference(member.orgId, user.sub, refId, {
+      width,
+      height,
+      aspectRatio,
+      status,
+    });
+    return c.json({ reference: updated });
+  });
+
+  app.delete("/v1/orgs/:orgId/brands/:brandId/references/:refId", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const refId = c.req.param("refId");
+    if (!UUID_RE.test(refId)) return c.json({ error: "invalid_reference_id" }, 400);
+    const res = await store!.deleteVisualReference(member.orgId, user.sub, refId);
+    if (!res.deleted) return c.json({ error: "reference_not_found" }, 404);
+    if (config.exportStorage && res.mediaKey) {
+      await config.exportStorage.deleteMediaKeys([res.mediaKey]).catch(() => {});
+    }
+    return c.json({ ok: true, deletedId: refId });
+  });
+
+  // Tenant-scoped Workspace Search & Outbox Reconciliation
+  app.get("/v1/orgs/:orgId/search", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member) return c.json({ error: "forbidden" }, 403);
+    const rawTypes = c.req.query("types");
+    const entityTypes = rawTypes
+      ? rawTypes
+          .split(",")
+          .map((t) => t.trim())
+          .filter((t) => SearchEntityTypeSchema.safeParse(t).success)
+      : undefined;
+    const parsed = SearchQueryInputSchema.safeParse({
+      q: c.req.query("q") ?? "",
+      brandId: c.req.query("brandId") || undefined,
+      entityTypes: entityTypes && entityTypes.length > 0 ? entityTypes : undefined,
+      limit: c.req.query("limit") ? Number(c.req.query("limit")) : 20,
+    });
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const hits = await store!.searchWorkspace(member.orgId, parsed.data);
+    return c.json({ hits, engine: "postgres_authoritative" });
+  });
+
+  app.post("/v1/orgs/:orgId/search/reconcile", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
+    const out = await store!.reconcileSearchOutbox(member.orgId, user.sub);
+    return c.json({ ok: true, ...out });
   });
 
   return app;

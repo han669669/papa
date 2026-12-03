@@ -172,6 +172,44 @@ export const DeleteOrgInputSchema = z.object({
 });
 export type DeleteOrgInput = z.infer<typeof DeleteOrgInputSchema>;
 
+export const VisualReferenceKindSchema = z.enum([
+  "product_lock",
+  "packaging",
+  "logo",
+  "lifestyle",
+  "other",
+]);
+export type VisualReferenceKind = z.infer<typeof VisualReferenceKindSchema>;
+
+export const VisualReferenceStatusSchema = z.enum(["pending_upload", "verified", "rejected"]);
+export type VisualReferenceStatus = z.infer<typeof VisualReferenceStatusSchema>;
+
+export const CreateVisualReferenceInputSchema = z.object({
+  brandId: z.string().uuid(),
+  productId: z.string().uuid().optional(),
+  kind: VisualReferenceKindSchema.default("product_lock"),
+  label: z.string().trim().min(2).max(120),
+  contentType: z.enum(["image/png", "image/jpeg", "image/webp"]).default("image/png"),
+});
+export type CreateVisualReferenceInput = z.infer<typeof CreateVisualReferenceInputSchema>;
+
+export const SearchEntityTypeSchema = z.enum([
+  "brand",
+  "product",
+  "fact",
+  "visual_reference",
+  "creative",
+]);
+export type SearchEntityType = z.infer<typeof SearchEntityTypeSchema>;
+
+export const SearchQueryInputSchema = z.object({
+  q: z.string().trim().min(1).max(200),
+  brandId: z.string().uuid().optional(),
+  entityTypes: z.array(SearchEntityTypeSchema).optional(),
+  limit: z.number().int().min(1).max(50).default(20),
+});
+export type SearchQueryInput = z.infer<typeof SearchQueryInputSchema>;
+
 export function deriveQaStatus(defects: QaDefect[]): QaStatus {
   return defects.some((d) => d.severity === "critical") ? "fail" : "pass";
 }

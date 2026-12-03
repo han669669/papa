@@ -1,4 +1,6 @@
+import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { DeleteObjectsCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
 import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { handle } from "hono/aws-lambda";
@@ -12,11 +14,15 @@ const dbClusterArn = process.env.DB_CLUSTER_ARN;
 const dbSecretArn = process.env.DB_SECRET_ARN;
 const dbName = process.env.DB_NAME ?? "papa";
 const byokKmsKeyArn = process.env.BYOK_KMS_KEY_ARN;
+const renderStateMachineArn = process.env.RENDER_STATE_MACHINE_ARN;
 const renderQueueUrl = process.env.RENDER_QUEUE_URL;
 const mediaBucketName = process.env.MEDIA_BUCKET;
+const pixelFunctionName = process.env.PIXEL_FUNCTION_NAME;
 
+const sfn = renderStateMachineArn ? new SFNClient({ region }) : undefined;
 const sqs = renderQueueUrl ? new SQSClient({ region }) : undefined;
 const s3 = mediaBucketName ? new S3Client({ region }) : undefined;
+const lambdaClient = pixelFunctionName ? new LambdaClient({ region }) : undefined;
 
 const store =
   dbClusterArn && dbSecretArn && byokKmsKeyArn
@@ -34,14 +40,38 @@ const app = createApp({
   webClientId: process.env.COGNITO_WEB_CLIENT_ID,
   store,
   enqueueRender:
-    sqs && renderQueueUrl
+    sfn && renderStateMachineArn
       ? async (msg) => {
-          await sqs.send(
-            new SendMessageCommand({
-              QueueUrl: renderQueueUrl,
-              MessageBody: JSON.stringify(msg),
+          await sfn.send(
+            new StartExecutionCommand({
+              stateMachineArn: renderStateMachineArn,
+              name: `render-${msg.jobId}`,
+              input: JSON.stringify(msg),
             }),
           );
+        }
+      : sqs && renderQueueUrl
+        ? async (msg) => {
+            await sqs.send(
+              new SendMessageCommand({
+                QueueUrl: renderQueueUrl,
+                MessageBody: JSON.stringify(msg),
+              }),
+            );
+          }
+        : undefined,
+  invokePixels:
+    lambdaClient && pixelFunctionName
+      ? async (payload) => {
+          const out = await lambdaClient.send(
+            new InvokeCommand({
+              FunctionName: pixelFunctionName,
+              Payload: new TextEncoder().encode(JSON.stringify(payload)),
+            }),
+          );
+          if (out.FunctionError) throw new Error("Pixel Lambda execution failed.");
+          const decoded = out.Payload ? new TextDecoder().decode(out.Payload) : "{}";
+          return JSON.parse(decoded) as Record<string, unknown>;
         }
       : undefined,
   exportStorage:
@@ -63,6 +93,19 @@ const app = createApp({
             return getSignedUrl(
               s3,
               new GetObjectCommand({ Bucket: mediaBucketName, Key: key }),
+              { expiresIn: expiresInSeconds },
+            );
+          },
+          async presignUpload(key, contentType, expiresInSeconds = 300) {
+            return getSignedUrl(
+              s3,
+              new PutObjectCommand({
+                Bucket: mediaBucketName,
+                Key: key,
+                ContentType: contentType,
+                ServerSideEncryption: "aws:kms",
+                SSEKMSKeyId: byokKmsKeyArn,
+              }),
               { expiresIn: expiresInSeconds },
             );
           },

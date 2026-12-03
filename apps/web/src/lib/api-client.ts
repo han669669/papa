@@ -338,6 +338,86 @@ export class PapaApiClient {
     }>(`/v1/orgs/${orgId}/audit`);
   }
 
+  listVisualReferences(orgId: string, brandId: string) {
+    return this.request<{
+      references: Array<{
+        id: string;
+        brandId: string;
+        productId: string | null;
+        kind: "product_lock" | "packaging" | "logo" | "lifestyle" | "other";
+        label: string;
+        mediaKey: string;
+        contentType: string;
+        width: number | null;
+        height: number | null;
+        aspectRatio: string | null;
+        status: "pending_upload" | "verified" | "rejected";
+        createdAt: string;
+      }>;
+    }>(`/v1/orgs/${orgId}/brands/${brandId}/references`);
+  }
+
+  createVisualReference(
+    orgId: string,
+    brandId: string,
+    input: {
+      productId?: string;
+      kind: "product_lock" | "packaging" | "logo" | "lifestyle" | "other";
+      label: string;
+      contentType: "image/png" | "image/jpeg" | "image/webp";
+    },
+  ) {
+    return this.request<{
+      reference: {
+        id: string;
+        brandId: string;
+        productId: string | null;
+        kind: "product_lock" | "packaging" | "logo" | "lifestyle" | "other";
+        label: string;
+        mediaKey: string;
+        contentType: string;
+        status: "pending_upload" | "verified" | "rejected";
+      };
+      uploadUrl: string | null;
+    }>(`/v1/orgs/${orgId}/brands/${brandId}/references`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  verifyVisualReference(orgId: string, brandId: string, refId: string) {
+    return this.request<{
+      reference: {
+        id: string;
+        width: number | null;
+        height: number | null;
+        aspectRatio: string | null;
+        status: "pending_upload" | "verified" | "rejected";
+      };
+    }>(`/v1/orgs/${orgId}/brands/${brandId}/references/${refId}/verify`, { method: "POST" });
+  }
+
+  deleteVisualReference(orgId: string, brandId: string, refId: string) {
+    return this.request<{ ok: true }>(`/v1/orgs/${orgId}/brands/${brandId}/references/${refId}`, {
+      method: "DELETE",
+    });
+  }
+
+  searchWorkspace(orgId: string, q: string, brandId?: string) {
+    const qs = new URLSearchParams({ q });
+    if (brandId) qs.set("brandId", brandId);
+    return this.request<{
+      hits: Array<{
+        entityType: string;
+        entityId: string;
+        brandId: string | null;
+        title: string;
+        snippet: string;
+      }>;
+      engine: string;
+    }>(`/v1/orgs/${orgId}/search?${qs.toString()}`);
+  }
+
   listShares(orgId: string) {
     return this.request<{
       shares: Array<{ id: string; label: string; status: "active" | "revoked"; expiresAt: string }>;

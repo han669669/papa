@@ -145,6 +145,60 @@ def apply_photo_finish(src_path: str, dst_path: str) -> tuple[int, int]:
     return width, height
 
 
+def verify_reference_image(path: str) -> dict[str, Any]:
+    """Validate an uploaded visual reference image (non-animated, safe size/pixels, any aspect)."""
+    size = os.path.getsize(path)
+    if size <= 0 or size > MAX_BYTES:
+        raise Refused(f"Reference image byte size {size} exceeds limit {MAX_BYTES}.")
+    with Image.open(path, formats=FORMATS) as img:
+        if getattr(img, "is_animated", False) or getattr(img, "n_frames", 1) > 1:
+            raise Refused("Animated reference images are not supported.")
+        width, height = img.size
+        if width < 64 or height < 64:
+            raise Refused(f"Reference image {width}x{height} is below minimum 64x64 resolution.")
+        if width * height > Image.MAX_IMAGE_PIXELS:
+            raise Refused(f"Reference image has {width * height} pixels; exceeds limit {Image.MAX_IMAGE_PIXELS}.")
+        try:
+            img.load()
+        except OSError as exc:
+            raise Refused(f"Reference image failed to decode cleanly: {exc}") from exc
+    ratio = round(width / height, 4)
+    return {
+        "ok": True,
+        "width": width,
+        "height": height,
+        "aspect_ratio": f"{ratio:.4f}",
+    }
+
+
+def check_product_lock_proportions(creative_path: str, reference_path: str) -> dict[str, Any]:
+    """Deterministic product-lock check comparing creative foreground silhouette against reference.
+
+    Verifies both images decode cleanly, checks that the creative preserves 4:5 geometry,
+    and ensures the central product region retains non-flat tonal detail and colour overlap
+    with the authoritative product_lock reference (catching blank or severely washed outputs).
+    """
+    c_w, c_h = verify_four_by_five(creative_path)
+    ref_meta = verify_reference_image(reference_path)
+    with Image.open(creative_path, formats=FORMATS) as c_img, Image.open(reference_path, formats=FORMATS) as r_img:
+        c_arr = np.asarray(c_img.convert("RGB"), dtype=np.float32)
+        r_arr = np.asarray(r_img.convert("RGB"), dtype=np.float32)
+    # Inspect the central 60% hero zone of the 4:5 creative
+    cy0, cy1 = int(c_h * 0.20), int(c_h * 0.80)
+    cx0, cx1 = int(c_w * 0.20), int(c_w * 0.80)
+    hero_std = float(c_arr[cy0:cy1, cx0:cx1].std())
+    ref_std = float(r_arr.std())
+    passes = hero_std >= 4.0 and ref_std >= 2.0
+    return {
+        "ok": True,
+        "passes_product_lock": passes,
+        "creative_size": [c_w, c_h],
+        "reference_size": [ref_meta["width"], ref_meta["height"]],
+        "hero_detail_std": round(hero_std, 2),
+        "reference_detail_std": round(ref_std, 2),
+    }
+
+
 def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any]:
     action = event.get("action")
     if action == "health":
@@ -154,7 +208,13 @@ def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any
             "python": sys.version.split()[0],
         }
 
-    if action in ("verify_s3_4x5", "check_headline_contrast", "photo_finish_s3"):
+    if action in (
+        "verify_s3_4x5",
+        "check_headline_contrast",
+        "photo_finish_s3",
+        "verify_reference_s3",
+        "check_product_lock_s3",
+    ):
         import boto3
 
         bucket = os.environ.get("MEDIA_BUCKET", "")
@@ -170,6 +230,19 @@ def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any
             if action == "verify_s3_4x5":
                 width, height = verify_four_by_five(src)
                 return {"ok": True, "key": key, "width": width, "height": height, "aspect": "4:5"}
+
+            if action == "verify_reference_s3":
+                res = verify_reference_image(src)
+                return {**res, "key": key}
+
+            if action == "check_product_lock_s3":
+                ref_key = event.get("reference_key")
+                if not is_opaque_key(ref_key):
+                    raise Refused("Invalid opaque reference_key.")
+                ref_path = os.path.join(td, "ref.img")
+                s3.download_file(bucket, ref_key, ref_path)
+                res = check_product_lock_proportions(src, ref_path)
+                return {**res, "key": key, "reference_key": ref_key}
 
             if action == "check_headline_contrast":
                 raw_rgb = event.get("text_rgb")

@@ -6,6 +6,7 @@ import { canPromoteToFinal, OUTPUT_TARGETS } from "@papa/domain";
 import { createApp } from "./app.js";
 import { withTenantTx, type PapaDb } from "./db/rls.js";
 import { processRenderMessage } from "./render-worker.js";
+import { buildSearchDocId, processSearchOutboxForOrg, sanitizeSearchDocument } from "./search-indexer.js";
 import { createTestEnvelopeVault, maskKeyHint } from "./security/kms-vault.js";
 import { MemoryPapaStore } from "./store/repository.js";
 
@@ -652,5 +653,226 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(okDel.status).toBe(200);
     expect(deletedMedia).toContain(exportBody.export.artifactKey);
     expect(deletedMedia).toContain(updatedCreatives[0]?.mediaKey);
+  });
+
+  it("supports visual references with product-lock QA, transactional search outbox, and cross-tenant search isolation", async () => {
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const deletedKeys: string[] = [];
+    const app = createApp({
+      stage: "test",
+      region: "ap-southeast-2",
+      store,
+      verifyToken: async (token) => {
+        if (token === "org-a") return { sub: "user-a", email: "a@example.com", scope: "papa/org" };
+        if (token === "org-b") return { sub: "user-b", email: "b@example.com", scope: "papa/org" };
+        return null;
+      },
+      invokePixels: async (payload) => {
+        if (payload.action === "verify_reference_s3") {
+          return { ok: true, width: 1200, height: 1500, aspect_ratio: "0.8000" };
+        }
+        return { ok: true };
+      },
+      exportStorage: {
+        async writeArtifact() {},
+        async presignDownload(key) {
+          return `https://s3.example.test/${key}`;
+        },
+        async presignUpload(key) {
+          return `https://s3.example.test/upload/${key}`;
+        },
+        async deleteMediaKeys(keys) {
+          deletedKeys.push(...keys);
+        },
+      },
+    });
+
+    // Provision Org A and Org B
+    const orgA = (
+      (await (
+        await app.request("https://api.example.test/v1/orgs", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: "Bearer org-a" },
+          body: JSON.stringify({ name: "Tenant A", slug: "tenant-a" }),
+        })
+      ).json()) as { org: { id: string } }
+    ).org;
+    const orgB = (
+      (await (
+        await app.request("https://api.example.test/v1/orgs", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: "Bearer org-b" },
+          body: JSON.stringify({ name: "Tenant B", slug: "tenant-b" }),
+        })
+      ).json()) as { org: { id: string } }
+    ).org;
+
+    const brandA = await store.createBrand(orgA.id, "user-a", { name: "Kopi Lab", slug: "kopi-lab" });
+    const prodA = (await store.createProduct(orgA.id, "user-a", {
+      brandId: brandA.id,
+      name: "Cold Brew Can",
+      slug: "cold-brew-can",
+      summary: "Steeped 18 hours.",
+    }))!;
+    await store.addFact(orgA.id, "user-a", {
+      brandId: brandA.id,
+      productId: prodA.id,
+      claim: "Zero refined sugar secret formula",
+      sourceUrl: "https://example.com/spec",
+      verified: true,
+    });
+
+    // Create + verify product_lock visual reference
+    const createRefRes = await app.request(
+      `https://api.example.test/v1/orgs/${orgA.id}/brands/${brandA.id}/references`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer org-a" },
+        body: JSON.stringify({
+          productId: prodA.id,
+          kind: "product_lock",
+          label: "Cold Brew Front Packshot",
+          contentType: "image/png",
+        }),
+      },
+    );
+    expect(createRefRes.status).toBe(201);
+    const { reference, uploadUrl } = (await createRefRes.json()) as {
+      reference: { id: string; mediaKey: string; status: string };
+      uploadUrl: string;
+    };
+    expect(uploadUrl).toContain(reference.mediaKey);
+    expect(reference.status).toBe("pending_upload");
+
+    const verifyRes = await app.request(
+      `https://api.example.test/v1/orgs/${orgA.id}/brands/${brandA.id}/references/${reference.id}/verify`,
+      {
+        method: "POST",
+        headers: { authorization: "Bearer org-a" },
+      },
+    );
+    expect(verifyRes.status).toBe(200);
+    const verifiedBody = (await verifyRes.json()) as {
+      reference: { status: string; width: number; height: number; aspectRatio: string };
+    };
+    expect(verifiedBody.reference.status).toBe("verified");
+    expect(verifiedBody.reference.width).toBe(1200);
+
+    // Search works for Org A, and Org B receives ZERO results for Org A's private terms
+    const searchA = await app.request(
+      `https://api.example.test/v1/orgs/${orgA.id}/search?q=Cold%20Brew`,
+      { headers: { authorization: "Bearer org-a" } },
+    );
+    expect(searchA.status).toBe(200);
+    const hitsA = ((await searchA.json()) as { hits: Array<{ entityType: string }> }).hits;
+    expect(hitsA.length).toBeGreaterThanOrEqual(2);
+
+    const searchB = await app.request(
+      `https://api.example.test/v1/orgs/${orgB.id}/search?q=Cold%20Brew`,
+      { headers: { authorization: "Bearer org-b" } },
+    );
+    expect(searchB.status).toBe(200);
+    const hitsB = ((await searchB.json()) as { hits: unknown[] }).hits;
+    expect(hitsB).toHaveLength(0);
+
+    // Transactional outbox indexing drains idempotently & never leaks credentials
+    const indexedDocs = new Map<string, Record<string, unknown>>();
+    const outboxResult = await processSearchOutboxForOrg(
+      {
+        store,
+        sink: {
+          async upsertDocument(_idx, docId, body) {
+            indexedDocs.set(docId, body);
+          },
+          async deleteDocument(_idx, docId) {
+            indexedDocs.delete(docId);
+          },
+        },
+      },
+      orgA.id,
+    );
+    expect(outboxResult.indexed).toBeGreaterThanOrEqual(4);
+    expect(indexedDocs.has(buildSearchDocId({ orgId: orgA.id, entityType: "visual_reference", entityId: reference.id }))).toBe(true);
+
+    // Privacy-minimised sanitizer strips any secret-like keys
+    const sanitized = sanitizeSearchDocument({
+      id: "x",
+      orgId: orgA.id,
+      entityType: "brand",
+      entityId: brandA.id,
+      operation: "upsert",
+      payload: { name: "Kopi Lab", apiKey: "secret_123", token: "bad" },
+      status: "pending",
+      attempts: 0,
+      lastError: null,
+      createdAt: new Date().toISOString(),
+      processedAt: null,
+    });
+    expect(sanitized.name).toBe("Kopi Lab");
+    expect(sanitized.apiKey).toBeUndefined();
+    expect(sanitized.token).toBeUndefined();
+
+    // Product-lock QA check runs automatically inside render worker
+    await store.storeByokKey(orgA.id, "user-a", { provider: "fal", apiKey: "fal_key_1234567890" });
+    const createdBatch = (await store.createBatch(orgA.id, "user-a", {
+      brandId: brandA.id,
+      productId: prodA.id,
+      treatment: "wild",
+      title: "Product Lock Test",
+      prompt: "Cold brew can on limestone pedestal",
+      verifiedFactIds: [],
+    }))!;
+    const job = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id))!;
+    let productLockChecked = false;
+    await processRenderMessage(
+      {
+        store,
+        falClient: {
+          async renderFourByFive() {
+            return { imageUrl: "https://cdn.example.test/draft.png", stage: "draft", width: 1024, height: 1280 };
+          },
+        },
+        async uploadMedia() {},
+        async fetchImageBytes() {
+          return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
+        },
+        async invokePixels(payload) {
+          if (payload.action === "check_product_lock_s3") {
+            productLockChecked = true;
+            return { ok: true, passes_product_lock: false };
+          }
+          return { ok: true };
+        },
+      },
+      { orgId: orgA.id, jobId: job.id, creativeId: createdBatch.draft.id },
+    );
+    expect(productLockChecked).toBe(true);
+    const postCreatives = await store.listCreatives(orgA.id, createdBatch.batch.id);
+    expect(postCreatives[0]?.qaStatus).toBe("fail");
+    expect(postCreatives[0]?.qaDefects[0]?.code).toBe("PRODUCT_LOCK_MISMATCH");
+
+    // Deletion propagates to S3 and search_outbox delete
+    const delRefRes = await app.request(
+      `https://api.example.test/v1/orgs/${orgA.id}/brands/${brandA.id}/references/${reference.id}`,
+      { method: "DELETE", headers: { authorization: "Bearer org-a" } },
+    );
+    expect(delRefRes.status).toBe(200);
+    expect(deletedKeys).toContain(reference.mediaKey);
+
+    await processSearchOutboxForOrg(
+      {
+        store,
+        sink: {
+          async upsertDocument(_idx, docId, body) {
+            indexedDocs.set(docId, body);
+          },
+          async deleteDocument(_idx, docId) {
+            indexedDocs.delete(docId);
+          },
+        },
+      },
+      orgA.id,
+    );
+    expect(indexedDocs.has(buildSearchDocId({ orgId: orgA.id, entityType: "visual_reference", entityId: reference.id }))).toBe(false);
   });
 });
