@@ -72,6 +72,8 @@ interface ExportItem {
 interface CreativeItem {
   id: string;
   brandId?: string;
+  productName?: string;
+  directionIndex?: number;
   title: string;
   treatment: Treatment;
   stage: "draft" | "final";
@@ -624,24 +626,38 @@ export function App() {
       }
     }
     const count = batchPreset === "focused" ? 2 : batchPreset === "expanded" ? 10 : 6;
+    const selectedProduct = products.find((p) => p.id === batchProductId) ?? brandProducts[0];
     const now = Date.now();
-    const items: CreativeItem[] = Array.from({ length: count }, (_, idx) => ({
-      id: `c-${now}-${idx + 1}`,
-      brandId: activeBrandId || undefined,
-      title: `${title} (Draft ${idx + 1}/${count})`,
-      subtitle:
-        batchTreatment === "wild"
-          ? "Pure image concept, zero overlay copy."
-          : "Approved headline lock with deterministic APCA check.",
-      treatment: batchTreatment,
-      stage: "draft",
-      width: OUTPUT_TARGETS.draft.width,
-      height: OUTPUT_TARGETS.draft.height,
-      productionState: "review_ready",
-      qaStatus: "pending",
-      approvalState: "pending",
-      palette: batchTreatment === "wild" ? ["#18241C", "#2E4735", "#F5F3EE"] : ["#1C1A17", "#3A2D21", "#F5F3EE"],
-    }));
+    const directionLabels = [
+      "Studio table lighting",
+      "Morning window key light",
+      "Warm stone plinth",
+      "Editorial cobalt contrast",
+      "Soft amber rim light",
+    ];
+    const items: CreativeItem[] = Array.from({ length: count }, (_, idx) => {
+      const dirIdx = Math.floor(idx / 2);
+      const dirLabel = directionLabels[dirIdx % directionLabels.length];
+      return {
+        id: `c-${now}-${idx + 1}`,
+        brandId: activeBrandId || undefined,
+        productName: selectedProduct?.name,
+        directionIndex: dirIdx,
+        title: `${title} (Dir ${dirIdx + 1}, Draft ${(idx % 2) + 1})`,
+        subtitle:
+          batchTreatment === "wild"
+            ? `${dirLabel}. Pure image concept, zero overlay copy.`
+            : `${dirLabel}. Approved headline lock with deterministic APCA check.`,
+        treatment: batchTreatment,
+        stage: "draft",
+        width: OUTPUT_TARGETS.draft.width,
+        height: OUTPUT_TARGETS.draft.height,
+        productionState: "review_ready",
+        qaStatus: "pending",
+        approvalState: "pending",
+        palette: batchTreatment === "wild" ? ["#18241C", "#2E4735", "#F5F3EE"] : ["#1C1A17", "#3A2D21", "#F5F3EE"],
+      };
+    });
     setCreatives((prev) => [...items, ...prev]);
     setBatchTitle("");
     setShowNewDraft(false);
@@ -1316,9 +1332,10 @@ export function App() {
     (item) => !selectedBrand || !item.brandId || item.brandId === selectedBrand.id,
   );
   const isNeedsDecision = (item: CreativeItem) =>
-    item.stage === "draft" &&
     item.approvalState === "pending" &&
-    (!isLiveConnected || item.productionState === "review_ready");
+    (!isLiveConnected ||
+      item.productionState === "review_ready" ||
+      item.productionState === "completed");
 
   const filteredCreatives = brandCreatives.filter((item) => {
     if (studioFilter === "ready") return isNeedsDecision(item);
@@ -1328,7 +1345,9 @@ export function App() {
   });
 
   const pendingDecisionCount = brandCreatives.filter(isNeedsDecision).length;
-  const finalsReadyCount = brandCreatives.filter((c) => c.stage === "final").length;
+  const finalsReadyCount = brandCreatives.filter(
+    (c) => c.stage === "final" && c.approvalState === "approved",
+  ).length;
 
   return (
     <div className="min-h-screen bg-background text-foreground flex flex-col">
@@ -1602,9 +1621,11 @@ export function App() {
                           <SyntheticAdPreview
                             id={item.id}
                             brand={selectedBrand?.name ?? "Kopi Lab"}
+                            productName={item.productName}
                             title={item.title}
                             subtitle={item.subtitle}
                             treatment={item.treatment}
+                            directionIndex={item.directionIndex}
                             compact={true}
                           />
                         )}
@@ -1634,7 +1655,7 @@ export function App() {
 
             {/* Quick Create Brief Modal (Radix Dialog) */}
             <Dialog open={showNewDraft} onOpenChange={setShowNewDraft}>
-              <DialogContent className="max-w-lg bg-card p-6">
+              <DialogContent className="max-h-[90dvh] max-w-lg overflow-y-auto bg-card p-6">
                 <DialogHeader>
                   <DialogTitle className="text-lg font-semibold tracking-[-0.02em]">
                     New creative brief
@@ -2584,9 +2605,11 @@ export function App() {
                     <SyntheticAdPreview
                       id={lightboxCreative.id}
                       brand={selectedBrand?.name ?? "Kopi Lab"}
+                      productName={lightboxCreative.productName}
                       title={lightboxCreative.title}
                       subtitle={lightboxCreative.subtitle}
                       treatment={lightboxCreative.treatment}
+                      directionIndex={lightboxCreative.directionIndex}
                     />
                   )}
                 </div>

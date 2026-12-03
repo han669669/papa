@@ -3,14 +3,21 @@ import type { Treatment } from "@papa/domain";
 interface SyntheticAdPreviewProps {
   id: string;
   brand: string;
+  productName?: string;
   title: string;
   subtitle?: string;
   treatment: Treatment;
+  directionIndex?: number;
   compact?: boolean;
 }
 
-function pickVariant(id: string, title: string, treatment: Treatment): "coldbrew" | "matcha" | "serum" | "sachet" {
-  const text = `${id} ${title}`.toLowerCase();
+function pickVariant(
+  id: string,
+  title: string,
+  productName: string | undefined,
+  treatment: Treatment,
+): "coldbrew" | "matcha" | "serum" | "sachet" {
+  const text = `${productName ?? ""} ${id} ${title}`.toLowerCase();
   if (text.includes("matcha") || text.includes("tea")) return "matcha";
   if (text.includes("serum") || text.includes("skin")) return "serum";
   if (text.includes("latte") || text.includes("oat") || text.includes("electrolyte") || text.includes("sachet")) {
@@ -20,39 +27,52 @@ function pickVariant(id: string, title: string, treatment: Treatment): "coldbrew
   return "coldbrew";
 }
 
+const DIRECTION_ANGLES = [160, 135, 195, 115, 220];
+const DIRECTION_ACCENTS = [
+  "radial-gradient(circle at 22% 18%, rgba(255,255,255,0.14), transparent 55%)",
+  "radial-gradient(circle at 78% 22%, rgba(255,255,255,0.16), transparent 55%)",
+  "radial-gradient(circle at 50% 82%, rgba(255,255,255,0.12), transparent 60%)",
+  "radial-gradient(circle at 18% 72%, rgba(54,89,207,0.18), transparent 55%)",
+  "radial-gradient(circle at 82% 70%, rgba(212,175,112,0.16), transparent 55%)",
+];
+
 export function SyntheticAdPreview({
   id,
   brand,
+  productName,
   title,
   subtitle,
   treatment,
+  directionIndex = 0,
   compact = false,
 }: SyntheticAdPreviewProps) {
-  const variant = pickVariant(id, title, treatment);
+  const variant = pickVariant(id, title, productName, treatment);
+  const angle = DIRECTION_ANGLES[directionIndex % DIRECTION_ANGLES.length];
+  const lighting = DIRECTION_ACCENTS[directionIndex % DIRECTION_ACCENTS.length];
   const themes = {
     serum: {
-      canvas: "linear-gradient(165deg, #EFEBE3 0%, #DFD8CB 55%, #CFC6B6 100%)",
+      canvas: `${lighting}, linear-gradient(${angle}deg, #EFEBE3 0%, #DFD8CB 55%, #CFC6B6 100%)`,
       ink: "#191B19",
       muted: "#4F4D47",
       tagBg: "rgba(25, 27, 25, 0.08)",
       plinth: "#C5BBAA",
     },
     coldbrew: {
-      canvas: "linear-gradient(160deg, #1E1813 0%, #3A291C 58%, #15120F 100%)",
+      canvas: `${lighting}, linear-gradient(${angle}deg, #1E1813 0%, #3A291C 58%, #15120F 100%)`,
       ink: "#F5F3EE",
       muted: "rgba(245, 243, 238, 0.78)",
       tagBg: "rgba(245, 243, 238, 0.12)",
       plinth: "#251C14",
     },
     matcha: {
-      canvas: "linear-gradient(165deg, #16261C 0%, #264231 58%, #101C15 100%)",
+      canvas: `${lighting}, linear-gradient(${angle}deg, #16261C 0%, #264231 58%, #101C15 100%)`,
       ink: "#F5F3EE",
       muted: "rgba(245, 243, 238, 0.75)",
       tagBg: "rgba(245, 243, 238, 0.12)",
       plinth: "#1B3023",
     },
     sachet: {
-      canvas: "linear-gradient(160deg, #E8ECF6 0%, #D3DCF0 58%, #C1CEEA 100%)",
+      canvas: `${lighting}, linear-gradient(${angle}deg, #E8ECF6 0%, #D3DCF0 58%, #C1CEEA 100%)`,
       ink: "#191B19",
       muted: "#444B5C",
       tagBg: "rgba(25, 27, 25, 0.08)",
