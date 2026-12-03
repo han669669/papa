@@ -193,7 +193,7 @@ export class PapaApiClient {
 
   listBatches(orgId: string) {
     return this.request<{
-      batches: Array<{ id: string; title: string; treatment: "wild" | "headline" }>;
+      batches: Array<{ id: string; brandId: string; title: string; treatment: "wild" | "headline" }>;
     }>(`/v1/orgs/${orgId}/batches`);
   }
 

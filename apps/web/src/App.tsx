@@ -71,6 +71,7 @@ interface ExportItem {
 
 interface CreativeItem {
   id: string;
+  brandId?: string;
   title: string;
   treatment: Treatment;
   stage: "draft" | "final";
@@ -155,6 +156,7 @@ function PapaMark({ className = "h-5 w-5" }: { className?: string }) {
 const DEMO_CREATIVES: CreativeItem[] = [
   {
     id: "c-1",
+    brandId: "b-1",
     title: "Cold Brew Concentrate: 18h Steep",
     subtitle: "Single-origin Arabica, zero sugar, poured over hand-cut ice.",
     treatment: "headline",
@@ -169,6 +171,7 @@ const DEMO_CREATIVES: CreativeItem[] = [
   },
   {
     id: "c-2",
+    brandId: "b-1",
     title: "Ceremonial Matcha: Morning Ritual",
     subtitle: "Pure image, zero overlay copy. Exact tin proportion lock.",
     treatment: "wild",
@@ -183,6 +186,7 @@ const DEMO_CREATIVES: CreativeItem[] = [
   },
   {
     id: "c-3",
+    brandId: "b-1",
     title: "Oat Latte Pack: Subscription Launch",
     subtitle: "Verified price claim from source URL. Ready for client handoff.",
     treatment: "headline",
@@ -446,9 +450,11 @@ export function App() {
         }
         if (batchRes.status === "fulfilled" && creativeRes.status === "fulfilled") {
           const titleByBatch = new Map(batchRes.value.batches.map((b) => [b.id, b.title]));
+          const brandByBatch = new Map(batchRes.value.batches.map((b) => [b.id, b.brandId]));
           setCreatives(
             creativeRes.value.creatives.map((c) => ({
               id: c.id,
+              brandId: brandByBatch.get(c.batchId),
               title: titleByBatch.get(c.batchId) ?? c.batchId,
               treatment: c.treatment,
               stage: c.stage,
@@ -562,11 +568,7 @@ export function App() {
     const title = batchTitle.trim();
     if (title.length < 2) return;
     const sid = authSessionRef.current;
-    if (liveConfig) {
-      if (!accessToken || !activeOrgId) {
-        setAuthStatusNote("Sign in with Cognito to create a live creative batch.");
-        return;
-      }
+    if (liveConfig && accessToken && activeOrgId) {
       const activeBrandProducts = products.filter((p) => p.brandId === activeBrandId);
       const targetProduct =
         activeBrandProducts.find((p) => p.id === batchProductId) ?? activeBrandProducts[0];
@@ -600,6 +602,7 @@ export function App() {
         setCreatives((prev) => [
           {
             id: res.draft.id,
+            brandId: targetProduct.brandId,
             title: res.batch.title,
             treatment: res.draft.treatment,
             stage: res.draft.stage,
@@ -624,6 +627,7 @@ export function App() {
     const now = Date.now();
     const items: CreativeItem[] = Array.from({ length: count }, (_, idx) => ({
       id: `c-${now}-${idx + 1}`,
+      brandId: activeBrandId || undefined,
       title: `${title} (Draft ${idx + 1}/${count})`,
       subtitle:
         batchTreatment === "wild"
@@ -641,6 +645,11 @@ export function App() {
     setCreatives((prev) => [...items, ...prev]);
     setBatchTitle("");
     setShowNewDraft(false);
+    if (liveConfig) {
+      setAuthStatusNote(
+        `Created ${count} interactive demo drafts. Sign in to save and render via live API.`,
+      );
+    }
     pushAudit("batch.create", `${title} (${batchTreatment}, ${count} drafts)`);
   }
 
@@ -665,9 +674,11 @@ export function App() {
       ]);
       if (authSessionRef.current !== sid) return;
       const titleByBatch = new Map(batchRes.batches.map((b) => [b.id, b.title]));
+      const brandByBatch = new Map(batchRes.batches.map((b) => [b.id, b.brandId]));
       setCreatives(
         creativeRes.creatives.map((c) => ({
           id: c.id,
+          brandId: brandByBatch.get(c.batchId),
           title: titleByBatch.get(c.batchId) ?? c.batchId,
           treatment: c.treatment,
           stage: c.stage,
@@ -1293,23 +1304,31 @@ export function App() {
     ? creatives.find((item) => item.id === lightboxCreativeId) ?? null
     : null;
 
-  const filteredCreatives = creatives.filter((item) => {
-    if (studioFilter === "ready") return item.stage === "draft" && item.approvalState !== "approved";
+  const isLiveConnected = Boolean(liveConfig && accessToken);
+  const selectedBrand = brands.find((b) => b.id === activeBrandId) ?? brands[0] ?? null;
+  const brandProducts = selectedBrand ? products.filter((p) => p.brandId === selectedBrand.id) : [];
+  const brandFacts = selectedBrand ? facts.filter((f) => f.brandId === selectedBrand.id) : [];
+  const brandVisualRefs = selectedBrand ? visualRefs.filter((r) => r.brandId === selectedBrand.id) : [];
+  const hasVerifiedPackshot = brandVisualRefs.some(
+    (r) => r.status === "verified" && (r.kind === "product_lock" || r.kind === "packaging"),
+  );
+  const brandCreatives = creatives.filter(
+    (item) => !selectedBrand || !item.brandId || item.brandId === selectedBrand.id,
+  );
+  const isNeedsDecision = (item: CreativeItem) =>
+    item.stage === "draft" &&
+    item.approvalState === "pending" &&
+    (!isLiveConnected || item.productionState === "review_ready");
+
+  const filteredCreatives = brandCreatives.filter((item) => {
+    if (studioFilter === "ready") return isNeedsDecision(item);
     if (studioFilter === "approved") return item.approvalState === "approved";
     if (studioFilter === "finals") return item.stage === "final";
     return true;
   });
 
-  const selectedBrand = brands.find((b) => b.id === activeBrandId) ?? brands[0] ?? null;
-  const brandProducts = selectedBrand ? products.filter((p) => p.brandId === selectedBrand.id) : [];
-  const brandFacts = selectedBrand ? facts.filter((f) => f.brandId === selectedBrand.id) : [];
-  const brandVisualRefs = selectedBrand ? visualRefs.filter((r) => r.brandId === selectedBrand.id) : [];
-  const pendingDecisionCount = creatives.filter(
-    (c) => c.stage === "draft" && c.approvalState !== "approved",
-  ).length;
-  const finalsReadyCount = creatives.filter((c) => c.stage === "final").length;
-
-  const isLiveConnected = Boolean(liveConfig && accessToken);
+  const pendingDecisionCount = brandCreatives.filter(isNeedsDecision).length;
+  const finalsReadyCount = brandCreatives.filter((c) => c.stage === "final").length;
 
   return (
     <div className="min-h-screen bg-background text-foreground flex flex-col">
@@ -1750,14 +1769,14 @@ export function App() {
                     color={
                       brandProducts.length > 0 &&
                       brandFacts.some((f) => f.verified) &&
-                      brandVisualRefs.some((r) => r.status === "verified")
+                      hasVerifiedPackshot
                         ? "green"
                         : "amber"
                     }
                   >
                     {brandProducts.length > 0 &&
                     brandFacts.some((f) => f.verified) &&
-                    brandVisualRefs.some((r) => r.status === "verified")
+                    hasVerifiedPackshot
                       ? "Ready to produce"
                       : "Setup incomplete"}
                   </Badge>
@@ -1766,7 +1785,7 @@ export function App() {
                   {[
                     ["Brand profile", Boolean(selectedBrand)],
                     ["At least 1 product", brandProducts.length > 0],
-                    ["Verified packshot", brandVisualRefs.some((r) => r.status === "verified")],
+                    ["Verified packshot", hasVerifiedPackshot],
                     ["Verified product claim", brandFacts.some((f) => f.verified)],
                   ].map(([label, ok]) => (
                     <div
