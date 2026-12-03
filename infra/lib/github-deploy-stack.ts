@@ -108,9 +108,9 @@ export class PapaGithubDeployStack extends Stack {
         notification: { notificationType, comparisonOperator: "GREATER_THAN", threshold, thresholdType: "PERCENTAGE" },
         subscribers: [{ subscriptionType: "EMAIL", address: budgetEmail }],
       });
+      // No fixed name: a new address replaces the budget, and a fixed name would block that.
       new budgets.CfnBudget(this, "MonthlyBudget", {
         budget: {
-          budgetName: "papa-monthly",
           budgetType: "COST",
           timeUnit: "MONTHLY",
           budgetLimit: { amount: props.monthlyBudgetUsd, unit: "USD" },

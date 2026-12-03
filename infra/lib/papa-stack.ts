@@ -649,6 +649,15 @@ function handler(event) {
     // Alarms. Each one emails the operator through one encrypted topic. The address is given at
     // deploy time (context "alarmEmail") so that it never sits in this public repository.
     const alarmTopic = new sns.Topic(this, "AlarmTopic", { enforceSSL: true });
+    // enforceSSL replaces the default topic policy, so CloudWatch needs its own permission to publish.
+    alarmTopic.addToResourcePolicy(
+      new iam.PolicyStatement({
+        actions: ["sns:Publish"],
+        principals: [new iam.ServicePrincipal("cloudwatch.amazonaws.com")],
+        resources: [alarmTopic.topicArn],
+        conditions: { StringEquals: { "aws:SourceAccount": this.account } },
+      }),
+    );
     const alarmEmail = this.node.tryGetContext("alarmEmail") as string | undefined;
     if (alarmEmail) alarmTopic.addSubscription(new snsSubscriptions.EmailSubscription(alarmEmail));
     const alarm = (id: string, description: string, metric: cloudwatch.IMetric, threshold = 1) => {

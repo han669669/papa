@@ -23,29 +23,44 @@ jobs:
       contents: read
       id-token: write
     steps:
+      # A rerun of CI on an older commit must not put that older commit back on a11-dev.
+      - name: Stop if main has moved on
+        id: tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          tip="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          if [ "$tip" = "$HEAD_SHA" ]; then echo "current=true" >> "$GITHUB_OUTPUT"; else echo "main is at $tip, skipping $HEAD_SHA"; fi
+
       - name: Checkout the commit that passed CI
+        if: steps.tip.outputs.current == 'true'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
 
       - name: Setup Node.js
+        if: steps.tip.outputs.current == 'true'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "22"
           cache: npm
 
       - name: Install dependencies
+        if: steps.tip.outputs.current == 'true'
         run: npm ci
 
       # No stored AWS key: GitHub proves its identity and AWS gives a 1-hour session for the dev role.
       - name: Sign in to AWS
+        if: steps.tip.outputs.current == 'true'
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: ${{ vars.PAPA_DEV_DEPLOY_ROLE_ARN }}
           aws-region: ap-southeast-2
 
       - name: Deploy the stack
+        if: steps.tip.outputs.current == 'true'
         working-directory: infra
         env:
           ALARM_EMAIL: ${{ vars.PAPA_ALARM_EMAIL }}
@@ -54,4 +69,5 @@ jobs:
           npx cdk deploy PapaDevStack --require-approval never -c "alarmEmail=$ALARM_EMAIL"
 
       - name: Publish the workspace and the marketing site
+        if: steps.tip.outputs.current == 'true'
         run: scripts/deploy-static.sh PapaDevStack
