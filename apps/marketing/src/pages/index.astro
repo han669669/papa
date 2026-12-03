@@ -2,7 +2,7 @@
 import BaseLayout from "../layouts/BaseLayout.astro";
 import AdCard from "../components/AdCard.astro";
 import WorkflowSteps from "../components/WorkflowSteps.astro";
-import { sample, samples, type SampleImage } from "../data/samples";
+import { sample, sampleNote, samples, type SampleImage } from "../data/samples";
 
 const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "https://app.heypapa.pro";
 
@@ -144,6 +144,7 @@ const brandCount = new Set(samples.map((s) => s.brand)).size;
             </div>
           ))}
         </div>
+        <p class="mt-4 text-[13px] text-[#6B6D66]">{sampleNote} Want yours removed? Email <a class="underline" href="mailto:han@heypapa.pro">han@heypapa.pro</a>.</p>
       </section>
 
       <section class="pb-24 sm:pb-32">
