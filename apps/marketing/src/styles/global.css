@@ -80,13 +80,14 @@
     border-radius: 10px;
     padding: 0 16px;
     font-size: 15px;
-    line-height: 1;
-    /* Lifts the words so caps and lowercase sit optically centred. */
-    padding-bottom: 0.21em;
     font-weight: 500;
     white-space: nowrap;
     transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease, transform 160ms ease;
   }
+  /* Centres the words inside any fixed-height flex box (button, pill, tag)
+     in every browser: caps sit just above the middle, lowercase on it.
+     Use .btn or .centred-label. Never centre label text by hand. */
+  .btn, .centred-label { line-height: 1; padding-bottom: 0.21em; }
   .btn:active { transform: scale(0.98); }
   .btn-ink { background: #191B19; color: #FBFAF7; }
   .btn-ink:hover { background: #2B2E2B; }

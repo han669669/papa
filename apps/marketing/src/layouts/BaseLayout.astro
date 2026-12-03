@@ -95,7 +95,7 @@ const footerGroups = [
                   href={item.href}
                   aria-current={active ? "page" : undefined}
                   class:list={[
-                    "inline-flex h-8 items-center rounded-full px-3.5 text-[14px] transition-colors",
+                    "inline-flex h-8 items-center centred-label rounded-full px-3.5 text-[14px] transition-colors",
                     darkHero
                       ? active ? "bg-white/10 text-[#FBFAF7]" : "text-[#FBFAF7]/55 hover:text-[#FBFAF7]"
                       : active ? "bg-white text-[#191B19] shadow-[0_1px_2px_rgba(25,27,25,0.08)]" : "text-[#6B6D66] hover:text-[#191B19]",
@@ -111,7 +111,7 @@ const footerGroups = [
             <a
               href={workspaceUrl}
               class:list={[
-                "hidden h-9 items-center px-3 text-[14px] transition-colors sm:inline-flex",
+                "hidden h-9 items-center centred-label px-3 text-[14px] transition-colors sm:inline-flex",
                 darkHero ? "text-[#FBFAF7]/60 hover:text-[#FBFAF7]" : "text-[#6B6D66] hover:text-[#191B19]",
               ]}
             >
@@ -151,13 +151,13 @@ const footerGroups = [
                   <a
                     href={item.href}
                     aria-current={pathname === item.href ? "page" : undefined}
-                    class="flex min-h-12 items-center rounded-2xl px-4 text-[17px] hover:bg-current/5 active:bg-current/10 aria-[current=page]:font-medium"
+                    class="flex min-h-12 items-center centred-label rounded-2xl px-4 text-[17px] hover:bg-current/5 active:bg-current/10 aria-[current=page]:font-medium"
                   >
                     {item.label}
                   </a>
                 ))}
                 <div class="mx-4 my-1.5 border-t border-current/10"></div>
-                <a href={workspaceUrl} class="flex min-h-12 items-center rounded-2xl px-4 text-[17px] hover:bg-current/5 active:bg-current/10">Sign in</a>
+                <a href={workspaceUrl} class="flex min-h-12 items-center centred-label rounded-2xl px-4 text-[17px] hover:bg-current/5 active:bg-current/10">Sign in</a>
               </div>
             </div>
           </div>
