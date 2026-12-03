@@ -171,9 +171,29 @@ def verify_reference_image(path: str) -> dict[str, Any]:
     }
 
 
-def _foreground_aspect_ratio(arr: np.ndarray) -> tuple[float, float]:
-    """Estimate foreground subject bounding-box aspect ratio (w/h) and tonal std."""
-    gray = (0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]).astype(np.float32)
+def _foreground_aspect_ratio(img: Image.Image) -> tuple[float, float]:
+    """Estimate foreground subject bounding-box aspect ratio (w/h) and tonal std.
+
+    Uses alpha channel mask when transparent pixels are present, otherwise border-median contrast.
+    """
+    rgba = img.convert("RGBA")
+    arr_rgba = np.asarray(rgba, dtype=np.float32)
+    alpha = arr_rgba[:, :, 3]
+    rgb = arr_rgba[:, :, :3]
+    # Composite onto white for tonal std when transparent
+    if float(alpha.min()) < 250.0:
+        a = (alpha / 255.0)[:, :, None]
+        comp = rgb * a + 255.0 * (1.0 - a)
+        gray = 0.299 * comp[:, :, 0] + 0.587 * comp[:, :, 1] + 0.114 * comp[:, :, 2]
+        ys, xs = np.where(alpha >= 16.0)
+        std = float(gray.std())
+        if ys.size < 16 or xs.size < 16:
+            return 0.0, std
+        bw = int(xs.max() - xs.min() + 1)
+        bh = int(ys.max() - ys.min() + 1)
+        return bw / max(1, bh), std
+
+    gray = 0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]
     std = float(gray.std())
     border = np.concatenate([gray[0, :], gray[-1, :], gray[:, 0], gray[:, -1]])
     bg = float(np.median(border))
@@ -192,12 +212,11 @@ def check_product_lock_proportions(creative_path: str, reference_path: str) -> d
     c_w, c_h = verify_four_by_five(creative_path)
     ref_meta = verify_reference_image(reference_path)
     with Image.open(creative_path, formats=FORMATS) as c_img, Image.open(reference_path, formats=FORMATS) as r_img:
-        c_arr = np.asarray(c_img.convert("RGB"), dtype=np.float32)
-        r_arr = np.asarray(r_img.convert("RGB"), dtype=np.float32)
-    cy0, cy1 = int(c_h * 0.20), int(c_h * 0.80)
-    cx0, cx1 = int(c_w * 0.20), int(c_w * 0.80)
-    hero_ratio, hero_std = _foreground_aspect_ratio(c_arr[cy0:cy1, cx0:cx1])
-    ref_ratio, ref_std = _foreground_aspect_ratio(r_arr)
+        # Use 90% central canvas so large full-frame product shots are not clipped
+        mx, my = int(c_w * 0.05), int(c_h * 0.05)
+        hero_crop = c_img.crop((mx, my, c_w - mx, c_h - my))
+        hero_ratio, hero_std = _foreground_aspect_ratio(hero_crop)
+        ref_ratio, ref_std = _foreground_aspect_ratio(r_img)
     ratio_delta = 1.0 if (hero_ratio <= 0.0 or ref_ratio <= 0.0) else abs(hero_ratio - ref_ratio) / max(ref_ratio, 1e-6)
     passes = hero_std >= 4.0 and ref_std >= 2.0 and hero_ratio > 0.0 and ref_ratio > 0.0 and ratio_delta <= 0.35
     return {
@@ -216,7 +235,7 @@ def check_product_lock_proportions(creative_path: str, reference_path: str) -> d
 def _safe_s3_download(s3_client: Any, bucket: str, key: str, dest: str) -> None:
     head = s3_client.head_object(Bucket=bucket, Key=key)
     content_len = int(head.get("ContentLength", 0))
-    if content_len <= 0 or content_len > MAX_IMAGE_BYTES:
+    if content_len <= 0 or content_len > MAX_BYTES:
         raise Refused(f"S3 object size {content_len} bytes exceeds allowed bounds.")
     s3_client.download_file(bucket, key, dest)
 

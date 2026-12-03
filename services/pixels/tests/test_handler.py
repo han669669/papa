@@ -102,6 +102,25 @@ class TestPixelsHandler(unittest.TestCase):
             bad_lock = handler.check_product_lock_proportions(blank_path, ref_path)
             self.assertFalse(bad_lock["passes_product_lock"])
 
+            # Transparent black RGBA packshot preserves alpha silhouette
+            rgba_ref = os.path.join(td, "rgba_ref.png")
+            rgba_arr = np.zeros((300, 300, 4), dtype=np.uint8)
+            rgba_arr[50:250, 100:200] = (10, 10, 10, 255)
+            Image.fromarray(rgba_arr, mode="RGBA").save(rgba_ref)
+            rgba_lock = handler.check_product_lock_proportions(good_path, rgba_ref)
+            self.assertTrue(rgba_lock["passes_product_lock"])
+
+    def test_safe_s3_download_rejects_oversized(self) -> None:
+        class FakeS3:
+            def head_object(self, **_kwargs):
+                return {"ContentLength": handler.MAX_BYTES + 1}
+
+            def download_file(self, *_args):
+                raise AssertionError("Should not download oversized object")
+
+        with self.assertRaises(handler.Refused):
+            handler._safe_s3_download(FakeS3(), "bucket", "obj/test.png", "/tmp/unused")
+
 
 if __name__ == "__main__":
     unittest.main()
