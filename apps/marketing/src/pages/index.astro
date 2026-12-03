@@ -1,108 +1,1248 @@
 ---
-const title = "Papa. — On-brand static ad production workspace";
-const treatments = [
-  {
-    name: "WILD",
-    summary: "Visual-led 4:5 static ad with authentic product lock and deterministic logo placement.",
-  },
-  {
-    name: "HEADLINE",
-    summary: "Conceptual 4:5 visual with exact approved headline, subline, and brand typography.",
-  },
-];
+const title = "Papa. — On-brand static ads, built for agencies & product teams";
+const description =
+  "Brand Brain, WILD and HEADLINE 4:5 static ad production, deterministic pixel QA, and remote MCP in one workspace.";
+const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "#workspace";
 ---
-
 <!doctype html>
 <html lang="en">
   <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
-    <link
-      rel="icon"
-      type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23191B19'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='%23F5F3EE' font-family='sans-serif' font-size='18' font-weight='700'%3EP%3C/text%3E%3C/svg%3E"
-    />
+    <meta name="description" content={description} />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"
     />
     <style>
       :root {
-        --bg: #F5F3EE;
-        --ink: #191B19;
-        --stone: #DDDAD1;
-        --cobalt: #3659CF;
+        --chalk: #f5f3ee;
+        --chalk-elevated: #faf9f6;
+        --chalk-subtle: #ece8df;
+        --ink: #191b19;
+        --ink-deep: #111211;
+        --ink-surface: #1e201e;
+        --stone: #dddad1;
+        --stone-dark: rgba(245, 243, 238, 0.14);
+        --muted: #5a5d58;
+        --muted-light: rgba(245, 243, 238, 0.68);
+        --cobalt: #3659cf;
+        --cobalt-hover: #2a48b0;
+        --cobalt-soft: rgba(54, 89, 207, 0.12);
+        --white: #ffffff;
+        --font: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+        --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
       }
-      * { box-sizing: border-box; }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html {
+        scroll-behavior: smooth;
+      }
+
       body {
         margin: 0;
-        background: var(--bg);
+        background: var(--ink-deep);
         color: var(--ink);
-        font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+        font-family: var(--font);
+        -webkit-font-smoothing: antialiased;
         line-height: 1.5;
+        overflow-x: hidden;
       }
-      main {
-        max-width: 960px;
+
+      a {
+        color: inherit;
+        text-decoration: none;
+      }
+
+      /* Floating top navigation (Superscale-inspired pill bar) */
+      .topbar-wrap {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        z-index: 50;
+        padding: 16px clamp(16px, 4vw, 40px);
+        pointer-events: none;
+      }
+
+      .topbar {
+        max-width: 1200px;
         margin: 0 auto;
-        padding: 4rem 1.5rem;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        pointer-events: auto;
       }
-      .badge {
-        display: inline-block;
-        padding: 0.25rem 0.75rem;
-        border: 1px solid var(--stone);
+
+      .brand-lockup {
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
+        font-size: 1.25rem;
+        font-weight: 800;
+        letter-spacing: -0.04em;
+        color: var(--chalk);
+        background: rgba(17, 18, 17, 0.72);
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+        padding: 8px 14px;
         border-radius: 999px;
-        font-size: 0.875rem;
+        border: 1px solid var(--stone-dark);
+      }
+
+      .brand-dot {
+        color: var(--cobalt);
+      }
+
+      .nav-pill {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        background: rgba(25, 27, 25, 0.78);
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+        border: 1px solid var(--stone-dark);
+        border-radius: 999px;
+        padding: 5px 8px;
+      }
+
+      .nav-pill a {
+        color: rgba(245, 243, 238, 0.78);
+        font-size: 0.86rem;
+        font-weight: 500;
+        padding: 7px 14px;
+        border-radius: 999px;
+        transition: color 180ms ease, background 180ms ease;
+      }
+
+      .nav-pill a:hover {
+        color: var(--chalk);
+        background: rgba(245, 243, 238, 0.08);
+      }
+
+      .nav-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .btn-ghost-nav {
+        color: var(--chalk);
+        font-size: 0.86rem;
+        font-weight: 600;
+        padding: 9px 14px;
+        border-radius: 999px;
+        background: rgba(17, 18, 17, 0.72);
+        backdrop-filter: blur(14px);
+        border: 1px solid var(--stone-dark);
+        transition: background 180ms ease;
+      }
+
+      .btn-ghost-nav:hover {
+        background: rgba(245, 243, 238, 0.14);
+      }
+
+      .btn-solid-nav {
+        background: var(--chalk);
+        color: var(--ink-deep);
+        font-size: 0.86rem;
+        font-weight: 700;
+        padding: 9px 18px;
+        border-radius: 999px;
+        transition: transform 160ms ease, background 160ms ease;
+      }
+
+      .btn-solid-nav:hover {
+        background: var(--white);
+        transform: translateY(-1px);
+      }
+
+      /* 1. Dark Obsidian Hero */
+      .hero {
+        position: relative;
+        min-height: 88vh;
+        padding: 132px clamp(20px, 5vw, 48px) 96px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        background:
+          radial-gradient(640px 380px at 50% 24%, rgba(54, 89, 207, 0.22), transparent 72%),
+          var(--ink-deep);
+        color: var(--chalk);
+      }
+
+      .hero-mark {
+        width: 112px;
+        height: 112px;
+        margin-bottom: 34px;
+        filter: drop-shadow(0 24px 48px rgba(54, 89, 207, 0.28));
+        animation: floatMark 6s ease-in-out infinite;
+      }
+
+      @keyframes floatMark {
+        0%, 100% { transform: translateY(0px); }
+        50% { transform: translateY(-6px); }
+      }
+
+      .hero h1 {
+        margin: 0 auto 20px;
+        max-width: 18ch;
+        font-size: clamp(2.4rem, 5.4vw, 4.35rem);
+        font-weight: 600;
+        line-height: 1.06;
+        letter-spacing: -0.04em;
+        color: var(--chalk);
+      }
+
+      .inline-chip {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        vertical-align: middle;
+        padding: 4px 12px;
+        margin: 0 4px;
+        border-radius: 999px;
+        font-size: 0.36em;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        background: rgba(54, 89, 207, 0.22);
+        border: 1px solid rgba(130, 160, 255, 0.36);
+        color: #b7c8ff;
+        transform: translateY(-0.14em);
+      }
+
+      .hero-sub {
+        margin: 0 auto 36px;
+        max-width: 52ch;
+        font-size: clamp(1rem, 1.5vw, 1.15rem);
+        color: var(--muted-light);
+        font-weight: 400;
+      }
+
+      .hero-ctas {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 12px;
+        margin-bottom: 22px;
+      }
+
+      .cta-primary {
+        background: var(--chalk);
+        color: var(--ink-deep);
+        font-weight: 700;
+        font-size: 0.96rem;
+        padding: 14px 26px;
+        border-radius: 12px;
+        transition: transform 160ms ease, background 160ms ease;
+      }
+
+      .cta-primary:hover {
+        background: var(--white);
+        transform: translateY(-1px);
+      }
+
+      .cta-secondary {
+        background: rgba(245, 243, 238, 0.06);
+        color: var(--chalk);
+        font-weight: 600;
+        font-size: 0.96rem;
+        padding: 14px 24px;
+        border-radius: 12px;
+        border: 1px solid var(--stone-dark);
+        transition: background 160ms ease, border-color 160ms ease;
+      }
+
+      .cta-secondary:hover {
+        background: rgba(245, 243, 238, 0.12);
+        border-color: rgba(245, 243, 238, 0.28);
+      }
+
+      .hero-footnote {
+        font-size: 0.84rem;
+        color: rgba(245, 243, 238, 0.5);
+        letter-spacing: -0.01em;
+      }
+
+      /* Warm Chalk rounded sheet rising over dark hero */
+      .sheet {
+        background: var(--chalk);
+        border-radius: 32px 32px 0 0;
+        padding: 0 clamp(20px, 5vw, 48px) 96px;
+        position: relative;
+      }
+
+      .container {
+        max-width: 1160px;
+        margin: 0 auto;
+      }
+
+      /* Metric / Spec strip */
+      .spec-strip {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 24px;
+        padding: 56px 0 64px;
+        border-bottom: 1px solid var(--stone);
+        text-align: center;
+      }
+
+      .spec-num {
+        display: block;
+        font-size: clamp(2rem, 4.2vw, 3.3rem);
+        font-weight: 700;
+        letter-spacing: -0.045em;
+        line-height: 1.05;
+        color: var(--ink);
+        margin-bottom: 6px;
+      }
+
+      .spec-label {
+        font-size: 0.92rem;
+        color: var(--muted);
+      }
+
+      /* Section headers (Superscale editorial split) */
+      .section {
+        padding: 84px 0 0;
+      }
+
+      .section-split {
+        display: grid;
+        grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.9fr);
+        gap: 28px;
+        align-items: end;
+        margin-bottom: 40px;
+      }
+
+      .section-split h2,
+      .section-center h2 {
+        margin: 0;
+        font-size: clamp(1.85rem, 3.6vw, 2.95rem);
+        font-weight: 600;
+        letter-spacing: -0.038em;
+        line-height: 1.08;
+        color: var(--ink);
+      }
+
+      .section-split p {
+        margin: 0 0 18px;
+        color: var(--muted);
+        font-size: 1rem;
+      }
+
+      .pill-btn-ink {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        background: var(--ink);
+        color: var(--chalk);
+        font-weight: 600;
+        font-size: 0.9rem;
+        padding: 11px 20px;
+        border-radius: 10px;
+        transition: background 160ms ease, transform 160ms ease;
+      }
+
+      .pill-btn-ink:hover {
+        background: var(--cobalt);
+        transform: translateY(-1px);
+      }
+
+      /* 2. Curated 4:5 Synthetic Creative Gallery */
+      .gallery-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 24px;
+      }
+
+      .honest-tag {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 0.8rem;
+        font-weight: 600;
+        color: var(--muted);
+        background: var(--chalk-subtle);
+        border: 1px solid var(--stone);
+        padding: 6px 12px;
+        border-radius: 999px;
+      }
+
+      .honest-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--cobalt);
+      }
+
+      .gallery-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 18px;
+      }
+
+      .ad-card {
+        background: var(--chalk-elevated);
+        border: 1px solid var(--stone);
+        border-radius: 20px;
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        transition: transform 220ms ease, box-shadow 220ms ease;
+      }
+
+      .ad-card:hover {
+        transform: translateY(-4px);
+        box-shadow: 0 20px 40px rgba(25, 27, 25, 0.08);
+      }
+
+      .ad-canvas {
+        aspect-ratio: 4 / 5;
+        border-radius: 14px;
+        padding: 18px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        position: relative;
+        overflow: hidden;
+      }
+
+      .ad-canvas--coffee {
+        background:
+          radial-gradient(circle at 75% 25%, rgba(255, 214, 153, 0.35), transparent 55%),
+          linear-gradient(155deg, #221c18 0%, #3d2c22 52%, #191512 100%);
+        color: #f7f2ea;
+      }
+
+      .ad-canvas--serum {
+        background:
+          radial-gradient(circle at 22% 78%, rgba(54, 89, 207, 0.25), transparent 58%),
+          linear-gradient(160deg, #ece8df 0%, #dcd5c7 60%, #cfc7b6 100%);
+        color: #191b19;
+      }
+
+      .ad-canvas--matcha {
+        background:
+          radial-gradient(circle at 70% 20%, rgba(196, 224, 173, 0.38), transparent 55%),
+          linear-gradient(165deg, #1b2a1f 0%, #2b4432 55%, #121c15 100%);
+        color: #f2f7f0;
+      }
+
+      .ad-canvas--citrus {
+        background:
+          radial-gradient(circle at 80% 75%, rgba(244, 180, 74, 0.35), transparent 55%),
+          linear-gradient(160deg, #f8efe0 0%, #efdcb9 60%, #e4c694 100%);
+        color: #1d1a14;
+      }
+
+      .ad-badge-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 6px;
+        font-family: var(--mono);
+        font-size: 0.68rem;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        opacity: 0.86;
+      }
+
+      .ad-headline {
+        font-size: 1.28rem;
+        font-weight: 700;
+        line-height: 1.12;
+        letter-spacing: -0.03em;
+        max-width: 12ch;
+      }
+
+      .ad-product-prop {
+        align-self: center;
+        width: 52%;
+        aspect-ratio: 3 / 4;
+        border-radius: 16px;
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.06));
+        backdrop-filter: blur(8px);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 12px;
+        text-align: center;
+        box-shadow: 0 18px 34px rgba(0, 0, 0, 0.22);
+      }
+
+      .ad-canvas--serum .ad-product-prop,
+      .ad-canvas--citrus .ad-product-prop {
+        border-color: rgba(25, 27, 25, 0.14);
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.45));
+        box-shadow: 0 18px 34px rgba(25, 27, 25, 0.12);
+      }
+
+      .ad-meta {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        padding: 2px 4px 4px;
+      }
+
+      .ad-meta strong {
+        font-size: 0.9rem;
+        font-weight: 600;
+      }
+
+      .ad-meta span {
+        font-family: var(--mono);
+        font-size: 0.74rem;
+        color: var(--muted);
+      }
+
+      /* 3. Bento Workflow (Superscale-style alternating light/dark cards) */
+      .bento-3 {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 18px;
+      }
+
+      .bento-card {
+        border-radius: 24px;
+        padding: 28px;
+        min-height: 360px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        overflow: hidden;
+        position: relative;
+      }
+
+      .bento-light {
+        background: var(--chalk-subtle);
+        color: var(--ink);
+        border: 1px solid var(--stone);
+      }
+
+      .bento-dark {
+        background: var(--ink-deep);
+        color: var(--chalk);
+      }
+
+      .bento-card h3 {
+        margin: 0 0 6px;
+        font-size: 1.12rem;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+
+      .bento-card p {
+        margin: 0;
+        font-size: 0.96rem;
+        line-height: 1.45;
+        color: var(--muted);
+      }
+
+      .bento-dark p {
+        color: var(--muted-light);
+      }
+
+      .bento-visual {
+        margin-top: 28px;
+        border-radius: 16px;
+        padding: 18px;
+        background: rgba(255, 255, 255, 0.65);
+        border: 1px solid var(--stone);
+        font-size: 0.84rem;
+      }
+
+      .bento-dark .bento-visual {
+        background: rgba(245, 243, 238, 0.05);
+        border-color: var(--stone-dark);
+      }
+
+      .fact-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 10px;
+        padding: 8px 0;
+        border-bottom: 1px solid var(--stone);
+      }
+
+      .fact-row:last-child {
+        border-bottom: 0;
+        padding-bottom: 0;
+      }
+
+      .pill-ok {
+        font-family: var(--mono);
+        font-size: 0.72rem;
+        font-weight: 600;
+        padding: 3px 8px;
+        border-radius: 999px;
+        background: #e3f3eb;
+        color: #166a44;
+      }
+
+      .pill-block {
+        font-family: var(--mono);
+        font-size: 0.72rem;
+        font-weight: 600;
+        padding: 3px 8px;
+        border-radius: 999px;
+        background: #fae8e6;
+        color: #a92b21;
+      }
+
+      /* 4 & 5. System Architecture Diagram (Superscale "Other tools tell you... Papa does the work") */
+      .system-band {
+        margin-top: 84px;
+        background: var(--ink-deep);
+        color: var(--chalk);
+        border-radius: 28px;
+        padding: clamp(28px, 5vw, 56px);
+      }
+
+      .system-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 18px;
+        margin-top: 36px;
+      }
+
+      .system-col {
+        background: var(--ink-surface);
+        border: 1px solid var(--stone-dark);
+        border-radius: 20px;
+        padding: 22px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .system-col small {
+        font-family: var(--mono);
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        font-size: 0.72rem;
+        color: rgba(245, 243, 238, 0.52);
+      }
+
+      .node-pill {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 14px;
+        border-radius: 12px;
+        background: rgba(245, 243, 238, 0.05);
+        border: 1px solid rgba(245, 243, 238, 0.08);
+        font-size: 0.88rem;
         font-weight: 500;
       }
-      h1 {
-        font-size: clamp(2.25rem, 5vw, 3.5rem);
-        letter-spacing: -0.03em;
-        margin: 1rem 0;
+
+      .node-pill--cobalt {
+        background: rgba(54, 89, 207, 0.22);
+        border-color: rgba(120, 152, 255, 0.35);
       }
-      .grid {
+
+      /* 6. WILD vs HEADLINE + Agency vs In-House */
+      .two-col {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-        gap: 1.25rem;
-        margin-top: 2.5rem;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 18px;
       }
-      .card {
-        background: #FFFFFF;
+
+      .editorial-panel {
+        background: var(--chalk-elevated);
         border: 1px solid var(--stone);
-        border-radius: 12px;
-        padding: 1.5rem;
+        border-radius: 24px;
+        padding: 32px;
       }
-      .cta {
-        display: inline-block;
-        margin-top: 1.5rem;
+
+      .editorial-panel h3 {
+        margin: 0 0 8px;
+        font-size: 1.3rem;
+        font-weight: 700;
+        letter-spacing: -0.025em;
+      }
+
+      .editorial-panel p {
+        margin: 0 0 18px;
+        color: var(--muted);
+      }
+
+      .check-list {
+        list-style: none;
+        padding: 0;
+        margin: 0;
+        display: grid;
+        gap: 10px;
+        font-size: 0.92rem;
+      }
+
+      .check-list li {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+      }
+
+      .check-list li::before {
+        content: "";
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
         background: var(--cobalt);
-        color: #FFFFFF;
-        text-decoration: none;
-        padding: 0.75rem 1.25rem;
-        border-radius: 8px;
+        flex-shrink: 0;
+      }
+
+      /* 8. Pricing / BYOK transparency */
+      .pricing-card {
+        background: var(--white);
+        border: 1px solid var(--stone);
+        border-radius: 24px;
+        padding: clamp(24px, 4vw, 40px);
+        display: grid;
+        grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr);
+        gap: 28px;
+        align-items: center;
+      }
+
+      /* 9. FAQ & Final CTA */
+      .faq-list {
+        display: grid;
+        gap: 12px;
+      }
+
+      details.faq-item {
+        background: var(--chalk-elevated);
+        border: 1px solid var(--stone);
+        border-radius: 16px;
+        padding: 18px 22px;
+      }
+
+      details.faq-item summary {
         font-weight: 600;
+        cursor: pointer;
+        list-style: none;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+      }
+
+      details.faq-item summary::-webkit-details-marker {
+        display: none;
+      }
+
+      details.faq-item p {
+        margin: 12px 0 0;
+        color: var(--muted);
+        font-size: 0.94rem;
+      }
+
+      .final-cta {
+        margin-top: 84px;
+        text-align: center;
+        padding: 72px 24px;
+        border-radius: 28px;
+        background:
+          radial-gradient(500px 260px at 50% 0%, rgba(54, 89, 207, 0.2), transparent 72%),
+          var(--ink-deep);
+        color: var(--chalk);
+      }
+
+      .final-cta h2 {
+        margin: 0 0 14px;
+        font-size: clamp(2rem, 4.2vw, 3.2rem);
+        letter-spacing: -0.04em;
+        font-weight: 600;
+      }
+
+      .final-cta p {
+        margin: 0 auto 28px;
+        max-width: 44ch;
+        color: var(--muted-light);
+      }
+
+      footer {
+        background: var(--chalk);
+        border-top: 1px solid var(--stone);
+        padding: 40px clamp(20px, 5vw, 48px) 56px;
+        color: var(--muted);
+        font-size: 0.86rem;
+      }
+
+      .footer-inner {
+        max-width: 1160px;
+        margin: 0 auto;
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: center;
+        gap: 16px;
+      }
+
+      @media (max-width: 960px) {
+        .nav-pill {
+          display: none;
+        }
+        .gallery-grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .bento-3,
+        .system-grid,
+        .two-col,
+        .section-split,
+        .pricing-card {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      @media (max-width: 560px) {
+        .spec-strip,
+        .gallery-grid {
+          grid-template-columns: 1fr;
+        }
+        .btn-ghost-nav {
+          display: none;
+        }
       }
     </style>
   </head>
   <body>
-    <main>
-      <span class="badge">Papa. — Private Beta Foundation</span>
-      <h1>On-brand static paid-social ads, with verified product truth.</h1>
-      <p>
-        Built for agencies, in-house teams, and owner-authorised AI agents via remote MCP.
-        Deterministic typography, exact logo compositing, and strict multi-tenant isolation.
-      </p>
-      <a class="cta" href="https://app.heypapa.pro">Open Workspace</a>
-      <section class="grid" aria-label="Launch creative treatments">
-        {treatments.map((t) => (
-          <article class="card">
-            <h2>{t.name}</h2>
-            <p>{t.summary}</p>
-          </article>
-        ))}
+    <div class="topbar-wrap">
+      <header class="topbar">
+        <a class="brand-lockup" href="#top" aria-label="Papa. home">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <rect x="3" y="2" width="18" height="20" rx="4.5" stroke="#F5F3EE" stroke-width="2.2" />
+            <circle cx="12" cy="12" r="3.5" fill="#3659CF" />
+          </svg>
+          <span>Papa<span class="brand-dot">.</span></span>
+        </a>
+        <nav class="nav-pill" aria-label="Primary">
+          <a href="#gallery">Creative examples</a>
+          <a href="#workflow">Product</a>
+          <a href="#solutions">Solutions</a>
+          <a href="#mcp">MCP</a>
+          <a href="#pricing">Pricing</a>
+        </nav>
+        <div class="nav-actions">
+          <a class="btn-ghost-nav" href={workspaceUrl}>Login</a>
+          <a class="btn-solid-nav" href={workspaceUrl}>Get started</a>
+        </div>
+      </header>
+    </div>
+
+    <main id="top">
+      <!-- 1. Outcome-led Hero -->
+      <section class="hero">
+        <svg class="hero-mark" viewBox="0 0 112 112" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="papaFrame" x1="16" y1="8" x2="96" y2="104" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#F5F3EE" />
+              <stop offset="52%" stop-color="#8AA4FF" />
+              <stop offset="100%" stop-color="#3659CF" />
+            </linearGradient>
+          </defs>
+          <rect x="18" y="8" width="76" height="96" rx="22" stroke="url(#papaFrame)" stroke-width="9" />
+          <path d="M40 34H62C69.7 34 76 40.3 76 48C76 55.7 69.7 62 62 62H40V34Z" fill="#F5F3EE" />
+          <rect x="40" y="62" width="14" height="22" rx="4" fill="#F5F3EE" />
+          <circle cx="71" cy="77" r="7" fill="#3659CF" />
+        </svg>
+
+        <h1>
+          Make more on-brand ads
+          <span class="inline-chip">4:5</span>
+          for every brand you manage.
+        </h1>
+
+        <p class="hero-sub">
+          Brand Brain, WILD and HEADLINE static production, deterministic pixel QA, and remote MCP
+          — built for paid-social agencies and product teams.
+        </p>
+
+        <div class="hero-ctas">
+          <a class="cta-primary" href={workspaceUrl}>Open Papa. Workspace</a>
+          <a class="cta-secondary" href="#workflow">See how it works</a>
+        </div>
+
+        <span class="hero-footnote">
+          Sydney AWS (ap-southeast-2) · BYOK KMS vault · Zero Papa-managed LLM reasoning
+        </span>
       </section>
+
+      <!-- Rounded Warm Chalk Editorial Sheet -->
+      <div class="sheet">
+        <div class="container">
+          <!-- Architectural Production Specs -->
+          <section class="spec-strip" aria-label="Production standards">
+            <div>
+              <span class="spec-num">4:5</span>
+              <span class="spec-label">1024×1280 drafts · 1536×1920 finals</span>
+            </div>
+            <div>
+              <span class="spec-num">Lc ≥ 40</span>
+              <span class="spec-label">Deterministic APCA contrast QA</span>
+            </div>
+            <div>
+              <span class="spec-num">100%</span>
+              <span class="spec-label">PostgreSQL RLS tenant isolation</span>
+            </div>
+          </section>
+
+          <!-- 2. Curated Creative Gallery (honestly labelled synthetic examples) -->
+          <section class="section" id="gallery">
+            <div class="section-split">
+              <h2>
+                Static ads in each brand’s<br />own look. Never generic.
+              </h2>
+              <div>
+                <p>
+                  Every creative starts from verified product facts and locked packaging references.
+                  Nothing promotes to 1536×1920 without passing deterministic QA and human approval.
+                </p>
+                <a class="pill-btn-ink" href={workspaceUrl}>Explore the studio →</a>
+              </div>
+            </div>
+
+            <div class="gallery-bar">
+              <span class="honest-tag">
+                <span class="honest-dot"></span>
+                Synthetic studio examples — illustrative layouts, not live client campaigns
+              </span>
+              <span style="font-size:0.84rem;color:var(--muted);">WILD &amp; HEADLINE launch treatments</span>
+            </div>
+
+            <div class="gallery-grid">
+              <article class="ad-card">
+                <div class="ad-canvas ad-canvas--coffee">
+                  <div class="ad-badge-row">
+                    <span>HEADLINE</span>
+                    <span>APCA Lc 78</span>
+                  </div>
+                  <div class="ad-headline">Steeped 18 hours. Zero bitterness.</div>
+                  <div class="ad-product-prop">
+                    <small style="font-family:var(--mono);font-size:0.65rem;opacity:0.7;">KOPI LAB</small>
+                    <strong style="font-size:0.82rem;margin-top:4px;">Cold Brew</strong>
+                  </div>
+                </div>
+                <div class="ad-meta">
+                  <strong>Kopi Lab — Morning Pour</strong>
+                  <span>1536×1920</span>
+                </div>
+              </article>
+
+              <article class="ad-card">
+                <div class="ad-canvas ad-canvas--serum">
+                  <div class="ad-badge-row">
+                    <span>WILD</span>
+                    <span>PURE VISUAL</span>
+                  </div>
+                  <div class="ad-product-prop">
+                    <small style="font-family:var(--mono);font-size:0.65rem;opacity:0.6;">SOLA SKIN</small>
+                    <strong style="font-size:0.82rem;margin-top:4px;">Barrier Drop</strong>
+                  </div>
+                  <div class="ad-badge-row">
+                    <span>NO OVERLAY COPY</span>
+                    <span>QA PASS</span>
+                  </div>
+                </div>
+                <div class="ad-meta">
+                  <strong>Sola Skin — Glass Light</strong>
+                  <span>1536×1920</span>
+                </div>
+              </article>
+
+              <article class="ad-card">
+                <div class="ad-canvas ad-canvas--matcha">
+                  <div class="ad-badge-row">
+                    <span>HEADLINE</span>
+                    <span>APCA Lc 84</span>
+                  </div>
+                  <div class="ad-headline">First-harvest Uji. Whisked to order.</div>
+                  <div class="ad-product-prop">
+                    <small style="font-family:var(--mono);font-size:0.65rem;opacity:0.7;">MORI TEA</small>
+                    <strong style="font-size:0.82rem;margin-top:4px;">Ceremonial Tin</strong>
+                  </div>
+                </div>
+                <div class="ad-meta">
+                  <strong>Mori Tea — Stone Mill</strong>
+                  <span>1024×1280</span>
+                </div>
+              </article>
+
+              <article class="ad-card">
+                <div class="ad-canvas ad-canvas--citrus">
+                  <div class="ad-badge-row">
+                    <span>WILD</span>
+                    <span>PURE VISUAL</span>
+                  </div>
+                  <div class="ad-product-prop">
+                    <small style="font-family:var(--mono);font-size:0.65rem;opacity:0.6;">YUZU CO</small>
+                    <strong style="font-size:0.82rem;margin-top:4px;">Sparkling Can</strong>
+                  </div>
+                  <div class="ad-badge-row">
+                    <span>PRODUCT LOCK</span>
+                    <span>QA PASS</span>
+                  </div>
+                </div>
+                <div class="ad-meta">
+                  <strong>Yuzu Co — Ice Splash</strong>
+                  <span>1536×1920</span>
+                </div>
+              </article>
+            </div>
+          </section>
+
+          <!-- 3. Production Workflow Bento (Superscale alternating light/dark rhythm) -->
+          <section class="section" id="workflow">
+            <div class="section-split">
+              <h2>
+                Truth first. Pixels verified.<br />Approvals explicit.
+              </h2>
+              <div>
+                <p>
+                  Four deterministic stages keep every client brand coherent across dozens of
+                  weekly paid-social concepts.
+                </p>
+              </div>
+            </div>
+
+            <div class="bento-3">
+              <div class="bento-card bento-light">
+                <div>
+                  <h3>Brand Brain &amp; Provenance</h3>
+                  <p>Every claim keeps its source URL. Unverified numbers stay visibly flagged.</p>
+                </div>
+                <div class="bento-visual">
+                  <div class="fact-row">
+                    <span>Steeped 18 hours, single-origin</span>
+                    <span class="pill-ok">VERIFIED</span>
+                  </div>
+                  <div class="fact-row">
+                    <span>30% less sugar per serving</span>
+                    <span class="pill-ok">VERIFIED</span>
+                  </div>
+                  <div class="fact-row">
+                    <span>“#1 rated in Singapore”</span>
+                    <span class="pill-block">UNVERIFIED</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="bento-card bento-dark">
+                <div>
+                  <h3>Deterministic Pixel QA</h3>
+                  <p>Python 3.13 checks 4:5 geometry, pastel-shoulder photo finish, and 2×4 APCA contrast.</p>
+                </div>
+                <div class="bento-visual">
+                  <div style="display:grid;gap:10px;font-family:var(--mono);font-size:0.78rem;">
+                    <div style="display:flex;justify-content:space-between;">
+                      <span style="color:var(--muted-light);">ratio_4x5</span>
+                      <span style="color:#7be0ad;">1024×1280 OK</span>
+                    </div>
+                    <div style="display:flex;justify-content:space-between;">
+                      <span style="color:var(--muted-light);">apca_safe_zone</span>
+                      <span style="color:#7be0ad;">Lc 78.4 ≥ 40</span>
+                    </div>
+                    <div style="display:flex;justify-content:space-between;">
+                      <span style="color:var(--muted-light);">photo_finish</span>
+                      <span style="color:#9eb5ff;">APPLIED</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="bento-card bento-dark">
+                <div>
+                  <h3>Approval &amp; Client Links</h3>
+                  <p>Share revocable client-safe review links. Promote only QA-passed, approved drafts.</p>
+                </div>
+                <div class="bento-visual">
+                  <div style="display:grid;gap:10px;font-family:var(--mono);font-size:0.78rem;">
+                    <div style="display:flex;justify-content:space-between;">
+                      <span style="color:var(--muted-light);">production_state</span>
+                      <span style="color:#9eb5ff;">review_ready</span>
+                    </div>
+                    <div style="display:flex;justify-content:space-between;">
+                      <span style="color:var(--muted-light);">approval_state</span>
+                      <span style="color:#7be0ad;">approved</span>
+                    </div>
+                    <div style="display:flex;justify-content:space-between;">
+                      <span style="color:var(--muted-light);">final_target</span>
+                      <span style="color:var(--chalk);">1536×1920</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 4 & 7. System Architecture + Remote MCP -->
+          <section class="system-band" id="mcp">
+            <div class="section-split" style="margin-bottom:0;">
+              <h2 style="color:var(--chalk);">
+                Other tools replace your workflow.<br />Papa. runs inside the AI you already use.
+              </h2>
+              <div>
+                <p style="color:var(--muted-light);">
+                  Connect Claude, ChatGPT, Codex, or Devin over one Streamable HTTP MCP endpoint
+                  with Cognito CIMD and owner-revocable grants. Raw provider keys never reach any agent.
+                </p>
+              </div>
+            </div>
+
+            <div class="system-grid">
+              <div class="system-col">
+                <small>01 · Your brand &amp; keys</small>
+                <div class="node-pill"><span>Brand Brain &amp; Products</span><span>RLS</span></div>
+                <div class="node-pill"><span>Parallel Search Key</span><span>KMS</span></div>
+                <div class="node-pill"><span>fal.ai Image Key</span><span>KMS</span></div>
+              </div>
+
+              <div class="system-col">
+                <small>02 · Papa. deterministic core</small>
+                <div class="node-pill node-pill--cobalt"><span>Streamable HTTP /mcp</span><span>OAuth 2.1</span></div>
+                <div class="node-pill"><span>SQS Async Render Worker</span><span>SSE-KMS</span></div>
+                <div class="node-pill"><span>Python 3.13 Pixel &amp; APCA QA</span><span>4:5</span></div>
+              </div>
+
+              <div class="system-col">
+                <small>03 · Your external agent</small>
+                <div class="node-pill"><span>Claude / ChatGPT / Codex</span><span>CIMD</span></div>
+                <div class="node-pill"><span>Owner-scoped Grant</span><span>Revocable</span></div>
+                <div class="node-pill"><span>Approved 1536×1920 Pack</span><span>Export</span></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 5 & 6. Agency vs In-House + WILD vs HEADLINE -->
+          <section class="section" id="solutions">
+            <div class="section-split">
+              <h2>Built for teams shipping<br />real paid-social volume.</h2>
+              <div>
+                <p>
+                  Two focused launch treatments, isolated client organisations, and zero media-buying
+                  lock-in.
+                </p>
+              </div>
+            </div>
+
+            <div class="two-col">
+              <div class="editorial-panel">
+                <h3>For paid-social agencies</h3>
+                <p>Manage 5–25 packaged F&amp;B, skincare, and wellness brands under strict tenant walls.</p>
+                <ul class="check-list">
+                  <li>PostgreSQL FORCE ROW LEVEL SECURITY per organisation</li>
+                  <li>Revocable client review links that hide prompts and keys</li>
+                  <li>One-click zero-secret org snapshots and batch packs</li>
+                </ul>
+              </div>
+
+              <div class="editorial-panel">
+                <h3>WILD vs HEADLINE treatments</h3>
+                <p>Pick pure visual storytelling or crisp typography verified for mobile readability.</p>
+                <ul class="check-list">
+                  <li><strong>WILD:</strong> zero text overlays, pure art-directed product scenes</li>
+                  <li><strong>HEADLINE:</strong> safe-band typography checked on a 2×4 APCA Lc ≥ 40 grid</li>
+                  <li>Both lock 4:5 geometry (1024×1280 draft → 1536×1920 final)</li>
+                </ul>
+              </div>
+            </div>
+          </section>
+
+          <!-- 8. Transparent Pricing / BYOK Beta -->
+          <section class="section" id="pricing">
+            <div class="pricing-card">
+              <div>
+                <span class="honest-tag" style="margin-bottom:14px;">
+                  <span class="honest-dot"></span>
+                  Current mode: BYOK Early Access (no Stripe billing active yet)
+                </span>
+                <h2 style="margin:0 0 12px;font-size:clamp(1.6rem,3vw,2.3rem);letter-spacing:-0.03em;">
+                  Bring your own Parallel &amp; fal.ai keys. Zero markup.
+                </h2>
+                <p style="margin:0;color:var(--muted);">
+                  Your provider keys are envelope-encrypted with AWS KMS and bound to your
+                  organisation ID. Paid SaaS subscriptions and metered usage will activate only
+                  after public launch validation.
+                </p>
+              </div>
+              <div style="display:grid;gap:12px;">
+                <a class="pill-btn-ink" style="justify-content:center;padding:14px 20px;" href={workspaceUrl}>
+                  Launch Dev Workspace →
+                </a>
+                <p style="margin:0;font-size:0.82rem;color:var(--muted);text-align:center;">
+                  Prefer done-for-you ad production? Ask about <strong>a11 Studio</strong>.
+                </p>
+              </div>
+            </div>
+          </section>
+
+          <!-- 9. FAQ -->
+          <section class="section" id="faq">
+            <div class="section-split" style="margin-bottom:24px;">
+              <h2>Common questions.</h2>
+            </div>
+            <div class="faq-list">
+              <details class="faq-item" open>
+                <summary>Does Papa. run its own LLM or train on our brand data?</summary>
+                <p>
+                  No. Papa. never runs a Papa-managed LLM. Your own external agent (Claude, ChatGPT,
+                  Codex, or Devin) connects over MCP with an owner-revocable grant, and your data
+                  stays isolated in Sydney Aurora PostgreSQL and SSE-KMS S3.
+                </p>
+              </details>
+              <details class="faq-item">
+                <summary>Can an AI agent read our Parallel or fal.ai API keys?</summary>
+                <p>
+                  Never. Raw BYOK keys are encrypted via AWS KMS envelope encryption and only
+                  decrypted inside the server worker to execute an authorised job. They never appear
+                  in browser responses, MCP tool output, or logs.
+                </p>
+              </details>
+              <details class="faq-item">
+                <summary>Does Papa. publish directly to Meta Ads Manager?</summary>
+                <p>
+                  No. Papa. stops at verified, human-approved 1536×1920 static finals, client
+                  review links, and downloadable export packs — keeping media buying under your control.
+                </p>
+              </details>
+            </div>
+          </section>
+
+          <!-- Final CTA -->
+          <section class="final-cta" id="workspace">
+            <h2>Ready to run a cleaner ad studio?</h2>
+            <p>
+              Open the live a11-dev workspace, connect your keys, and test the full WILD &amp;
+              HEADLINE production loop.
+            </p>
+            <a class="cta-primary" href={workspaceUrl}>Open Papa. Workspace</a>
+          </section>
+        </div>
+      </div>
     </main>
+
+    <footer>
+      <div class="footer-inner">
+        <strong>Papa<span class="brand-dot">.</span></strong>
+        <span>Papa. is run by a11 Studio &amp; han (UEN 53534572X), registered in Singapore.</span>
+      </div>
+    </footer>
   </body>
 </html>
