@@ -247,20 +247,6 @@ export class PapaApiClient {
     );
   }
 
-  recordQa(orgId: string, creativeId: string, pass: boolean) {
-    return this.request<{ creative: { id: string; qaStatus: "pass" | "fail" } }>(
-      `/v1/orgs/${orgId}/creatives/${creativeId}/qa`,
-      {
-        method: "POST",
-        body: JSON.stringify(
-          pass
-            ? { apcaLc: 74.2, defects: [] }
-            : { apcaLc: 28.0, defects: [{ code: "APCA_LOW", severity: "critical", message: "Contrast below Lc 40." }] },
-        ),
-      },
-    );
-  }
-
   setApproval(orgId: string, creativeId: string, approvalState: "approved" | "changes_requested" | "rejected") {
     return this.request<{ creative: { id: string; approvalState: string } }>(
       `/v1/orgs/${orgId}/creatives/${creativeId}/approval`,

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   canPromoteToFinal,
   OUTPUT_TARGETS,
@@ -155,20 +155,28 @@ export function App() {
   const [accessToken, setAccessToken] = useState<string | null>(() => getStoredAccessToken());
   const [activeOrgId, setActiveOrgId] = useState<string | null>(null);
   const [authStatusNote, setAuthStatusNote] = useState<string | null>(null);
+  const authSessionRef = useRef(0);
 
   useEffect(() => {
     if (!liveConfig) return;
     let cancelled = false;
+    const sessionId = ++authSessionRef.current;
+    const isStale = () => cancelled || authSessionRef.current !== sessionId || !getStoredAccessToken();
     void (async () => {
       try {
         const token = await completeCognitoPkceCallback(liveConfig);
-        if (cancelled) return;
+        if (cancelled || authSessionRef.current !== sessionId) return;
         setAccessToken(token);
         if (!token) return;
         const api = new PapaApiClient(liveConfig.apiUrl, token);
         const { orgs } = await api.listOrgs();
-        if (cancelled || orgs.length === 0) return;
-        const firstOrgId = orgs[0]!.id;
+        if (isStale()) return;
+        let firstOrgId = orgs[0]?.id;
+        if (!firstOrgId) {
+          const created = await api.createOrg("My Studio", `studio-${Math.random().toString(36).slice(2, 8)}`);
+          firstOrgId = created.org.id;
+        }
+        if (isStale()) return;
         setActiveOrgId(firstOrgId);
         const [brandRes, prodRes, factRes, batchRes, creativeRes, shareRes, exportRes, byokRes, grantRes, auditRes] =
           await Promise.allSettled([
@@ -183,7 +191,7 @@ export function App() {
             api.listGrants(firstOrgId),
             api.listAuditEvents(firstOrgId),
           ]);
-        if (cancelled) return;
+        if (isStale()) return;
         if (brandRes.status === "fulfilled" && brandRes.value.brands.length > 0) {
           setBrands(brandRes.value.brands);
           setProductBrandId(brandRes.value.brands[0]!.id);
@@ -297,22 +305,22 @@ export function App() {
     const title = batchTitle.trim();
     if (title.length < 2) return;
     if (liveConfig && accessToken && activeOrgId) {
-      const brandId = brands[0]?.id;
-      const productId = products.find((p) => p.brandId === brandId)?.id ?? products[0]?.id;
-      if (!brandId || !productId) {
+      const targetProduct = products.find((p) => brands.some((b) => b.id === p.brandId));
+      if (!targetProduct) {
         setAuthStatusNote("Create a brand and product in Brands & Truth before queueing a live draft.");
         return;
       }
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         const res = await api.createBatch(activeOrgId, {
-          brandId,
-          productId,
+          brandId: targetProduct.brandId,
+          productId: targetProduct.id,
           treatment: batchTreatment,
           title,
           ...(batchTreatment === "headline" ? { headline: title } : {}),
           prompt: `4:5 editorial product photography for ${title}`,
         });
+        void api.queueRender(activeOrgId, res.draft.id).catch(() => {});
         setCreatives((prev) => [
           {
             id: res.draft.id,
@@ -351,20 +359,25 @@ export function App() {
     pushAudit("batch.create", `${title} (${batchTreatment})`);
   }
 
-  async function handleRunQa(id: string, pass: boolean) {
-    if (liveConfig && accessToken && activeOrgId) {
-      try {
-        const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
-        await api.recordQa(activeOrgId, id, pass);
-      } catch {
-        setAuthStatusNote("Could not record QA result against live API.");
-        return;
-      }
-    }
+  function handleRunQa(id: string, pass: boolean) {
+    // In live mode, QA results are written exclusively by the deterministic pixel Lambda worker.
+    if (liveConfig && accessToken && activeOrgId) return;
     setCreatives((prev) =>
       prev.map((c) => (c.id === id ? { ...c, qaStatus: pass ? "pass" : "fail", apcaLc: pass ? 74.2 : 28.0 } : c)),
     );
     pushAudit("creative.qa", `${id} (${pass ? "pass" : "fail"})`);
+  }
+
+  async function handleQueueLiveRender(id: string) {
+    if (!liveConfig || !accessToken || !activeOrgId) return;
+    try {
+      const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
+      await api.queueRender(activeOrgId, id);
+      setCreatives((prev) => prev.map((c) => (c.id === id ? { ...c, productionState: "queued" } : c)));
+      pushAudit("creative.render_queued", id);
+    } catch {
+      setAuthStatusNote("Save a fal.ai BYOK key in BYOK Vault before queueing a live render.");
+    }
   }
 
   async function handleSetApproval(id: string, approvalState: ApprovalState) {
@@ -710,6 +723,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => {
+                  authSessionRef.current += 1;
                   clearStoredAccessToken();
                   setAccessToken(null);
                   setActiveOrgId(null);
@@ -897,34 +911,53 @@ export function App() {
                     </div>
                     {c.stage === "draft" && (
                       <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
-                        <button
-                          type="button"
-                          onClick={() => handleRunQa(c.id, true)}
-                          style={{
-                            background: "transparent",
-                            border: `1px solid ${PAPA_TOKENS.colors.stone}`,
-                            borderRadius: "6px",
-                            padding: "5px 10px",
-                            cursor: "pointer",
-                            color: PAPA_TOKENS.colors.deepInk,
-                          }}
-                        >
-                          Pass QA
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleRunQa(c.id, false)}
-                          style={{
-                            background: "transparent",
-                            border: `1px solid ${PAPA_TOKENS.colors.stone}`,
-                            borderRadius: "6px",
-                            padding: "5px 10px",
-                            cursor: "pointer",
-                            color: PAPA_TOKENS.colors.deepInk,
-                          }}
-                        >
-                          Flag Defect
-                        </button>
+                        {liveConfig && accessToken && activeOrgId ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleQueueLiveRender(c.id)}
+                            style={{
+                              background: "transparent",
+                              border: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                              borderRadius: "6px",
+                              padding: "5px 10px",
+                              cursor: "pointer",
+                              color: PAPA_TOKENS.colors.deepInk,
+                            }}
+                          >
+                            Queue Render
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleRunQa(c.id, true)}
+                              style={{
+                                background: "transparent",
+                                border: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                                borderRadius: "6px",
+                                padding: "5px 10px",
+                                cursor: "pointer",
+                                color: PAPA_TOKENS.colors.deepInk,
+                              }}
+                            >
+                              Pass QA
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRunQa(c.id, false)}
+                              style={{
+                                background: "transparent",
+                                border: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                                borderRadius: "6px",
+                                padding: "5px 10px",
+                                cursor: "pointer",
+                                color: PAPA_TOKENS.colors.deepInk,
+                              }}
+                            >
+                              Flag Defect
+                            </button>
+                          </>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleSetApproval(c.id, "approved")}
