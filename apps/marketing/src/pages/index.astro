@@ -25,17 +25,17 @@ const replaced = [
   { tool: "A chat thread", flaw: "Nobody knows which version got the yes." },
 ];
 
-// Each line states what the company's own site says the product is for (read 3 and 4 December 2026).
-// `makes` marks the tools whose site says they also make ad creative, the one job Papa. does.
 const others = [
-  { name: "Superscale", logo: "superscale.webp", does: "Research, static ads, and analytics in your AI chat.", makes: true },
-  { name: "Parker", logo: "parker.webp", does: "Creative strategy and briefs from your ad data.", makes: false },
-  { name: "Air", logo: "air.webp", does: "An agent that organises your library and scales creative.", makes: true },
-  { name: "Runway Ads", logo: "runway.webp", does: "Makes ad variants and publishes them to your ad accounts.", makes: true },
-  { name: "Runneth", logo: "runneth.webp", does: "A marketing agent for angles, statics, launches, and reports.", makes: true },
-  { name: "ElevenCreative", logo: "elevenlabs.webp", does: "A brand kit that styles AI images and video.", makes: true },
-  { name: "Motion", logo: "motion.webp", does: "Creative analytics for your ad accounts.", makes: false },
+  { name: "Superscale", logo: "superscale.webp" },
+  { name: "Parker", logo: "parker.webp" },
+  { name: "Air", logo: "air.webp" },
+  { name: "Runway Ads", logo: "runway.webp" },
+  { name: "Runneth", logo: "runneth.webp" },
+  { name: "ElevenCreative", logo: "elevenlabs.webp" },
+  { name: "Motion", logo: "motion.webp" },
 ];
+
+const specialist = ["granola", "coldbrew", "serum"] as const;
 
 const categories = [
   { name: "Food and drink", items: ["Packaged food", "Snacks and sweets", "Coffee, tea, and soft drinks", "Cakes and desserts"] },
@@ -279,22 +279,30 @@ const draftGrid = ["coldbrew", "oatlatte", "granola", "matcha", "serum", "hydrat
 
       <section class="pb-24 sm:pb-32">
         <h2 class="display max-w-[12em]">Not another AI marketing brain.</h2>
-        <p class="lede mt-4 max-w-[32rem]">They do a bit of everything. Papa. does production, properly.</p>
-        <ul class="mt-10 grid gap-x-10 sm:grid-cols-2">
-          {others.map((item) => (
-            <li class="flex items-center gap-4 border-t border-[#191B19]/15 py-4">
-              <img src={`/logos/${item.logo}`} alt="" width="36" height="36" loading="lazy" decoding="async" class="h-9 w-9 shrink-0 rounded-[9px]" />
-              <div class="flex min-w-0 flex-1 flex-col items-start gap-2 xl:flex-row xl:items-center xl:justify-between xl:gap-4">
-                <p class="text-[16px] leading-[1.35] text-[#6B6D66]"><span class="text-[#191B19]">{item.name}.</span> {item.does}</p>
-                {item.makes && <span class="shrink-0 whitespace-nowrap rounded-full bg-[#F1EFEA] px-2.5 py-1 text-[12px] text-[#191B19]">Papa. does the making</span>}
-              </div>
-            </li>
-          ))}
-          <li class="flex items-center gap-4 border-t border-[#191B19]/15 py-4">
-            <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] bg-[#191B19] text-[15px] font-semibold text-[#FBFAF7]">P<span class="ml-px inline-block h-[4px] w-[4px] self-end mb-[11px] rounded-full bg-[#3659CF]"></span></span>
-            <p class="text-[16px] leading-[1.35] text-[#191B19]">Papa. Production you can depend on. Keep your other tools for data, publishing, and storage.</p>
-          </li>
-        </ul>
+        <div class="mt-10 grid gap-4 md:grid-cols-2">
+          <div class="flex flex-col justify-between gap-10 rounded-[20px] bg-[#F1EFEA] p-6 sm:p-8">
+            <ul class="flex flex-wrap gap-2.5" aria-label="Other AI marketing tools">
+              {others.map((item) => (
+                <li><img src={`/logos/${item.logo}`} alt={item.name} title={item.name} width="44" height="44" loading="lazy" decoding="async" class="h-11 w-11 rounded-[11px]" /></li>
+              ))}
+            </ul>
+            <div>
+              <p class="text-[14px] text-[#6B6D66]">Other AI marketing tools</p>
+              <p class="mt-2 text-[28px] font-medium leading-[1.1] tracking-[-0.03em] text-[#191B19] sm:text-[34px]">A bit of everything. For any brand.</p>
+            </div>
+          </div>
+          <div class="flex flex-col justify-between gap-10 rounded-[20px] bg-[#191B19] p-6 text-[#FBFAF7] sm:p-8">
+            <div class="flex gap-2.5" aria-hidden="true">
+              {specialist.map((image) => (
+                <img src={`/samples/${image}-480.webp`} alt="" width="480" height="600" loading="lazy" decoding="async" class="aspect-[4/5] w-[30%] max-w-[120px] rounded-[10px] object-cover" />
+              ))}
+            </div>
+            <div>
+              <p class="text-[14px] text-[#FBFAF7]/55">Papa.</p>
+              <p class="mt-2 text-[28px] font-medium leading-[1.1] tracking-[-0.03em] sm:text-[34px]">Static ads. For food, drink, beauty, and wellness.</p>
+            </div>
+          </div>
+        </div>
       </section>
 
       <section class="pb-28 pt-4 text-center sm:pb-36">
