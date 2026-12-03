@@ -28,7 +28,7 @@ export function createFalClient(fetchImpl: typeof fetch = fetch): FalClient {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 45_000);
       try {
-        const res = await fetchImpl("https://fal.run/fal-ai/openai/gpt-image-2.5/sunburst/text-to-image", {
+        const res = await fetchImpl("https://fal.run/openai/gpt-image-2.5/sunburst/text-to-image", {
           method: "POST",
           headers: {
             "content-type": "application/json",

@@ -1,94 +1,45 @@
 ---
 import BaseLayout from "../layouts/BaseLayout.astro";
-import SyntheticAdCard from "../components/SyntheticAdCard.astro";
+import AdCard from "../components/AdCard.astro";
 
 const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "https://app.heypapa.pro";
 
 const showcase = [
-  {
-    variant: "serum" as const,
-    brand: "Sola Skin",
-    product: "Barrier Serum · 30 ml",
-    treatment: "HEADLINE" as const,
-    headline: "Calm redness in 14 days.",
-    subline: "2% centella extract.",
-    note: "HEADLINE. Approved copy, word for word, in the top safe zone.",
-  },
-  {
-    variant: "coldbrew" as const,
-    brand: "Kopi Lab",
-    product: "18h Cold Brew · 250 ml",
-    treatment: "HEADLINE" as const,
-    headline: "Steeped 18 hours. Never bitter.",
-    subline: "Single-origin Arabica. Zero sugar.",
-    note: "HEADLINE. Dark scene, high contrast. Easy to read on a phone.",
-  },
-  {
-    variant: "matcha" as const,
-    brand: "Uji Works",
-    product: "Ceremonial Matcha Tin · 30 g",
-    treatment: "WILD" as const,
-    note: "WILD. No text. The tin and the logo stop the scroll.",
-  },
-  {
-    variant: "sachet" as const,
-    brand: "Solis",
-    product: "Daily Hydration · 6 g Sachet",
-    treatment: "WILD" as const,
-    note: "WILD. True pack shape. No made-up label text.",
-  },
-];
+  { image: "serum", brand: "Sola Skin", treatment: "HEADLINE", tone: "dark", headline: "Calm skin, daily.", subline: "2% centella extract.", alt: "Sample ad: serum bottle on travertine with a headline", title: "HEADLINE", note: "Approved copy, word for word, in the top safe zone." },
+  { image: "coldbrew", brand: "Kopi Lab", treatment: "HEADLINE", tone: "light", headline: "Steeped 18 hours. Never bitter.", subline: "Single-origin Arabica. Zero sugar.", alt: "Sample ad: cold brew bottle on slate with a headline", title: "HEADLINE", note: "Dark scene, high contrast. Easy to read on a phone." },
+  { image: "matcha", brand: "Uji Works", treatment: "WILD", tone: "light", alt: "Sample ad: matcha tin beside a whisked bowl, no text", title: "WILD", note: "No text. The tin and the logo stop the scroll." },
+  { image: "hydration", brand: "Solis", treatment: "WILD", tone: "dark", alt: "Sample ad: electrolyte sachets beside sparkling water, no text", title: "WILD", note: "True pack shape. No made-up label text." },
+  { image: "granola", brand: "Fig & Oat", treatment: "WILD", tone: "light", alt: "Sample ad: granola pouch on a breakfast table, no text", title: "WILD", note: "A real moment. The pouch stays the hero." },
+  { image: "oatlatte", brand: "Kopi Lab", treatment: "HEADLINE", tone: "dark", headline: "Six cartons. Ready to pour.", subline: "Oat latte, delivered monthly.", alt: "Sample ad: oat latte carton with a headline", title: "HEADLINE", note: "An offer, stated plainly. Nothing invented." },
+] as const;
 ---
 
 <BaseLayout
   title="Examples | Papa."
   description="Sample 4:5 static ads in both Papa. styles, WILD and HEADLINE, for food, drink, skincare, and wellness brands."
 >
-  <section class="mx-auto max-w-6xl px-5 py-16 sm:px-8 lg:py-24">
-    <div class="max-w-2xl space-y-4">
-      <p class="text-[12px] font-semibold uppercase tracking-[0.1em] text-[#3659CF]">
-        Examples
+  <section class="mx-auto max-w-[1320px] px-5 pb-28 pt-14 sm:px-10 sm:pt-24">
+    <div class="mx-auto max-w-[46rem] text-center">
+      <p class="text-[14px] text-[#6B6D66]">Examples</p>
+      <h1 class="display mt-4">Two styles. One rule: the pack stays true.</h1>
+      <p class="lede mx-auto mt-5 max-w-[32rem]">
+        Samples with made-up brands and blank packs. We never show client work without
+        written permission.
       </p>
-      <h1 class="text-4xl font-semibold leading-[1.08] tracking-[-0.03em] sm:text-5xl">
-        Two styles. One rule: the pack stays true.
-      </h1>
-      <p class="text-[16px] leading-relaxed text-[#585B55]">
-        These are samples with made-up brands. We never show client work without written
-        permission.
-      </p>
+      <div class="mt-7 flex flex-wrap justify-center gap-2">
+        <a href={workspaceUrl} class="btn btn-ink">Try the demo</a>
+        <a href="/pricing" class="btn btn-line">See pricing</a>
+      </div>
     </div>
 
-    <div class="mt-12 grid gap-10 md:grid-cols-2">
+    <div class="mt-16 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
       {showcase.map((item) => (
-        <div class="rounded-2xl border border-[#DDDAD1] bg-white p-6 space-y-4">
-          <SyntheticAdCard
-            variant={item.variant}
-            brand={item.brand}
-            product={item.product}
-            treatment={item.treatment}
-            headline={item.headline}
-            subline={item.subline}
-          />
-          <p class="border-t border-[#DDDAD1] pt-4 text-[14px] leading-relaxed text-[#585B55]">
-            {item.note}
-          </p>
-        </div>
+        <article class="tile p-5">
+          <h2 class="tile-title">{item.title}</h2>
+          <p class="tile-sub min-h-[2.6em]">{item.note}</p>
+          <AdCard {...item} class="mt-8 text-[14px]" />
+        </article>
       ))}
-    </div>
-
-    <div class="mt-14 flex flex-wrap gap-3">
-      <a
-        href={workspaceUrl}
-        class="inline-flex items-center rounded-xl bg-[#3659CF] px-6 py-3 text-[14px] font-semibold text-white transition-colors hover:bg-[#2947AD]"
-      >
-        Try the demo
-      </a>
-      <a
-        href="/pricing"
-        class="inline-flex items-center rounded-xl border border-[#DDDAD1] bg-white px-6 py-3 text-[14px] font-semibold text-[#191B19] transition-colors hover:border-[#3659CF]"
-      >
-        See pricing
-      </a>
     </div>
   </section>
 </BaseLayout>

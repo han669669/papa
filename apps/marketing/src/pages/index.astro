@@ -1,381 +1,259 @@
 ---
 import BaseLayout from "../layouts/BaseLayout.astro";
-import SyntheticAdCard from "../components/SyntheticAdCard.astro";
+import AdCard from "../components/AdCard.astro";
 
 const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "https://app.heypapa.pro";
+
+const fan = [
+  { image: "granola", brand: "Fig & Oat", treatment: "WILD", tone: "light", alt: "Sample ad: granola pouch on a breakfast table", cls: "-rotate-[14deg] translate-y-[22%]" },
+  { image: "matcha", brand: "Uji Works", treatment: "WILD", tone: "light", alt: "Sample ad: matcha tin beside a whisked bowl", cls: "-rotate-[7deg] translate-y-[7%]" },
+  { image: "coldbrew", brand: "Kopi Lab", treatment: "HEADLINE", tone: "light", headline: "Steeped 18 hours. Never bitter.", subline: "Single-origin Arabica. Zero sugar.", alt: "Sample ad: cold brew bottle on slate with ice", cls: "z-10" },
+  { image: "serum", brand: "Sola Skin", treatment: "HEADLINE", tone: "dark", headline: "Calm skin, daily.", subline: "2% centella extract.", alt: "Sample ad: serum bottle on travertine", cls: "rotate-[7deg] translate-y-[7%]" },
+  { image: "hydration", brand: "Solis", treatment: "WILD", tone: "dark", alt: "Sample ad: electrolyte sachets beside sparkling water", cls: "rotate-[14deg] translate-y-[22%]" },
+] as const;
+
+const flowIn = [
+  { group: "Your brand", items: ["Products", "Pack photos", "Logo", "Facts and rules"] },
+  { group: "Your brief", items: ["Style: WILD or HEADLINE", "Your exact headline", "2, 6, or 10 drafts"] },
+];
+const flowOut = [
+  { group: "You get", items: ["Drafts", "Checks on every draft", "Full-size finals", "Client review link", "Export pack"] },
+  { group: "Optional: your AI", items: ["Claude", "ChatGPT", "Codex", "Devin"] },
+];
 ---
 
 <BaseLayout
   title="Papa. | On-brand static ads for every brand you run"
-  description="Make client-ready static ads for food, drink, skincare, and wellness brands. Real packaging. Verified claims. One place to approve."
+  description="Make client-ready static ads for food, drink, skincare, and wellness brands. Real packaging. Your exact words. One place to approve."
   darkHero={true}
 >
-  <!-- 1. Outcome-led Hero -->
-  <section class="bg-[#141514] text-[#F5F3EE] border-b border-white/10">
-    <div class="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-28">
-      <div class="grid items-center gap-14 lg:grid-cols-12">
-        <div class="lg:col-span-7 space-y-7">
-          <h1 class="text-4xl font-semibold leading-[1.06] tracking-[-0.035em] text-[#F5F3EE] sm:text-5xl lg:text-[56px]">
-            More client-ready static ads. Every brand. Always on-brand.
-          </h1>
-
-          <p class="max-w-xl text-[17px] leading-relaxed text-[#B5B2AA]">
-            For agencies and in-house teams selling food, drink, skincare, and wellness.
-            Real packaging. Verified claims. One place to approve.
-          </p>
-
-          <div class="flex flex-wrap items-center gap-3 pt-1">
-            <a
-              href="/pricing"
-              class="inline-flex items-center rounded-xl bg-[#3659CF] px-6 py-3.5 text-[15px] font-semibold text-white transition-colors hover:bg-[#2947AD]"
-            >
-              Get started
-            </a>
-            <a
-              href={workspaceUrl}
-              class="inline-flex items-center rounded-xl border border-white/18 bg-white/[0.04] px-6 py-3.5 text-[15px] font-medium text-[#F5F3EE] transition-colors hover:bg-white/[0.09]"
-            >
-              Try the demo
-            </a>
+  <section class="relative overflow-hidden text-[#FBFAF7]">
+    <div class="mx-auto max-w-[1320px] px-5 pb-20 pt-8 text-center sm:px-10 sm:pb-28 sm:pt-12">
+      <div class="mx-auto flex max-w-[980px] items-start justify-center" aria-label="Sample ads">
+        {fan.map((ad, i) => (
+          <div class:list={["w-[40%] shrink-0 sm:w-[21%]", i > 0 && "-ml-[12%] sm:-ml-[2.5%]", (i === 0 || i === 4) && "hidden sm:block", ad.cls]}>
+            <AdCard {...ad} eager={true} class="shadow-[0_30px_60px_-24px_rgba(0,0,0,0.9)] ring-1 ring-white/10 text-[10px] sm:text-[13px]" />
           </div>
-
-          <div class="flex flex-wrap gap-x-6 gap-y-2 border-t border-white/10 pt-6 text-[13px] text-[#B5B2AA]">
-            <span>Made for packaged goods</span>
-            <span>Unlimited seats</span>
-            <span>No AI agent needed</span>
-          </div>
-        </div>
-
-        <div class="lg:col-span-5">
-          <div class="rounded-2xl border border-white/12 bg-[#1D1F1D] p-4 shadow-2xl">
-            <SyntheticAdCard
-              variant="serum"
-              brand="Sola Skin"
-              product="Barrier Serum 30 ml"
-              treatment="HEADLINE"
-              headline="Calm redness in 14 days."
-              subline="2% centella extract."
-              caption="Sample ad · 4:5"
-              size="hero"
-            />
-          </div>
-        </div>
+        ))}
       </div>
-    </div>
-  </section>
 
-  <!-- 2. Curated Creative Gallery (Honestly labelled synthetic examples) -->
-  <section class="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
-    <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-      <div>
-        <p class="text-[12px] font-semibold uppercase tracking-[0.1em] text-[#3659CF]">
-          Examples
-        </p>
-        <h2 class="mt-2 text-3xl font-semibold tracking-[-0.03em] sm:text-4xl">
-          The product looks like the product.
-        </h2>
-      </div>
-      <p class="max-w-md text-[14px] leading-relaxed text-[#585B55]">
-        Sample 4:5 ads for Meta and Instagram feeds. Brands are made up.
+      <h1 class="display mx-auto mt-16 max-w-[15em] sm:mt-24">
+        More client-ready static ads. Every brand. Always on-brand.
+      </h1>
+      <p class="mx-auto mt-5 max-w-[34rem] text-[17px] leading-snug text-[#FBFAF7]/60">
+        For agencies and in-house teams in food, drink, skincare, and wellness.
+        Real packaging. Your exact words. One place to approve.
       </p>
-    </div>
-
-    <div class="mt-10 grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
-      <SyntheticAdCard
-        variant="coldbrew"
-        brand="Kopi Lab"
-        product="18h Cold Brew · 250 ml"
-        treatment="HEADLINE"
-        headline="Steeped 18 hours. Never bitter."
-        subline="Single-origin Arabica. Zero sugar."
-      />
-      <SyntheticAdCard
-        variant="matcha"
-        brand="Uji Works"
-        product="Ceremonial Matcha Tin · 30 g"
-        treatment="WILD"
-      />
-      <SyntheticAdCard
-        variant="serum"
-        brand="Sola Skin"
-        product="Barrier Serum · 30 ml"
-        treatment="HEADLINE"
-        headline="Calm redness in 14 days."
-        subline="2% centella extract."
-      />
-      <SyntheticAdCard
-        variant="sachet"
-        brand="Solis"
-        product="Daily Hydration · 6 g Sachet"
-        treatment="WILD"
-      />
-    </div>
-
-    <div class="mt-8">
-      <a href="/examples" class="inline-flex text-[14px] font-semibold text-[#3659CF] hover:underline">
-        See all examples &rarr;
-      </a>
+      <div class="mt-8 flex flex-wrap items-center justify-center gap-2">
+        <a href="/pricing" class="btn btn-chalk">Get started</a>
+        <a href={workspaceUrl} class="btn btn-line-dark">Try the demo</a>
+      </div>
+      <p class="mt-5 text-[13px] text-[#FBFAF7]/45">Sample ads. Brands are made up.</p>
     </div>
   </section>
 
-  <!-- 3. Production Workflow -->
-  <section class="border-y border-[#DDDAD1] bg-white">
-    <div class="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
-      <div class="max-w-2xl">
-        <p class="text-[12px] font-semibold uppercase tracking-[0.1em] text-[#585B55]">
-          How it works
-        </p>
-        <h2 class="mt-2 text-3xl font-semibold tracking-[-0.03em] sm:text-4xl">
-          Set up once. Ship every week.
-        </h2>
-      </div>
-
-      <div class="mt-12 grid gap-8 md:grid-cols-3">
-        <div class="border-t-2 border-[#191B19] pt-5 space-y-2.5">
-          <p class="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#3659CF]">
-            01. Brand Brain
-          </p>
-          <h3 class="text-[18px] font-semibold tracking-[-0.015em]">
-            Add products, packshots, and facts
-          </h3>
-          <p class="text-[14px] leading-relaxed text-[#585B55]">
-            Each brand keeps its own products, pack photos, claims, and rules. Reused on every
-            campaign.
-          </p>
+  <div class="sheet">
+    <div class="mx-auto max-w-[1320px] px-5 sm:px-10">
+      <section aria-label="Key facts" class="grid gap-10 py-20 text-center sm:grid-cols-3 sm:py-24">
+        <div>
+          <p class="figure-xl">4:5</p>
+          <p class="mt-3 text-[15px] text-[#6B6D66]">built for Meta and Instagram feeds</p>
         </div>
-
-        <div class="border-t-2 border-[#191B19] pt-5 space-y-2.5">
-          <p class="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#3659CF]">
-            02. Drafts
-          </p>
-          <h3 class="text-[18px] font-semibold tracking-[-0.015em]">
-            Get drafts. Catch mistakes early.
-          </h3>
-          <p class="text-[14px] leading-relaxed text-[#585B55]">
-            Make 2, 6, or 10 drafts per brief. Checks flag warped packs and hard-to-read text
-            before anyone reviews.
-          </p>
+        <div>
+          <p class="figure-xl">2</p>
+          <p class="mt-3 text-[15px] text-[#6B6D66]">ad styles: WILD and HEADLINE</p>
         </div>
-
-        <div class="border-t-2 border-[#191B19] pt-5 space-y-2.5">
-          <p class="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#3659CF]">
-            03. Approve
-          </p>
-          <h3 class="text-[18px] font-semibold tracking-[-0.015em]">
-            Approve. Share. Export.
-          </h3>
-          <p class="text-[14px] leading-relaxed text-[#585B55]">
-            Turn picks into full-size finals. Send clients a review link. Download the pack.
-          </p>
+        <div>
+          <p class="figure-xl">$0</p>
+          <p class="mt-3 text-[15px] text-[#6B6D66]">seat fees. Invite everyone.</p>
         </div>
-      </div>
-    </div>
-  </section>
+      </section>
 
-  <!-- 4. Agency and In-House Use Cases -->
-  <section class="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
-    <div class="grid gap-8 lg:grid-cols-2">
-      <div class="rounded-2xl border border-[#DDDAD1] bg-white p-8 space-y-4">
-        <p class="text-[12px] font-semibold uppercase tracking-[0.1em] text-[#3659CF]">For agencies</p>
-        <h3 class="text-2xl font-semibold tracking-[-0.025em]">
-          Run every client brand from one place.
-        </h3>
-        <p class="text-[14px] leading-relaxed text-[#585B55]">
-          Each client stays separate. Invite your team and clients. No seat fees.
-        </p>
-        <a href="/agencies" class="inline-flex text-[14px] font-semibold text-[#3659CF] hover:underline">
-          For agencies &rarr;
-        </a>
-      </div>
-
-      <div class="rounded-2xl border border-[#DDDAD1] bg-white p-8 space-y-4">
-        <p class="text-[12px] font-semibold uppercase tracking-[0.1em] text-[#3659CF]">
-          For in-house teams
-        </p>
-        <h3 class="text-2xl font-semibold tracking-[-0.025em]">
-          Fresh ads every week. Still on-brand.
-        </h3>
-        <p class="text-[14px] leading-relaxed text-[#585B55]">
-          Lock your claims and pack photos once. Test new angles fast without drifting off-brand.
-        </p>
-        <a href="/in-house" class="inline-flex text-[14px] font-semibold text-[#3659CF] hover:underline">
-          For in-house teams &rarr;
-        </a>
-      </div>
-    </div>
-  </section>
-
-  <!-- 5 & 6. Brand Brain Fidelity + WILD vs HEADLINE -->
-  <section class="border-y border-[#DDDAD1] bg-[#ECE8DF]/55">
-    <div class="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
-      <div class="grid gap-12 lg:grid-cols-12 items-start">
-        <div class="lg:col-span-5 space-y-4">
-          <p class="text-[12px] font-semibold uppercase tracking-[0.1em] text-[#585B55]">
-            Two ad styles
-          </p>
-          <h2 class="text-3xl font-semibold tracking-[-0.03em]">
-            Accuracy first. Looks second.
-          </h2>
-          <p class="text-[15px] leading-relaxed text-[#585B55]">
-            Most image tools warp bottles and garble text. Papa. keeps your real pack, logo, and
-            copy separate from the scene, so you can check every draft.
-          </p>
-        </div>
-
-        <div class="lg:col-span-7 grid gap-5 sm:grid-cols-2">
-          <div class="rounded-2xl border border-[#DDDAD1] bg-white p-6 space-y-3">
-            <span class="inline-block rounded-full bg-[#ECE8DF] px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.06em]">
-              WILD · Visual-led
-            </span>
-            <h3 class="text-[18px] font-semibold">The product does the talking</h3>
-            <p class="text-[14px] leading-relaxed text-[#585B55]">
-              Bold visuals. Your real logo. No text on the image.
-            </p>
-          </div>
-          <div class="rounded-2xl border border-[#DDDAD1] bg-white p-6 space-y-3">
-            <span class="inline-block rounded-full bg-[#E9EEFB] px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#3659CF]">
-              HEADLINE · Copy-led
-            </span>
-            <h3 class="text-[18px] font-semibold">Your words, exactly</h3>
-            <p class="text-[14px] leading-relaxed text-[#585B55]">
-              Your headline and logo, placed cleanly. Papa. never writes or changes claims.
-            </p>
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- 7. Optional External AI via Remote MCP -->
-  <section class="bg-[#141514] text-[#F5F3EE]">
-    <div class="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
-      <div class="grid gap-12 lg:grid-cols-12 items-center">
-        <div class="lg:col-span-6 space-y-4">
-          <p class="text-[12px] font-semibold uppercase tracking-[0.1em] text-[#8DA9F6]">
-            Optional
-          </p>
-          <h2 class="text-3xl font-semibold tracking-[-0.03em] sm:text-4xl">
-            Use the app. Or let your AI drive it.
-          </h2>
-          <p class="text-[15px] leading-relaxed text-[#B5B2AA]">
-            Connect Claude, ChatGPT, Codex, or Devin over MCP. You approve each one. Revoke any
-            time. Papa. runs no AI of its own.
-          </p>
-          <div class="pt-2">
-            <a href="/mcp" class="inline-flex text-[14px] font-semibold text-[#8DA9F6] hover:underline">
-              How MCP works &rarr;
-            </a>
+      <section class="pb-24 sm:pb-32">
+        <div class="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
+          <h2 class="display max-w-[12em]">Set up once. Ship every week.</h2>
+          <div class="max-w-[22rem]">
+            <p class="lede">From product facts to approved finals, in one place.</p>
+            <a href="/product" class="btn btn-ink mt-4">See how it works</a>
           </div>
         </div>
 
-        <div class="lg:col-span-6">
-          <div class="rounded-2xl border border-white/12 bg-[#1D1F1D] p-6 space-y-4 text-[14px]">
-            <p class="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#8DA9F6]">
-              What a connected AI can do
-            </p>
-            <ul class="space-y-2.5 text-[#D6D3CB]">
-              <li>1. Read and update products, facts, and pack photos.</li>
-              <li>2. Write briefs, start drafts, and read check results.</li>
-              <li>3. Approve, share review links, and export.</li>
+        <div class="mt-10 grid gap-2.5 lg:grid-cols-3">
+          <article class="tile flex min-h-[440px] flex-col p-5">
+            <h3 class="tile-title">Brand Brain</h3>
+            <p class="tile-sub">Products, pack photos, facts. Saved once.</p>
+            <div class="mt-auto rounded-2xl bg-white p-4 shadow-[0_1px_0_rgba(25,27,25,0.04)]">
+              <p class="text-[13px] text-[#6B6D66]">Kopi Lab · Ready to make ads</p>
+              <ul class="mt-3 space-y-2 text-[14px]">
+                {["Brand added", "A product", "Product lock photo", "A verified fact"].map((row) => (
+                  <li class="flex items-center justify-between gap-3 border-t border-[#EFECE5] pt-2">
+                    <span>{row}</span>
+                    <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" aria-label="Done"><circle cx="8" cy="8" r="8" fill="#191B19" /><path d="m4.8 8.2 2.1 2.1 4.3-4.6" stroke="#FBFAF7" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </article>
+
+          <article class="tile tile-dark flex min-h-[440px] flex-col p-5">
+            <h3 class="tile-title">Drafts</h3>
+            <p class="tile-sub">2, 6, or 10 per brief.</p>
+            <div class="mt-auto grid grid-cols-3 gap-2 pt-8 text-[7px]">
+              <AdCard image="coldbrew" brand="Kopi Lab" treatment="WILD" tone="light" alt="Draft: cold brew bottle on slate" class="!rounded-lg" />
+              <AdCard image="oatlatte" brand="Kopi Lab" treatment="WILD" tone="dark" alt="Draft: oat latte carton on steel" class="!rounded-lg translate-y-[-14%]" />
+              <AdCard image="granola" brand="Fig & Oat" treatment="WILD" tone="light" alt="Draft: granola pouch at breakfast" class="!rounded-lg" />
+            </div>
+          </article>
+
+          <article class="tile tile-dark flex min-h-[440px] flex-col p-5">
+            <h3 class="tile-title">Checks</h3>
+            <p class="tile-sub">Warped packs and unreadable text get flagged.</p>
+            <ul class="mt-auto space-y-2 text-[14px]">
+              {[["Pack matches the product photo", "Passed"], ["Logo is the real logo", "Passed"], ["Headline is readable", "Clear (74)"], ["Text matches your words", "Exact"]].map(([k, v]) => (
+                <li class="flex items-center justify-between gap-3 rounded-xl bg-white/[0.06] px-3.5 py-2.5">
+                  <span class="text-[#FBFAF7]/70">{k}</span>
+                  <span>{v}</span>
+                </li>
+              ))}
             </ul>
-            <p class="border-t border-white/10 pt-4 text-[13px] text-[#B5B2AA]">
-              It can never see other workspaces or your API keys.
-            </p>
+          </article>
+        </div>
+
+        <div class="mt-2.5 grid gap-2.5 lg:grid-cols-3">
+          <article class="tile flex min-h-[400px] flex-col p-5">
+            <h3 class="tile-title">Approve</h3>
+            <p class="tile-sub">Send clients one link. Revoke any time.</p>
+            <div class="mt-auto flex flex-col items-center pb-2 pt-8">
+              <div class="flex items-center justify-center text-[7px]">
+                <AdCard image="serum" brand="Sola Skin" treatment="WILD" alt="Final: serum bottle" class="w-24 -rotate-6 !rounded-lg shadow-lg" />
+                <AdCard image="matcha" brand="Uji Works" treatment="WILD" tone="light" alt="Final: matcha tin" class="z-10 -mx-5 w-28 !rounded-lg shadow-xl" />
+                <AdCard image="hydration" brand="Solis" treatment="WILD" alt="Final: electrolyte sachets" class="w-24 rotate-6 !rounded-lg shadow-lg" />
+              </div>
+              <p class="mt-6 text-[15px]">3 finals ready for Uji Works</p>
+              <span class="chip mt-3"><span class="chip-dot"><svg class="h-2.5 w-2.5" viewBox="0 0 12 12" fill="none"><path d="M5 7a2.5 2.5 0 0 0 3.5 0l1.8-1.8A2.5 2.5 0 0 0 6.8 1.7M7 5a2.5 2.5 0 0 0-3.5 0L1.7 6.8A2.5 2.5 0 0 0 5.2 10.3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" /></svg></span>Copy review link</span>
+            </div>
+          </article>
+
+          <article class="tile flex min-h-[400px] flex-col p-5 lg:col-span-2">
+            <h3 class="tile-title">Finals</h3>
+            <p class="tile-sub">Pick a draft. Get it full size.</p>
+            <div class="mt-auto grid items-end gap-4 rounded-2xl bg-[#E9E6DF] p-5 sm:grid-cols-[auto_1fr_auto]">
+              <div class="text-[7px]">
+                <AdCard image="serum" brand="Sola Skin" treatment="HEADLINE" headline="Calm skin, daily." alt="Draft of the serum ad" class="w-28 !rounded-lg" />
+                <p class="mt-2 font-mono text-[11px] text-[#6B6D66]">Draft · 1024 × 1280</p>
+              </div>
+              <div class="hidden items-center gap-2 self-center sm:flex" aria-hidden="true">
+                <span class="h-px flex-1 bg-[#191B19]/25"></span>
+                <span class="rounded-full bg-white px-3 py-1 text-[13px]">Approved</span>
+                <span class="h-px flex-1 bg-[#191B19]/25"></span>
+              </div>
+              <div class="text-[11px]">
+                <AdCard image="serum" brand="Sola Skin" treatment="HEADLINE" headline="Calm skin, daily." subline="2% centella extract." alt="Final of the serum ad" class="w-44 !rounded-xl shadow-[0_24px_40px_-24px_rgba(25,27,25,0.5)]" />
+                <p class="mt-2 font-mono text-[11px] text-[#6B6D66]">Final · 1536 × 1920</p>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <section class="mx-auto max-w-[46rem] py-10 text-center">
+        <h2 class="display"><span class="text-[#8F8F86]">Image tools guess your product.</span> Papa. keeps it real.</h2>
+        <p class="lede mx-auto mt-5 max-w-[36rem]">
+          Your real pack, your real logo, and your exact words stay separate from the scene.
+          Papa. never writes or changes a claim. You approve every ad.
+        </p>
+        <a href="/examples" class="btn btn-ink mt-6">See examples</a>
+      </section>
+
+      <section aria-label="How Papa. fits together" class="py-16 sm:py-24">
+        <div class="grid items-center gap-8 lg:grid-cols-[1fr_auto_1fr] lg:gap-0">
+          <div class="space-y-6">
+            {flowIn.map((g) => (
+              <div>
+                <p class="mb-2 text-[13px] text-[#6B6D66]">{g.group}</p>
+                <ul class="space-y-1.5">
+                  {g.items.map((item) => (
+                    <li class="flex items-center">
+                      <span class="chip w-full max-w-[17rem]"><span class="chip-dot text-[10px]">+</span>{item}</span>
+                      <span class="hidden h-px flex-1 bg-[#191B19]/15 lg:block" aria-hidden="true"></span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+
+          <div class="relative mx-auto flex h-44 w-44 items-center justify-center rounded-[28px] border border-[#DDDAD1] bg-[#F1EFEA] lg:mx-0 lg:h-56 lg:w-56">
+            <div class="absolute inset-3 rounded-[20px] border border-dashed border-[#191B19]/15"></div>
+            <svg class="h-16 w-16 text-[#191B19] lg:h-20 lg:w-20" viewBox="0 0 64 64" fill="none" aria-label="Papa.">
+              <rect x="12" y="8" width="12" height="48" fill="currentColor" />
+              <path d="M29 8H37.5C46.6127 8 54 15.3873 54 24.5C54 33.6127 46.6127 41 37.5 41H29V29.5H37C40.0376 29.5 42.5 27.2614 42.5 24.5C42.5 21.7386 40.0376 19.5 37 19.5H29V8Z" fill="currentColor" />
+              <circle cx="46.5" cy="49.5" r="6.5" fill="#3659CF" />
+            </svg>
+          </div>
+
+          <div class="space-y-6">
+            {flowOut.map((g) => (
+              <div>
+                <p class="mb-2 text-[13px] text-[#6B6D66] lg:pl-[calc(100%-17rem)]">{g.group}</p>
+                <ul class="space-y-1.5">
+                  {g.items.map((item) => (
+                    <li class="flex items-center">
+                      <span class="hidden h-px flex-1 bg-[#191B19]/15 lg:block" aria-hidden="true"></span>
+                      <span class="chip w-full max-w-[17rem]"><span class="chip-dot text-[10px]">→</span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
           </div>
         </div>
-      </div>
+        <p class="mt-8 text-center text-[14px] text-[#6B6D66]">
+          Papa. runs no AI of its own. Connect yours over <a href="/mcp" class="ulink text-[#191B19]">MCP</a>, or just use the app.
+        </p>
+      </section>
+
+      <section class="grid gap-2.5 pb-24 sm:pb-32 lg:grid-cols-2">
+        <article class="tile grid gap-6 p-5 sm:grid-cols-2 sm:items-end">
+          <div class="self-start">
+            <h3 class="tile-title">WILD</h3>
+            <p class="tile-sub">The product does the talking. Real logo. No text on the image.</p>
+          </div>
+          <AdCard image="matcha" brand="Uji Works" treatment="WILD" tone="light" alt="WILD sample: matcha tin and bowl, no headline" class="text-[11px]" />
+        </article>
+        <article class="tile grid gap-6 p-5 sm:grid-cols-2 sm:items-end">
+          <div class="self-start">
+            <h3 class="tile-title">HEADLINE</h3>
+            <p class="tile-sub">Your words, placed exactly. Never rewritten.</p>
+          </div>
+          <AdCard image="oatlatte" brand="Kopi Lab" treatment="HEADLINE" headline="Six cartons. Ready to pour." subline="Oat latte, delivered monthly." alt="HEADLINE sample: oat latte carton with headline" class="text-[11px]" />
+        </article>
+        <a href="/agencies" class="tile group flex min-h-[200px] flex-col justify-between p-5 transition-colors hover:bg-[#E9E6DF]">
+          <div>
+            <h3 class="tile-title">For agencies</h3>
+            <p class="tile-sub">Every client brand in one place. Each stays separate.</p>
+          </div>
+          <span class="text-[15px]">Learn more <span class="inline-block transition-transform group-hover:translate-x-0.5">→</span></span>
+        </a>
+        <a href="/in-house" class="tile group flex min-h-[200px] flex-col justify-between p-5 transition-colors hover:bg-[#E9E6DF]">
+          <div>
+            <h3 class="tile-title">For in-house teams</h3>
+            <p class="tile-sub">Fresh ads every week. Still on-brand.</p>
+          </div>
+          <span class="text-[15px]">Learn more <span class="inline-block transition-transform group-hover:translate-x-0.5">→</span></span>
+        </a>
+      </section>
+
+      <section class="pb-28 pt-4 text-center sm:pb-36">
+        <svg class="mx-auto h-16 w-16 text-[#191B19]" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <rect x="12" y="8" width="12" height="48" fill="currentColor" />
+          <path d="M29 8H37.5C46.6127 8 54 15.3873 54 24.5C54 33.6127 46.6127 41 37.5 41H29V29.5H37C40.0376 29.5 42.5 27.2614 42.5 24.5C42.5 21.7386 40.0376 19.5 37 19.5H29V8Z" fill="currentColor" />
+          <circle cx="46.5" cy="49.5" r="6.5" fill="#3659CF" />
+        </svg>
+        <h2 class="display mt-8">Make your first drafts.</h2>
+        <a href="/pricing" class="btn btn-ink mt-7">Get started</a>
+        <p class="mt-4 text-[14px] text-[#6B6D66]">From US$49 a month. <a href="/pricing" class="ulink text-[#191B19]">See pricing</a></p>
+      </section>
     </div>
-  </section>
-
-  <!-- 8. Transparent Pricing Summary -->
-  <section class="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
-    <div class="rounded-2xl border border-[#DDDAD1] bg-white p-8 sm:p-12">
-      <div class="grid gap-8 lg:grid-cols-12 items-center">
-        <div class="lg:col-span-8 space-y-3">
-          <p class="text-[12px] font-semibold uppercase tracking-[0.1em] text-[#3659CF]">
-            Pricing
-          </p>
-          <h2 class="text-3xl font-semibold tracking-[-0.03em]">
-            From US$49 a month. No seat fees.
-          </h2>
-          <p class="text-[15px] leading-relaxed text-[#585B55]">
-            Pay per active brand. Bring your own image and research keys. We add no markup.
-          </p>
-        </div>
-        <div class="lg:col-span-4 flex lg:justify-end">
-          <a
-            href="/pricing"
-            class="inline-flex items-center rounded-xl bg-[#3659CF] px-6 py-3.5 text-[15px] font-semibold text-white transition-colors hover:bg-[#2947AD]"
-          >
-            Compare plans
-          </a>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- 9. Plain-English FAQ & Final CTA -->
-  <section class="border-t border-[#DDDAD1] bg-white">
-    <div class="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
-      <div class="grid gap-12 lg:grid-cols-12">
-        <div class="lg:col-span-5 space-y-3">
-          <p class="text-[12px] font-semibold uppercase tracking-[0.1em] text-[#585B55]">FAQ</p>
-          <h2 class="text-3xl font-semibold tracking-[-0.03em]">Straight answers</h2>
-        </div>
-
-        <div class="lg:col-span-7 divide-y divide-[#DDDAD1]">
-          <div class="py-5 first:pt-0">
-            <h3 class="text-[16px] font-semibold">Do I need an AI agent?</h3>
-            <p class="mt-2 text-[14px] leading-relaxed text-[#585B55]">
-              No. Everything works in the web app.
-            </p>
-          </div>
-          <div class="py-5">
-            <h3 class="text-[16px] font-semibold">Will my ads perform better?</h3>
-            <p class="mt-2 text-[14px] leading-relaxed text-[#585B55]">
-              We don't promise results. We help you make accurate ads faster, so you can test more.
-            </p>
-          </div>
-          <div class="py-5">
-            <h3 class="text-[16px] font-semibold">Does it post to Meta for me?</h3>
-            <p class="mt-2 text-[14px] leading-relaxed text-[#585B55]">
-              No. We never touch your ad accounts or budgets. You export and launch.
-            </p>
-          </div>
-          <div class="py-5">
-            <h3 class="text-[16px] font-semibold">What products can I use?</h3>
-            <p class="mt-2 text-[14px] leading-relaxed text-[#585B55]">
-              Packaged food, snacks, coffee, tea, soft drinks, skincare, beauty, and everyday
-              supplements. Not alcohol, tobacco, cannabis, medicines, or medical devices.
-            </p>
-          </div>
-        </div>
-      </div>
-
-      <div class="mt-16 flex flex-col items-start justify-between gap-6 rounded-2xl bg-[#141514] p-8 text-[#F5F3EE] sm:flex-row sm:items-center sm:p-10">
-        <div class="space-y-1.5">
-          <h3 class="text-2xl font-semibold tracking-[-0.025em]">
-            See it for yourself.
-          </h3>
-          <p class="text-[14px] text-[#B5B2AA]">
-            The demo is ready. No sign-up.
-          </p>
-        </div>
-        <div class="flex flex-wrap gap-3">
-          <a
-            href="/pricing"
-            class="inline-flex items-center rounded-xl bg-[#3659CF] px-5 py-3 text-[14px] font-semibold text-white transition-colors hover:bg-[#2947AD]"
-          >
-            Get started
-          </a>
-          <a
-            href={workspaceUrl}
-            class="inline-flex items-center rounded-xl border border-white/20 px-5 py-3 text-[14px] font-medium text-[#F5F3EE] transition-colors hover:bg-white/10"
-          >
-            Try the demo
-          </a>
-        </div>
-      </div>
-    </div>
-  </section>
+  </div>
 </BaseLayout>

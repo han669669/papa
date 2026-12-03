@@ -87,26 +87,26 @@
 
 :root {
   /* Papa. approved brand palette mapped to shadcn + Fluid Functionalism tokens */
-  --background: #F5F3EE;
+  --background: #FBFAF7;
   --foreground: #191B19;
   --card: #FFFFFF;
   --card-foreground: #191B19;
   --popover: #FFFFFF;
   --popover-foreground: #191B19;
   --primary: #191B19;
-  --primary-foreground: #F5F3EE;
-  --secondary: #ECE8DF;
+  --primary-foreground: #FBFAF7;
+  --secondary: #F1EFEA;
   --secondary-foreground: #191B19;
-  --muted: #ECE8DF;
-  --muted-foreground: #585B55;
-  --accent: #E6E2D8;
+  --muted: #F1EFEA;
+  --muted-foreground: #6B6D66;
+  --accent: #E9E6DF;
   --accent-foreground: #191B19;
   --destructive: #B83227;
   --destructive-light: #FCECEB;
-  --border: #DDDAD1;
+  --border: #E6E3DB;
   --input: #D5D1C7;
   --ring: #3659CF;
-  --radius: 0.75rem;
+  --radius: 0.875rem;
 
   /* Fluid Functionalism surface & accent tokens */
   --fluid-accent: #3659CF;
@@ -156,6 +156,10 @@
 @layer base {
   html {
     font-optical-sizing: auto;
+    background-color: #0B0C0B;
+  }
+  h1, h2, h3 {
+    text-wrap: balance;
   }
   * {
     border-color: var(--border);

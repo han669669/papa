@@ -14,6 +14,19 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 export function createDataApiDb(config: DataApiConfig) {
   const client = new RDSDataClient({ region: config.region ?? "ap-southeast-2" });
+  // Aurora pauses when idle. The first call after a pause fails while it resumes, so wait and retry.
+  const send = client.send.bind(client) as (...args: unknown[]) => Promise<unknown>;
+  (client as { send: unknown }).send = async (...args: unknown[]) => {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await send(...args);
+      } catch (err) {
+        const resuming = (err as { name?: string }).name === "DatabaseResumingException";
+        if (!resuming || attempt >= 9) throw err;
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+    }
+  };
   return drizzle(client, {
     database: config.database,
     resourceArn: config.resourceArn,

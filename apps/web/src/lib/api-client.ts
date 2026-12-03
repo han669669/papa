@@ -93,6 +93,7 @@ export async function completeCognitoPkceCallback(config: LiveAuthConfig): Promi
   // Strip OAuth callback parameters from the browser address bar immediately.
   url.searchParams.delete("code");
   url.searchParams.delete("state");
+  url.pathname = "/";
   window.history.replaceState({}, document.title, url.toString());
 
   if (!expectedState || expectedState !== state || !verifier) {

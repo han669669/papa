@@ -15,14 +15,9 @@ import {
   Download,
   ExternalLink,
   KeyRound,
-  Layers,
   Link2,
-  LogIn,
-  LogOut,
   Plus,
   RefreshCw,
-  Settings2,
-  ShieldCheck,
   Sparkles,
   Trash2,
   WifiOff,
@@ -1396,28 +1391,29 @@ export function App() {
   ).length;
 
   return (
-    <div className="min-h-screen bg-background text-foreground flex flex-col">
+    <div className="min-h-screen bg-[#0B0C0B] text-foreground flex flex-col">
       <a
         href="#workspace-main"
-        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-[#3659CF] focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-[#3659CF] focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-white"
       >
         Skip to workspace
       </a>
 
       {/* Studio Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-border bg-background/92 backdrop-blur-md">
-        <div className="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2 sm:px-6 lg:px-8">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 min-w-0">
+      <header className="sticky top-0 z-30 bg-[#0B0C0B] text-[#FBFAF7]">
+        <div className="relative mx-auto flex min-h-16 max-w-[1320px] flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 sm:px-8">
+          <div className="flex min-w-0 items-center gap-3">
             <a
               href="/"
+              aria-label="Papa. Studio"
               onClick={(e) => {
                 e.preventDefault();
                 setTab("studio");
               }}
-              className="inline-flex items-center gap-2 text-[17px] font-bold tracking-[-0.03em] text-foreground shrink-0"
+              className="inline-flex shrink-0 items-center gap-2 text-[18px] font-medium tracking-[-0.04em]"
             >
-              <PapaMark className="h-5 w-5 text-foreground" />
-              <span>
+              <PapaMark className="h-[21px] w-[21px]" />
+              <span className="hidden sm:inline">
                 Papa<span className="text-[#3659CF]">.</span>
               </span>
             </a>
@@ -1431,7 +1427,7 @@ export function App() {
                   setProductBrandId(e.target.value);
                   setFactBrandId(e.target.value);
                 }}
-                className="h-8 max-w-[160px] truncate rounded-lg border border-border bg-card px-2.5 text-[12px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3659CF]"
+                className="h-9 max-w-[150px] truncate rounded-full border-0 bg-[rgba(38,38,35,0.8)] px-3.5 text-[13px] text-[#FBFAF7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
               >
                 {brands.map((b) => (
                   <option key={b.id} value={b.id}>
@@ -1440,69 +1436,71 @@ export function App() {
                 ))}
               </select>
             )}
-
-            <Separator orientation="vertical" className="hidden h-5 sm:block" />
-
-            <nav className="flex items-center gap-1" aria-label="Workspace sections">
-              {(
-                [
-                  ["studio", "Studio", Layers],
-                  ["brands", "Brands", ShieldCheck],
-                  ["shares", "Shares", Link2],
-                  ["settings", "Settings", Settings2],
-                ] as const
-              ).map(([id, label, Icon]) => {
-                const active = tab === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setTab(id)}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium transition-colors ${
-                      active
-                        ? "bg-foreground text-background"
-                        : "text-muted-foreground hover:bg-black/[0.045] hover:text-foreground"
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5" />
-                    <span>{label}</span>
-                  </button>
-                );
-              })}
-            </nav>
           </div>
 
-          <div className="flex items-center gap-2">
-            <Badge
-              variant="dot"
-              size="compact"
-              color={isLiveConnected ? "green" : "accent"}
-              className="hidden sm:inline-flex"
-            >
+          <nav
+            className="order-3 flex w-full items-center justify-between rounded-full bg-[rgba(38,38,35,0.8)] p-1 md:absolute md:left-1/2 md:order-none md:w-auto md:-translate-x-1/2 md:justify-start"
+            aria-label="Workspace sections"
+          >
+            {(
+              [
+                ["studio", "Studio"],
+                ["brands", "Brands"],
+                ["shares", "Shares"],
+                ["settings", "Settings"],
+              ] as const
+            ).map(([id, label]) => {
+              const active = tab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => setTab(id)}
+                  className={`inline-flex h-8 flex-1 items-center justify-center rounded-full px-4 text-[14px] transition-colors focus-visible:outline-white md:flex-none ${
+                    active ? "bg-[#FBFAF7] text-[#191B19]" : "text-[#FBFAF7]/60 hover:text-[#FBFAF7]"
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="flex items-center gap-3">
+            <span className="inline-flex items-center gap-1.5 text-[13px] text-[#FBFAF7]/60">
+              <span
+                aria-hidden="true"
+                className={`h-1.5 w-1.5 rounded-full ${isLiveConnected ? "bg-[#4ADE80]" : "bg-[#FBFAF7]/50"}`}
+              />
               {isLiveConnected ? "Live" : "Demo"}
-            </Badge>
+            </span>
 
             {liveConfig && !accessToken && (
-              <Button
-                variant="primary"
-                size="compact"
-                leadingIcon={LogIn}
+              <button
+                type="button"
                 onClick={() => void startCognitoPkceLogin(liveConfig)}
+                className="inline-flex h-9 items-center rounded-[10px] bg-[#FBFAF7] px-3.5 text-[14px] font-medium text-[#191B19] transition-colors hover:bg-white focus-visible:outline-white"
               >
                 Sign in
-              </Button>
+              </button>
             )}
             {liveConfig && accessToken && (
-              <Button variant="secondary" size="compact" leadingIcon={LogOut} onClick={handleSignOut}>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="inline-flex h-9 items-center rounded-[10px] border border-white/15 px-3.5 text-[14px] text-[#FBFAF7] transition-colors hover:border-white/40 focus-visible:outline-white"
+              >
                 Sign out
-              </Button>
+              </button>
             )}
           </div>
         </div>
       </header>
 
       {/* Main Canvas */}
-      <main id="workspace-main" className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 lg:px-8">
+      <div className="flex flex-1 flex-col rounded-t-[28px] bg-background">
+      <main id="workspace-main" className="mx-auto w-full max-w-[1320px] flex-1 px-4 py-10 sm:px-8 sm:py-14">
         {isOffline && (
           <div className="mb-6" role="alert">
             <Banner status="error">
@@ -1529,19 +1527,19 @@ export function App() {
         {tab === "studio" && (
           <section aria-label="Creative Studio" className="space-y-6">
             {/* Overview-first Urgent Status Bar + One Primary Action */}
-            <div className="flex flex-col gap-4 rounded-2xl border border-border bg-card p-5 sm:flex-row sm:items-center sm:justify-between">
-              <div className="min-w-0 space-y-1">
-                <p className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#3659CF]">
+            <div className="flex flex-col gap-6 pb-4 sm:flex-row sm:items-end sm:justify-between">
+              <div className="min-w-0 space-y-2">
+                <p className="text-[14px] text-muted-foreground">
                   {selectedBrand ? selectedBrand.name : "Studio"}
                 </p>
-                <h1 className="text-xl font-semibold tracking-[-0.025em] text-foreground sm:text-2xl">
+                <h1 className="text-[28px] font-medium leading-[1.05] tracking-[-0.04em] text-foreground sm:text-[40px]">
                   {pendingDecisionCount > 0
                     ? `${pendingDecisionCount} ${pendingDecisionCount === 1 ? "draft needs" : "drafts need"} you`
                     : finalsReadyCount > 0
                       ? `${finalsReadyCount} ${finalsReadyCount === 1 ? "final is" : "finals are"} ready to share`
                       : "Start a new brief"}
                 </h1>
-                <p className="text-[13px] text-muted-foreground">
+                <p className="text-[17px] text-muted-foreground">
                   {pendingDecisionCount > 0
                     ? "Open a draft. Check it. Approve or ask for changes."
                     : creatives.length > 0
@@ -1573,8 +1571,8 @@ export function App() {
             </div>
 
             {/* Filter strip */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
-              <div className="flex flex-wrap items-center gap-1">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex max-w-full items-center overflow-x-auto rounded-full bg-secondary p-1">
                 {(
                   [
                     ["all", `All (${creatives.length})`],
@@ -1590,9 +1588,10 @@ export function App() {
                     key={id}
                     type="button"
                     onClick={() => setStudioFilter(id)}
-                    className={`rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors ${
+                    aria-pressed={studioFilter === id}
+                    className={`inline-flex h-8 shrink-0 items-center rounded-full px-3.5 text-[13px] transition-colors ${
                       studioFilter === id
-                        ? "bg-foreground text-background"
+                        ? "bg-card text-foreground shadow-[0_1px_2px_rgba(25,27,25,0.08)]"
                         : "text-muted-foreground hover:text-foreground"
                     }`}
                   >
@@ -1605,8 +1604,8 @@ export function App() {
 
             {/* 4:5 Creative Contact Sheet (Max 2 elements per card footer: title + 1 status badge) */}
             {filteredCreatives.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-border bg-card/60 px-6 py-16 text-center">
-                <p className="text-[15px] font-semibold text-foreground">
+              <div className="rounded-[20px] bg-secondary px-6 py-24 text-center">
+                <p className="text-[15px] font-medium text-foreground">
                   {creatives.length === 0 ? "No drafts yet" : "Nothing here"}
                 </p>
                 <p className="mt-1 text-[13px] text-muted-foreground">
@@ -1624,7 +1623,7 @@ export function App() {
                 </div>
               </div>
             ) : (
-              <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                 {filteredCreatives.map((item) => {
                   const previewUrl = !brokenMedia[item.id] ? mediaUrls[item.id] : undefined;
                   const statusInfo =
@@ -1640,13 +1639,13 @@ export function App() {
                   return (
                     <article
                       key={item.id}
-                      className="group flex min-w-0 flex-col overflow-hidden rounded-2xl border border-border bg-card transition-all duration-150 hover:-translate-y-0.5 hover:border-foreground/25 hover:shadow-[0_12px_28px_-14px_rgba(25,27,25,0.16)]"
+                      className="group flex min-w-0 flex-col rounded-[20px] bg-secondary p-2 transition-colors duration-150 hover:bg-accent"
                     >
                       <button
                         type="button"
                         aria-label={`Open ${item.title}${item.variantLabel ? `, ${item.variantLabel}` : ""} (${item.treatment.toUpperCase()})`}
                         onClick={() => void handleOpenLightbox(item.id)}
-                        className="relative aspect-[4/5] w-full overflow-hidden text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3659CF]"
+                        className="relative aspect-[4/5] w-full overflow-hidden rounded-[14px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3659CF]"
                       >
                         {previewUrl ? (
                           <img
@@ -1658,11 +1657,11 @@ export function App() {
                             className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
                           />
                         ) : isLiveConnected ? (
-                          <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#161716] p-6 text-center text-[#F5F3EE]">
-                            <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em]">
+                          <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#0B0C0B] p-6 text-center text-[#F5F3EE]">
+                            <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-medium uppercase tracking-[0.08em]">
                               {item.treatment} · {item.stage}
                             </span>
-                            <p className="text-[14px] font-semibold">No image yet</p>
+                            <p className="text-[14px] font-medium">No image yet</p>
                             <p className="text-[12px] text-[#B5B2AA]">
                               Open it to make the image.
                             </p>
@@ -1681,11 +1680,11 @@ export function App() {
                         )}
                       </button>
 
-                      <div className="flex items-start justify-between gap-3 px-4 py-3.5 min-w-0">
+                      <div className="flex items-start justify-between gap-3 px-2.5 pb-2 pt-3.5 min-w-0">
                         <div className="min-w-0">
                           <h3
                             dir="auto"
-                            className="line-clamp-2 break-words [overflow-wrap:anywhere] text-[14px] font-semibold leading-snug tracking-[-0.01em] text-foreground"
+                            className="line-clamp-2 break-words [overflow-wrap:anywhere] text-[14px] font-medium leading-snug tracking-[-0.01em] text-foreground"
                           >
                             {item.title}
                           </h3>
@@ -1712,7 +1711,7 @@ export function App() {
             <Dialog open={showNewDraft} onOpenChange={setShowNewDraft}>
               <DialogContent className="max-h-[90dvh] max-w-lg overflow-y-auto bg-card p-6">
                 <DialogHeader>
-                  <DialogTitle className="text-lg font-semibold tracking-[-0.02em]">
+                  <DialogTitle className="text-lg font-medium tracking-[-0.02em]">
                     New brief
                   </DialogTitle>
                   <DialogDescription className="text-[13px] text-muted-foreground">
@@ -1750,7 +1749,7 @@ export function App() {
                         id="batch-treatment"
                         value={batchTreatment}
                         onChange={(e) => setBatchTreatment(e.target.value as Treatment)}
-                        className="flex h-9 w-full rounded-md border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="flex h-9 w-full rounded-[10px] border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         <option value="wild">WILD (no text)</option>
                         <option value="headline">HEADLINE (your words)</option>
@@ -1766,7 +1765,7 @@ export function App() {
                           onChange={(e) =>
                             setBatchPreset(e.target.value as "focused" | "standard" | "expanded")
                           }
-                          className="flex h-9 w-full rounded-md border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          className="flex h-9 w-full rounded-[10px] border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         >
                           <option value="focused">2 (1 idea)</option>
                           <option value="standard">6 (3 ideas)</option>
@@ -1782,7 +1781,7 @@ export function App() {
                       id="batch-product"
                       value={batchProductId}
                       onChange={(e) => setBatchProductId(e.target.value)}
-                      className="flex h-9 w-full rounded-md border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="flex h-9 w-full rounded-[10px] border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       {brandProducts.length === 0 ? (
                         <option value="">Add a product in Brands first</option>
@@ -1820,10 +1819,10 @@ export function App() {
           <section aria-label="Brand Brain and Truth" className="space-y-6">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
               <div>
-                <p className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#3659CF]">
+                <p className="text-[14px] text-muted-foreground">
                   Brand Brain
                 </p>
-                <h1 className="mt-1 text-2xl font-semibold tracking-[-0.025em]">
+                <h1 className="mt-1 text-[28px] font-medium leading-[1.05] tracking-[-0.04em] sm:text-[40px]">
                   {selectedBrand ? selectedBrand.name : "Brands"}
                 </h1>
               </div>
@@ -1836,9 +1835,9 @@ export function App() {
 
             {/* Production Readiness Gate (Blueprint Sec 5.2) */}
             {selectedBrand && (
-              <div className="rounded-2xl border border-border bg-card p-5">
+              <div className="rounded-[20px] bg-secondary p-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-[13px] font-semibold text-foreground">
+                  <p className="text-[13px] font-medium text-foreground">
                     Ready to make ads?
                   </p>
                   <Badge
@@ -1868,7 +1867,7 @@ export function App() {
                   ].map(([label, ok]) => (
                     <div
                       key={String(label)}
-                      className="flex items-center gap-2 rounded-lg border border-border bg-background/60 px-3 py-2"
+                      className="flex items-center gap-2 rounded-xl bg-card px-3 py-2"
                     >
                       <CheckCircle2
                         className={`h-3.5 w-3.5 shrink-0 ${ok ? "text-[#16794B]" : "text-muted-foreground/40"}`}
@@ -1885,8 +1884,8 @@ export function App() {
             <div className="grid gap-6 lg:grid-cols-12">
               {/* Brand list sidebar */}
               <div className="min-w-0 lg:col-span-4 space-y-4">
-                <div className="rounded-2xl border border-border bg-card p-4">
-                  <h2 className="text-[13px] font-semibold text-foreground">Brands</h2>
+                <div className="rounded-[20px] bg-secondary p-4">
+                  <h2 className="text-[13px] font-medium text-foreground">Brands</h2>
                   <div className="mt-3 space-y-1">
                     {brands.map((b) => (
                       <button
@@ -1938,7 +1937,7 @@ export function App() {
               {/* Active brand detail with Radix Tabs + overflow-safe wrapping */}
               <div className="min-w-0 lg:col-span-8 space-y-6">
                 {!selectedBrand ? (
-                  <div className="rounded-2xl border border-dashed border-border bg-card/50 p-10 text-center text-[13px] text-muted-foreground">
+                  <div className="rounded-[20px] bg-secondary p-16 text-center text-[13px] text-muted-foreground">
                     Add a brand to get started.
                   </div>
                 ) : (
@@ -1957,10 +1956,10 @@ export function App() {
 
                     <TabsContent value="truth" className="min-w-0 space-y-6">
                       {/* Products */}
-                      <div className="min-w-0 rounded-2xl border border-border bg-card p-5 space-y-4">
+                      <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-4">
                         <div className="flex items-center justify-between gap-2">
                           <div className="min-w-0">
-                            <h2 className="truncate text-[15px] font-semibold">
+                            <h2 className="truncate text-[15px] font-medium">
                               Products
                             </h2>
                             <p className="text-[12px] text-muted-foreground">
@@ -1972,7 +1971,7 @@ export function App() {
                           </Badge>
                         </div>
 
-                        <div className="divide-y divide-border rounded-lg border border-border">
+                        <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card">
                           {brandProducts.length === 0 ? (
                             <p className="p-4 text-[13px] text-muted-foreground">
                               No products yet.
@@ -2017,10 +2016,10 @@ export function App() {
                       </div>
 
                       {/* Verified Facts */}
-                      <div className="min-w-0 rounded-2xl border border-border bg-card p-5 space-y-4">
+                      <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-4">
                         <div className="flex items-center justify-between gap-2">
                           <div className="min-w-0">
-                            <h2 className="text-[15px] font-semibold">Facts</h2>
+                            <h2 className="text-[17px] font-medium tracking-[-0.01em]">Facts</h2>
                             <p className="text-[12px] text-muted-foreground">
                               Add a source link to verify a fact. No link, no verified.
                             </p>
@@ -2030,7 +2029,7 @@ export function App() {
                           </Badge>
                         </div>
 
-                        <div className="divide-y divide-border rounded-lg border border-border">
+                        <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card">
                           {brandFacts.length === 0 ? (
                             <p className="p-4 text-[13px] text-muted-foreground">
                               No facts yet.
@@ -2096,10 +2095,10 @@ export function App() {
                     </TabsContent>
 
                     <TabsContent value="visuals" className="min-w-0">
-                      <div className="min-w-0 rounded-2xl border border-border bg-card p-5 space-y-4">
+                      <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-4">
                         <div className="flex items-center justify-between gap-2">
                           <div className="min-w-0">
-                            <h2 className="text-[15px] font-semibold">Photos</h2>
+                            <h2 className="text-[17px] font-medium tracking-[-0.01em]">Photos</h2>
                             <p className="text-[12px] text-muted-foreground">
                               Real pack photos and logos. Drafts are checked against them.
                             </p>
@@ -2109,7 +2108,7 @@ export function App() {
                           </Badge>
                         </div>
 
-                        <div className="divide-y divide-border rounded-lg border border-border">
+                        <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card">
                           {brandVisualRefs.length === 0 ? (
                             <p className="p-4 text-[13px] text-muted-foreground">
                               No photos yet. Start with one product lock photo.
@@ -2201,9 +2200,9 @@ export function App() {
                     </TabsContent>
 
                     <TabsContent value="search" className="min-w-0">
-                      <div className="min-w-0 rounded-2xl border border-border bg-card p-5 space-y-4">
+                      <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-4">
                         <div>
-                          <h2 className="text-[15px] font-semibold">Search</h2>
+                          <h2 className="text-[17px] font-medium tracking-[-0.01em]">Search</h2>
                           <p className="text-[12px] text-muted-foreground">
                             Find any brand, product, fact, or photo.
                           </p>
@@ -2221,7 +2220,7 @@ export function App() {
                           </Button>
                         </form>
                         {searchHits.length > 0 && (
-                          <div className="divide-y divide-border rounded-lg border border-border">
+                          <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card">
                             {searchHits.map((h) => (
                               <div
                                 key={`${h.entityType}-${h.entityId}`}
@@ -2255,11 +2254,11 @@ export function App() {
         {tab === "shares" && (
           <section aria-label="Client Shares and Exports" className="space-y-6">
             <div>
-              <p className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#3659CF]">
+              <p className="text-[14px] text-muted-foreground">
                 Shares
               </p>
               <div className="mt-1 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-                <h1 className="text-2xl font-semibold tracking-[-0.025em]">
+                <h1 className="text-[28px] font-medium leading-[1.05] tracking-[-0.04em] sm:text-[40px]">
                   Send work to clients
                 </h1>
                 {batches.length > 0 && (
@@ -2271,7 +2270,7 @@ export function App() {
                       id="share-batch-select"
                       value={selectedBatchId || batches[0]?.id || ""}
                       onChange={(e) => setSelectedBatchId(e.target.value)}
-                      className="h-8 rounded-md border border-input bg-card px-2.5 text-[12px] text-foreground shadow-xs"
+                      className="h-8 rounded-[10px] border border-input bg-card px-2.5 text-[12px] text-foreground shadow-xs"
                     >
                       {batches.map((b) => (
                         <option key={b.id} value={b.id}>
@@ -2286,9 +2285,9 @@ export function App() {
 
             <div className="grid gap-6 lg:grid-cols-2">
               {/* Review Links */}
-              <div className="rounded-xl border border-border bg-card p-5 space-y-4">
+              <div className="rounded-[20px] bg-secondary p-5 space-y-4">
                 <div>
-                  <h2 className="text-[15px] font-semibold">Review links</h2>
+                  <h2 className="text-[17px] font-medium tracking-[-0.01em]">Review links</h2>
                   <p className="text-[13px] text-muted-foreground">
                     Clients see approved ads only. Notes and keys stay private. Revoke any time.
                   </p>
@@ -2306,7 +2305,7 @@ export function App() {
                   </Button>
                 </form>
 
-                <div className="divide-y divide-border rounded-lg border border-border">
+                <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card">
                   {shares.length === 0 ? (
                     <p className="p-4 text-[13px] text-muted-foreground">
                       No links yet.
@@ -2361,9 +2360,9 @@ export function App() {
               </div>
 
               {/* Exports */}
-              <div className="rounded-xl border border-border bg-card p-5 space-y-4">
+              <div className="rounded-[20px] bg-secondary p-5 space-y-4">
                 <div>
-                  <h2 className="text-[15px] font-semibold">Exports</h2>
+                  <h2 className="text-[17px] font-medium tracking-[-0.01em]">Exports</h2>
                   <p className="text-[13px] text-muted-foreground">
                     Download one brief's ads, or your whole workspace. Keys are never included. Links last 5 minutes.
                   </p>
@@ -2388,7 +2387,7 @@ export function App() {
                   </Button>
                 </div>
 
-                <div className="divide-y divide-border rounded-lg border border-border">
+                <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card">
                   {exportsList.length === 0 ? (
                     <p className="p-4 text-[13px] text-muted-foreground">
                       No exports yet.
@@ -2431,19 +2430,19 @@ export function App() {
         {tab === "settings" && (
           <section aria-label="Workspace Settings" className="space-y-6">
             <div>
-              <p className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#3659CF]">
+              <p className="text-[14px] text-muted-foreground">
                 Settings
               </p>
-              <h1 className="mt-1 text-2xl font-semibold tracking-[-0.025em]">
+              <h1 className="mt-1 text-[28px] font-medium leading-[1.05] tracking-[-0.04em] sm:text-[40px]">
                 Keys and connected AI
               </h1>
             </div>
 
             <div className="grid gap-6 lg:grid-cols-2">
               {/* BYOK Vault */}
-              <div className="min-w-0 rounded-xl border border-border bg-card p-5 space-y-5">
+              <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-5">
                 <div>
-                  <h2 className="text-[15px] font-semibold">Your API keys</h2>
+                  <h2 className="text-[17px] font-medium tracking-[-0.01em]">Your API keys</h2>
                   <p className="text-[13px] text-muted-foreground">
                     fal.ai makes images. Parallel runs research. Keys are encrypted and never shown again.
                   </p>
@@ -2507,7 +2506,7 @@ export function App() {
                   </div>
                 </div>
 
-                <div className="divide-y divide-border rounded-lg border border-border">
+                <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card">
                   {byok.length === 0 ? (
                     <p className="p-3.5 text-[13px] text-muted-foreground">
                       No keys yet. Add fal.ai to make images.
@@ -2536,9 +2535,9 @@ export function App() {
               </div>
 
               {/* MCP Grants */}
-              <div className="min-w-0 rounded-xl border border-border bg-card p-5 space-y-5">
+              <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-5">
                 <div>
-                  <h2 className="text-[15px] font-semibold">Connected AI</h2>
+                  <h2 className="text-[17px] font-medium tracking-[-0.01em]">Connected AI</h2>
                   <p className="text-[13px] text-muted-foreground">
                     Let Claude, ChatGPT, Codex, or Devin work in Papa. over MCP. Revoke any time.
                   </p>
@@ -2560,7 +2559,7 @@ export function App() {
                       onChange={(e) =>
                         setGrantScope(e.target.value as "owner_equivalent" | "read_only")
                       }
-                      className="flex h-9 min-w-0 flex-1 rounded-md border border-input bg-card px-3 text-[13px] text-foreground shadow-xs"
+                      className="flex h-9 min-w-0 flex-1 rounded-[10px] border border-input bg-card px-3 text-[13px] text-foreground shadow-xs"
                     >
                       <option value="owner_equivalent">Full access</option>
                       <option value="read_only">Read only</option>
@@ -2571,7 +2570,7 @@ export function App() {
                   </div>
                 </form>
 
-                <div className="divide-y divide-border rounded-lg border border-border">
+                <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card">
                   {!grants.some((g) => g.status === "active") && (
                     <p className="p-3.5 text-[13px] text-muted-foreground">No AI connected.</p>
                   )}
@@ -2611,13 +2610,13 @@ export function App() {
             </div>
 
             {/* Audit Trail */}
-            <div className="min-w-0 rounded-xl border border-border bg-card p-5 space-y-3">
-              <h2 className="text-[15px] font-semibold">Activity</h2>
-              <div className="divide-y divide-border rounded-lg border border-border text-[12px]">
+            <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-3">
+              <h2 className="text-[17px] font-medium tracking-[-0.01em]">Activity</h2>
+              <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card text-[12px]">
                 {audits.slice(0, 12).map((ev) => (
                   <div key={ev.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
                     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
-                      <span className="font-semibold text-foreground">{activityLabel(ev.action)}</span>
+                      <span className="font-medium text-foreground">{activityLabel(ev.action)}</span>
                       <span dir="auto" className="break-words [overflow-wrap:anywhere] text-muted-foreground first-letter:uppercase">{auditTargetName(ev)}</span>
                     </div>
                     <span className="shrink-0 text-[11px] text-muted-foreground">{ev.at}</span>
@@ -2628,6 +2627,7 @@ export function App() {
           </section>
         )}
       </main>
+      </div>
 
       {/* Radix Dialog Lightbox Inspector */}
       <Dialog
@@ -2640,7 +2640,7 @@ export function App() {
           {lightboxCreative && (
             <div className="grid max-h-[88dvh] overflow-y-auto md:grid-cols-12">
               {/* Artwork Canvas */}
-              <div className="flex items-center justify-center bg-[#111211] p-6 md:col-span-7">
+              <div className="flex items-center justify-center bg-[#0B0C0B] p-6 md:col-span-7">
                 <div className="aspect-[4/5] w-full max-w-[380px] overflow-hidden rounded-lg border border-white/10">
                   {!brokenMedia[lightboxCreative.id] && mediaUrls[lightboxCreative.id] ? (
                     <img
@@ -2652,11 +2652,11 @@ export function App() {
                       }
                     />
                   ) : isLiveConnected ? (
-                    <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#161716] p-6 text-center text-[#F5F3EE]">
-                      <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em]">
+                    <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#0B0C0B] p-6 text-center text-[#F5F3EE]">
+                      <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-medium uppercase tracking-[0.08em]">
                         {lightboxCreative.treatment} · {lightboxCreative.stage}
                       </span>
-                      <p className="text-[15px] font-semibold">No image yet</p>
+                      <p className="text-[15px] font-medium">No image yet</p>
                       <p className="text-[12px] text-[#B5B2AA]">
                         Make the image, or wait for it to finish. Then approve.
                       </p>
@@ -2679,7 +2679,7 @@ export function App() {
               <div className="flex flex-col justify-between gap-5 p-6 md:col-span-5">
                 <div className="space-y-4">
                   <DialogHeader>
-                    <DialogTitle dir="auto" className="text-lg font-semibold tracking-[-0.02em]">
+                    <DialogTitle dir="auto" className="text-lg font-medium tracking-[-0.02em]">
                       {lightboxCreative.title}
                     </DialogTitle>
                     <DialogDescription className="text-[12px]">
@@ -2695,7 +2695,7 @@ export function App() {
                     </Banner>
                   )}
 
-                  <div className="grid grid-cols-2 gap-3 rounded-lg border border-border bg-muted/40 p-3.5 text-[12px]">
+                  <div className="grid grid-cols-2 gap-3 rounded-2xl bg-secondary p-3.5 text-[12px]">
                     <div>
                       <p className="text-muted-foreground">Image</p>
                       <p className="mt-0.5 font-medium first-letter:uppercase">

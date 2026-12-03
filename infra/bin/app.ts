@@ -1,18 +1,42 @@
 import { App, DefaultStackSynthesizer } from "aws-cdk-lib";
-import { PapaStack } from "../lib/papa-stack.js";
+import { PapaDnsStack } from "../lib/dns-stack.js";
 import { PapaGithubDeployStack } from "../lib/github-deploy-stack.js";
+import { PapaStack, type PapaDomainProps } from "../lib/papa-stack.js";
 
 const app = new App();
 const region = "ap-southeast-2";
+const zoneName = "heypapa.pro";
+
+// Which stage serves the custom domain: "dev", "prod", or unset for none.
+// Only one stage can hold the CloudFront aliases at a time.
+const domainStage = app.node.tryGetContext("domainStage") as "dev" | "prod" | undefined;
+
+// The CloudFront certificate lives in us-east-1. An organisation policy blocks CloudFormation there,
+// so it was requested once by hand (docs/custom-domain.md). CDK owns its DNS validation records.
+const certificateId = app.node.tryGetContext("certificateId") as string | undefined;
+
+const dns = new PapaDnsStack(app, "PapaDnsStack", {
+  zoneName,
+  certificateValidationRecords: app.node.tryGetContext("certificateValidationRecords") as Record<string, string> | undefined,
+  env: { region },
+  synthesizer: new DefaultStackSynthesizer({ qualifier: "papadev" }),
+});
+
+const domain: PapaDomainProps | undefined =
+  domainStage && certificateId
+    ? { hostedZone: dns.hostedZone, certificateId, apexHost: zoneName, appHost: `app.${zoneName}` }
+    : undefined;
 
 new PapaStack(app, "PapaDevStack", {
   stage: "dev",
+  domain: domainStage === "dev" ? domain : undefined,
   env: { region },
   synthesizer: new DefaultStackSynthesizer({ qualifier: "papadev" }),
 });
 
 new PapaStack(app, "PapaProdStack", {
   stage: "prod",
+  domain: domainStage === "prod" ? domain : undefined,
   env: { region },
   synthesizer: new DefaultStackSynthesizer({ qualifier: "papaprod" }),
 });
