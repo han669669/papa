@@ -66,6 +66,8 @@ const footerGroups = [
     <meta name="description" content={description} />
     <meta name="theme-color" content={darkHero ? "#0B0C0B" : "#FBFAF7"} />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <!-- The menu button needs JavaScript. Without it the button is removed; the footer lists every page. -->
+    <noscript><style>[data-menu] { display: none; }</style></noscript>
   </head>
   <body class="min-h-screen flex flex-col antialiased selection:bg-[#191B19] selection:text-[#FBFAF7]">
     <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 btn btn-chalk">
