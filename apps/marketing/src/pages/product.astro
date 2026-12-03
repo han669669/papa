@@ -1,7 +1,6 @@
 ---
 import BaseLayout from "../layouts/BaseLayout.astro";
 import WorkflowSteps from "../components/WorkflowSteps.astro";
-import { sampleNote } from "../data/samples";
 
 const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "https://app.heypapa.pro";
 
@@ -42,7 +41,6 @@ const steps = [
     </header>
 
     <WorkflowSteps class="mt-16 sm:mt-20" />
-    <p class="mt-4 text-[13px] text-[#6B6D66]">{sampleNote}</p>
 
     <div class="mx-auto mt-20 max-w-[60rem] sm:mt-28">
       {steps.map((step) => (

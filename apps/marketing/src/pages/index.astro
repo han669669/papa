@@ -2,7 +2,7 @@
 import BaseLayout from "../layouts/BaseLayout.astro";
 import AdCard from "../components/AdCard.astro";
 import WorkflowSteps from "../components/WorkflowSteps.astro";
-import { sample, sampleNote, samples, type SampleImage } from "../data/samples";
+import { sample, samples, type SampleImage } from "../data/samples";
 
 const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "https://app.heypapa.pro";
 
@@ -82,8 +82,8 @@ const brandCount = new Set(samples.map((s) => s.brand)).size;
         ))}
       </div>
 
-      <p class="mt-10 text-[14px] text-[#85CED1] sm:mt-24">Static ads for food, drink, beauty, and wellness brands</p>
-      <h1 class="display mx-auto mt-4 max-w-[15em]">
+      <p class="mt-10 inline-flex h-8 items-center rounded-full bg-[#85CED1]/12 px-3.5 text-[14px] text-[#85CED1] ring-1 ring-inset ring-[#85CED1]/30 sm:mt-24">Static ads for food, drink, beauty, and wellness</p>
+      <h1 class="display mx-auto mt-5 max-w-[15em]">
         Make more <span class="whitespace-nowrap">on-brand</span> ads for every brand you manage.
       </h1>
       <p class="mx-auto mt-5 max-w-[34rem] text-[17px] leading-snug text-[#FBFAF7]/60">
@@ -93,7 +93,6 @@ const brandCount = new Set(samples.map((s) => s.brand)).size;
         <a href="/pricing" class="btn btn-aqua">Get started</a>
         <a href={workspaceUrl} class="btn btn-line-dark">Try the demo</a>
       </div>
-      <p class="mt-5 text-[13px] text-[#FBFAF7]/45">{sampleNote}</p>
     </div>
   </section>
 
@@ -145,7 +144,6 @@ const brandCount = new Set(samples.map((s) => s.brand)).size;
             </div>
           ))}
         </div>
-        <p class="mt-4 text-[13px] text-[#6B6D66]">{sampleNote} Want yours removed? Email <a class="underline" href="mailto:support@heypapa.pro">support@heypapa.pro</a>.</p>
       </section>
 
       <section class="pb-24 sm:pb-32">
