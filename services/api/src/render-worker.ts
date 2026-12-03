@@ -129,7 +129,8 @@ export async function processRenderMessage(
     {
       const lockCheck = await deps.invokePixels({
         action: "check_product_lock_s3",
-        key: finalKey,
+        // The scene before copy and logo: placed text must not count as part of the product.
+        key: finishedKey,
         reference_key: productLockRef.mediaKey,
       });
       if (lockCheck.passes_product_lock !== true) {
@@ -209,6 +210,10 @@ export async function handler(event: {
     async readMedia(key) {
       const out = await s3.send(new GetObjectCommand({ Bucket: mediaBucket, Key: key }));
       if (!out.Body) throw new Error("Media object is empty.");
+      // The length is known before the body is read, so an oversized object is never buffered.
+      if (out.ContentLength === undefined || out.ContentLength > MAX_IMAGE_BYTES) {
+        throw new Error("Product photo is too large.");
+      }
       return { bytes: await out.Body.transformToByteArray(), contentType: out.ContentType ?? "image/png" };
     },
     async deleteMedia(key) {

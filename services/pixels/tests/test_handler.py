@@ -128,7 +128,12 @@ class TestPixelsHandler(unittest.TestCase):
                 # The scene below the copy and scrim is not changed.
                 self.assertEqual(out.convert("RGB").getpixel((512, 900)), (128, 128, 128))
             with self.assertRaises(handler.Refused):
-                handler.compose_ad(src, dst, "x" * 161, None, None)
+                handler.compose_ad(src, dst, "x" * 201, None, None)
+            with self.assertRaises(handler.Refused):
+                handler.compose_ad(src, dst, "Line\x07bell", None, None)
+            # Everything the brief form accepts can be placed: a non-breaking space and a 200-character subline.
+            res = handler.compose_ad(src, dst, "Zero\u00a0sugar. Always.", "word " * 39 + "ends.", None)
+            self.assertTrue(res["copy_exact"])
             # A scene-only ad gets no text.
             res = handler.compose_ad(src, dst, None, None, None)
             self.assertNotIn("headline_lines", res)

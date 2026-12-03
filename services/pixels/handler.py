@@ -14,6 +14,7 @@ import os
 import re
 import sys
 import tempfile
+import unicodedata
 import zipfile
 from typing import Any
 
@@ -266,7 +267,7 @@ def check_product_lock_proportions(creative_path: str, reference_path: str) -> d
 FONT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts", "PlusJakartaSans.ttf")
 INK_DARK = (25, 27, 25)
 INK_LIGHT = (250, 250, 248)
-MAX_COPY_CHARS = 160
+MAX_COPY_CHARS = 200
 
 
 def _font(size: int, weight: int) -> ImageFont.FreeTypeFont:
@@ -333,8 +334,8 @@ def compose_ad(
     """Place the exact approved copy and the real logo on a 4:5 scene. No model is involved."""
     width, height = verify_four_by_five(src_path)
     for copy in (headline, subline):
-        if copy is not None and (not copy.strip() or len(copy) > MAX_COPY_CHARS or not copy.isprintable()):
-            raise Refused("Copy must be 1 to 160 printable characters.")
+        if copy is not None and (not copy.strip() or len(copy) > MAX_COPY_CHARS or any(unicodedata.category(ch).startswith("C") for ch in copy)):
+            raise Refused("Copy must be 1 to 200 characters with no control characters.")
     with Image.open(src_path, formats=FORMATS) as img:
         canvas = img.convert("RGB")
 

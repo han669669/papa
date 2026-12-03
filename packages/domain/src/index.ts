@@ -107,14 +107,17 @@ export const QaDefectSchema = z.object({
 });
 export type QaDefect = z.infer<typeof QaDefectSchema>;
 
+/** Copy the pixel service can place: no control, format or unassigned characters. Checked before any paid render. */
+const PLACEABLE_COPY = /^[^\p{C}]*$/u;
+
 export const CreateBatchInputSchema = z
   .object({
     brandId: z.string().uuid(),
     productId: z.string().uuid(),
     treatment: TreatmentSchema,
     title: z.string().trim().min(2).max(140),
-    headline: z.string().trim().max(120).optional(),
-    subline: z.string().trim().max(200).optional(),
+    headline: z.string().trim().max(120).regex(PLACEABLE_COPY, "Copy cannot contain control characters.").optional(),
+    subline: z.string().trim().max(200).regex(PLACEABLE_COPY, "Copy cannot contain control characters.").optional(),
     prompt: z.string().trim().min(10).max(2000),
     verifiedFactIds: z.array(z.string().uuid()).default([]),
   })

@@ -596,7 +596,7 @@ export function createApp(config: AppConfig) {
       if (!config.invokePixels) return c.json({ error: "pixel_service_not_configured" }, 503);
       const creatives = await store!.listCreatives(member.orgId, parsed.data.batchId);
       packItems = creatives
-        .filter((cr) => cr.stage === "final" && cr.mediaKey)
+        .filter((cr) => cr.stage === "final" && cr.mediaKey && cr.qaStatus === "pass")
         .slice(0, 20)
         .map((cr, index) => ({ key: cr.mediaKey!, name: `final-${String(index + 1).padStart(2, "0")}` }));
       if (creatives.length === 0) return c.json({ error: "batch_not_found" }, 404);

@@ -232,6 +232,7 @@ export function App() {
   const [mediaUrls, setMediaUrls] = useState<Record<string, string>>({});
   // The image version on screen for each ad. An approval names it, so an unseen new image cannot be approved.
   const shownMediaKeysRef = useRef<Record<string, string>>({});
+  const pendingMediaKeysRef = useRef<Record<string, { url: string; mediaKey: string }>>({});
   const [showNewDraft, setShowNewDraft] = useState(false);
   const [batchPreset, setBatchPreset] = useState<"focused" | "standard" | "expanded">("standard");
   const [isOffline, setIsOffline] = useState<boolean>(
@@ -1336,7 +1337,9 @@ export function App() {
         delete next[creativeId];
         return next;
       });
-      shownMediaKeysRef.current[creativeId] = res.mediaKey;
+      // The key counts as seen only when the browser has drawn this image (see onLoad).
+      delete shownMediaKeysRef.current[creativeId];
+      pendingMediaKeysRef.current[creativeId] = { url: res.url, mediaKey: res.mediaKey };
       setMediaUrls((prev) => ({ ...prev, [creativeId]: res.url }));
     } catch {
       if (authSessionRef.current !== sid) return;
@@ -2644,6 +2647,12 @@ export function App() {
                       src={mediaUrls[lightboxCreative.id]}
                       alt={lightboxCreative.title}
                       className="h-full w-full object-cover"
+                      onLoad={(event) => {
+                        const pending = pendingMediaKeysRef.current[lightboxCreative.id];
+                        if (pending && pending.url === event.currentTarget.src) {
+                          shownMediaKeysRef.current[lightboxCreative.id] = pending.mediaKey;
+                        }
+                      }}
                       onError={() =>
                         setBrokenMedia((prev) => ({ ...prev, [lightboxCreative.id]: true }))
                       }
