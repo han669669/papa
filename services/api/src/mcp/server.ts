@@ -1,16 +1,28 @@
 import {
   AddBrandFactInputSchema,
+  canEditWorkspaceEntities,
   canManageSecretsAndGrants,
   CreateBatchInputSchema,
   CreateBrandInputSchema,
+  CreateExportInputSchema,
   CreateProductInputSchema,
   CreateShareLinkInputSchema,
   CreateVisualReferenceInputSchema,
   RecordQaResultInputSchema,
+  ResearchQueryInputSchema,
   SearchQueryInputSchema,
   SetApprovalInputSchema,
   type OrgRole,
 } from "@papa/domain";
+import {
+  createExport,
+  creativeMedia,
+  exportDownload,
+  queueRender,
+  research,
+  type Failure,
+  type ProductionDeps,
+} from "../services/production.js";
 import type { PapaStore } from "../store/repository.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -40,6 +52,8 @@ export interface McpContext {
   scopeMode: string;
   store?: PapaStore;
   deleteMediaKeys?: (keys: string[]) => Promise<void>;
+  /** The same production steps the web routes run. */
+  production?: ProductionDeps;
 }
 
 const MCP_TOOLS = [
@@ -194,6 +208,73 @@ const MCP_TOOLS = [
       type: "object",
       properties: { creativeId: { type: "string" } },
       required: ["creativeId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "creative_render",
+    description:
+      "Make the image for a draft or a final. Uses the workspace's own fal.ai key, and the real product photo. The job runs in the background and sets productionState to 'queued'. Read creatives_list until productionState is 'review_ready' (the new image is made) or 'failed'. An earlier image keeps its mediaKey until the new one replaces it.",
+    inputSchema: {
+      type: "object",
+      properties: { creativeId: { type: "string", format: "uuid" } },
+      required: ["creativeId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "creative_media_url",
+    description:
+      "Get a 5-minute link to a creative's image, with its mediaKey. Look at the image before an approval; creative_set_approval must name this mediaKey.",
+    inputSchema: {
+      type: "object",
+      properties: { creativeId: { type: "string", format: "uuid" } },
+      required: ["creativeId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "export_create",
+    description:
+      "Make a download. scope 'batch_pack' is a ZIP of one brief's approved finals as PNG and JPEG with a data file; it needs batchId. scope 'org_snapshot' is all workspace data as JSON. Owners and admins only. Keys are never included.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        scope: { type: "string", enum: ["org_snapshot", "batch_pack"] },
+        batchId: { type: "string", format: "uuid" },
+      },
+      required: ["scope"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "exports_list",
+    description: "List downloads made in this workspace. Owners and admins only.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "export_download_url",
+    description: "Get a new 5-minute link for an earlier download. Owners and admins only.",
+    inputSchema: {
+      type: "object",
+      properties: { exportId: { type: "string", format: "uuid" } },
+      required: ["exportId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "research_search",
+    description:
+      "Search the web with the workspace's own Parallel key. Results are sources to read, not verified facts: add a fact with brand_fact_add and its source link only after you check it.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        brandId: { type: "string", format: "uuid" },
+        productId: { type: "string", format: "uuid" },
+        query: { type: "string", minLength: 3, maxLength: 400 },
+        maxResults: { type: "integer", minimum: 1, maximum: 10 },
+      },
+      required: ["brandId", "query"],
       additionalProperties: false,
     },
   },
@@ -478,6 +559,54 @@ export async function handleMcpMessage(
       const result = await ctx.store.promoteToFinal(ctx.orgId, ctx.actorSub, creativeId);
       if (!result.ok) return rpcError(id, -32002, result.reason);
       return textResult(id, { creative: result.finalCreative });
+    }
+    const production = ctx.production;
+    // Only "not found" is an argument problem. A missing provider key or a refused state is a workspace condition.
+    const failed = (f: Failure) => rpcError(id, f.status === 404 ? -32602 : -32002, f.message ?? f.error);
+    const canEdit = !isReadOnly && Boolean(ctx.actorRole && canEditWorkspaceEntities(ctx.actorRole));
+    const canAdmin = Boolean(ctx.actorRole && canManageSecretsAndGrants(ctx.actorRole));
+    if (name === "creative_render" || name === "creative_media_url") {
+      if (!production) return rpcError(id, -32603, "Production is not configured.");
+      const creativeId = typeof args.creativeId === "string" ? args.creativeId : "";
+      if (!UUID_RE.test(creativeId)) return rpcError(id, -32602, "creativeId must be a valid UUID.");
+      if (name === "creative_media_url") {
+        const media = await creativeMedia(production, ctx.orgId, creativeId);
+        return media.ok
+          ? textResult(id, { url: media.url, mediaKey: media.mediaKey, expiresInSeconds: media.expiresInSeconds })
+          : failed(media);
+      }
+      if (!canEdit) return rpcError(id, -32001, "This connection cannot make images.");
+      const queued = await queueRender(production, ctx.orgId, ctx.actorSub, creativeId);
+      return queued.ok ? textResult(id, { job: queued.job }) : failed(queued);
+    }
+    if (name === "export_create" || name === "exports_list" || name === "export_download_url") {
+      if (!production) return rpcError(id, -32603, "Production is not configured.");
+      if (!canAdmin) return rpcError(id, -32001, "Only workspace owners and admins can use downloads.");
+      if (name === "exports_list") return textResult(id, { exports: await ctx.store.listExports(ctx.orgId) });
+      if (name === "export_download_url") {
+        const exportId = typeof args.exportId === "string" ? args.exportId : "";
+        if (!UUID_RE.test(exportId)) return rpcError(id, -32602, "exportId must be a valid UUID.");
+        const link = await exportDownload(production, ctx.orgId, exportId);
+        return link.ok ? textResult(id, { downloadUrl: link.downloadUrl, expiresInSeconds: link.expiresInSeconds }) : failed(link);
+      }
+      // A download writes a record and a file, so a read-only connection cannot make one.
+      if (isReadOnly) return rpcError(id, -32001, "Agent grant is read-only.");
+      const parsed = CreateExportInputSchema.safeParse(args);
+      if (!parsed.success) return rpcError(id, -32602, parsed.error.issues[0]?.message ?? "Invalid arguments.");
+      if (parsed.data.scope === "batch_pack" && !parsed.data.batchId) {
+        return rpcError(id, -32602, "batchId is required for scope 'batch_pack'.");
+      }
+      const made = await createExport(production, ctx.orgId, ctx.actorSub, parsed.data);
+      return made.ok ? textResult(id, { export: made.export, downloadUrl: made.downloadUrl }) : failed(made);
+    }
+    if (name === "research_search") {
+      if (!production) return rpcError(id, -32603, "Production is not configured.");
+      // Research spends the workspace's Parallel credit, so it needs an editing connection.
+      if (!canEdit) return rpcError(id, -32001, "This connection cannot run research.");
+      const parsed = ResearchQueryInputSchema.safeParse(args);
+      if (!parsed.success) return rpcError(id, -32602, parsed.error.issues[0]?.message ?? "Invalid arguments.");
+      const found = await research(production, ctx.orgId, parsed.data.query, parsed.data.maxResults);
+      return found.ok ? textResult(id, found.response) : failed(found);
     }
     if (name === "share_links_list") {
       const batchId = typeof args.batchId === "string" ? args.batchId : undefined;

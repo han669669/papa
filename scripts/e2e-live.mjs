@@ -502,6 +502,83 @@ try {
         expect(listing.includes(name), `the pack has no ${name}`);
       }
     });
+
+    // An AI client does the same production steps through MCP as a person does in the workspace.
+    const tool = async (name, args = {}) => {
+      const res = await mcp(extToken, orgId, { jsonrpc: "2.0", id: 20, method: "tools/call", params: { name, arguments: args } });
+      const text = res.json?.result?.content?.[0]?.text;
+      return { error: res.json?.error?.message, data: text ? JSON.parse(text) : null };
+    };
+    let fullGrantId;
+
+    await step("mcp: a read-only client cannot make images, downloads or research", async () => {
+      const grant = await post("/agent-grants", { clientIdUrl: extClientId, scopeMode: "read_only" });
+      expect(grant.status === 201, `grant -> ${grant.status}`);
+      for (const [name, args] of [
+        ["creative_render", { creativeId: finalId }],
+        ["export_create", { scope: "batch_pack", batchId }],
+        ["research_search", { brandId, query: "cold brew coffee" }],
+      ]) {
+        const res = await tool(name, args);
+        expect(res.error && !res.data, `${name} was not refused`);
+      }
+      const seen = await tool("creative_media_url", { creativeId: finalId });
+      expect(seen.data?.url && seen.data.mediaKey, "a read-only client cannot look at an image");
+      await post(`/agent-grants/${grant.json.grant.id}/revoke`);
+    });
+
+    await step("mcp: a full client makes an image", async () => {
+      const grant = await post("/agent-grants", { clientIdUrl: extClientId, scopeMode: "owner_equivalent" });
+      expect(grant.status === 201, `grant -> ${grant.status}`);
+      fullGrantId = grant.json.grant.id;
+      const brief = await tool("batch_create", { brandId, productId, treatment: "wild", title: "E2E by MCP", prompt: "A dark glass bottle of cold brew coffee on a sunlit kitchen counter, morning light, product centred.", verifiedFactIds: [factId] });
+      const mcpBatchId = brief.data?.batch?.id;
+      expect(mcpBatchId, `batch_create -> ${brief.error}`);
+      const other = (await tool("creatives_list", { batchId: mcpBatchId })).data.creatives[0];
+      const queued = await tool("creative_render", { creativeId: other.id });
+      expect(queued.data?.job?.id, `creative_render -> ${queued.error}`);
+      const twice = await tool("creative_render", { creativeId: other.id });
+      expect(twice.error && !twice.data, "a second render of the same image was accepted");
+      let made;
+      for (let i = 0; i < 60; i += 1) {
+        await new Promise((r) => setTimeout(r, 5000));
+        made = (await tool("creatives_list", { batchId: mcpBatchId })).data.creatives.find((c) => c.id === other.id);
+        if (made.productionState !== "queued") break;
+      }
+      expect(made.productionState === "review_ready" && made.mediaKey, `no image; state ${made.productionState}`);
+      const media = await tool("creative_media_url", { creativeId: other.id });
+      expect(media.data?.mediaKey === made.mediaKey, "the link names another image");
+      const bytes = Buffer.from(await (await fetch(media.data.url)).arrayBuffer());
+      expect(bytes.readUInt32BE(16) === 1024 && bytes.readUInt32BE(20) === 1280, "the draft is not 1024 x 1280");
+    });
+
+    await step("mcp: a full client downloads the pack, and no key comes back", async () => {
+      const made = await tool("export_create", { scope: "batch_pack", batchId });
+      expect(made.data?.downloadUrl, `export_create -> ${made.error}`);
+      const again = await tool("export_download_url", { exportId: made.data.export.id });
+      const zip = Buffer.from(await (await fetch(again.data.downloadUrl)).arrayBuffer());
+      expect(zip.subarray(0, 2).toString() === "PK" && zip.toString("latin1").includes("png/final-01.png"), "the pack is not the ZIP");
+      const noBrief = await tool("export_create", { scope: "batch_pack" });
+      expect(/batchId/.test(noBrief.error ?? ""), "a pack with no brief was not refused clearly");
+      const snapshot = await tool("export_create", { scope: "org_snapshot" });
+      expect(snapshot.data?.downloadUrl, `export_create org_snapshot -> ${snapshot.error}`);
+      const listed = await tool("exports_list");
+      expect(listed.data.exports.some((e) => e.id === made.data.export.id), "the download is not in the list");
+      expect(!JSON.stringify([made, again, listed]).includes(FAL_KEY), "the provider key came back");
+    });
+
+    await step("mcp: research needs the workspace's own Parallel key", async () => {
+      const none = await tool("research_search", { brandId, query: "cold brew coffee Singapore" });
+      expect(/Parallel/.test(none.error ?? ""), `research with no key -> ${JSON.stringify(none).slice(0, 200)}`);
+      const PARALLEL_KEY = process.env.PAPA_E2E_PARALLEL_KEY;
+      if (PARALLEL_KEY) {
+        await post("/byok/parallel", { provider: "parallel", apiKey: PARALLEL_KEY }, "PUT");
+        const found = await tool("research_search", { brandId, query: "cold brew coffee Singapore", maxResults: 2 });
+        expect(found.data && !JSON.stringify(found).includes(PARALLEL_KEY), `research_search -> ${found.error}`);
+      }
+      await post(`/agent-grants/${fullGrantId}/revoke`);
+      return { liveSearch: Boolean(PARALLEL_KEY) };
+    });
   }
 
   await step("web: sign out returns to demo mode", async () => {
