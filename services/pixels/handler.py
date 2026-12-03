@@ -9,6 +9,7 @@ Security invariants:
 from __future__ import annotations
 
 import io
+import itertools
 import os
 import re
 import sys
@@ -287,7 +288,20 @@ def _wrap(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont, ma
             current = word
     if current:
         lines.append(current)
-    return lines
+    return _balance(draw, text.split(), font, len(lines)) if 1 < len(lines) <= 3 else lines
+
+
+def _balance(draw: ImageDraw.ImageDraw, words: list[str], font: ImageFont.FreeTypeFont, count: int) -> list[str]:
+    """Same words, same order, same line count, with the most even line widths."""
+    best: list[str] = []
+    best_width = float("inf")
+    for cuts in itertools.combinations(range(1, len(words)), count - 1):
+        bounds = (0, *cuts, len(words))
+        lines = [" ".join(words[a:b]) for a, b in zip(bounds, bounds[1:])]
+        width = max(draw.textlength(line, font=font) for line in lines)
+        if width < best_width:
+            best, best_width = lines, width
+    return best
 
 
 def _fit(draw: ImageDraw.ImageDraw, text: str, size: int, min_size: int, weight: int, max_width: int, max_lines: int):
