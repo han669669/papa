@@ -84,7 +84,7 @@ const footerGroups = [
           <nav
             aria-label="Primary navigation"
             class:list={[
-              "absolute left-1/2 hidden -translate-x-1/2 items-center rounded-full p-1 lg:flex",
+              "absolute left-1/2 hidden -translate-x-1/2 items-center rounded-full p-1 xl:flex",
               darkHero ? "bg-[rgba(38,38,35,0.6)]" : "border border-[#E6E3DB] bg-[#F4F2ED]",
             ]}
           >
@@ -95,7 +95,7 @@ const footerGroups = [
                   href={item.href}
                   aria-current={active ? "page" : undefined}
                   class:list={[
-                    "inline-flex h-8 items-center rounded-full px-3.5 text-[14px] transition-colors",
+                    "inline-flex h-8 items-center whitespace-nowrap centred-label rounded-full px-3.5 text-[14px] transition-colors",
                     darkHero
                       ? active ? "bg-white/10 text-[#FBFAF7]" : "text-[#FBFAF7]/55 hover:text-[#FBFAF7]"
                       : active ? "bg-white text-[#191B19] shadow-[0_1px_2px_rgba(25,27,25,0.08)]" : "text-[#6B6D66] hover:text-[#191B19]",
@@ -111,17 +111,17 @@ const footerGroups = [
             <a
               href={workspaceUrl}
               class:list={[
-                "hidden h-9 items-center px-3 text-[14px] transition-colors sm:inline-flex",
+                "hidden h-11 items-center centred-label px-3 text-[14px] transition-colors sm:inline-flex xl:h-9",
                 darkHero ? "text-[#FBFAF7]/60 hover:text-[#FBFAF7]" : "text-[#6B6D66] hover:text-[#191B19]",
               ]}
             >
               Sign in
             </a>
-            <a href="/pricing" class:list={["btn !h-11 !px-4 !text-[15px] lg:!h-9 lg:!px-3.5 lg:!text-[14px]", darkHero ? "btn-chalk" : "btn-ink"]}>
+            <a href="/pricing" class:list={["btn !h-11 !px-4 !text-[15px] xl:!h-9 xl:!px-3.5 xl:!text-[14px]", darkHero ? "btn-chalk" : "btn-ink"]}>
               Get started
             </a>
 
-            <div class="lg:hidden" data-menu>
+            <div class="xl:hidden" data-menu>
               <button
                 type="button"
                 data-menu-button
@@ -151,13 +151,13 @@ const footerGroups = [
                   <a
                     href={item.href}
                     aria-current={pathname === item.href ? "page" : undefined}
-                    class="flex min-h-12 items-center rounded-2xl px-4 text-[17px] hover:bg-current/5 active:bg-current/10 aria-[current=page]:font-medium"
+                    class="flex min-h-12 items-center centred-label rounded-2xl px-4 text-[17px] hover:bg-current/5 active:bg-current/10 aria-[current=page]:font-medium"
                   >
                     {item.label}
                   </a>
                 ))}
                 <div class="mx-4 my-1.5 border-t border-current/10"></div>
-                <a href={workspaceUrl} class="flex min-h-12 items-center rounded-2xl px-4 text-[17px] hover:bg-current/5 active:bg-current/10">Sign in</a>
+                <a href={workspaceUrl} class="flex min-h-12 items-center centred-label rounded-2xl px-4 text-[17px] hover:bg-current/5 active:bg-current/10">Sign in</a>
               </div>
             </div>
           </div>
@@ -207,7 +207,7 @@ const footerGroups = [
           <p class="wordmark-xl wordmark-fade select-none whitespace-nowrap text-center font-semibold text-[#FBFAF7]">Papa<span class="ml-[0.05em] inline-block h-[0.17em] w-[0.17em] rounded-full bg-[#85CED1]"></span></p>
         </div>
 
-        <p class="mt-8 border-t border-white/[0.07] pt-6 text-[13px] text-[#D7D2C9]/55"><span class="block max-w-[44rem]">Every ad on this site is a sample made by a11 Studio, the team behind Papa. They are not our clients. Want yours removed? Email <a class="underline decoration-white/30 underline-offset-4 hover:decoration-white" href="mailto:support@heypapa.pro">support@heypapa.pro</a>.</span></p>
+        <p class="mt-8 border-t border-white/[0.07] pt-6 text-[13px] text-[#D7D2C9]/55"><span class="block max-w-[44rem]">Every ad on this site is a sample made by a11 Studio, the team behind Papa. They are not our clients. Want yours removed? Email <a class="underline decoration-white/30 underline-offset-4 hover:decoration-white" href="mailto:han@heypapa.pro">han@heypapa.pro</a>.</span></p>
         <div class="mt-4 flex flex-col gap-2 text-[13px] text-[#D7D2C9]/55 sm:flex-row sm:items-center sm:justify-between">
           <p>© 2026 a11 Studio &amp; han (UEN 53534572X), Singapore</p>
           <p>Data stored in Sydney, Australia</p>
@@ -237,7 +237,7 @@ const footerGroups = [
             button.focus();
           }
         });
-        window.matchMedia("(min-width: 1024px)").addEventListener("change", () => set(false));
+        window.matchMedia("(min-width: 1280px)").addEventListener("change", () => set(false));
       })();
     </script>
   </body>

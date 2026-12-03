@@ -2580,7 +2580,7 @@ export function App() {
                 <div>
                   <h2 className="text-[17px] font-medium tracking-[-0.01em]">Connected AI</h2>
                   <p className="text-[13px] text-muted-foreground">
-                    Let Claude, ChatGPT, Codex, or Devin work in Papa. for you. Disconnect any time.
+                    Let Claude, ChatGPT, Grok Bot, or Devin work in Papa. for you. Disconnect any time.
                   </p>
                 </div>
 
