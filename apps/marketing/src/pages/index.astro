@@ -1,726 +1,427 @@
 ---
-const title = "Papa. — On-brand static ads, without the drift.";
-const description =
-  "Brand truth, 4:5 static ad production, pixel-checked contrast, and remote MCP in one calm studio.";
-const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "#start";
+import BaseLayout from "../layouts/BaseLayout.astro";
+
+const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "/pricing";
+
+const specimens = [
+  {
+    brand: "Kopi Lab",
+    treatment: "HEADLINE",
+    dimensions: "1536 × 1920",
+    apca: "APCA Lc 84.2",
+    headline: "Steeped 18 hours. Never bitter.",
+    subcopy: "Single-origin Arabica cold brew concentrate. Verified source claim.",
+    bg: "linear-gradient(155deg, #1A1714 0%, #3B2B1E 100%)",
+    accent: "#E5C199",
+  },
+  {
+    brand: "Uji Works",
+    treatment: "WILD",
+    dimensions: "1536 × 1920",
+    apca: "No overlay text",
+    headline: "Pure image, exact tin lock.",
+    subcopy: "Zero fabricated labels. Deterministic logo and proportion check.",
+    bg: "linear-gradient(155deg, #142219 0%, #2B4A35 100%)",
+    accent: "#A8D5BA",
+  },
+  {
+    brand: "Solis Hydration",
+    treatment: "HEADLINE",
+    dimensions: "1536 × 1920",
+    apca: "APCA Lc 88.6",
+    headline: "Electrolytes without the sugar.",
+    subcopy: "0 g sugar per sachet, sourced directly from product spec sheet.",
+    bg: "linear-gradient(155deg, #151A28 0%, #273A6B 100%)",
+    accent: "#B8CCFF",
+  },
+  {
+    brand: "Kaya House",
+    treatment: "WILD",
+    dimensions: "1024 × 1280",
+    apca: "Draft review",
+    headline: "Art-directed 4:5 scroll stopper.",
+    subcopy: "Rendered at draft quality before human approval unlocks final.",
+    bg: "linear-gradient(155deg, #241914 0%, #4E3422 100%)",
+    accent: "#F2C99B",
+  },
+];
 ---
-<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>{title}</title>
-    <meta name="description" content={description} />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Albert+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap"
-      rel="stylesheet"
-    />
-    <style>
-      :root {
-        --chalk: #f5f3ee;
-        --chalk-tint: #ece8df;
-        --ink: #191b19;
-        --ink-deep: #111211;
-        --stone: #dddad1;
-        --stone-dark: rgba(245, 243, 238, 0.14);
-        --muted: #555853;
-        --muted-dark: #a8a69f;
-        --cobalt: #3659cf;
-        --cobalt-hover: #2947ad;
-        --white: #ffffff;
-        --font: 'Albert Sans', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-        --mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-      }
 
-      * {
-        box-sizing: border-box;
-      }
-
-      html {
-        scroll-behavior: smooth;
-      }
-
-      body {
-        margin: 0;
-        background: var(--chalk);
-        color: var(--ink);
-        font-family: var(--font);
-        font-size: 16px;
-        line-height: 1.55;
-        -webkit-font-smoothing: antialiased;
-        overflow-x: hidden;
-      }
-
-      h1, h2, h3 {
-        margin: 0;
-        text-wrap: balance;
-      }
-
-      p {
-        margin: 0;
-        text-wrap: pretty;
-      }
-
-      a {
-        color: inherit;
-        text-decoration: none;
-      }
-
-      .wrap {
-        max-width: 1120px;
-        margin: 0 auto;
-        padding: 0 clamp(20px, 5vw, 48px);
-      }
-
-      /* Calm, single-level header */
-      .site-header {
-        background: var(--ink-deep);
-        color: var(--chalk);
-        border-bottom: 1px solid var(--stone-dark);
-      }
-
-      .header-inner {
-        height: 72px;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 24px;
-      }
-
-      .wordmark {
-        display: inline-flex;
-        align-items: center;
-        gap: 10px;
-        font-size: 1.25rem;
-        font-weight: 700;
-        letter-spacing: -0.03em;
-      }
-
-      .wordmark-dot {
-        color: var(--cobalt);
-      }
-
-      .nav-links {
-        display: flex;
-        align-items: center;
-        gap: 28px;
-        font-size: 0.92rem;
-        color: var(--muted-dark);
-      }
-
-      .nav-links a {
-        transition: color 160ms ease;
-      }
-
-      .nav-links a:hover {
-        color: var(--chalk);
-      }
-
-      .header-cta {
-        display: inline-flex;
-        align-items: center;
-        gap: 18px;
-        font-size: 0.92rem;
-      }
-
-      .link-subtle {
-        color: var(--muted-dark);
-        font-weight: 500;
-      }
-
-      .link-subtle:hover {
-        color: var(--chalk);
-      }
-
-      .btn-chalk {
-        background: var(--chalk);
-        color: var(--ink-deep);
-        font-weight: 600;
-        font-size: 0.9rem;
-        padding: 10px 18px;
-        border-radius: 10px;
-        transition: background 150ms ease;
-      }
-
-      .btn-chalk:hover {
-        background: var(--white);
-      }
-
-      .btn-ink {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        background: var(--ink);
-        color: var(--chalk);
-        font-weight: 600;
-        font-size: 0.94rem;
-        padding: 13px 22px;
-        border-radius: 10px;
-        transition: background 150ms ease;
-      }
-
-      .btn-ink:hover {
-        background: var(--cobalt);
-      }
-
-      /* Opening dark editorial hero — zero radial haze, pure typography & breathing room */
-      .hero {
-        background: var(--ink-deep);
-        color: var(--chalk);
-        padding: clamp(72px, 12vw, 136px) 0 clamp(84px, 12vw, 132px);
-      }
-
-      .hero-grid {
-        display: grid;
-        grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.75fr);
-        gap: clamp(32px, 6vw, 72px);
-        align-items: end;
-      }
-
-      .hero h1 {
-        font-size: clamp(2.5rem, 5.6vw, 4.5rem);
-        font-weight: 600;
-        line-height: 1.03;
-        letter-spacing: -0.04em;
-      }
-
-      .hero-side {
-        display: grid;
-        gap: 24px;
-      }
-
-      .hero-lead {
-        font-size: 1.08rem;
-        line-height: 1.55;
-        color: var(--muted-dark);
-      }
-
-      .hero-actions {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 16px;
-      }
-
-      .btn-outline-dark {
-        color: var(--chalk);
-        font-weight: 500;
-        font-size: 0.94rem;
-        padding: 12px 18px;
-        border-radius: 10px;
-        border: 1px solid var(--stone-dark);
-        transition: border-color 150ms ease;
-      }
-
-      .btn-outline-dark:hover {
-        border-color: rgba(245, 243, 238, 0.4);
-      }
-
-      /* Flat 4:5 Creative Gallery — NO card-inside-card nesting */
-      .section {
-        padding: clamp(72px, 10vw, 124px) 0;
-      }
-
-      .section + .section {
-        border-top: 1px solid var(--stone);
-      }
-
-      .section-head {
-        display: grid;
-        grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr);
-        gap: 32px;
-        align-items: end;
-        margin-bottom: clamp(36px, 5vw, 56px);
-      }
-
-      .section-head h2 {
-        font-size: clamp(1.85rem, 3.6vw, 2.85rem);
-        font-weight: 600;
-        line-height: 1.08;
-        letter-spacing: -0.035em;
-      }
-
-      .section-head p {
-        color: var(--muted);
-        font-size: 1rem;
-      }
-
-      .kicker {
-        font-family: var(--mono);
-        font-size: 0.78rem;
-        letter-spacing: 0.04em;
-        text-transform: uppercase;
-        color: var(--muted);
-        margin-bottom: 14px;
-        display: block;
-      }
-
-      .gallery-grid {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: clamp(20px, 3vw, 32px);
-      }
-
-      .specimen {
-        display: grid;
-        gap: 14px;
-      }
-
-      .specimen-frame {
-        aspect-ratio: 4 / 5;
-        border-radius: 16px;
-        padding: 24px;
-        display: flex;
-        flex-direction: column;
-        justify-content: space-between;
-      }
-
-      .specimen-frame--espresso {
-        background: #221c18;
-        color: #f5f3ee;
-      }
-
-      .specimen-frame--chalk {
-        background: #e6e1d6;
-        color: #191b19;
-      }
-
-      .specimen-frame--forest {
-        background: #1a291f;
-        color: #f5f3ee;
-      }
-
-      .specimen-top {
-        display: flex;
-        justify-content: space-between;
-        font-family: var(--mono);
-        font-size: 0.75rem;
-        letter-spacing: 0.04em;
-        text-transform: uppercase;
-      }
-
-      .specimen-copy {
-        font-size: clamp(1.35rem, 2.2vw, 1.75rem);
-        font-weight: 600;
-        line-height: 1.12;
-        letter-spacing: -0.03em;
-        max-width: 12ch;
-      }
-
-      .specimen-bottom {
-        display: flex;
-        justify-content: space-between;
-        align-items: baseline;
-        font-family: var(--mono);
-        font-size: 0.75rem;
-        padding-top: 14px;
-        border-top: 1px solid currentColor;
-        opacity: 0.85;
-      }
-
-      .specimen-caption {
-        display: flex;
-        justify-content: space-between;
-        align-items: baseline;
-        gap: 12px;
-        font-size: 0.9rem;
-      }
-
-      .specimen-caption span {
-        font-family: var(--mono);
-        font-size: 0.78rem;
-        color: var(--muted);
-      }
-
-      .honest-note {
-        margin-top: 28px;
-        font-size: 0.86rem;
-        color: var(--muted);
-      }
-
-      /* Three calm editorial pillars — flat columns, hairline rules, zero boxes */
-      .pillars {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: clamp(28px, 4vw, 56px);
-      }
-
-      .pillar {
-        display: grid;
-        gap: 12px;
-        align-content: start;
-        padding-top: 20px;
-        border-top: 1px solid var(--ink);
-      }
-
-      .pillar-num {
-        font-family: var(--mono);
-        font-size: 0.78rem;
-        color: var(--cobalt);
-      }
-
-      .pillar h3 {
-        font-size: 1.25rem;
-        font-weight: 600;
-        letter-spacing: -0.02em;
-      }
-
-      .pillar p {
-        color: var(--muted);
-        font-size: 0.96rem;
-      }
-
-      /* Dark architectural band for MCP & Agent Control */
-      .dark-band {
-        background: var(--ink-deep);
-        color: var(--chalk);
-        padding: clamp(72px, 10vw, 120px) 0;
-      }
-
-      .dark-band .kicker {
-        color: var(--muted-dark);
-      }
-
-      .dark-band h2 {
-        font-size: clamp(1.85rem, 3.6vw, 2.85rem);
-        font-weight: 600;
-        line-height: 1.08;
-        letter-spacing: -0.035em;
-        margin-bottom: 18px;
-      }
-
-      .mcp-grid {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-        gap: clamp(32px, 6vw, 72px);
-        align-items: start;
-      }
-
-      .mcp-list {
-        list-style: none;
-        padding: 0;
-        margin: 0;
-        display: grid;
-      }
-
-      .mcp-list li {
-        display: flex;
-        justify-content: space-between;
-        gap: 16px;
-        padding: 18px 0;
-        border-top: 1px solid var(--stone-dark);
-        font-size: 0.96rem;
-      }
-
-      .mcp-list li:last-child {
-        border-bottom: 1px solid var(--stone-dark);
-      }
-
-      .mcp-list span {
-        font-family: var(--mono);
-        font-size: 0.8rem;
-        color: var(--muted-dark);
-      }
-
-      /* Early Access & FAQ — clean, direct, zero fluff */
-      .split-2 {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-        gap: clamp(32px, 6vw, 72px);
-        align-items: start;
-      }
-
-      .faq-list {
-        display: grid;
-      }
-
-      details.faq {
-        border-top: 1px solid var(--stone);
-        padding: 20px 0;
-      }
-
-      details.faq:last-child {
-        border-bottom: 1px solid var(--stone);
-      }
-
-      details.faq summary {
-        font-weight: 600;
-        font-size: 1rem;
-        cursor: pointer;
-        list-style: none;
-      }
-
-      details.faq summary::-webkit-details-marker {
-        display: none;
-      }
-
-      details.faq p {
-        margin-top: 10px;
-        color: var(--muted);
-        font-size: 0.95rem;
-      }
-
-      /* Calm footer */
-      footer {
-        border-top: 1px solid var(--stone);
-        padding: 40px 0 56px;
-        font-size: 0.88rem;
-        color: var(--muted);
-      }
-
-      .footer-inner {
-        display: flex;
-        flex-wrap: wrap;
-        justify-content: space-between;
-        align-items: center;
-        gap: 16px;
-      }
-
-      @media (max-width: 900px) {
-        .nav-links {
-          display: none;
-        }
-        .hero-grid,
-        .section-head,
-        .gallery-grid,
-        .pillars,
-        .mcp-grid,
-        .split-2 {
-          grid-template-columns: 1fr;
-        }
-      }
-    </style>
-  </head>
-  <body>
-    <header class="site-header">
-      <div class="wrap header-inner">
-        <a class="wordmark" href="#top" aria-label="Papa. home">
-          <svg width="26" height="26" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-            <rect x="12" y="8" width="12" height="48" fill="#F5F3EE" />
-            <path d="M29 8H37.5C46.6127 8 54 15.3873 54 24.5C54 33.6127 46.6127 41 37.5 41H29V29.5H37C40.0376 29.5 42.5 27.2614 42.5 24.5C42.5 21.7386 40.0376 19.5 37 19.5H29V8Z" fill="#F5F3EE" />
-            <circle cx="46.5" cy="49.5" r="6.5" fill="#3659CF" />
-          </svg>
-          <span>Papa<span class="wordmark-dot">.</span></span>
-        </a>
-
-        <nav class="nav-links" aria-label="Primary">
-          <a href="#work">Examples</a>
-          <a href="#method">How it works</a>
-          <a href="#mcp">MCP</a>
-          <a href="#start">Access</a>
-        </nav>
-
-        <div class="header-cta">
-          <a class="link-subtle" href={workspaceUrl}>Sign in</a>
-          <a class="btn-chalk" href={workspaceUrl}>Open workspace</a>
+<BaseLayout
+  title="Papa. — Make more on-brand ads for every brand you manage."
+  description="Multi-tenant 4:5 static ad production with verified Brand Brain truth, deterministic pixel QA, client review links, and remote MCP."
+  darkHero={true}
+>
+  <!-- 1. Outcome-led Hero (Obsidian Studio Canvas) -->
+  <section class="bg-[#111211] text-[#F5F3EE] border-b border-white/10">
+    <div class="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-28">
+      <div class="grid items-center gap-14 lg:grid-cols-12">
+        <div class="lg:col-span-7 space-y-7">
+          <div class="inline-flex items-center gap-2 rounded-full border border-white/12 bg-white/[0.04] px-3.5 py-1.5 text-[12px] font-medium text-[#D6D3CB]">
+            <span class="h-1.5 w-1.5 rounded-full bg-[#3659CF]"></span>
+            <span>Static paid-social studio · 4:5 only · Remote MCP</span>
+          </div>
+
+          <h1 class="text-4xl font-semibold leading-[1.06] tracking-[-0.035em] text-[#F5F3EE] sm:text-5xl lg:text-[58px]">
+            Make more on-brand ads for every brand you manage.
+          </h1>
+
+          <p class="max-w-xl text-[17px] leading-relaxed text-[#A8A69F]">
+            Papa. pairs verified brand truth with deterministic 4:5 static ad rendering, Python
+            pixel QA, client-safe review links, and one remote MCP endpoint for Claude, ChatGPT,
+            Codex, and Devin.
+          </p>
+
+          <div class="flex flex-wrap items-center gap-3 pt-1">
+            <a
+              href={workspaceUrl}
+              class="inline-flex items-center rounded-xl bg-[#3659CF] px-6 py-3.5 text-[15px] font-semibold text-white transition-colors hover:bg-[#2947AD]"
+            >
+              Open Studio Workspace
+            </a>
+            <a
+              href="/examples"
+              class="inline-flex items-center rounded-xl border border-white/15 bg-white/[0.04] px-6 py-3.5 text-[15px] font-medium text-[#F5F3EE] transition-colors hover:bg-white/[0.08]"
+            >
+              Inspect 4:5 examples
+            </a>
+          </div>
+
+          <div class="grid grid-cols-3 gap-6 border-t border-white/10 pt-7 text-[13px]">
+            <div>
+              <p class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#8E8C85]">Geometry</p>
+              <p class="mt-1 font-medium text-[#F5F3EE]">1024×1280 → 1536×1920</p>
+            </div>
+            <div>
+              <p class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#8E8C85]">Isolation</p>
+              <p class="mt-1 font-medium text-[#F5F3EE]">Aurora RLS + KMS BYOK</p>
+            </div>
+            <div>
+              <p class="font-mono text-[11px] uppercase tracking-[0.08em] text-[#8E8C85]">Agent Brain</p>
+              <p class="mt-1 font-medium text-[#F5F3EE]">Your AI via Streamable MCP</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Architectural 4:5 Studio Specimen Stack -->
+        <div class="lg:col-span-5">
+          <div class="rounded-2xl border border-white/12 bg-[#171917] p-4 shadow-2xl">
+            <div class="mb-3 flex items-center justify-between px-1">
+              <span class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#A8A69F]">
+                Synthetic studio proof · 4:5
+              </span>
+              <span class="rounded bg-[#16794B]/20 px-2 py-0.5 font-mono text-[11px] text-[#6EE7B7]">
+                QA PASS · Lc 84.2
+              </span>
+            </div>
+            <div
+              class="aspect-[4/5] w-full rounded-xl p-7 flex flex-col justify-between border border-white/10"
+              style="background: linear-gradient(155deg, #1E1A15 0%, #3C2C1E 60%, #171512 100%);"
+            >
+              <div class="flex items-center justify-between">
+                <span class="font-mono text-[11px] uppercase tracking-[0.12em] text-[#E5C199]">
+                  Kopi Lab · HEADLINE
+                </span>
+                <span class="font-mono text-[11px] text-[#F5F3EE]/60">FINAL</span>
+              </div>
+              <div class="space-y-3">
+                <p class="text-3xl font-semibold leading-[1.12] tracking-[-0.03em] text-[#F5F3EE]">
+                  Steeped 18 hours. Never bitter.
+                </p>
+                <p class="text-[14px] leading-relaxed text-[#F5F3EE]/75">
+                  Single-origin Arabica cold brew concentrate. Verified from brand source URL.
+                </p>
+              </div>
+              <div class="flex items-center justify-between border-t border-white/15 pt-4 font-mono text-[11px] text-[#F5F3EE]/70">
+                <span>1536 × 1920 px</span>
+                <span>Approved by owner</span>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
-    </header>
+    </div>
+  </section>
 
-    <main id="top">
-      <section class="hero">
-        <div class="wrap hero-grid">
-          <h1>On-brand static ads, without the drift.</h1>
-          <div class="hero-side">
-            <p class="hero-lead">
-              A focused production workspace for paid-social agencies and product teams. Lock your
-              brand facts, produce 4:5 drafts, verify contrast in pixels, and approve every final.
-            </p>
-            <div class="hero-actions">
-              <a class="btn-chalk" href={workspaceUrl}>Open workspace</a>
-              <a class="btn-outline-dark" href="#method">How it works</a>
+  <!-- 2. Curated Synthetic Creative Gallery -->
+  <section class="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
+    <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+      <div>
+        <p class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#585B55]">
+          Synthetic creative gallery
+        </p>
+        <h2 class="mt-2 text-3xl font-semibold tracking-[-0.03em] sm:text-4xl">
+          Two treatments. One 4:5 standard.
+        </h2>
+      </div>
+      <p class="max-w-md text-[14px] text-[#585B55]">
+        All examples below are labelled synthetic studio specimens demonstrating WILD (pure image)
+        and HEADLINE (deterministic copy + APCA contrast) workflows.
+      </p>
+    </div>
+
+    <div class="mt-10 grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
+      {specimens.map((item) => (
+        <article class="flex flex-col overflow-hidden rounded-2xl border border-[#DDDAD1] bg-white">
+          <div
+            class="aspect-[4/5] p-5 flex flex-col justify-between text-[#F5F3EE]"
+            style={`background: ${item.bg};`}
+          >
+            <div class="flex items-center justify-between">
+              <span
+                class="font-mono text-[10px] uppercase tracking-[0.12em]"
+                style={`color: ${item.accent};`}
+              >
+                {item.brand}
+              </span>
+              <span class="rounded bg-white/10 px-2 py-0.5 font-mono text-[10px]">
+                {item.treatment}
+              </span>
             </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="section" id="work">
-        <div class="wrap">
-          <div class="section-head">
             <div>
-              <span class="kicker">Creative formats</span>
-              <h2>Two treatments. One 4:5 standard.</h2>
+              <p class="text-[19px] font-semibold leading-snug tracking-[-0.02em]">
+                {item.headline}
+              </p>
+              <p class="mt-2 text-[12px] leading-relaxed text-[#F5F3EE]/70">{item.subcopy}</p>
             </div>
-            <p>
-              WILD keeps the frame pure visual. HEADLINE checks text legibility across a 2×4 APCA
-              contrast grid before anything reaches your client.
-            </p>
+            <div class="flex items-center justify-between border-t border-white/12 pt-3 font-mono text-[10px] text-[#F5F3EE]/65">
+              <span>{item.dimensions}</span>
+              <span>{item.apca}</span>
+            </div>
           </div>
-
-          <div class="gallery-grid">
-            <article class="specimen">
-              <div class="specimen-frame specimen-frame--espresso">
-                <div class="specimen-top">
-                  <span>Headline</span>
-                  <span>APCA Lc 78</span>
-                </div>
-                <div class="specimen-copy">Steeped 18 hours. Zero bitterness.</div>
-                <div class="specimen-bottom">
-                  <span>Kopi Lab</span>
-                  <span>1536 × 1920</span>
-                </div>
-              </div>
-              <div class="specimen-caption">
-                <strong>Morning Pour</strong>
-                <span>Verified claim · Approved</span>
-              </div>
-            </article>
-
-            <article class="specimen">
-              <div class="specimen-frame specimen-frame--chalk">
-                <div class="specimen-top">
-                  <span>Wild</span>
-                  <span>No text overlay</span>
-                </div>
-                <div class="specimen-copy">Glass bottle in morning shadow.</div>
-                <div class="specimen-bottom">
-                  <span>Sola Skin</span>
-                  <span>1536 × 1920</span>
-                </div>
-              </div>
-              <div class="specimen-caption">
-                <strong>Barrier Drop</strong>
-                <span>Product lock · QA pass</span>
-              </div>
-            </article>
-
-            <article class="specimen">
-              <div class="specimen-frame specimen-frame--forest">
-                <div class="specimen-top">
-                  <span>Headline</span>
-                  <span>APCA Lc 84</span>
-                </div>
-                <div class="specimen-copy">First-harvest Uji. Whisked fresh.</div>
-                <div class="specimen-bottom">
-                  <span>Mori Tea</span>
-                  <span>1024 × 1280</span>
-                </div>
-              </div>
-              <div class="specimen-caption">
-                <strong>Stone Mill</strong>
-                <span>Draft · Ready for review</span>
-              </div>
-            </article>
+          <div class="flex items-center justify-between px-4 py-3 text-[12px] text-[#585B55]">
+            <span>Synthetic specimen</span>
+            <span class="font-mono text-[#191B19]">4:5</span>
           </div>
+        </article>
+      ))}
+    </div>
+  </section>
 
-          <p class="honest-note">
-            Synthetic studio specimens shown for layout illustration, not live client campaigns.
+  <!-- 3. Production Workflow -->
+  <section class="border-y border-[#DDDAD1] bg-white">
+    <div class="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
+      <div class="max-w-2xl">
+        <p class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#585B55]">
+          Deterministic workflow
+        </p>
+        <h2 class="mt-2 text-3xl font-semibold tracking-[-0.03em] sm:text-4xl">
+          From verified brand truth to approved 1536 × 1920 finals.
+        </h2>
+      </div>
+
+      <div class="mt-12 grid gap-8 md:grid-cols-3">
+        <div class="border-t-2 border-[#191B19] pt-5 space-y-2.5">
+          <p class="font-mono text-[12px] text-[#3659CF]">01 · Brand Brain</p>
+          <h3 class="text-[18px] font-semibold tracking-[-0.015em]">Grounded facts & references</h3>
+          <p class="text-[14px] leading-relaxed text-[#585B55]">
+            Store products, authoritative packaging references, and source-linked claims per brand.
+            Unsourced numbers stay flagged so copy never invents promises.
           </p>
         </div>
-      </section>
 
-      <section class="section" id="method">
-        <div class="wrap">
-          <div class="section-head">
-            <div>
-              <span class="kicker">Workflow</span>
-              <h2>Built to keep ten client brands straight.</h2>
-            </div>
-            <p>
-              Every organisation sits behind PostgreSQL Row-Level Security in Sydney. Drafts never
-              promote to final until pixel checks and a human both agree.
-            </p>
-          </div>
-
-          <div class="pillars">
-            <div class="pillar">
-              <h3>Brand truth first</h3>
-              <p>
-                Store products and claims with source URLs. Unverified numbers stay flagged so copy
-                never invents promises your client cannot back up.
-              </p>
-            </div>
-
-            <div class="pillar">
-              <h3>Pixel-checked drafts</h3>
-              <p>
-                Render 1024 × 1280 drafts with your own fal.ai key. Python checks 4:5 geometry,
-                photo finish, and APCA contrast before review.
-              </p>
-            </div>
-
-            <div class="pillar">
-              <h3>Clean handoff</h3>
-              <p>
-                Share revocable client review links that hide prompts and keys. Promote approved
-                winners to 1536 × 1920 and export a clean pack.
-              </p>
-            </div>
-          </div>
+        <div class="border-t-2 border-[#191B19] pt-5 space-y-2.5">
+          <p class="font-mono text-[12px] text-[#3659CF]">02 · Render & Pixel QA</p>
+          <h3 class="text-[18px] font-semibold tracking-[-0.015em]">Draft first, check pixels</h3>
+          <p class="text-[14px] leading-relaxed text-[#585B55]">
+            Render 1024 × 1280 drafts with your fal.ai BYOK key. Isolated Python 3.13 pixel checks
+            verify 4:5 geometry, photo finish, and APCA contrast before review.
+          </p>
         </div>
-      </section>
 
-      <section class="dark-band" id="mcp">
-        <div class="wrap mcp-grid">
-          <div>
-            <span class="kicker">Remote MCP</span>
-            <h2>Works inside the AI you already use.</h2>
-            <p style="color:var(--muted-dark);max-width:44ch;">
-              Papa. does not run its own language model. Connect Claude, ChatGPT, Codex, or Devin
-              over Streamable HTTP with an owner-revocable grant.
-            </p>
-          </div>
-
-          <ul class="mcp-list">
-            <li><strong>Brand Brain &amp; facts</strong><span>PostgreSQL RLS</span></li>
-            <li><strong>Parallel &amp; fal.ai keys</strong><span>AWS KMS vault</span></li>
-            <li><strong>External agent access</strong><span>OAuth 2.1 + CIMD</span></li>
-            <li><strong>Raw key exposure to agents</strong><span>Blocked</span></li>
-          </ul>
+        <div class="border-t-2 border-[#191B19] pt-5 space-y-2.5">
+          <p class="font-mono text-[12px] text-[#3659CF]">03 · Approve & Deliver</p>
+          <h3 class="text-[18px] font-semibold tracking-[-0.015em]">Client-safe links & packs</h3>
+          <p class="text-[14px] leading-relaxed text-[#585B55]">
+            Share revocable review links that hide prompts and keys. Promote QA-passed winners to
+            1536 × 1920 finals and export clean zero-secret packs.
+          </p>
         </div>
-      </section>
-
-      <section class="section" id="start">
-        <div class="wrap split-2">
-          <div style="display:grid;gap:20px;align-content:start;">
-            <span class="kicker" style="margin-bottom:0;">Early access</span>
-            <h2 style="font-size:clamp(1.85rem,3.4vw,2.6rem);font-weight:600;letter-spacing:-0.035em;line-height:1.1;">
-              Bring your own keys. No billing friction yet.
-            </h2>
-            <p style="color:var(--muted);max-width:44ch;">
-              Connect your Parallel and fal.ai keys in the KMS vault and test the full workflow in
-              our Sydney dev environment. Need done-for-you production instead? Ask about a11 Studio.
-            </p>
-            <div>
-              <a class="btn-ink" href={workspaceUrl}>Open Papa. Workspace</a>
-            </div>
-          </div>
-
-          <div class="faq-list">
-            <details class="faq" open>
-              <summary>Can a connected agent read our API keys?</summary>
-              <p>
-                No. Keys are envelope-encrypted with AWS KMS and only decrypted inside the server
-                worker for an authorised job. They never appear in MCP output or browser responses.
-              </p>
-            </details>
-            <details class="faq">
-              <summary>Does Papa. publish directly to Meta Ads Manager?</summary>
-              <p>
-                No. Papa. produces verified, approved 1536 × 1920 static finals, client review
-                links, and export packs. Media buying stays in your hands.
-              </p>
-            </details>
-            <details class="faq">
-              <summary>Where is our data hosted?</summary>
-              <p>
-                Primary storage and compute run in AWS Sydney (ap-southeast-2). External provider
-                calls go to Parallel and fal.ai when you trigger research or image renders.
-              </p>
-            </details>
-          </div>
-        </div>
-      </section>
-    </main>
-
-    <footer>
-      <div class="wrap footer-inner">
-        <strong>Papa<span class="wordmark-dot">.</span></strong>
-        <span>Papa. is run by a11 Studio &amp; han (UEN 53534572X), registered in Singapore.</span>
       </div>
-    </footer>
-  </body>
-</html>
+    </div>
+  </section>
+
+  <!-- 4. Agency and In-house Use Cases -->
+  <section class="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
+    <div class="grid gap-8 lg:grid-cols-2">
+      <div class="rounded-2xl border border-[#DDDAD1] bg-white p-8 space-y-4">
+        <p class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#3659CF]">For agencies</p>
+        <h3 class="text-2xl font-semibold tracking-[-0.025em]">
+          Keep ten client brands straight without leaking prompts or keys.
+        </h3>
+        <p class="text-[14px] leading-relaxed text-[#585B55]">
+          Every organisation is isolated with PostgreSQL Row-Level Security and KMS-encrypted BYOK
+          vaults. Clients see only explicitly shared review links.
+        </p>
+        <a href="/agencies" class="inline-flex text-[14px] font-semibold text-[#3659CF] hover:underline">
+          Explore agency workflow →
+        </a>
+      </div>
+
+      <div class="rounded-2xl border border-[#DDDAD1] bg-white p-8 space-y-4">
+        <p class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#3659CF]">For in-house teams</p>
+        <h3 class="text-2xl font-semibold tracking-[-0.025em]">
+          Ship fresh 4:5 creatives every week without off-brand drift.
+        </h3>
+        <p class="text-[14px] leading-relaxed text-[#585B55]">
+          Lock your approved product facts, logo assets, and contrast gates once. Let your
+          marketing team or connected AI agent iterate safely inside guardrails.
+        </p>
+        <a href="/in-house" class="inline-flex text-[14px] font-semibold text-[#3659CF] hover:underline">
+          Explore in-house workflow →
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5 & 6. Brand Brain + WILD vs HEADLINE -->
+  <section class="border-y border-[#DDDAD1] bg-[#ECE8DF]/55">
+    <div class="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
+      <div class="grid gap-12 lg:grid-cols-12 items-start">
+        <div class="lg:col-span-5 space-y-4">
+          <p class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#585B55]">
+            WILD &amp; HEADLINE treatments
+          </p>
+          <h2 class="text-3xl font-semibold tracking-[-0.03em]">
+            Choose pure visual impact or deterministic copy lock.
+          </h2>
+          <p class="text-[15px] leading-relaxed text-[#585B55]">
+            Every creative batch enforces strict production and approval gates separately. A
+            creative that fails deterministic QA cannot be promoted to final.
+          </p>
+        </div>
+
+        <div class="lg:col-span-7 grid gap-5 sm:grid-cols-2">
+          <div class="rounded-2xl border border-[#DDDAD1] bg-white p-6 space-y-3">
+            <span class="inline-block rounded bg-[#ECE8DF] px-2.5 py-1 font-mono text-[11px] font-semibold">
+              WILD
+            </span>
+            <h3 class="text-[18px] font-semibold">Pure visual concepts</h3>
+            <p class="text-[14px] leading-relaxed text-[#585B55]">
+              Zero headline overlay. Built for thumb-stopping product photography and surreal
+              editorial scenes where the product and kit logo carry the frame.
+            </p>
+          </div>
+          <div class="rounded-2xl border border-[#DDDAD1] bg-white p-6 space-y-3">
+            <span class="inline-block rounded bg-[#E9EEFB] px-2.5 py-1 font-mono text-[11px] font-semibold text-[#3659CF]">
+              HEADLINE
+            </span>
+            <h3 class="text-[18px] font-semibold">Verified copy + APCA contrast</h3>
+            <p class="text-[14px] leading-relaxed text-[#585B55]">
+              Deterministic typography composited over clean frames using only sourced Brand Brain
+              claims, checked against APCA legibility thresholds.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 7. Remote MCP Integration Band -->
+  <section class="bg-[#111211] text-[#F5F3EE]">
+    <div class="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
+      <div class="grid gap-12 lg:grid-cols-12 items-center">
+        <div class="lg:col-span-6 space-y-4">
+          <p class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#8DA9F6]">
+            Remote Streamable HTTP MCP
+          </p>
+          <h2 class="text-3xl font-semibold tracking-[-0.03em] sm:text-4xl">
+            Works inside the AI you already use.
+          </h2>
+          <p class="text-[15px] leading-relaxed text-[#A8A69F]">
+            Papa. never runs hidden LLM reasoning. Connect Claude, ChatGPT, Codex, or Devin via
+            Cognito OAuth 2.1 CIMD with owner-authorised organisation grants that can be revoked in
+            one click.
+          </p>
+          <div class="pt-2">
+            <a href="/mcp" class="inline-flex text-[14px] font-semibold text-[#8DA9F6] hover:underline">
+              Read MCP architecture &amp; security model →
+            </a>
+          </div>
+        </div>
+
+        <div class="lg:col-span-6">
+          <div class="rounded-2xl border border-white/12 bg-[#171917] p-6 font-mono text-[12px] leading-relaxed text-[#D6D3CB]">
+            <p class="text-[#8E8C85]"># Remote MCP endpoint (Streamable HTTP + OAuth 2.1 PKCE)</p>
+            <p class="mt-2 text-[#F5F3EE]">POST /mcp</p>
+            <p class="mt-4 text-[#8E8C85]"># Shared service layer tools</p>
+            <ul class="mt-2 space-y-1.5 text-[#C8D4F7]">
+              <li>• org_list · brand_create · product_create · fact_add</li>
+              <li>• batch_create · creative_render_queue · creative_approve</li>
+              <li>• share_create · export_create · byok_status (editor+)</li>
+            </ul>
+            <p class="mt-4 border-t border-white/10 pt-3 text-[#6EE7B7]">
+              ✓ Zero raw provider keys ever returned to MCP clients
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 8. Transparent Pricing & BYOK -->
+  <section class="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
+    <div class="rounded-2xl border border-[#DDDAD1] bg-white p-8 sm:p-12">
+      <div class="grid gap-8 lg:grid-cols-12 items-center">
+        <div class="lg:col-span-8 space-y-3">
+          <p class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#585B55]">
+            Transparent BYOK &amp; paid self-serve
+          </p>
+          <h2 class="text-3xl font-semibold tracking-[-0.03em]">
+            Bring your own keys. Predictable costs.
+          </h2>
+          <p class="text-[15px] leading-relaxed text-[#585B55]">
+            During internal alpha, Papa. runs strictly in BYOK mode using your own Parallel and
+            fal.ai keys encrypted with AWS KMS. No free trial or hidden LLM markups — paid
+            self-serve plans activate when public launch opens.
+          </p>
+        </div>
+        <div class="lg:col-span-4 flex lg:justify-end">
+          <a
+            href="/pricing"
+            class="inline-flex items-center rounded-xl bg-[#191B19] px-6 py-3.5 text-[15px] font-semibold text-[#F5F3EE] transition-colors hover:bg-[#3659CF]"
+          >
+            View pricing &amp; BYOK details
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 9. FAQ & Final CTA -->
+  <section class="border-t border-[#DDDAD1] bg-white">
+    <div class="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
+      <div class="grid gap-12 lg:grid-cols-12">
+        <div class="lg:col-span-5">
+          <p class="font-mono text-[11px] uppercase tracking-[0.1em] text-[#585B55]">FAQ</p>
+          <h2 class="mt-2 text-3xl font-semibold tracking-[-0.03em]">Common questions</h2>
+        </div>
+
+        <div class="lg:col-span-7 divide-y divide-[#DDDAD1]">
+          <div class="py-5 first:pt-0">
+            <h3 class="text-[16px] font-semibold">Does Papa. call its own LLM?</h3>
+            <p class="mt-2 text-[14px] leading-relaxed text-[#585B55]">
+              No. Your connected AI agent (Claude, ChatGPT, Codex, or Devin) handles strategy,
+              copy, and critique through MCP. Papa. enforces truth, rendering, deterministic pixel
+              QA, approvals, and tenant isolation.
+            </p>
+          </div>
+          <div class="py-5">
+            <h3 class="text-[16px] font-semibold">Can an AI agent read my fal.ai or Parallel API key?</h3>
+            <p class="mt-2 text-[14px] leading-relaxed text-[#585B55]">
+              Never. Keys are encrypted with AWS KMS envelope encryption bound to your organisation
+              ID and decrypted only inside authorised backend render/research workers.
+            </p>
+          </div>
+          <div class="py-5">
+            <h3 class="text-[16px] font-semibold">Does Papa. publish directly to Meta Ads?</h3>
+            <p class="mt-2 text-[14px] leading-relaxed text-[#585B55]">
+              No. Papa. focuses purely on producing verified, pixel-checked 4:5 static ad packs and
+              clean client review handoffs — never media buying.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</BaseLayout>
