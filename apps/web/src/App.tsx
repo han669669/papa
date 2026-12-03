@@ -886,8 +886,9 @@ export function App() {
     const targetBrandId = activeBrandId || brands[0]?.id;
     if (label.length < 2 || !targetBrandId) return;
     const brandProductsList = products.filter((p) => p.brandId === targetBrandId);
-    const targetProductId =
-      brandProductsList.find((p) => p.id === refProductId)?.id ?? brandProductsList[0]?.id;
+    const chosenProductId = brandProductsList.find((p) => p.id === refProductId)?.id;
+    // A logo is for all products of the brand unless the user picks one product.
+    const targetProductId = refKind === "logo" ? chosenProductId : (chosenProductId ?? brandProductsList[0]?.id);
     if (refKind === "product_lock" && !targetProductId) {
       setAuthStatusNote("Add a product first.");
       return;
@@ -908,8 +909,7 @@ export function App() {
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         const created = await api.createVisualReference(activeOrgId, targetBrandId, {
-          // A logo belongs to the brand, so every product of the brand gets it.
-          productId: refKind === "logo" ? undefined : targetProductId,
+          productId: targetProductId,
           kind: refKind,
           label,
           contentType,
@@ -2170,6 +2170,7 @@ export function App() {
                               aria-label="Product"
                               className="h-9 w-full min-w-0 rounded-lg border border-input bg-card px-2.5 text-[13px]"
                             >
+                              {refKind === "logo" && <option value="">All products</option>}
                               {brandProducts.map((p) => (
                                 <option key={p.id} value={p.id}>
                                   {p.name}
