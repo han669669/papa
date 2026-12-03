@@ -1,6 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ArnFormat, CfnOutput, Duration, RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
+import * as acm from "aws-cdk-lib/aws-certificatemanager";
 import * as apigwv2 from "aws-cdk-lib/aws-apigatewayv2";
 import * as integrations from "aws-cdk-lib/aws-apigatewayv2-integrations";
 import * as cloudfront from "aws-cdk-lib/aws-cloudfront";
@@ -18,6 +19,8 @@ import * as lambdaNode from "aws-cdk-lib/aws-lambda-nodejs";
 import * as logs from "aws-cdk-lib/aws-logs";
 import * as opensearchserverless from "aws-cdk-lib/aws-opensearchserverless";
 import * as rds from "aws-cdk-lib/aws-rds";
+import * as route53 from "aws-cdk-lib/aws-route53";
+import * as route53Targets from "aws-cdk-lib/aws-route53-targets";
 import * as s3 from "aws-cdk-lib/aws-s3";
 import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
 import * as sqs from "aws-cdk-lib/aws-sqs";
@@ -32,6 +35,18 @@ const REPO_ROOT = path.resolve(__dirname, "../..");
 export interface PapaStackProps extends StackProps {
   stage: "dev" | "prod";
   enableOpenSearch?: boolean;
+  /** Custom domain binding. Omit to serve from the CloudFront default domains only. */
+  domain?: PapaDomainProps;
+}
+
+export interface PapaDomainProps {
+  hostedZone: route53.IHostedZone;
+  /** ACM certificate in us-east-1 covering the apex, www and app hosts. */
+  certificate: acm.ICertificate;
+  /** Marketing host, for example `heypapa.pro`. `www.` redirects to it. */
+  apexHost: string;
+  /** Workspace host, for example `app.heypapa.pro`. */
+  appHost: string;
 }
 
 export class PapaStack extends Stack {
@@ -275,7 +290,12 @@ export class PapaStack extends Stack {
       autoDeleteObjects: !isProd,
     });
 
+    const domain = props.domain;
+    const wwwHost = domain ? `www.${domain.apexHost}` : undefined;
+
     const webDistribution = new cloudfront.Distribution(this, "WebDistribution", {
+      domainNames: domain ? [domain.appHost] : undefined,
+      certificate: domain?.certificate,
       defaultRootObject: "index.html",
       defaultBehavior: {
         origin: origins.S3BucketOrigin.withOriginAccessControl(webBucket),
@@ -302,6 +322,14 @@ export class PapaStack extends Stack {
 function handler(event) {
   var request = event.request;
   var uri = request.uri;
+  var host = request.headers.host ? request.headers.host.value : '';
+  if (host.indexOf('www.') === 0) {
+    return {
+      statusCode: 301,
+      statusDescription: 'Moved Permanently',
+      headers: { location: { value: 'https://' + host.slice(4) + uri } },
+    };
+  }
   if (uri.endsWith('/')) {
     request.uri += 'index.html';
   } else if (!uri.includes('.')) {
@@ -313,6 +341,8 @@ function handler(event) {
     });
 
     const marketingDistribution = new cloudfront.Distribution(this, "MarketingDistribution", {
+      domainNames: domain && wwwHost ? [domain.apexHost, wwwHost] : undefined,
+      certificate: domain?.certificate,
       defaultRootObject: "index.html",
       defaultBehavior: {
         origin: origins.S3BucketOrigin.withOriginAccessControl(marketingBucket),
@@ -329,6 +359,21 @@ function handler(event) {
 
     const webOriginUrl = `https://${webDistribution.distributionDomainName}`;
     const marketingOriginUrl = `https://${marketingDistribution.distributionDomainName}`;
+    const webPublicUrl = domain ? `https://${domain.appHost}` : webOriginUrl;
+    const marketingPublicUrl = domain ? `https://${domain.apexHost}` : marketingOriginUrl;
+
+    if (domain && wwwHost) {
+      const records: Array<[string, string, cloudfront.Distribution]> = [
+        ["Apex", domain.apexHost, marketingDistribution],
+        ["Www", wwwHost, marketingDistribution],
+        ["App", domain.appHost, webDistribution],
+      ];
+      for (const [id, recordName, distribution] of records) {
+        const target = route53.RecordTarget.fromAlias(new route53Targets.CloudFrontTarget(distribution));
+        new route53.ARecord(this, `${id}AliasA`, { zone: domain.hostedZone, recordName, target });
+        new route53.AaaaRecord(this, `${id}AliasAAAA`, { zone: domain.hostedZone, recordName, target });
+      }
+    }
     const cognitoDomainUrl = `https://${cognitoDomainPrefix}.auth.${this.region}.amazoncognito.com`;
 
     const webClient = userPool.addClient("WebAppClient", {
@@ -341,12 +386,16 @@ function handler(event) {
           cognito.OAuthScope.EMAIL,
           cognito.OAuthScope.resourceServer(resourceServer, orgScope),
         ],
-        callbackUrls: isProd
-          ? ["https://app.heypapa.pro/auth/callback", `${webOriginUrl}/auth/callback`]
-          : ["http://localhost:5173/auth/callback", `${webOriginUrl}/auth/callback`],
-        logoutUrls: isProd
-          ? ["https://app.heypapa.pro/", `${webOriginUrl}/`]
-          : ["http://localhost:5173/", `${webOriginUrl}/`],
+        callbackUrls: [
+          ...(isProd ? [] : ["http://localhost:5173/auth/callback"]),
+          `${webOriginUrl}/auth/callback`,
+          ...(domain ? [`${webPublicUrl}/auth/callback`] : []),
+        ],
+        logoutUrls: [
+          ...(isProd ? [] : ["http://localhost:5173/"]),
+          `${webOriginUrl}/`,
+          ...(domain ? [`${webPublicUrl}/`] : []),
+        ],
       },
     });
 
@@ -393,7 +442,7 @@ function handler(event) {
     const httpApi = new apigwv2.HttpApi(this, "HttpApi", {
       apiName: `papa-${props.stage}-api`,
       corsPreflight: {
-        allowOrigins: isProd ? ["https://app.heypapa.pro", webOriginUrl] : ["*"],
+        allowOrigins: isProd ? [...new Set([webPublicUrl, webOriginUrl])] : ["*"],
         allowMethods: [
           apigwv2.CorsHttpMethod.GET,
           apigwv2.CorsHttpMethod.POST,
@@ -652,6 +701,8 @@ function handler(event) {
     new CfnOutput(this, "WebClientId", { value: webClient.userPoolClientId });
     new CfnOutput(this, "CognitoDomainUrl", { value: cognitoDomainUrl });
     new CfnOutput(this, "WebUrl", { value: webOriginUrl });
+    new CfnOutput(this, "WebPublicUrl", { value: webPublicUrl });
+    new CfnOutput(this, "MarketingPublicUrl", { value: marketingPublicUrl });
     new CfnOutput(this, "WebBucketName", { value: webBucket.bucketName });
     new CfnOutput(this, "WebDistributionId", { value: webDistribution.distributionId });
     new CfnOutput(this, "MarketingUrl", { value: marketingOriginUrl });
