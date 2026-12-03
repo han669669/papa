@@ -38,24 +38,25 @@ const others = [
 const specialist = ["granola", "coldbrew", "serum"] as const;
 
 // Well-known brands shown only to illustrate each product type. None is a Papa. customer. Removed on request.
-const brand = (name: string, file: string) => ({ name, file });
+// w and h give every logo about the same visual weight in its tile.
+const brand = (name: string, file: string, w: number, h: number) => ({ name, file, w, h });
 const categories = [
   {
     name: "Food and drink",
     items: [
-      { type: "Packaged food", like: [brand("Barilla", "barilla"), brand("Heinz", "heinz"), brand("Maggi", "maggi")] },
-      { type: "Snacks and sweets", like: [brand("KitKat", "kitkat"), brand("Pocky", "pocky"), brand("Oreo", "oreo")] },
-      { type: "Coffee, tea, and soft drinks", like: [brand("Starbucks", "starbucks"), brand("Lipton", "lipton"), brand("Coca-Cola", "coca-cola")] },
-      { type: "Cakes and desserts", like: [brand("Sara Lee", "sara-lee"), brand("Magnum", "magnum"), brand("Häagen-Dazs", "haagen-dazs")] },
+      { type: "Packaged food", like: [brand("Barilla", "barilla", 59, 21), brand("Heinz", "heinz", 56, 22), brand("Maggi", "maggi", 46, 27)] },
+      { type: "Snacks and sweets", like: [brand("KitKat", "kitkat", 44, 29), brand("Oreo", "oreo", 59, 21), brand("Pringles", "pringles", 24, 30)] },
+      { type: "Coffee, tea, and soft drinks", like: [brand("Starbucks", "starbucks", 30, 30), brand("Nescafé", "nescafe", 67, 19), brand("Coca-Cola", "coca-cola", 63, 20)] },
+      { type: "Cakes and desserts", like: [brand("Magnum", "magnum", 67, 19), brand("Häagen-Dazs", "haagen-dazs", 51, 24), brand("Ben & Jerry's", "ben-jerrys", 66, 19)] },
     ],
   },
   {
     name: "Beauty and wellness",
     items: [
-      { type: "Skincare", like: [brand("CeraVe", "cerave"), brand("The Ordinary", "the-ordinary"), brand("La Roche-Posay", "la-roche-posay")] },
-      { type: "Cosmetics and beauty", like: [brand("Fenty Beauty", "fenty-beauty"), brand("Maybelline", "maybelline"), brand("Glossier", "glossier")] },
-      { type: "Vitamins", like: [brand("Nature Made", "nature-made"), brand("OLLY", "olly"), brand("Vitafusion", "vitafusion")] },
-      { type: "Everyday supplements", like: [brand("Swisse", "swisse"), brand("Vital Proteins", "vital-proteins"), brand("Optimum Nutrition", "optimum-nutrition")] },
+      { type: "Skincare", like: [brand("Nivea", "nivea", 30, 30), brand("CeraVe", "cerave", 59, 21), brand("La Roche-Posay", "la-roche-posay", 54, 23)] },
+      { type: "Cosmetics and beauty", like: [brand("L'Oréal Paris", "loreal", 76, 14), brand("Maybelline", "maybelline", 76, 11), brand("Clinique", "clinique", 67, 19)] },
+      { type: "Vitamins", like: [brand("Centrum", "centrum", 64, 20), brand("Blackmores", "blackmores", 76, 8), brand("Swisse", "swisse", 58, 21)] },
+      { type: "Everyday supplements", like: [brand("Herbalife", "herbalife", 76, 12), brand("GNC", "gnc", 76, 14), brand("Myprotein", "myprotein", 50, 25)] },
     ],
   },
 ];
@@ -272,11 +273,13 @@ const draftGrid = ["coldbrew", "oatlatte", "granola", "matcha", "serum", "hydrat
               <h3 class="tile-title">{group.name}</h3>
               <ul class="mt-6">
                 {group.items.map((item) => (
-                  <li class="flex items-center justify-between gap-4 border-t border-[#191B19]/10 py-3">
+                  <li class="flex flex-col items-start gap-2.5 border-t border-[#191B19]/10 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                     <span class="text-[16px]">{item.type}</span>
                     <span class="flex shrink-0 gap-1.5">
                       {item.like.map((b) => (
-                        <img src={`/logos/brands/${b.file}.webp`} alt={b.name} title={b.name} width="36" height="36" loading="lazy" decoding="async" class="h-9 w-9 rounded-[9px] bg-white object-contain" />
+                        <span class="flex h-11 w-[88px] items-center justify-center rounded-[10px] bg-white">
+                          <img src={`/logos/brands/${b.file}.webp`} alt={b.name} title={b.name} width={b.w} height={b.h} loading="lazy" decoding="async" style={`width:${b.w}px;height:${b.h}px`} />
+                        </span>
                       ))}
                     </span>
                   </li>
