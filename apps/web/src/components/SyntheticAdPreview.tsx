@@ -40,18 +40,18 @@ function hash(input: string): number {
   return h;
 }
 
-function pickSample(id: string, title: string, productName: string | undefined, directionIndex: number): Sample {
-  const matched = (productName && matchSample(productName)) || matchSample(`${id} ${title}`);
-  if (!matched) return ROTATION[(hash(id) + directionIndex) % ROTATION.length];
+// Keyed on the brief, never on the item id: a final keeps the photograph of the draft it came from.
+function pickSample(title: string, productName: string | undefined, directionIndex: number): Sample {
+  const matched = (productName && matchSample(productName)) || matchSample(title);
+  if (!matched) return ROTATION[(hash(title) + directionIndex) % ROTATION.length];
   if (directionIndex === 0) return matched;
   // Later ideas for the same product show a different sample scene so drafts are distinguishable.
   const others = ROTATION.filter((s) => s !== matched);
-  return directionIndex % 2 === 0 ? matched : others[(hash(id) + directionIndex) % others.length];
+  return directionIndex % 2 === 0 ? matched : others[(hash(title) + directionIndex) % others.length];
 }
 
 /** Demo-only stand-in for a rendered ad: a sample photograph with the brief's text set over it. */
 export function SyntheticAdPreview({
-  id,
   brand,
   productName,
   title,
@@ -60,7 +60,7 @@ export function SyntheticAdPreview({
   directionIndex = 0,
   compact = false,
 }: SyntheticAdPreviewProps) {
-  const sample = pickSample(id, title, productName, directionIndex);
+  const sample = pickSample(title, productName, directionIndex);
   const light = LIGHT_TEXT[sample];
   const showCopy = treatment === "headline";
 
