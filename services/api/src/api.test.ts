@@ -656,6 +656,12 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(((await earlyPack.json()) as { error: string }).error).toBe("no_finals_ready");
     expect(await store.listExports(org.id)).toHaveLength(0);
 
+    // An export whose ZIP was never written leaves no record to download.
+    const orphan = await store.createExport(org.id, "owner-sub", { scope: "batch_pack", batchId: batch.id });
+    expect(await store.listExports(org.id)).toHaveLength(1);
+    await store.deleteExport(org.id, orphan!.id);
+    expect(await store.listExports(org.id)).toHaveLength(0);
+
     const okExport = await app.request(`https://api.example.test/v1/orgs/${org.id}/exports`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: "Bearer owner-web" },

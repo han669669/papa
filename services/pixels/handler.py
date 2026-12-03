@@ -409,7 +409,8 @@ def compose_ad(
 
     if logo_path:
         with Image.open(logo_path, formats=FORMATS) as raw:
-            logo = raw.convert("RGBA")
+            # A camera JPEG can store its rotation in EXIF. Apply it, or the logo lands sideways.
+            logo = ImageOps.exif_transpose(raw).convert("RGBA")
         scale = min((width * 0.24) / logo.width, (height * 0.07) / logo.height)
         size = (max(1, int(round(logo.width * scale))), max(1, int(round(logo.height * scale))))
         logo = logo.resize(size, Image.LANCZOS)
