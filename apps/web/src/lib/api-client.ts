@@ -1,3 +1,5 @@
+import type { ApprovalState, ProductionState, QaStatus, Treatment } from "@papa/domain";
+
 /**
  * Browser OAuth 2.1 Authorization Code + PKCE (S256) client and typed REST client for Papa.
  * Reads configuration exclusively from Vite env vars (never hardcodes live endpoints or IDs).
@@ -141,6 +143,193 @@ export class PapaApiClient {
 
   listOrgs() {
     return this.request<{ orgs: Array<{ id: string; name: string; slug: string; role: string }> }>("/v1/orgs");
+  }
+
+  createOrg(name: string, slug: string) {
+    return this.request<{ org: { id: string; name: string; slug: string; role: string } }>("/v1/orgs", {
+      method: "POST",
+      body: JSON.stringify({ name, slug }),
+    });
+  }
+
+  listBrands(orgId: string) {
+    return this.request<{ brands: Array<{ id: string; name: string; slug: string }> }>(`/v1/orgs/${orgId}/brands`);
+  }
+
+  createBrand(orgId: string, name: string, slug: string) {
+    return this.request<{ brand: { id: string; name: string; slug: string } }>(`/v1/orgs/${orgId}/brands`, {
+      method: "POST",
+      body: JSON.stringify({ name, slug }),
+    });
+  }
+
+  listProducts(orgId: string) {
+    return this.request<{
+      products: Array<{ id: string; brandId: string; name: string; productUrl?: string | null }>;
+    }>(`/v1/orgs/${orgId}/products`);
+  }
+
+  createProduct(orgId: string, brandId: string, name: string, slug: string) {
+    return this.request<{ product: { id: string; brandId: string; name: string; productUrl?: string | null } }>(
+      `/v1/orgs/${orgId}/products`,
+      { method: "POST", body: JSON.stringify({ brandId, name, slug }) },
+    );
+  }
+
+  listFacts(orgId: string, brandId: string) {
+    return this.request<{
+      facts: Array<{ id: string; brandId: string; claim: string; sourceUrl?: string | null; verified: boolean }>;
+    }>(`/v1/orgs/${orgId}/brands/${brandId}/facts`);
+  }
+
+  addFact(orgId: string, brandId: string, claim: string, sourceUrl?: string) {
+    return this.request<{
+      fact: { id: string; brandId: string; claim: string; sourceUrl?: string | null; verified: boolean };
+    }>(`/v1/orgs/${orgId}/brands/${brandId}/facts`, {
+      method: "POST",
+      body: JSON.stringify({ claim, ...(sourceUrl ? { sourceUrl } : {}) }),
+    });
+  }
+
+  listBatches(orgId: string) {
+    return this.request<{
+      batches: Array<{ id: string; title: string; treatment: "wild" | "headline" }>;
+    }>(`/v1/orgs/${orgId}/batches`);
+  }
+
+  listCreatives(orgId: string) {
+    return this.request<{
+      creatives: Array<{
+        id: string;
+        batchId: string;
+        stage: "draft" | "final";
+        treatment: Treatment;
+        width: number;
+        height: number;
+        productionState: ProductionState;
+        qaStatus: QaStatus;
+        approvalState: ApprovalState;
+      }>;
+    }>(`/v1/orgs/${orgId}/creatives`);
+  }
+
+  createBatch(
+    orgId: string,
+    input: {
+      brandId: string;
+      productId: string;
+      treatment: Treatment;
+      title: string;
+      headline?: string;
+      prompt: string;
+    },
+  ) {
+    return this.request<{
+      batch: { id: string; title: string; treatment: Treatment };
+      draft: {
+        id: string;
+        batchId: string;
+        stage: "draft";
+        treatment: Treatment;
+        width: number;
+        height: number;
+        productionState: ProductionState;
+        qaStatus: QaStatus;
+        approvalState: ApprovalState;
+      };
+    }>(`/v1/orgs/${orgId}/batches`, { method: "POST", body: JSON.stringify(input) });
+  }
+
+  queueRender(orgId: string, creativeId: string) {
+    return this.request<{ job: { id: string; status: string } }>(
+      `/v1/orgs/${orgId}/creatives/${creativeId}/render`,
+      { method: "POST" },
+    );
+  }
+
+  setApproval(orgId: string, creativeId: string, approvalState: "approved" | "changes_requested" | "rejected") {
+    return this.request<{
+      creative: {
+        id: string;
+        productionState: ProductionState;
+        qaStatus: QaStatus;
+        approvalState: ApprovalState;
+      };
+    }>(`/v1/orgs/${orgId}/creatives/${creativeId}/approval`, {
+      method: "POST",
+      body: JSON.stringify({ approvalState }),
+    });
+  }
+
+  promoteFinal(orgId: string, creativeId: string) {
+    return this.request<{
+      creative: {
+        id: string;
+        batchId: string;
+        stage: "final";
+        treatment: Treatment;
+        width: number;
+        height: number;
+        productionState: ProductionState;
+        qaStatus: QaStatus;
+        approvalState: ApprovalState;
+      };
+    }>(`/v1/orgs/${orgId}/creatives/${creativeId}/promote-final`, { method: "POST" });
+  }
+
+  listByok(orgId: string) {
+    return this.request<{ providers: Array<{ provider: "parallel" | "fal"; keyHint: string; updatedAt: string }> }>(
+      `/v1/orgs/${orgId}/byok`,
+    );
+  }
+
+  saveByok(orgId: string, provider: "parallel" | "fal", apiKey: string) {
+    return this.request<{ credential: { provider: "parallel" | "fal"; keyHint: string; updatedAt: string } }>(
+      `/v1/orgs/${orgId}/byok/${provider}`,
+      { method: "PUT", body: JSON.stringify({ apiKey }) },
+    );
+  }
+
+  deleteByok(orgId: string, provider: "parallel" | "fal") {
+    return this.request<{ ok: true }>(`/v1/orgs/${orgId}/byok/${provider}`, { method: "DELETE" });
+  }
+
+  listGrants(orgId: string) {
+    return this.request<{
+      grants: Array<{
+        id: string;
+        clientIdUrl: string;
+        scopeMode: "owner_equivalent" | "read_only";
+        status: "active" | "revoked";
+      }>;
+    }>(`/v1/orgs/${orgId}/agent-grants`);
+  }
+
+  createGrant(orgId: string, clientIdUrl: string, scopeMode: "owner_equivalent" | "read_only") {
+    return this.request<{
+      grant: {
+        id: string;
+        clientIdUrl: string;
+        scopeMode: "owner_equivalent" | "read_only";
+        status: "active" | "revoked";
+      };
+    }>(`/v1/orgs/${orgId}/agent-grants`, {
+      method: "POST",
+      body: JSON.stringify({ clientIdUrl, scopeMode }),
+    });
+  }
+
+  revokeGrant(orgId: string, grantId: string) {
+    return this.request<{ grant: { id: string; status: "revoked" } }>(
+      `/v1/orgs/${orgId}/agent-grants/${grantId}/revoke`,
+      { method: "POST" },
+    );
+  }
+
+  listAuditEvents(orgId: string) {
+    return this.request<{
+      events: Array<{ id: string; action: string; targetType: string; targetId: string; createdAt: string }>;
+    }>(`/v1/orgs/${orgId}/audit`);
   }
 
   listShares(orgId: string) {
