@@ -43,11 +43,8 @@ function hash(input: string): number {
 // Keyed on the brief, never on the item id: a final keeps the photograph of the draft it came from.
 function pickSample(title: string, productName: string | undefined, directionIndex: number): Sample {
   const matched = (productName && matchSample(productName)) || matchSample(title);
-  if (!matched) return ROTATION[(hash(title) + directionIndex) % ROTATION.length];
-  if (directionIndex === 0) return matched;
-  // Later ideas for the same product show a different sample scene so drafts are distinguishable.
-  const others = ROTATION.filter((s) => s !== matched);
-  return directionIndex % 2 === 0 ? matched : others[(hash(title) + directionIndex) % others.length];
+  // A draft always shows the product of its brief. Only a brief with no known product rotates.
+  return matched ?? ROTATION[(hash(title) + directionIndex) % ROTATION.length];
 }
 
 /** Demo-only stand-in for a rendered ad: a sample photograph with the brief's text set over it. */
