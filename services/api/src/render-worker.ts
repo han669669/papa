@@ -53,7 +53,17 @@ const SCENE_RULES =
 
 export function buildScenePrompt(prompt: string, isHeadline: boolean, copy: (string | null | undefined)[] = []): string {
   // Approved copy is placed by code. It must never reach the image model, even when a brief repeats it.
-  const scene = copy.reduce<string>((text, words) => (words ? text.split(words).join("") : text), prompt);
+  // Whole words only: a "GO" headline must not cut "GOLDEN hour".
+  const scene = copy.reduce<string>(
+    (text, words) =>
+      words
+        ? text.replace(
+            new RegExp(`(?<![\\p{L}\\p{N}])${words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "gu"),
+            "",
+          )
+        : text,
+    prompt,
+  );
   return `${scene.trim()}${SCENE_RULES}${isHeadline ? " Keep the top third of the frame calm and uncluttered." : ""}`;
 }
 
@@ -128,7 +138,7 @@ export async function processRenderMessage(
       action: "compose_s3",
       key: finishedKey,
       output_key: finalKey,
-      ...(isHeadline ? { headline: record.batch.headline, subline: record.batch.subline ?? undefined } : {}),
+      ...(isHeadline ? { headline: record.batch.headline, subline: record.batch.subline || undefined } : {}),
       ...(logoRef?.mediaKey ? { logo_key: logoRef.mediaKey } : {}),
     });
 

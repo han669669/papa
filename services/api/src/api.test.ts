@@ -1,3 +1,4 @@
+import { CreateBatchInputSchema } from "@papa/domain";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -5,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { canPromoteToFinal, OUTPUT_TARGETS } from "@papa/domain";
 import { createApp } from "./app.js";
 import { withTenantTx, type PapaDb } from "./db/rls.js";
-import { processRenderMessage } from "./render-worker.js";
+import { buildScenePrompt, processRenderMessage } from "./render-worker.js";
 import { buildSearchDocId, processSearchOutboxForOrg, sanitizeSearchDocument } from "./search-indexer.js";
 import { createTestEnvelopeVault, maskKeyHint } from "./security/kms-vault.js";
 import { MemoryPapaStore } from "./store/repository.js";
@@ -936,5 +937,21 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(sqlText).toContain("ALTER TABLE search_outbox FORCE ROW LEVEL SECURITY;");
     expect(sqlText).toContain("idx_visual_references_org_status");
     expect(sqlText).toContain("GRANT SELECT, INSERT, UPDATE, DELETE ON visual_references, search_outbox TO papa_app;");
+  });
+
+  it("keeps approved copy out of the scene prompt without cutting other words", () => {
+    expect(buildScenePrompt("GOLDEN hour. GO", true, ["GO"])).toMatch(/^GOLDEN hour\./);
+    expect(buildScenePrompt("Bottle on slate. Steeped 18 hours. Soft light", true, ["Steeped 18 hours."])).not.toContain(
+      "Steeped",
+    );
+    const parsed = CreateBatchInputSchema.parse({
+      brandId: "00000000-0000-4000-8000-000000000001",
+      productId: "00000000-0000-4000-8000-000000000000",
+      treatment: "headline",
+      title: "Accent test",
+      prompt: "Bottle on slate in soft morning light",
+      headline: "Cafe\u0301 2 \u00d7 250 ml",
+    });
+    expect(parsed.headline).toBe("Caf\u00e9 2 \u00d7 250 ml");
   });
 });
