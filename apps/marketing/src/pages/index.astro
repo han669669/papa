@@ -5,17 +5,35 @@ import AdCard from "../components/AdCard.astro";
 const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "https://app.heypapa.pro";
 
 const fan = [
-  { image: "granola", brand: "Fig & Oat", treatment: "WILD", tone: "light", alt: "Sample ad: granola pouch on a breakfast table", cls: "-rotate-[14deg] translate-y-[22%]" },
-  { image: "matcha", brand: "Uji Works", treatment: "WILD", tone: "light", alt: "Sample ad: matcha tin beside a whisked bowl", cls: "-rotate-[7deg] translate-y-[7%]" },
-  { image: "coldbrew", brand: "Kopi Lab", treatment: "HEADLINE", tone: "light", headline: "Steeped 18 hours. Never bitter.", subline: "Single-origin Arabica. Zero sugar.", alt: "Sample ad: cold brew bottle on slate with ice", cls: "z-10" },
-  { image: "serum", brand: "Sola Skin", treatment: "HEADLINE", tone: "dark", headline: "Calm skin, daily.", subline: "2% centella extract.", alt: "Sample ad: serum bottle on travertine", cls: "rotate-[7deg] translate-y-[7%]" },
-  { image: "hydration", brand: "Solis", treatment: "WILD", tone: "dark", alt: "Sample ad: electrolyte sachets beside sparkling water", cls: "rotate-[14deg] translate-y-[22%]" },
+  { image: "granola", alt: "Sample ad: granola pouch with the headline Baked slow. Gone fast.", cls: "-rotate-[14deg] translate-y-[22%]" },
+  { image: "matcha", alt: "Sample ad: matcha tin beside a whisked bowl, no headline", cls: "-rotate-[7deg] translate-y-[7%]" },
+  { image: "coldbrew", alt: "Sample ad: cold brew bottle with the headline Steeped 18 hours.", cls: "z-10" },
+  { image: "serum", alt: "Sample ad: serum bottle on travertine, no headline", cls: "rotate-[7deg] translate-y-[7%]" },
+  { image: "hydration", alt: "Sample ad: electrolyte water can in a splash, no headline", cls: "rotate-[14deg] translate-y-[22%]" },
 ] as const;
 
-const steps = [
-  { title: "Add your brand", body: "Products, pack photos, logo, and the facts you can prove. Once." },
-  { title: "Write a brief", body: "Pick WILD or HEADLINE. Type your exact headline. Get 2, 6, or 10 drafts." },
-  { title: "Approve and export", body: "Every draft is checked. Clients approve on one link. Export the finals." },
+const agents = [
+  { name: "Claude", logo: "claude.svg" },
+  { name: "ChatGPT", logo: "openai.svg" },
+  { name: "Codex", logo: "openai.svg" },
+  { name: "Devin", logo: "devin.svg" },
+];
+
+const replaced = [
+  { tool: "An image generator", flaw: "Guesses your pack. Invents the label." },
+  { tool: "A design tool", flaw: "You add the headline and logo by hand." },
+  { tool: "An approval thread", flaw: "Feedback lost in email and chat." },
+];
+
+// Each line states what the company's own site says the product is for (read 3 December 2026).
+const others = [
+  { name: "Runway Ads", logo: "runway.webp", does: "Makes ad variants and publishes them to your ad accounts." },
+  { name: "Superscale", logo: "superscale.webp", does: "Agents for ads, strategy, and media buying in your AI chat." },
+  { name: "Runneth", logo: "runneth.webp", does: "A marketing agent for angles, statics, launches, and reports." },
+  { name: "Motion", logo: "motion.webp", does: "Creative analytics for your ad accounts." },
+  { name: "Parker", logo: "parker.webp", does: "Creative strategy from your Meta ad data." },
+  { name: "Air", logo: "air.webp", does: "A library and agent for your creative assets." },
+  { name: "ElevenCreative", logo: "elevenlabs.webp", does: "A brand kit that styles AI images and video." },
 ];
 const tick = `<svg class="h-4 w-4 shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="8" fill="currentColor"/><path d="m4.8 8.2 2.1 2.1 4.3-4.6" stroke="var(--tick, #FBFAF7)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const draftGrid = ["coldbrew", "oatlatte", "granola", "matcha", "serum", "hydration"] as const;
@@ -31,7 +49,7 @@ const draftGrid = ["coldbrew", "oatlatte", "granola", "matcha", "serum", "hydrat
       <div class="mx-auto flex max-w-[980px] items-start justify-center" aria-label="Sample ads">
         {fan.map((ad, i) => (
           <div class:list={["shrink-0 sm:w-[21%]", i === 2 ? "w-[44%]" : "w-[34%]", i > 0 && "sm:-ml-[2.5%]", (i === 2 || i === 3) && "max-sm:-ml-[9%]", (i === 0 || i === 4) && "hidden sm:block", ad.cls]}>
-            <AdCard {...ad} eager={true} class="shadow-[0_30px_60px_-24px_rgba(0,0,0,0.9)] ring-1 ring-white/10 text-[10px] sm:text-[13px]" />
+            <AdCard image={ad.image} alt={ad.alt} eager={true} class="shadow-[0_30px_60px_-24px_rgba(0,0,0,0.9)] ring-1 ring-white/10" />
           </div>
         ))}
       </div>
@@ -60,7 +78,7 @@ const draftGrid = ["coldbrew", "oatlatte", "granola", "matcha", "serum", "hydrat
         </div>
         <div>
           <p class="figure-xl">2</p>
-          <p class="mt-3 text-[15px] text-[#6B6D66]">ad styles: WILD and HEADLINE</p>
+          <p class="mt-3 text-[15px] text-[#6B6D66]">kinds of ad: image only, or with your headline</p>
         </div>
         <div>
           <p class="figure-xl">$0</p>
@@ -106,7 +124,7 @@ const draftGrid = ["coldbrew", "oatlatte", "granola", "matcha", "serum", "hydrat
             <p class="tile-sub">2, 6, or 10 per brief.</p>
             <div class="mt-10 grid grid-cols-3 gap-2 text-[7px] lg:mt-auto" style="margin-bottom:-18%">
               {draftGrid.map((image, i) => (
-                <AdCard image={image} brand="Kopi Lab" treatment="WILD" tone={i % 2 ? "dark" : "light"} alt={`Draft ${i + 1} of 6`} class="!rounded-lg" />
+                <AdCard image={image} alt={`Draft ${i + 1} of 6`} class="!rounded-lg" />
               ))}
             </div>
           </article>
@@ -138,9 +156,9 @@ const draftGrid = ["coldbrew", "oatlatte", "granola", "matcha", "serum", "hydrat
             <div class="mt-10 rounded-2xl bg-white p-4 lg:mt-auto">
               <p class="text-[14px] text-[#6B6D66]">Uji Works · 3 ads to review</p>
               <div class="mt-3 grid grid-cols-3 gap-2 text-[6px]">
-                <AdCard image="matcha" brand="Uji Works" treatment="WILD" tone="light" alt="Ad for review: matcha tin" class="!rounded-md" />
-                <AdCard image="serum" brand="Uji Works" treatment="WILD" alt="Ad for review: serum bottle" class="!rounded-md" />
-                <AdCard image="hydration" brand="Uji Works" treatment="WILD" alt="Ad for review: electrolyte sachets" class="!rounded-md" />
+                <AdCard image="matcha" alt="Ad for review: matcha tin" class="!rounded-md" />
+                <AdCard image="serum" alt="Ad for review: serum bottle" class="!rounded-md" />
+                <AdCard image="hydration" alt="Ad for review: electrolyte sachets" class="!rounded-md" />
               </div>
               <div class="mt-3 grid grid-cols-2 gap-2 text-[14px] font-medium" aria-hidden="true">
                 <span class="flex h-9 items-center justify-center rounded-[10px] bg-[#191B19] text-[#FBFAF7]">Approve</span>
@@ -154,12 +172,12 @@ const draftGrid = ["coldbrew", "oatlatte", "granola", "matcha", "serum", "hydrat
             <p class="tile-sub">Pick a draft. Get it full size.</p>
             <div class="mt-10 flex items-end justify-center gap-5 sm:gap-10 lg:mt-auto">
               <div class="text-[7px]">
-                <AdCard image="serum" brand="Sola Skin" treatment="HEADLINE" headline="Calm skin, daily." alt="Draft of the serum ad" class="w-24 !rounded-lg sm:w-28" />
+                <AdCard image="serum" alt="Draft of the serum ad" class="w-24 !rounded-lg sm:w-28" />
                 <p class="mt-2.5 text-[13px] text-[#6B6D66]">Draft<br />1024 × 1280</p>
               </div>
               <svg class="mb-24 h-5 w-10 shrink-0 text-[#191B19]/40 sm:w-16" viewBox="0 0 64 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 10h58M52 3l8 7-8 7" /></svg>
               <div class="text-[10px] sm:text-[11px]">
-                <AdCard image="serum" brand="Sola Skin" treatment="HEADLINE" headline="Calm skin, daily." subline="2% centella extract." alt="Final of the serum ad" class="w-36 !rounded-xl shadow-[0_24px_40px_-24px_rgba(25,27,25,0.5)] sm:w-44" />
+                <AdCard image="serum" alt="Final of the serum ad" class="w-36 !rounded-xl shadow-[0_24px_40px_-24px_rgba(25,27,25,0.5)] sm:w-44" />
                 <p class="mt-2.5 text-[13px] text-[#6B6D66]">Final<br />1536 × 1920</p>
               </div>
             </div>
@@ -176,36 +194,71 @@ const draftGrid = ["coldbrew", "oatlatte", "granola", "matcha", "serum", "hydrat
         <a href="/examples" class="btn btn-ink mt-6">See examples</a>
       </section>
 
-      <section class="py-16 sm:py-24">
-        <h2 class="display-sm">Brand in. Approved ads out.</h2>
-        <ol class="mt-10 grid gap-x-10 lg:grid-cols-3">
-          {steps.map((step, i) => (
-            <li class="border-t border-[#191B19]/15 py-6 lg:pb-0">
-              <p class="text-[14px] text-[#8F8F86]">{`0${i + 1}`}</p>
-              <h3 class="mt-6 text-[22px] leading-tight tracking-[-0.025em] lg:mt-12">{step.title}</h3>
-              <p class="mt-2 max-w-[22rem] text-[17px] leading-[1.45] text-[#6B6D66]">{step.body}</p>
+      <section class="py-16 text-center sm:py-24">
+        <h2 class="display">Works inside your AI.</h2>
+        <p class="lede mx-auto mt-5 max-w-[30rem]">Connect Papa. over MCP. Your agent sets up the brand and writes the brief. You approve what ships.</p>
+        <ul class="mx-auto mt-10 grid max-w-[44rem] grid-cols-2 gap-2.5 sm:grid-cols-4">
+          {agents.map((agent) => (
+            <li class="tile flex flex-col items-center gap-4 px-4 py-8">
+              <img src={`/logos/${agent.logo}`} alt="" width="40" height="40" loading="lazy" decoding="async" class="h-10 w-10" />
+              <span class="text-[17px] tracking-[-0.01em]">{agent.name}</span>
             </li>
           ))}
-        </ol>
-        <p class="mt-10 border-t border-[#191B19]/15 pt-6 text-[15px] text-[#6B6D66]">
-          Have an AI agent? Claude, ChatGPT, Codex, and Devin can run every step over <a href="/mcp" class="ulink text-[#191B19]">MCP</a>.
-        </p>
+        </ul>
+        <a href="/mcp" class="btn btn-line mt-8">How to connect</a>
+      </section>
+
+      <section class="pb-16 sm:pb-24">
+        <h2 class="display text-center">One tool in place of three.</h2>
+        <div class="mt-10 grid items-stretch gap-2.5 lg:grid-cols-[1fr_auto_1fr]">
+          <ul class="grid gap-2.5">
+            {replaced.map((item) => (
+              <li class="tile flex items-center justify-between gap-6 p-5">
+                <div>
+                  <h3 class="tile-title text-[#8F8F86] line-through decoration-[#191B19]/30">{item.tool}</h3>
+                  <p class="tile-sub">{item.flaw}</p>
+                </div>
+              </li>
+            ))}
+          </ul>
+          <div class="flex items-center justify-center py-2 text-[#8F8F86]" aria-hidden="true">
+            <svg class="h-6 w-6 rotate-90 lg:rotate-0" viewBox="0 0 24 24" fill="none"><path d="M4 12h15m-6-6 6 6-6 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </div>
+          <div class="flex flex-col justify-between gap-10 rounded-[20px] bg-[#191B19] p-6 text-[#FBFAF7] sm:p-8">
+            <p class="text-[28px] font-semibold tracking-[-0.04em]">Papa<span class="ml-[0.05em] inline-block h-[0.17em] w-[0.17em] rounded-full bg-[#3659CF]"></span></p>
+            <ul class="grid gap-3 text-[19px] leading-[1.3] tracking-[-0.015em]">
+              <li>Your real pack photo goes in.</li>
+              <li>Your exact words and logo are placed by code.</li>
+              <li>Your client approves on one link.</li>
+            </ul>
+          </div>
+        </div>
+
+        <h3 class="mt-16 text-[22px] tracking-[-0.025em]">Other tools do other jobs.</h3>
+        <ul class="mt-6 grid gap-x-10 sm:grid-cols-2">
+          {others.map((item) => (
+            <li class="flex items-center gap-4 border-t border-[#191B19]/15 py-4">
+              <img src={`/logos/${item.logo}`} alt="" width="36" height="36" loading="lazy" decoding="async" class="h-9 w-9 shrink-0 rounded-[9px]" />
+              <p class="text-[16px] leading-[1.35] text-[#6B6D66]"><span class="text-[#191B19]">{item.name}.</span> {item.does}</p>
+            </li>
+          ))}
+          <li class="flex items-center gap-4 border-t border-[#191B19]/15 py-4">
+            <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] bg-[#191B19] text-[15px] font-semibold text-[#FBFAF7]">P<span class="ml-px inline-block h-[4px] w-[4px] self-end mb-[11px] rounded-full bg-[#3659CF]"></span></span>
+            <p class="text-[16px] leading-[1.35] text-[#191B19]">Papa. The finished static ad, true to your pack and your words. It never publishes or buys media.</p>
+          </li>
+        </ul>
       </section>
 
       <section class="grid gap-2.5 pb-24 sm:pb-32 lg:grid-cols-2">
-        <article class="tile grid gap-6 p-5 sm:grid-cols-2 sm:items-end">
-          <div class="self-start">
-            <h3 class="tile-title">WILD</h3>
-            <p class="tile-sub">The product does the talking. Real logo. No text on the image.</p>
-          </div>
-          <AdCard image="matcha" brand="Uji Works" treatment="WILD" tone="light" alt="WILD sample: matcha tin and bowl, no headline" class="text-[11px]" />
+        <article class="tile p-5">
+          <AdCard image="matcha" alt="Image only sample: matcha tin and bowl with the brand logo, no headline" class="mx-auto max-w-[340px]" />
+          <h3 class="tile-title mt-6">Image only</h3>
+          <p class="tile-sub">Your product in a scene. Your logo. No words.</p>
         </article>
-        <article class="tile grid gap-6 p-5 sm:grid-cols-2 sm:items-end">
-          <div class="self-start">
-            <h3 class="tile-title">HEADLINE</h3>
-            <p class="tile-sub">Your words, placed exactly. Never rewritten.</p>
-          </div>
-          <AdCard image="oatlatte" brand="Kopi Lab" treatment="HEADLINE" headline="Six cartons. Ready to pour." subline="Oat latte, delivered monthly." alt="HEADLINE sample: oat latte carton with headline" class="text-[11px]" />
+        <article class="tile p-5">
+          <AdCard image="oatlatte" alt="Image with headline sample: oat latte carton with the headline Six cartons. Ready to pour." class="mx-auto max-w-[340px]" />
+          <h3 class="tile-title mt-6">Image with headline</h3>
+          <p class="tile-sub">The same, with your exact words on top. Never rewritten.</p>
         </article>
         <a href="/agencies" class="tile group flex min-h-[200px] flex-col justify-between p-5 transition-colors hover:bg-[#E9E6DF]">
           <div>

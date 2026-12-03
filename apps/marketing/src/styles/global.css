@@ -141,3 +141,9 @@
   }
   .ulink:hover { text-decoration-color: currentColor; }
 }
+
+/* The footer wordmark sinks into the page: full strength at the cap line, gone at the baseline. */
+.wordmark-fade {
+  -webkit-mask-image: linear-gradient(to bottom, rgb(0 0 0 / 0.55) 8%, rgb(0 0 0 / 0.16) 55%, transparent 92%);
+  mask-image: linear-gradient(to bottom, rgb(0 0 0 / 0.55) 8%, rgb(0 0 0 / 0.16) 55%, transparent 92%);
+}

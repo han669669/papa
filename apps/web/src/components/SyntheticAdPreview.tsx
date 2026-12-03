@@ -91,7 +91,6 @@ export function SyntheticAdPreview({
       <div className={compact ? "relative p-4" : "relative p-7"}>
         <div className={`flex items-center justify-between gap-2 uppercase tracking-[0.16em] opacity-80 ${compact ? "text-[9px]" : "text-[11px]"}`}>
           <span className="truncate">{brand}</span>
-          <span className="shrink-0">{treatment}</span>
         </div>
         {showCopy && (
           <div className={compact ? "mt-3" : "mt-5"}>

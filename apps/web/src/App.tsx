@@ -126,6 +126,9 @@ interface AuditItem {
   at: string;
 }
 
+/** Customer-facing names. The stored values stay `wild` and `headline`. */
+const TREATMENT_LABEL: Record<"wild" | "headline", string> = { wild: "Image only", headline: "Image with headline" };
+
 function slugify(input: string): string {
   return input
     .toLowerCase()
@@ -1637,7 +1640,7 @@ export function App() {
                     >
                       <button
                         type="button"
-                        aria-label={`Open ${item.title}${item.variantLabel ? `, ${item.variantLabel}` : ""} (${item.treatment.toUpperCase()})`}
+                        aria-label={`Open ${item.title}${item.variantLabel ? `, ${item.variantLabel}` : ""} (${TREATMENT_LABEL[item.treatment]})`}
                         onClick={() => void handleOpenLightbox(item.id)}
                         className="relative aspect-[4/5] w-full overflow-hidden rounded-[14px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3659CF]"
                       >
@@ -1653,7 +1656,7 @@ export function App() {
                         ) : isLiveConnected ? (
                           <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#0B0C0B] p-6 text-center text-[#F5F3EE]">
                             <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-medium uppercase tracking-[0.08em]">
-                              {item.treatment} · {item.stage}
+                              {TREATMENT_LABEL[item.treatment]} · {item.stage}
                             </span>
                             <p className="text-[14px] font-medium">No image yet</p>
                             <p className="text-[12px] text-[#B5B2AA]">
@@ -1738,15 +1741,15 @@ export function App() {
 
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div className="space-y-1.5">
-                      <Label htmlFor="batch-treatment">Style</Label>
+                      <Label htmlFor="batch-treatment">Kind of ad</Label>
                       <select
                         id="batch-treatment"
                         value={batchTreatment}
                         onChange={(e) => setBatchTreatment(e.target.value as Treatment)}
                         className="flex h-9 w-full rounded-[10px] border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
-                        <option value="wild">WILD (no text)</option>
-                        <option value="headline">HEADLINE (your words)</option>
+                        <option value="wild">Image only</option>
+                        <option value="headline">Image with headline</option>
                       </select>
                     </div>
 
@@ -2648,7 +2651,7 @@ export function App() {
                   ) : isLiveConnected ? (
                     <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#0B0C0B] p-6 text-center text-[#F5F3EE]">
                       <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-medium uppercase tracking-[0.08em]">
-                        {lightboxCreative.treatment} · {lightboxCreative.stage}
+                        {TREATMENT_LABEL[lightboxCreative.treatment]} · {lightboxCreative.stage}
                       </span>
                       <p className="text-[15px] font-medium">No image yet</p>
                       <p className="text-[12px] text-[#B5B2AA]">

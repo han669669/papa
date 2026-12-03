@@ -120,7 +120,7 @@ const MCP_TOOLS = [
   },
   {
     name: "batches_list",
-    description: "List WILD and HEADLINE creative batches in the active organisation.",
+    description: "List creative batches in the active organisation. treatment is wild (image only) or headline (image with the exact headline).",
     inputSchema: {
       type: "object",
       properties: { brandId: { type: "string" } },
@@ -129,7 +129,7 @@ const MCP_TOOLS = [
   },
   {
     name: "batch_create",
-    description: "Create a WILD or HEADLINE creative batch and initial 1024x1280 4:5 draft creative.",
+    description: "Create a creative batch and its first 1024x1280 4:5 draft. treatment wild is image only; treatment headline places the exact headline and subline by code.",
     inputSchema: {
       type: "object",
       properties: {

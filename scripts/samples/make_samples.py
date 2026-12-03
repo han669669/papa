@@ -122,11 +122,12 @@ def make(sample: dict, work: str, key: str) -> str:
     final = os.path.join(work, f"{sid}-final.png")
     res = handler.compose_ad(finished, final, sample.get("headline"), sample.get("subline"), logo)
     assert res.get("copy_exact", True), sid
-    with Image.open(final) as img:
-        for width, dest in ((480, "480"), (800, "800")):
-            small = img.convert("RGB").resize((width, width * 5 // 4), Image.LANCZOS)
-            for app in ("marketing", "web"):
-                small.save(os.path.join(ROOT, "apps", app, "public", "samples", f"{sid}-{dest}.webp"), quality=84, method=6)
+    # The site shows the finished ad. The workspace demo shows the scene and sets the brief's own text over it.
+    for app, source in (("marketing", final), ("web", finished)):
+        with Image.open(source) as img:
+            for width in (480, 800):
+                small = img.convert("RGB").resize((width, width * 5 // 4), Image.LANCZOS)
+                small.save(os.path.join(ROOT, "apps", app, "public", "samples", f"{sid}-{width}.webp"), quality=84, method=6)
     return f"{sid}: {res.get('apca_lc', '-')}"
 
 

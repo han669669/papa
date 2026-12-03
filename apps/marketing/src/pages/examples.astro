@@ -5,26 +5,26 @@ import AdCard from "../components/AdCard.astro";
 const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "https://app.heypapa.pro";
 
 const showcase = [
-  { image: "serum", brand: "Sola Skin", treatment: "HEADLINE", tone: "dark", headline: "Calm skin, daily.", subline: "2% centella extract.", alt: "Sample ad: serum bottle on travertine with a headline", title: "HEADLINE", note: "Approved copy, word for word, in the top safe zone." },
-  { image: "coldbrew", brand: "Kopi Lab", treatment: "HEADLINE", tone: "light", headline: "Steeped 18 hours. Never bitter.", subline: "Single-origin Arabica. Zero sugar.", alt: "Sample ad: cold brew bottle on slate with a headline", title: "HEADLINE", note: "Dark scene, high contrast. Easy to read on a phone." },
-  { image: "matcha", brand: "Uji Works", treatment: "WILD", tone: "light", alt: "Sample ad: matcha tin beside a whisked bowl, no text", title: "WILD", note: "No text. The tin and the logo stop the scroll." },
-  { image: "hydration", brand: "Solis", treatment: "WILD", tone: "dark", alt: "Sample ad: electrolyte sachets beside sparkling water, no text", title: "WILD", note: "True pack shape. No made-up label text." },
-  { image: "granola", brand: "Fig & Oat", treatment: "WILD", tone: "light", alt: "Sample ad: granola pouch on a breakfast table, no text", title: "WILD", note: "A real moment. The pouch stays the hero." },
-  { image: "oatlatte", brand: "Kopi Lab", treatment: "HEADLINE", tone: "dark", headline: "Six cartons. Ready to pour.", subline: "Oat latte, delivered monthly.", alt: "Sample ad: oat latte carton with a headline", title: "HEADLINE", note: "An offer, stated plainly. Nothing invented." },
+  { image: "coldbrew", alt: "Sample ad: cold brew bottle on wet slate with the headline Steeped 18 hours.", title: "Image with headline", note: "The words are typed in the brief and placed by code." },
+  { image: "matcha", alt: "Sample ad: matcha tin beside a whisked bowl, no headline", title: "Image only", note: "No words. The tin and the logo carry it." },
+  { image: "oatlatte", alt: "Sample ad: oat latte carton with the headline Six cartons. Ready to pour.", title: "Image with headline", note: "Dark or light text, picked for contrast." },
+  { image: "serum", alt: "Sample ad: serum bottle on travertine, no headline", title: "Image only", note: "The label matches the pack photo." },
+  { image: "granola", alt: "Sample ad: granola pouch with the headline Baked slow. Gone fast.", title: "Image with headline", note: "Long headlines wrap into even lines." },
+  { image: "hydration", alt: "Sample ad: electrolyte water can in a splash, no headline", title: "Image only", note: "True pack shape. No made-up label text." },
 ] as const;
 ---
 
 <BaseLayout
   title="Examples | Papa."
-  description="Sample 4:5 static ads in both Papa. styles, WILD and HEADLINE, for food, drink, skincare, and wellness brands."
+  description="Sample 4:5 static ads from Papa., with and without a headline, for food, drink, skincare, and wellness brands."
 >
   <section class="mx-auto max-w-[1320px] px-5 pb-28 pt-14 sm:px-10 sm:pt-24">
     <div class="mx-auto max-w-[46rem] text-center">
       <p class="text-[14px] text-[#6B6D66]">Examples</p>
-      <h1 class="display mt-4">Two styles. One rule: the pack stays true.</h1>
+      <h1 class="display mt-4">Two kinds of ad. One rule: the pack stays true.</h1>
       <p class="lede mx-auto mt-5 max-w-[32rem]">
-        Samples with made-up brands and blank packs. We never show client work without
-        written permission.
+        Made by Papa. from made-up brands and pack photos. We never show client work
+        without written permission.
       </p>
       <div class="mt-7 flex flex-wrap justify-center gap-2">
         <a href={workspaceUrl} class="btn btn-ink">Try the demo</a>
@@ -37,7 +37,7 @@ const showcase = [
         <article class="tile p-5">
           <h2 class="tile-title">{item.title}</h2>
           <p class="tile-sub min-h-[2.6em]">{item.note}</p>
-          <AdCard {...item} class="mt-8 text-[14px]" />
+          <AdCard image={item.image} alt={item.alt} class="mt-8" />
         </article>
       ))}
     </div>
