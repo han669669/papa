@@ -136,6 +136,10 @@ class TestPixelsHandler(unittest.TestCase):
             self.assertTrue(res["copy_exact"])
             # A character the font cannot draw is a copy mismatch, not a pass.
             self.assertFalse(handler.compose_ad(src, dst, "日本の朝", None, None)["copy_exact"])
+            # The same answer is available before a scene is bought.
+            self.assertTrue(handler.lambda_handler({"action": "check_copy", "headline": "Six cartons. Ready to pour."})["placeable"])
+            self.assertFalse(handler.lambda_handler({"action": "check_copy", "headline": "日本の朝"})["placeable"])
+            self.assertFalse(handler.lambda_handler({"action": "check_copy", "headline": "W" * 120})["placeable"])
             # A scene-only ad gets no text.
             res = handler.compose_ad(src, dst, None, None, None)
             self.assertNotIn("headline_lines", res)

@@ -337,6 +337,19 @@ def _font_draws(font: ImageFont.FreeTypeFont, text: str) -> bool:
     return True
 
 
+def check_copy(headline: Any, subline: Any) -> dict[str, Any]:
+    """Says if the copy can be placed exactly, before any scene is bought. Lays it out on a blank draft."""
+    if not isinstance(headline, str) or (subline is not None and not isinstance(subline, str)):
+        return {"ok": True, "placeable": False}
+    with tempfile.TemporaryDirectory() as td:
+        src, dst = os.path.join(td, "blank.png"), os.path.join(td, "out.png")
+        Image.new("RGB", (1024, 1280), (128, 128, 128)).save(src)
+        try:
+            return {"ok": True, "placeable": compose_ad(src, dst, headline, subline).get("copy_exact") is True}
+        except Refused:
+            return {"ok": True, "placeable": False}
+
+
 def compose_ad(
     src_path: str,
     dst_path: str,
@@ -479,6 +492,8 @@ def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any
         }
     if action == "pack_s3":
         return _pack_s3(event)
+    if action == "check_copy":
+        return check_copy(event.get("headline"), event.get("subline"))
 
     if action in (
         "verify_s3_4x5",

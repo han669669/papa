@@ -459,7 +459,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       enqueueRender: async (msg) => {
         enqueued.push(msg);
       },
-      invokePixels: async () => ({ ok: true }),
+      invokePixels: async () => ({ ok: true, placeable: true }),
       exportStorage: {
         async writeArtifact(key, body) {
           writtenArtifacts.set(key, new TextDecoder().decode(body));
@@ -594,7 +594,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
           composeInputs.push(payload);
           return { ok: true, apca_lc: 81.2, copy_exact: true };
         }
-        return { ok: true, passes_product_lock: true };
+        return { ok: true, passes_product_lock: true, placeable: true };
       },
     };
     const workerDeps = baseDeps;
@@ -605,7 +605,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(composeInputs[0]?.headline).toBe("Freshly roasted.");
     expect(falCalls).toBe(1);
     expect(uploadedKeys).toHaveLength(1);
-    expect(pixelActions).toEqual(["verify_s3_4x5", "photo_finish_s3", "compose_s3", "check_product_lock_s3"]);
+    expect(pixelActions).toEqual(["check_copy", "verify_s3_4x5", "photo_finish_s3", "compose_s3", "check_product_lock_s3"]);
     const updatedCreatives = await store.listCreatives(org.id, batch.id);
     expect(updatedCreatives[0]?.mediaKey).toMatch(/^obj\/[a-f0-9-]+\.png$/);
     expect(updatedCreatives[0]?.qaStatus).toBe("pass");
@@ -718,7 +718,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
         if (payload.action === "verify_reference_s3") {
           return { ok: true, width: 1200, height: 1500, aspect_ratio: "0.8000" };
         }
-        return { ok: true };
+        return { ok: true, placeable: true };
       },
       exportStorage: {
         async writeArtifact() {},
@@ -891,7 +891,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
             productLockChecked = true;
             return { ok: true, passes_product_lock: false };
           }
-          return { ok: true };
+          return { ok: true, placeable: true };
         },
       },
       { orgId: orgA.id, jobId: job.id, creativeId: createdBatch.draft.id },
