@@ -28,7 +28,7 @@ const reviewSet = ["bskin-light-enough", "bskin-glow", "bskin-six-weeks"] as con
           <span class="ml-auto whitespace-nowrap rounded-full bg-[#F1EFEA] px-2.5 py-1 text-[12px]">Photo locked</span>
         </div>
         <ul class="mt-4 text-[14px]">
-          {["Pack photo", "Logo", "Facts with sources"].map((fact) => (
+          {["Product photo", "Logo", "Facts with sources"].map((fact) => (
             <li class="flex items-center justify-between gap-3 border-t border-[#EFECE5] py-2.5 last:pb-0">
               <span>{fact}</span>
               <span class="inline-flex items-center gap-1.5 text-[13px] text-[#6B6D66]"><Fragment set:html={tick} />Saved</span>
@@ -50,14 +50,14 @@ const reviewSet = ["bskin-light-enough", "bskin-glow", "bskin-six-weeks"] as con
 
     <article class="tile tile-dark flex flex-col p-6 lg:min-h-[460px]">
       <h3 class="tile-title">3. Papa. checks each one</h3>
-      <p class="tile-sub">A bent pack or hard-to-read text is caught for you.</p>
+      <p class="tile-sub">A bent box or hard-to-read text is caught for you.</p>
       <div class="mt-10 lg:mt-auto">
         <div class="flex items-center gap-3.5">
           <img src="/samples/catfiddle-ten-opinions-480.webp" width="480" height="600" alt="" loading="lazy" decoding="async" class="h-16 w-[52px] rounded-lg object-cover" />
           <p class="text-[14px] text-[#FBFAF7]/55">Draft 2 of 6<br /><span class="text-[#FBFAF7]">Ready for review</span></p>
         </div>
         <ul class="mt-4 text-[14px] text-[#FBFAF7]" style="--tick:#0B0C0B">
-          {["Pack matches the product photo", "Logo is the real logo", "Headline is easy to read", "Text matches your words"].map((row) => (
+          {["Product matches the photo", "Logo is the real logo", "Headline is easy to read", "Text matches your words"].map((row) => (
             <li class="flex items-center justify-between gap-3 border-t border-white/10 py-2.5 last:pb-0">
               <span class="text-[#FBFAF7]/75">{row}</span>
               <Fragment set:html={tick} />
@@ -80,8 +80,8 @@ const reviewSet = ["bskin-light-enough", "bskin-glow", "bskin-six-weeks"] as con
           ))}
         </div>
         <div class="mt-3 grid grid-cols-2 gap-2 text-[14px] font-medium" aria-hidden="true">
-          <span class="flex h-9 items-center justify-center rounded-[10px] bg-[#191B19] text-[#FBFAF7]">Approve</span>
-          <span class="flex h-9 items-center justify-center rounded-[10px] border border-[#DDDAD1]">Ask for changes</span>
+          <span class="flex h-9 [text-box:trim-both_cap_alphabetic] items-center justify-center rounded-[10px] bg-[#191B19] text-[#FBFAF7]">Approve</span>
+          <span class="flex h-9 [text-box:trim-both_cap_alphabetic] items-center justify-center rounded-[10px] border border-[#DDDAD1]">Ask for changes</span>
         </div>
       </div>
     </article>
@@ -89,15 +89,15 @@ const reviewSet = ["bskin-light-enough", "bskin-glow", "bskin-six-weeks"] as con
     <article class="tile flex flex-col p-6 lg:col-span-2 lg:min-h-[420px]">
       <h3 class="tile-title">5. Download the finals</h3>
       <p class="tile-sub">Full size, ready to upload to Meta.</p>
-      <div class="mt-10 flex items-end justify-center gap-5 sm:gap-10 lg:mt-auto">
-        <div class="text-[7px]">
-          <AdCard image="allies-touch-me-not" alt="Draft of the Allies of Skin ad" class="w-24 !rounded-lg sm:w-28" />
-          <p class="mt-2.5 text-[13px] text-[#6B6D66]">Draft<br />1024 × 1280</p>
+      <div class="mt-10 flex items-end justify-center gap-3 sm:gap-10 lg:mt-auto">
+        <div class="w-[30%] max-w-24 text-[7px] sm:w-28 sm:max-w-none">
+          <AdCard image="allies-stopped-checking" alt="Draft of the Allies of Skin ad" class="w-full !rounded-lg" />
+          <p class="mt-2.5 whitespace-nowrap text-[13px] text-[#6B6D66]">Draft<br />1024 × 1280</p>
         </div>
-        <svg class="mb-24 h-5 w-10 shrink-0 text-[#191B19]/40 sm:w-16" viewBox="0 0 64 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 10h58M52 3l8 7-8 7" /></svg>
-        <div class="text-[10px] sm:text-[11px]">
-          <AdCard image="allies-touch-me-not" alt="Final of the Allies of Skin ad" class="w-36 !rounded-xl shadow-[0_24px_40px_-24px_rgba(25,27,25,0.5)] sm:w-44" />
-          <p class="mt-2.5 text-[13px] text-[#6B6D66]">Final<br />1536 × 1920</p>
+        <svg class="mb-24 h-5 w-8 shrink-0 text-[#191B19]/40 sm:w-16" viewBox="0 0 64 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 10h58M52 3l8 7-8 7" /></svg>
+        <div class="w-[45%] max-w-36 text-[10px] sm:w-44 sm:max-w-none sm:text-[11px]">
+          <AdCard image="allies-stopped-checking" alt="Final of the Allies of Skin ad" class="w-full !rounded-xl shadow-[0_24px_40px_-24px_rgba(25,27,25,0.5)]" />
+          <p class="mt-2.5 whitespace-nowrap text-[13px] text-[#6B6D66]">Final<br />1536 × 1920</p>
         </div>
       </div>
     </article>

@@ -13,10 +13,10 @@ export const categoryNames: Record<Category, string> = {
 };
 
 export const samples = [
-  { image: "irvins-once-you-start", brand: "IRVINS", category: "snacks", kind: "headline", width: 1536, height: 1920, alt: "Sample ad: IRVINS Salted Egg Fish Skin pack with crumbs, headline ONCE YOU START." },
-  { image: "irvins-saving-the-rest", brand: "IRVINS", category: "snacks", kind: "headline", width: 1536, height: 1920, alt: "Sample ad: IRVINS pack held shut with a binder clip, headline SAVING THE REST FOR TOMORROW." },
-  { image: "irvins-saved-a-bag", brand: "IRVINS", category: "snacks", kind: "headline", width: 1536, height: 1920, alt: "Sample ad: Two IRVINS packs, one torn open, headline YOU SAVED A BAG FOR LATER." },
-  { image: "irvins-started-it-all", brand: "IRVINS", category: "snacks", kind: "headline", width: 1536, height: 1920, alt: "Sample ad: IRVINS pack on a museum plinth, headline THE ONE THAT STARTED IT ALL." },
+  { image: "irvins-once-you-start", brand: "IRVINS", category: "snacks", kind: "headline", width: 1536, height: 1920, alt: "Sample ad: IRVINS Salted Egg Fish Skin bag with crumbs, headline ONCE YOU START." },
+  { image: "irvins-saving-the-rest", brand: "IRVINS", category: "snacks", kind: "headline", width: 1536, height: 1920, alt: "Sample ad: IRVINS bag held shut with a binder clip, headline SAVING THE REST FOR TOMORROW." },
+  { image: "irvins-saved-a-bag", brand: "IRVINS", category: "snacks", kind: "headline", width: 1536, height: 1920, alt: "Sample ad: Two IRVINS bags, one torn open, headline YOU SAVED A BAG FOR LATER." },
+  { image: "irvins-started-it-all", brand: "IRVINS", category: "snacks", kind: "headline", width: 1536, height: 1920, alt: "Sample ad: IRVINS bag on a museum plinth, headline THE ONE THAT STARTED IT ALL." },
   { image: "wongi-snowflake-crisps", brand: "WonGi", category: "snacks", kind: "image", width: 1536, height: 1920, alt: "Sample ad: WonGi snowflake crisps stacked beside a small penguin, logo only" },
   { image: "durian-gallery", brand: "Durian Delivery", category: "snacks", kind: "image", width: 1536, height: 1920, alt: "Sample ad: Durian Delivery: a framed durian in a gallery, logo only" },
   { image: "durian-gold", brand: "Durian Delivery", category: "snacks", kind: "image", width: 1024, height: 1280, alt: "Sample ad: Durian Delivery: golden durian flesh on black, logo only" },
