@@ -142,6 +142,34 @@ function maskKey(raw: string): string {
   return `••••${trimmed.length >= 4 ? trimmed.slice(-4) : "****"}`;
 }
 
+const ACTIVITY_LABELS: Record<string, string> = {
+  "batch.create": "Brief made",
+  "creative.qa_pass": "Check passed",
+  "creative.qa_fail": "Check failed",
+  "creative.qa": "Check run",
+  "creative.render_queued": "Image started",
+  "creative.approved": "Approved",
+  "creative.changes_requested": "Changes asked",
+  "creative.approval": "Decision saved",
+  "creative.promote_final": "Final made",
+  "visual_reference.create": "Photo added",
+  "share.create": "Review link made",
+  "share.revoke": "Review link revoked",
+  "export.create": "Export made",
+  "brand.create": "Brand added",
+  "product.create": "Product added",
+  "brand_fact.add": "Fact added",
+  "byok.store": "Key saved",
+  "byok.delete": "Key removed",
+  "agent_grant.create": "AI connected",
+  "agent_grant.revoke": "AI disconnected",
+};
+
+function activityLabel(action: string): string {
+  const label = ACTIVITY_LABELS[action] ?? action.replace(/[._]/g, " ");
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
 function PapaMark({ className = "h-5 w-5" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 64 64" fill="none" aria-hidden="true">
@@ -505,7 +533,7 @@ export function App() {
             auditRes.value.events.map((ev) => ({
               id: ev.id,
               action: ev.action,
-              target: `${ev.targetType}:${ev.targetId}`,
+              target: ev.targetType.replace(/_/g, " "),
               at: new Date(ev.createdAt).toLocaleTimeString(),
             })),
           );
@@ -523,6 +551,10 @@ export function App() {
       cancelled = true;
     };
   }, [liveConfig]);
+
+  function draftTitle(id: string) {
+    return creatives.find((c) => c.id === id)?.title ?? "Draft";
+  }
 
   function pushAudit(action: string, target: string) {
     setAudits((prev) => [
@@ -618,7 +650,7 @@ export function App() {
         ]);
         setBatchTitle("");
         setShowNewDraft(false);
-        pushAudit("batch.create", `${title} (${batchTreatment})`);
+        pushAudit("batch.create", title);
         return;
       } catch {
         if (authSessionRef.current === sid) setAuthStatusNote("Couldn't save the brief. Try again.");
@@ -670,7 +702,7 @@ export function App() {
         `${count} demo drafts made. Sign in to save real work.`,
       );
     }
-    pushAudit("batch.create", `${title} (${batchTreatment}, ${count} drafts)`);
+    pushAudit("batch.create", `${title}, ${count} drafts`);
   }
 
   function handleRunQa(id: string, pass: boolean) {
@@ -680,7 +712,7 @@ export function App() {
         c.id === id ? { ...c, qaStatus: pass ? "pass" : "fail", apcaLc: pass ? 74.2 : 28.0 } : c,
       ),
     );
-    pushAudit("creative.qa", `${id} (${pass ? "pass" : "fail"})`);
+    pushAudit(pass ? "creative.qa_pass" : "creative.qa_fail", draftTitle(id));
   }
 
   async function refreshLiveCreatives() {
@@ -727,7 +759,7 @@ export function App() {
         prev.map((c) => (c.id === id ? { ...c, productionState: "queued" } : c)),
       );
       setAuthStatusNote(null);
-      pushAudit("creative.render_queued", id);
+      pushAudit("creative.render_queued", draftTitle(id));
     } catch {
       if (authSessionRef.current === sid) {
         setAuthStatusNote("Add a fal.ai key in Settings first.");
@@ -757,7 +789,7 @@ export function App() {
               : c,
           ),
         );
-        pushAudit("creative.approval", `${id} (${approvalState})`);
+        pushAudit(approvalState === "approved" ? "creative.approved" : "creative.changes_requested", draftTitle(id));
         return;
       } catch {
         if (authSessionRef.current === sid) {
@@ -767,7 +799,7 @@ export function App() {
       }
     }
     setCreatives((prev) => prev.map((c) => (c.id === id ? { ...c, approvalState } : c)));
-    pushAudit("creative.approval", `${id} (${approvalState})`);
+    pushAudit(approvalState === "approved" ? "creative.approved" : "creative.changes_requested", draftTitle(id));
   }
 
   async function handlePromoteFinal(item: CreativeItem) {
@@ -801,7 +833,7 @@ export function App() {
           liveFinal,
           ...prev.map((c) => (c.id === item.id ? { ...c, promoted: true } : c)),
         ]);
-        pushAudit("creative.promote_final", `${item.title} (${liveFinal.width}x${liveFinal.height})`);
+        pushAudit("creative.promote_final", item.title);
         return;
       } catch {
         if (authSessionRef.current === sid) {
@@ -825,7 +857,7 @@ export function App() {
       finalItem,
       ...prev.map((c) => (c.id === item.id ? { ...c, promoted: true } : c)),
     ]);
-    pushAudit("creative.promote_final", `${item.title} (${finalItem.width}x${finalItem.height})`);
+    pushAudit("creative.promote_final", item.title);
   }
 
   async function handleAddVisualRef(e: FormEvent) {
@@ -892,7 +924,7 @@ export function App() {
           },
           ...prev,
         ]);
-        pushAudit("visual_reference.create", `${label} (${refKind})`);
+        pushAudit("visual_reference.create", label);
         setRefLabel("");
         setRefFile(null);
         if (refFileInputRef.current) refFileInputRef.current.value = "";
@@ -917,7 +949,7 @@ export function App() {
       },
       ...prev,
     ]);
-    pushAudit("visual_reference.create", `${label} (${refKind})`);
+    pushAudit("visual_reference.create", label);
     if (liveConfig && !accessToken) {
       setAuthStatusNote("Added to the demo. Sign in to upload for real.");
     }
@@ -966,7 +998,7 @@ export function App() {
         })),
       ...visualRefs
         .filter((r) => r.label.toLowerCase().includes(lower))
-        .map((r) => ({ entityType: "visual_reference", entityId: r.id, title: r.label, snippet: r.kind })),
+        .map((r) => ({ entityType: "visual_reference", entityId: r.id, title: r.label, snippet: r.kind === "product_lock" ? "Product lock" : r.kind === "logo" ? "Logo" : r.kind === "packaging" ? "Packaging" : "Photo" })),
     ];
     setSearchHits(localHits);
   }
@@ -1031,7 +1063,7 @@ export function App() {
       }
     }
     setShares((prev) => prev.map((s) => (s.id === id ? { ...s, status: "revoked" } : s)));
-    pushAudit("share.revoke", id);
+    pushAudit("share.revoke", shares.find((x) => x.id === id)?.label ?? "Review link");
   }
 
   async function handleCreateExport(scope: "org_snapshot" | "batch_pack") {
@@ -1056,7 +1088,7 @@ export function App() {
           },
           ...prev,
         ]);
-        pushAudit("export.create", scope);
+        pushAudit("export.create", scope === "batch_pack" ? "Brief" : "Workspace");
         return;
       } catch {
         if (authSessionRef.current === sid) setAuthStatusNote("Export failed. Try again.");
@@ -1070,7 +1102,7 @@ export function App() {
       createdAt: new Date().toLocaleTimeString(),
     };
     setExportsList((prev) => [item, ...prev]);
-    pushAudit("export.create", scope);
+    pushAudit("export.create", scope === "batch_pack" ? "Brief" : "Workspace");
   }
 
   async function handleDownloadExport(exportId: string) {
@@ -1114,7 +1146,7 @@ export function App() {
     setProductBrandId(id);
     setFactBrandId(id);
     setBrandName("");
-    pushAudit("brand.create", `${name} (${slug})`);
+    pushAudit("brand.create", name);
   }
 
   async function handleAddProduct(e: FormEvent) {
@@ -1189,7 +1221,7 @@ export function App() {
     setFacts((prev) => [{ id, brandId: targetBrandId, claim, sourceUrl, verified }, ...prev]);
     setFactClaim("");
     setFactUrl("");
-    pushAudit("brand_fact.add", verified ? "verified claim" : "unverified claim");
+    pushAudit("brand_fact.add", verified ? "Verified" : "Unverified");
   }
 
   async function handleSaveKey(provider: ProviderName, raw: string, clear: () => void) {
@@ -1219,7 +1251,7 @@ export function App() {
       ...prev.filter((item) => item.provider !== provider),
     ]);
     clear();
-    pushAudit("byok.store", `${provider} (${hint})`);
+    pushAudit("byok.store", provider === "fal" ? "fal.ai" : "Parallel");
   }
 
   async function handleDeleteKey(provider: ProviderName) {
@@ -1235,7 +1267,7 @@ export function App() {
       }
     }
     setByok((prev) => prev.filter((item) => item.provider !== provider));
-    pushAudit("byok.delete", provider);
+    pushAudit("byok.delete", provider === "fal" ? "fal.ai" : "Parallel");
   }
 
   async function handleAddGrant(e: FormEvent) {
@@ -1261,7 +1293,7 @@ export function App() {
     }
     setGrants((prev) => [{ id, clientIdUrl: url, scopeMode: grantScope, status: "active" }, ...prev]);
     setGrantUrl("");
-    pushAudit("agent_grant.create", `${url} (${grantScope})`);
+    pushAudit("agent_grant.create", url);
   }
 
   async function handleRevokeGrant(id: string) {
@@ -1277,7 +1309,7 @@ export function App() {
       }
     }
     setGrants((prev) => prev.map((g) => (g.id === id ? { ...g, status: "revoked" } : g)));
-    pushAudit("agent_grant.revoke", id);
+    pushAudit("agent_grant.revoke", "AI access");
   }
 
   async function handleOpenLightbox(creativeId: string) {
@@ -2517,7 +2549,7 @@ export function App() {
                 </form>
 
                 <div className="divide-y divide-border rounded-lg border border-border">
-                  {grants.length === 0 && (
+                  {!grants.some((g) => g.status === "active") && (
                     <p className="p-3.5 text-[13px] text-muted-foreground">No AI connected.</p>
                   )}
                   {grants.map((g) => (
@@ -2558,12 +2590,12 @@ export function App() {
             {/* Audit Trail */}
             <div className="min-w-0 rounded-xl border border-border bg-card p-5 space-y-3">
               <h2 className="text-[15px] font-semibold">Activity</h2>
-              <div className="divide-y divide-border rounded-lg border border-border font-mono text-[12px]">
+              <div className="divide-y divide-border rounded-lg border border-border text-[12px]">
                 {audits.slice(0, 12).map((ev) => (
                   <div key={ev.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
                     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
-                      <span className="font-semibold text-foreground first-letter:uppercase">{ev.action.replace(/[._]/g, " ")}</span>
-                      <span className="break-all text-muted-foreground">{ev.target}</span>
+                      <span className="font-semibold text-foreground">{activityLabel(ev.action)}</span>
+                      <span dir="auto" className="break-words [overflow-wrap:anywhere] text-muted-foreground first-letter:uppercase">{ev.target}</span>
                     </div>
                     <span className="shrink-0 text-[11px] text-muted-foreground">{ev.at}</span>
                   </div>
@@ -2661,7 +2693,9 @@ export function App() {
                     <div>
                       <p className="text-muted-foreground">Text contrast</p>
                       <p className="mt-0.5 font-mono font-medium">
-                        {lightboxCreative.apcaLc ? `Lc ${lightboxCreative.apcaLc.toFixed(1)}` : "Not measured"}
+                        {lightboxCreative.apcaLc
+                          ? `${lightboxCreative.apcaLc >= 40 ? "Clear" : "Too low"} (${Math.round(lightboxCreative.apcaLc)})`
+                          : "Not measured"}
                       </p>
                     </div>
                   </div>
