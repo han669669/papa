@@ -170,24 +170,31 @@ export function App() {
         if (cancelled || orgs.length === 0) return;
         const firstOrgId = orgs[0]!.id;
         setActiveOrgId(firstOrgId);
-        const [shareRes, exportRes] = await Promise.all([api.listShares(firstOrgId), api.listExports(firstOrgId)]);
+        const [shareRes, exportRes] = await Promise.allSettled([
+          api.listShares(firstOrgId),
+          api.listExports(firstOrgId),
+        ]);
         if (cancelled) return;
-        setShares(
-          shareRes.shares.map((s) => ({
-            id: s.id,
-            label: s.label,
-            status: s.status,
-            reviewPath: "(token shown once on creation)",
-          })),
-        );
-        setExportsList(
-          exportRes.exports.map((ex) => ({
-            id: ex.id,
-            scope: ex.scope,
-            status: "completed",
-            createdAt: new Date(ex.createdAt).toLocaleTimeString(),
-          })),
-        );
+        if (shareRes.status === "fulfilled") {
+          setShares(
+            shareRes.value.shares.map((s) => ({
+              id: s.id,
+              label: s.label,
+              status: s.status,
+              reviewPath: "(token shown once on creation)",
+            })),
+          );
+        }
+        if (exportRes.status === "fulfilled") {
+          setExportsList(
+            exportRes.value.exports.map((ex) => ({
+              id: ex.id,
+              scope: ex.scope,
+              status: "completed",
+              createdAt: new Date(ex.createdAt).toLocaleTimeString(),
+            })),
+          );
+        }
       } catch {
         if (!cancelled) setAuthStatusNote("Live API session expired — sign in again.");
       }
@@ -323,6 +330,17 @@ export function App() {
     };
     setExportsList((prev) => [item, ...prev]);
     pushAudit("export.create", scope);
+  }
+
+  async function handleDownloadExport(exportId: string) {
+    if (!liveConfig || !accessToken || !activeOrgId) return;
+    try {
+      const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
+      const { downloadUrl } = await api.getExportDownload(activeOrgId, exportId);
+      window.open(downloadUrl, "_blank", "noopener,noreferrer");
+    } catch {
+      setAuthStatusNote("Could not refresh export download URL.");
+    }
   }
 
   function handleAddBrand(e: FormEvent) {
@@ -972,12 +990,24 @@ export function App() {
                   <span>{ex.scope}</span>
                   <span style={{ color: PAPA_TOKENS.colors.mutedInk }}>
                     {ex.status} · {ex.createdAt}
-                    {ex.downloadUrl && (
+                    {liveConfig && accessToken && activeOrgId && (
                       <>
                         {" · "}
-                        <a href={ex.downloadUrl} target="_blank" rel="noreferrer" style={{ color: PAPA_TOKENS.colors.signalCobalt }}>
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadExport(ex.id)}
+                          style={{
+                            background: "transparent",
+                            border: "none",
+                            padding: 0,
+                            color: PAPA_TOKENS.colors.signalCobalt,
+                            cursor: "pointer",
+                            textDecoration: "underline",
+                            fontSize: "inherit",
+                          }}
+                        >
                           Download JSON
-                        </a>
+                        </button>
                       </>
                     )}
                   </span>

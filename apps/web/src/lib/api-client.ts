@@ -64,7 +64,7 @@ export async function startCognitoPkceLogin(config: LiveAuthConfig): Promise<voi
   sessionStorage.setItem(PKCE_VERIFIER_KEY, verifier);
   sessionStorage.setItem(PKCE_STATE_KEY, state);
 
-  const redirectUri = `${window.location.origin}${window.location.pathname}`;
+  const redirectUri = `${window.location.origin}/auth/callback`;
   const params = new URLSearchParams({
     response_type: "code",
     client_id: config.clientId,
@@ -97,7 +97,7 @@ export async function completeCognitoPkceCallback(config: LiveAuthConfig): Promi
     return null;
   }
 
-  const redirectUri = `${window.location.origin}${window.location.pathname}`;
+  const redirectUri = `${window.location.origin}/auth/callback`;
   const body = new URLSearchParams({
     grant_type: "authorization_code",
     client_id: config.clientId,
@@ -181,5 +181,11 @@ export class PapaApiClient {
       method: "POST",
       body: JSON.stringify(batchId ? { scope, batchId } : { scope }),
     });
+  }
+
+  getExportDownload(orgId: string, exportId: string) {
+    return this.request<{ downloadUrl: string; expiresInSeconds: number }>(
+      `/v1/orgs/${orgId}/exports/${exportId}/download`,
+    );
   }
 }
