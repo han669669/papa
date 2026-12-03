@@ -358,7 +358,7 @@ export class PapaStack extends Stack {
     const httpApi = new apigwv2.HttpApi(this, "HttpApi", {
       apiName: `papa-${props.stage}-api`,
       corsPreflight: {
-        allowOrigins: isProd ? ["https://app.heypapa.pro"] : ["*"],
+        allowOrigins: isProd ? ["https://app.heypapa.pro", webOriginUrl] : ["*"],
         allowMethods: [
           apigwv2.CorsHttpMethod.GET,
           apigwv2.CorsHttpMethod.POST,
