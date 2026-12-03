@@ -3,6 +3,8 @@ import { fileURLToPath } from "node:url";
 import { ArnFormat, CfnOutput, Duration, RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
 import * as apigwv2 from "aws-cdk-lib/aws-apigatewayv2";
 import * as integrations from "aws-cdk-lib/aws-apigatewayv2-integrations";
+import * as cloudfront from "aws-cdk-lib/aws-cloudfront";
+import * as origins from "aws-cdk-lib/aws-cloudfront-origins";
 import * as cognito from "aws-cdk-lib/aws-cognito";
 import * as ec2 from "aws-cdk-lib/aws-ec2";
 import * as ecrAssets from "aws-cdk-lib/aws-ecr-assets";
@@ -249,6 +251,51 @@ export class PapaStack extends Stack {
       scopes: [orgScope],
     });
 
+    // 5b. Private S3 + CloudFront OAC hosting for `apps/web` (SPA) and `apps/marketing` (Astro static).
+    const webBucket = new s3.Bucket(this, "WebBucket", {
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      encryption: s3.BucketEncryption.S3_MANAGED,
+      enforceSSL: true,
+      objectOwnership: s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
+      removalPolicy,
+      autoDeleteObjects: !isProd,
+    });
+
+    const webDistribution = new cloudfront.Distribution(this, "WebDistribution", {
+      defaultRootObject: "index.html",
+      defaultBehavior: {
+        origin: origins.S3BucketOrigin.withOriginAccessControl(webBucket),
+        viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+        responseHeadersPolicy: cloudfront.ResponseHeadersPolicy.SECURITY_HEADERS,
+      },
+      errorResponses: [
+        { httpStatus: 403, responseHttpStatus: 200, responsePagePath: "/index.html", ttl: Duration.seconds(0) },
+        { httpStatus: 404, responseHttpStatus: 200, responsePagePath: "/index.html", ttl: Duration.seconds(0) },
+      ],
+    });
+
+    const marketingBucket = new s3.Bucket(this, "MarketingBucket", {
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      encryption: s3.BucketEncryption.S3_MANAGED,
+      enforceSSL: true,
+      objectOwnership: s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
+      removalPolicy,
+      autoDeleteObjects: !isProd,
+    });
+
+    const marketingDistribution = new cloudfront.Distribution(this, "MarketingDistribution", {
+      defaultRootObject: "index.html",
+      defaultBehavior: {
+        origin: origins.S3BucketOrigin.withOriginAccessControl(marketingBucket),
+        viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+        responseHeadersPolicy: cloudfront.ResponseHeadersPolicy.SECURITY_HEADERS,
+      },
+    });
+
+    const webOriginUrl = `https://${webDistribution.distributionDomainName}`;
+    const marketingOriginUrl = `https://${marketingDistribution.distributionDomainName}`;
+    const cognitoDomainUrl = `https://${cognitoDomainPrefix}.auth.${this.region}.amazoncognito.com`;
+
     const webClient = userPool.addClient("WebAppClient", {
       generateSecret: false,
       authFlows: { userSrp: true },
@@ -260,11 +307,11 @@ export class PapaStack extends Stack {
           cognito.OAuthScope.resourceServer(resourceServer, orgScope),
         ],
         callbackUrls: isProd
-          ? ["https://app.heypapa.pro/auth/callback"]
-          : ["http://localhost:5173/auth/callback"],
+          ? ["https://app.heypapa.pro/auth/callback", `${webOriginUrl}/auth/callback`]
+          : ["http://localhost:5173/auth/callback", `${webOriginUrl}/auth/callback`],
         logoutUrls: isProd
-          ? ["https://app.heypapa.pro/"]
-          : ["http://localhost:5173/"],
+          ? ["https://app.heypapa.pro/", `${webOriginUrl}/`]
+          : ["http://localhost:5173/", `${webOriginUrl}/`],
       },
     });
 
@@ -413,6 +460,13 @@ export class PapaStack extends Stack {
     new CfnOutput(this, "ApiUrl", { value: httpApi.apiEndpoint });
     new CfnOutput(this, "UserPoolId", { value: userPool.userPoolId });
     new CfnOutput(this, "WebClientId", { value: webClient.userPoolClientId });
+    new CfnOutput(this, "CognitoDomainUrl", { value: cognitoDomainUrl });
+    new CfnOutput(this, "WebUrl", { value: webOriginUrl });
+    new CfnOutput(this, "WebBucketName", { value: webBucket.bucketName });
+    new CfnOutput(this, "WebDistributionId", { value: webDistribution.distributionId });
+    new CfnOutput(this, "MarketingUrl", { value: marketingOriginUrl });
+    new CfnOutput(this, "MarketingBucketName", { value: marketingBucket.bucketName });
+    new CfnOutput(this, "MarketingDistributionId", { value: marketingDistribution.distributionId });
     new CfnOutput(this, "DbClusterArn", { value: dbClusterArn });
     new CfnOutput(this, "DbSecretArn", { value: dbSecretArn });
     new CfnOutput(this, "MediaBucketName", { value: mediaBucket.bucketName });
