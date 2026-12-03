@@ -117,7 +117,8 @@ const PLACEABLE_COPY = /^[\p{Script=Latin}\p{N}\p{P}\p{Sc}\p{Sm}\p{Zs}°™®©]
 const placeableCopy = (max: number) =>
   z
     .string()
-    .transform((text) => text.trim().normalize("NFC"))
+    // One space between words: the placed copy and the stored copy are then the same string.
+    .transform((text) => text.trim().replace(/[ \t\r\n]+/g, " ").normalize("NFC"))
     .pipe(z.string().max(max).regex(PLACEABLE_COPY, "Use Latin letters, digits and common punctuation."));
 
 export const CreateBatchInputSchema = z
