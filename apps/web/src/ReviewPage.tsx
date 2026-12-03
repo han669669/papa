@@ -126,7 +126,7 @@ export function ReviewPage({ token }: { token: string }) {
   const shell = "flex min-h-dvh flex-col bg-[#FBFAF7] text-[#191B19]";
   const wordmark = (
     <p className="text-[18px] font-medium tracking-[-0.04em]">
-      Papa<span className="text-[#3659CF]">.</span>
+      Papa<span className="text-[#1F7A7E]">.</span>
     </p>
   );
 
