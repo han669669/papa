@@ -781,6 +781,10 @@ export function App() {
     const brandProductsList = products.filter((p) => p.brandId === targetBrandId);
     const targetProductId =
       brandProductsList.find((p) => p.id === refProductId)?.id ?? brandProductsList[0]?.id;
+    if (refKind === "product_lock" && !targetProductId) {
+      setAuthStatusNote("Add a product to this brand before uploading a product-lock reference.");
+      return;
+    }
     const contentType: "image/png" | "image/jpeg" | "image/webp" =
       refFile?.type === "image/jpeg"
         ? "image/jpeg"
@@ -817,12 +821,14 @@ export function App() {
           });
           if (putRes.ok) {
             const verified = await api.verifyVisualReference(activeOrgId, targetBrandId, created.reference.id);
+            if (authSessionRef.current !== sid) return;
             finalStatus = verified.reference.status;
             if (verified.reference.width && verified.reference.height) {
               dimensions = `${verified.reference.width} × ${verified.reference.height}`;
             }
           }
         }
+        if (authSessionRef.current !== sid) return;
         setVisualRefs((prev) => [
           {
             id: created.reference.id,
@@ -872,13 +878,17 @@ export function App() {
       return;
     }
     if (liveConfig && accessToken && activeOrgId) {
+      const sid = authSessionRef.current;
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         const res = await api.searchWorkspace(activeOrgId, q, activeBrandId || undefined);
+        if (authSessionRef.current !== sid) return;
         setSearchHits(res.hits);
         return;
       } catch {
-        setAuthStatusNote("Could not search workspace against live API.");
+        if (authSessionRef.current === sid) {
+          setAuthStatusNote("Could not search workspace against live API.");
+        }
         return;
       }
     }

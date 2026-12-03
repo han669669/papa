@@ -15,7 +15,7 @@ import tempfile
 from typing import Any
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 Image.MAX_IMAGE_PIXELS = 40_000_000
 MAX_BYTES = 12_000_000
@@ -214,11 +214,12 @@ def check_product_lock_proportions(creative_path: str, reference_path: str) -> d
     c_w, c_h = verify_four_by_five(creative_path)
     ref_meta = verify_reference_image(reference_path)
     with Image.open(creative_path, formats=FORMATS) as c_img, Image.open(reference_path, formats=FORMATS) as r_img:
+        r_upright = ImageOps.exif_transpose(r_img)
         # Use 90% central canvas so large full-frame product shots are not clipped
         mx, my = int(c_w * 0.05), int(c_h * 0.05)
         hero_crop = c_img.crop((mx, my, c_w - mx, c_h - my))
         hero_ratio, hero_std = _foreground_aspect_ratio(hero_crop)
-        ref_ratio, ref_std = _foreground_aspect_ratio(r_img)
+        ref_ratio, ref_std = _foreground_aspect_ratio(r_upright)
     ratio_delta = 1.0 if (hero_ratio <= 0.0 or ref_ratio <= 0.0) else abs(hero_ratio - ref_ratio) / max(ref_ratio, 1e-6)
     passes = hero_std >= 4.0 and ref_std >= 2.0 and hero_ratio > 0.0 and ref_ratio > 0.0 and ratio_delta <= 0.35
     return {
