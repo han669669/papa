@@ -8,7 +8,7 @@ interface Props {
 }
 
 const { title, description, darkHero = false } = Astro.props;
-const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "/pricing";
+const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "https://app.heypapa.pro";
 const pathname = Astro.url.pathname;
 
 const navLinks = [

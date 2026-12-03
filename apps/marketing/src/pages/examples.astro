@@ -1,0 +1,120 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+
+const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "https://app.heypapa.pro";
+
+const specimens = [
+  {
+    brand: "Kopi Lab",
+    treatment: "HEADLINE",
+    dimensions: "1536 × 1920",
+    apca: "APCA Lc 84.2",
+    headline: "Steeped 18 hours. Never bitter.",
+    subcopy: "Single-origin Arabica cold brew concentrate. Verified from source URL.",
+    bg: "linear-gradient(155deg, #1A1714 0%, #3B2B1E 100%)",
+    accent: "#E5C199",
+  },
+  {
+    brand: "Uji Works",
+    treatment: "WILD",
+    dimensions: "1536 × 1920",
+    apca: "Zero overlay text",
+    headline: "Pure image, exact tin lock.",
+    subcopy: "First-harvest Uji tencha tin proportion-locked with deterministic logo check.",
+    bg: "linear-gradient(155deg, #142219 0%, #2B4A35 100%)",
+    accent: "#A8D5BA",
+  },
+  {
+    brand: "Solis Hydration",
+    treatment: "HEADLINE",
+    dimensions: "1536 × 1920",
+    apca: "APCA Lc 88.6",
+    headline: "Electrolytes without the sugar.",
+    subcopy: "0 g sugar per sachet, sourced directly from product spec sheet.",
+    bg: "linear-gradient(155deg, #151A28 0%, #273A6B 100%)",
+    accent: "#B8CCFF",
+  },
+  {
+    brand: "Kaya House",
+    treatment: "WILD",
+    dimensions: "1024 × 1280",
+    apca: "Draft review",
+    headline: "Art-directed 4:5 scroll stopper.",
+    subcopy: "Draft-quality 1024 × 1280 proof awaiting owner sign-off before final.",
+    bg: "linear-gradient(155deg, #241914 0%, #4E3422 100%)",
+    accent: "#F2C99B",
+  },
+];
+---
+
+<BaseLayout
+  title="Creative Examples — Papa."
+  description="Synthetic 4:5 static ad specimens across WILD and HEADLINE workflows."
+>
+  <section class="mx-auto max-w-6xl px-5 py-16 sm:px-8 lg:py-24">
+    <header class="max-w-3xl border-b border-[#DDDAD1] pb-10">
+      <p class="font-mono text-[11px] uppercase tracking-[0.12em] text-[#3659CF]">
+        Creative Examples
+      </p>
+      <h1 class="mt-3 text-3xl font-semibold leading-[1.12] tracking-[-0.03em] sm:text-5xl">
+        4:5 static ad specimens across WILD and HEADLINE workflows.
+      </h1>
+      <p class="mt-5 text-[17px] leading-relaxed text-[#585B55]">
+        Every frame below is a labelled synthetic studio specimen demonstrating our 4:5 geometry,
+        product-fidelity rules, and deterministic APCA legibility gates.
+      </p>
+    </header>
+
+    <div class="mt-12 grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
+      {specimens.map((item) => (
+        <article class="flex flex-col overflow-hidden rounded-2xl border border-[#DDDAD1] bg-white">
+          <div
+            class="aspect-[4/5] p-5 flex flex-col justify-between text-[#F5F3EE]"
+            style={`background: ${item.bg};`}
+          >
+            <div class="flex items-center justify-between">
+              <span
+                class="font-mono text-[10px] uppercase tracking-[0.12em]"
+                style={`color: ${item.accent};`}
+              >
+                {item.brand}
+              </span>
+              <span class="rounded bg-white/10 px-2 py-0.5 font-mono text-[10px]">
+                {item.treatment}
+              </span>
+            </div>
+            <div>
+              <p class="text-[19px] font-semibold leading-snug tracking-[-0.02em]">
+                {item.headline}
+              </p>
+              <p class="mt-2 text-[12px] leading-relaxed text-[#F5F3EE]/70">{item.subcopy}</p>
+            </div>
+            <div class="flex items-center justify-between border-t border-white/12 pt-3 font-mono text-[10px] text-[#F5F3EE]/65">
+              <span>{item.dimensions}</span>
+              <span>{item.apca}</span>
+            </div>
+          </div>
+          <div class="flex items-center justify-between px-4 py-3 text-[12px] text-[#585B55]">
+            <span>Synthetic specimen</span>
+            <span class="font-mono text-[#191B19]">4:5</span>
+          </div>
+        </article>
+      ))}
+    </div>
+
+    <div class="mt-14 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#DDDAD1] bg-white p-8">
+      <div>
+        <h2 class="text-xl font-semibold tracking-[-0.02em]">Inspect interactively in Studio</h2>
+        <p class="mt-1 text-[14px] text-[#585B55]">
+          Open the pre-seeded synthetic workspace to test QA gates, approvals, and 1536 × 1920 promotion.
+        </p>
+      </div>
+      <a
+        href={workspaceUrl}
+        class="inline-flex items-center rounded-xl bg-[#3659CF] px-6 py-3 text-[14px] font-semibold text-white transition-colors hover:bg-[#2947AD]"
+      >
+        Open Studio Workspace
+      </a>
+    </div>
+  </section>
+</BaseLayout>

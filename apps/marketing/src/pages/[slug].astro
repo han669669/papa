@@ -14,7 +14,7 @@ interface PageDef {
 }
 
 export function getStaticPaths() {
-  const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "/pricing";
+  const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "https://app.heypapa.pro";
   const pages: PageDef[] = [
   {
     slug: "product",
@@ -93,30 +93,6 @@ export function getStaticPaths() {
         heading: "Works with your existing AI tools",
         body: [
           "Connect Claude, ChatGPT, Codex, or Devin via Remote MCP so your team can direct creative batches from the tools they already use.",
-        ],
-      },
-    ],
-  },
-  {
-    slug: "examples",
-    title: "Creative Examples — Papa.",
-    eyebrow: "Examples",
-    headline: "4:5 static ad specimens across WILD and HEADLINE workflows.",
-    lead: "All examples shown on Papa. are clearly labelled synthetic studio specimens until permissioned customer work is published.",
-    description: "Synthetic 4:5 static ad examples demonstrating WILD and HEADLINE outputs.",
-    ctaLabel: "Inspect in Studio Workspace",
-    ctaHref: workspaceUrl,
-    sections: [
-      {
-        heading: "WILD — Pure visual scroll-stoppers",
-        body: [
-          "Zero overlay copy. Built around tactile studio photography, exact product silhouette preservation, and deterministic logo placement.",
-        ],
-      },
-      {
-        heading: "HEADLINE — Sourced copy with APCA legibility",
-        body: [
-          "Every headline claim traces back to a verified Brand Brain source URL, composited with verified APCA Lc contrast.",
         ],
       },
     ],
