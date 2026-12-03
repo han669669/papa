@@ -8,16 +8,21 @@ import * as origins from "aws-cdk-lib/aws-cloudfront-origins";
 import * as cognito from "aws-cdk-lib/aws-cognito";
 import * as ec2 from "aws-cdk-lib/aws-ec2";
 import * as ecrAssets from "aws-cdk-lib/aws-ecr-assets";
+import * as events from "aws-cdk-lib/aws-events";
+import * as eventTargets from "aws-cdk-lib/aws-events-targets";
 import * as iam from "aws-cdk-lib/aws-iam";
 import * as kms from "aws-cdk-lib/aws-kms";
 import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as lambdaEvents from "aws-cdk-lib/aws-lambda-event-sources";
 import * as lambdaNode from "aws-cdk-lib/aws-lambda-nodejs";
 import * as logs from "aws-cdk-lib/aws-logs";
+import * as opensearchserverless from "aws-cdk-lib/aws-opensearchserverless";
 import * as rds from "aws-cdk-lib/aws-rds";
 import * as s3 from "aws-cdk-lib/aws-s3";
 import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
 import * as sqs from "aws-cdk-lib/aws-sqs";
+import * as sfn from "aws-cdk-lib/aws-stepfunctions";
+import * as sfnTasks from "aws-cdk-lib/aws-stepfunctions-tasks";
 import * as cr from "aws-cdk-lib/custom-resources";
 import type { Construct } from "constructs";
 
@@ -26,6 +31,7 @@ const REPO_ROOT = path.resolve(__dirname, "../..");
 
 export interface PapaStackProps extends StackProps {
   stage: "dev" | "prod";
+  enableOpenSearch?: boolean;
 }
 
 export class PapaStack extends Stack {
@@ -60,6 +66,14 @@ export class PapaStack extends Stack {
             },
           ]
         : undefined,
+      cors: [
+        {
+          allowedMethods: [s3.HttpMethods.PUT, s3.HttpMethods.GET, s3.HttpMethods.HEAD],
+          allowedOrigins: ["*"],
+          allowedHeaders: ["content-type", "x-amz-server-side-encryption", "x-amz-server-side-encryption-aws-kms-key-id"],
+          maxAge: 3000,
+        },
+      ],
       removalPolicy,
       autoDeleteObjects: !isProd,
     });
@@ -478,7 +492,162 @@ function handler(event) {
     pixelFunction.grantInvoke(renderWorker);
     renderWorker.addEventSource(new lambdaEvents.SqsEventSource(renderQueue, { batchSize: 1 }));
 
+    // Allow API Lambda to invoke Python pixel verifier for visual references.
+    apiFunction.addEnvironment("PIXEL_FUNCTION_NAME", pixelFunction.functionName);
+    pixelFunction.grantInvoke(apiFunction);
+
+    // 9. Step Functions Standard durable render orchestration (retries + timeout + failure state).
+    const invokeRenderStep = new sfnTasks.LambdaInvoke(this, "InvokeRenderWorker", {
+      lambdaFunction: renderWorker,
+      payloadResponseOnly: true,
+      retryOnServiceExceptions: true,
+      taskTimeout: sfn.Timeout.duration(Duration.minutes(2)),
+    });
+    invokeRenderStep.addRetry({
+      maxAttempts: 2,
+      interval: Duration.seconds(120),
+      backoffRate: 1.5,
+    });
+    const renderFailedState = new sfn.Fail(this, "RenderJobFailed", {
+      cause: "Creative render execution failed after retries.",
+      error: "RenderExecutionFailed",
+    });
+    invokeRenderStep.addCatch(renderFailedState, { resultPath: "$.error" });
+
+    const renderStateMachine = new sfn.StateMachine(this, "RenderStateMachine", {
+      stateMachineName: `papa-${props.stage}-render-orchestrator`,
+      stateMachineType: sfn.StateMachineType.STANDARD,
+      definitionBody: sfn.DefinitionBody.fromChainable(invokeRenderStep),
+      timeout: Duration.minutes(5),
+    });
+    apiFunction.addEnvironment("RENDER_STATE_MACHINE_ARN", renderStateMachine.stateMachineArn);
+    renderStateMachine.grantStartExecution(apiFunction);
+
+    // 10. Transactional search outbox worker (SQS + DLQ + EventBridge schedule + optional OpenSearch Serverless).
+    const searchIndexDlq = new sqs.Queue(this, "SearchIndexDlq", {
+      encryption: sqs.QueueEncryption.KMS,
+      encryptionMasterKey: dataKey,
+      enforceSSL: true,
+      retentionPeriod: Duration.days(14),
+      removalPolicy,
+    });
+
+    const searchIndexQueue = new sqs.Queue(this, "SearchIndexQueue", {
+      encryption: sqs.QueueEncryption.KMS,
+      encryptionMasterKey: dataKey,
+      enforceSSL: true,
+      visibilityTimeout: Duration.minutes(2),
+      deadLetterQueue: { queue: searchIndexDlq, maxReceiveCount: 5 },
+      removalPolicy,
+    });
+
+    const searchIndexerLogGroup = new logs.LogGroup(this, "SearchIndexerLogs", {
+      retention: logRetention,
+      removalPolicy,
+    });
+
+    const searchIndexer = new lambdaNode.NodejsFunction(this, "SearchIndexerFunction", {
+      entry: path.join(REPO_ROOT, "services/api/src/search-indexer.ts"),
+      depsLockFilePath: path.join(REPO_ROOT, "package-lock.json"),
+      runtime: lambda.Runtime.NODEJS_26_X,
+      architecture: lambda.Architecture.ARM_64,
+      memorySize: 256,
+      timeout: Duration.seconds(60),
+      logGroup: searchIndexerLogGroup,
+      environment: {
+        PAPA_STAGE: props.stage,
+        DB_CLUSTER_ARN: dbClusterArn,
+        DB_SECRET_ARN: dbSecretArn,
+        DB_NAME: "papa",
+        BYOK_KMS_KEY_ARN: dataKey.keyArn,
+        OPENSEARCH_INDEX: `papa-${props.stage}-workspace-v1`,
+      },
+      bundling: {
+        format: lambdaNode.OutputFormat.ESM,
+        target: "node22",
+        mainFields: ["module", "main"],
+        sourceMap: true,
+      },
+    });
+
+    grantDataApi(searchIndexer);
+    dataKey.grantEncryptDecrypt(searchIndexer);
+    searchIndexer.addEventSource(new lambdaEvents.SqsEventSource(searchIndexQueue, { batchSize: 5 }));
+    apiFunction.addEnvironment("SEARCH_INDEX_QUEUE_URL", searchIndexQueue.queueUrl);
+    searchIndexQueue.grantSendMessages(apiFunction);
+
+    new events.Rule(this, "SearchOutboxReconcileSchedule", {
+      schedule: events.Schedule.rate(Duration.hours(1)),
+      targets: [new eventTargets.LambdaFunction(searchIndexer)],
+    });
+
+    // Optional OpenSearch Serverless NextGen collection (enabled in prod or via -c enableOpenSearch=true).
+    const enableOpenSearch =
+      props.enableOpenSearch ??
+      (isProd || this.node.tryGetContext("enableOpenSearch") === "true");
+    if (enableOpenSearch) {
+      const collectionName = `papa-${props.stage}-search`;
+      const encPolicy = new opensearchserverless.CfnSecurityPolicy(this, "SearchEncryptionPolicy", {
+        name: `${collectionName}-enc`,
+        type: "encryption",
+        policy: JSON.stringify({
+          Rules: [{ ResourceType: "collection", Resource: [`collection/${collectionName}`] }],
+          AWSOwnedKey: true,
+        }),
+      });
+      const netPolicy = new opensearchserverless.CfnSecurityPolicy(this, "SearchNetworkPolicy", {
+        name: `${collectionName}-net`,
+        type: "network",
+        policy: JSON.stringify([
+          {
+            Rules: [{ ResourceType: "collection", Resource: [`collection/${collectionName}`] }],
+            AllowFromPublic: true,
+          },
+        ]),
+      });
+      const collection = new opensearchserverless.CfnCollection(this, "SearchCollection", {
+        name: collectionName,
+        type: "SEARCH",
+        description: `Papa (${props.stage}) tenant-aware search collection`,
+      });
+      collection.addDependency(encPolicy);
+      collection.addDependency(netPolicy);
+
+      new opensearchserverless.CfnAccessPolicy(this, "SearchDataAccessPolicy", {
+        name: `${collectionName}-access`,
+        type: "data",
+        policy: JSON.stringify([
+          {
+            Rules: [
+              {
+                ResourceType: "index",
+                Resource: [`index/${collectionName}/*`],
+                Permission: ["aoss:CreateIndex", "aoss:UpdateIndex", "aoss:ReadDocument", "aoss:WriteDocument"],
+              },
+              {
+                ResourceType: "collection",
+                Resource: [`collection/${collectionName}`],
+                Permission: ["aoss:DescribeCollectionItems"],
+              },
+            ],
+            Principal: [apiFunction.role!.roleArn, searchIndexer.role!.roleArn],
+          },
+        ]),
+      });
+      searchIndexer.addEnvironment("OPENSEARCH_ENDPOINT", collection.attrCollectionEndpoint);
+      apiFunction.addEnvironment("OPENSEARCH_ENDPOINT", collection.attrCollectionEndpoint);
+      const aossAccessPolicy = new iam.PolicyStatement({
+        actions: ["aoss:APIAccessAll"],
+        resources: [collection.attrArn],
+      });
+      searchIndexer.addToRolePolicy(aossAccessPolicy);
+      apiFunction.addToRolePolicy(aossAccessPolicy);
+      new CfnOutput(this, "SearchCollectionEndpoint", { value: collection.attrCollectionEndpoint });
+    }
+
     new CfnOutput(this, "ApiUrl", { value: httpApi.apiEndpoint });
+    new CfnOutput(this, "RenderStateMachineArn", { value: renderStateMachine.stateMachineArn });
+    new CfnOutput(this, "SearchIndexQueueUrl", { value: searchIndexQueue.queueUrl });
     new CfnOutput(this, "UserPoolId", { value: userPool.userPoolId });
     new CfnOutput(this, "WebClientId", { value: webClient.userPoolClientId });
     new CfnOutput(this, "CognitoDomainUrl", { value: cognitoDomainUrl });

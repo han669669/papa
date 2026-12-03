@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import {
   canPromoteToFinal,
   deriveQaStatus,
@@ -13,6 +13,7 @@ import {
   type CreateOrgInput,
   type CreateProductInput,
   type CreateShareLinkInput,
+  type CreateVisualReferenceInput,
   type CreativeStage,
   type OrgRole,
   type ProductionState,
@@ -20,9 +21,13 @@ import {
   type QaDefect,
   type QaStatus,
   type RecordQaResultInput,
+  type SearchEntityType,
+  type SearchQueryInput,
   type SetApprovalInput,
   type StoreByokKeyInput,
   type Treatment,
+  type VisualReferenceKind,
+  type VisualReferenceStatus,
 } from "@papa/domain";
 import { withTenantTx, type PapaDb } from "../db/rls.js";
 import {
@@ -38,7 +43,9 @@ import {
   organisations,
   orgMemberships,
   providerCredentials,
+  searchOutbox,
   shareLinks,
+  visualReferences,
 } from "../db/schema.js";
 import type { EncryptedEnvelope, KmsEnvelopeVault } from "../security/kms-vault.js";
 
@@ -207,6 +214,140 @@ export interface ExportRequestRecord {
   completedAt: string | null;
 }
 
+export interface VisualReferenceRecord {
+  id: string;
+  orgId: string;
+  brandId: string;
+  productId: string | null;
+  kind: VisualReferenceKind;
+  label: string;
+  mediaKey: string;
+  contentType: string;
+  width: number | null;
+  height: number | null;
+  aspectRatio: string | null;
+  status: VisualReferenceStatus;
+  createdAt: string;
+}
+
+export interface SearchOutboxRecord {
+  id: string;
+  orgId: string;
+  entityType: SearchEntityType;
+  entityId: string;
+  operation: "upsert" | "delete";
+  payload: Record<string, unknown>;
+  status: "pending" | "indexed" | "failed" | "dead_letter";
+  attempts: number;
+  lastError: string | null;
+  createdAt: string;
+  processedAt: string | null;
+}
+
+export interface SearchHit {
+  entityType: SearchEntityType;
+  entityId: string;
+  brandId: string | null;
+  title: string;
+  snippet: string;
+  metadata: Record<string, unknown>;
+}
+
+function extForContentType(contentType: string): string {
+  if (contentType === "image/jpeg") return "jpg";
+  if (contentType === "image/webp") return "webp";
+  return "png";
+}
+
+function brandSearchPayload(b: Pick<BrandRecord, "id" | "orgId" | "name" | "slug">): Record<string, unknown> {
+  return { orgId: b.orgId, brandId: b.id, name: b.name, slug: b.slug };
+}
+
+function productSearchPayload(
+  p: Pick<ProductRecord, "id" | "orgId" | "brandId" | "name" | "slug" | "summary">,
+): Record<string, unknown> {
+  return { orgId: p.orgId, brandId: p.brandId, name: p.name, slug: p.slug, summary: p.summary };
+}
+
+function factSearchPayload(
+  f: Pick<BrandFactRecord, "id" | "orgId" | "brandId" | "productId" | "claim" | "verified">,
+): Record<string, unknown> {
+  return { orgId: f.orgId, brandId: f.brandId, productId: f.productId, claim: f.claim, verified: f.verified };
+}
+
+function visualRefSearchPayload(
+  r: Pick<VisualReferenceRecord, "id" | "orgId" | "brandId" | "productId" | "kind" | "label" | "status">,
+): Record<string, unknown> {
+  return {
+    orgId: r.orgId,
+    brandId: r.brandId,
+    productId: r.productId,
+    kind: r.kind,
+    label: r.label,
+    status: r.status,
+  };
+}
+
+function brandHit(b: Pick<BrandRecord, "id" | "name" | "slug">): SearchHit {
+  return {
+    entityType: "brand",
+    entityId: b.id,
+    brandId: b.id,
+    title: b.name,
+    snippet: `Brand (${b.slug})`,
+    metadata: { slug: b.slug },
+  };
+}
+
+function productHit(p: Pick<ProductRecord, "id" | "brandId" | "name" | "slug" | "summary">): SearchHit {
+  return {
+    entityType: "product",
+    entityId: p.id,
+    brandId: p.brandId,
+    title: p.name,
+    snippet: p.summary || p.slug,
+    metadata: { slug: p.slug },
+  };
+}
+
+function factHit(
+  f: Pick<BrandFactRecord, "id" | "brandId" | "productId" | "claim" | "sourceQuote" | "verified">,
+): SearchHit {
+  return {
+    entityType: "fact",
+    entityId: f.id,
+    brandId: f.brandId,
+    title: f.claim,
+    snippet: f.sourceQuote || (f.verified ? "Verified fact" : "Unverified claim"),
+    metadata: { verified: f.verified, productId: f.productId },
+  };
+}
+
+function visualRefHit(
+  r: Pick<VisualReferenceRecord, "id" | "brandId" | "productId" | "kind" | "label" | "status">,
+): SearchHit {
+  return {
+    entityType: "visual_reference",
+    entityId: r.id,
+    brandId: r.brandId,
+    title: r.label,
+    snippet: `${r.kind} · ${r.status}`,
+    metadata: { kind: r.kind, status: r.status, productId: r.productId },
+  };
+}
+
+function filterHits(docs: SearchHit[], input: SearchQueryInput): SearchHit[] {
+  const q = input.q.toLowerCase();
+  const allow = input.entityTypes ? new Set(input.entityTypes) : null;
+  return docs
+    .filter((d) => {
+      if (allow && !allow.has(d.entityType)) return false;
+      if (input.brandId && d.brandId !== input.brandId) return false;
+      return d.title.toLowerCase().includes(q) || d.snippet.toLowerCase().includes(q);
+    })
+    .slice(0, input.limit);
+}
+
 function hashShareToken(rawToken: string): string {
   return createHash("sha256").update(rawToken, "utf8").digest("hex");
 }
@@ -308,6 +449,36 @@ export interface PapaStore {
   deleteOrg(orgId: string, actorSub: string, confirmSlug: string): Promise<{ ok: true } | { ok: false; reason: string }>;
 
   listAuditEvents(orgId: string, limit?: number): Promise<AuditEventRecord[]>;
+
+  listVisualReferences(orgId: string, brandId?: string, productId?: string): Promise<VisualReferenceRecord[]>;
+  getVisualReference(orgId: string, refId: string): Promise<VisualReferenceRecord | null>;
+  createVisualReference(
+    orgId: string,
+    actorSub: string,
+    input: CreateVisualReferenceInput,
+  ): Promise<VisualReferenceRecord | null>;
+  verifyVisualReference(
+    orgId: string,
+    actorSub: string,
+    refId: string,
+    meta: { width: number; height: number; aspectRatio: string; status: VisualReferenceStatus },
+  ): Promise<VisualReferenceRecord | null>;
+  deleteVisualReference(
+    orgId: string,
+    actorSub: string,
+    refId: string,
+  ): Promise<{ deleted: boolean; mediaKey: string | null }>;
+  getProductLockReference(orgId: string, productId: string): Promise<VisualReferenceRecord | null>;
+
+  listPendingSearchOutbox(orgId: string, limit?: number): Promise<SearchOutboxRecord[]>;
+  markSearchOutboxStatus(
+    orgId: string,
+    outboxId: string,
+    status: "indexed" | "failed" | "dead_letter",
+    lastError?: string | null,
+  ): Promise<void>;
+  reconcileSearchOutbox(orgId: string, actorSub: string): Promise<{ enqueued: number }>;
+  searchWorkspace(orgId: string, input: SearchQueryInput): Promise<SearchHit[]>;
 }
 
 /**
@@ -319,6 +490,8 @@ export class MemoryPapaStore implements PapaStore {
   private brands: BrandRecord[] = [];
   private products: ProductRecord[] = [];
   private facts: BrandFactRecord[] = [];
+  private visualRefs: VisualReferenceRecord[] = [];
+  private outbox: SearchOutboxRecord[] = [];
   private byok = new Map<string, EncryptedEnvelope & { provider: ProviderName; status: string; updatedAt: string }>();
   private grants: AgentGrantRecord[] = [];
   private batches: CreativeBatchRecord[] = [];
@@ -393,6 +566,7 @@ export class MemoryPapaStore implements PapaStore {
       createdAt: new Date().toISOString(),
     };
     this.brands.push(rec);
+    this.enqueueOutbox(orgId, "brand", rec.id, "upsert", brandSearchPayload(rec));
     this.logAudit(orgId, "brand.create", "brand", rec.id, "ok", { actorSub, slug: rec.slug });
     return rec;
   }
@@ -416,6 +590,7 @@ export class MemoryPapaStore implements PapaStore {
       createdAt: new Date().toISOString(),
     };
     this.products.push(rec);
+    this.enqueueOutbox(orgId, "product", rec.id, "upsert", productSearchPayload(rec));
     this.logAudit(orgId, "product.create", "product", rec.id, "ok", { actorSub, brandId: input.brandId });
     return rec;
   }
@@ -442,6 +617,7 @@ export class MemoryPapaStore implements PapaStore {
       createdAt: new Date().toISOString(),
     };
     this.facts.push(rec);
+    this.enqueueOutbox(orgId, "fact", rec.id, "upsert", factSearchPayload(rec));
     this.logAudit(orgId, "brand_fact.add", "brand_fact", rec.id, "ok", { actorSub, verified: rec.verified });
     return rec;
   }
@@ -895,6 +1071,9 @@ export class MemoryPapaStore implements PapaStore {
     for (const e of this.exportsList) {
       if (e.orgId === orgId && e.artifactKey) keys.add(e.artifactKey);
     }
+    for (const r of this.visualRefs) {
+      if (r.orgId === orgId && r.mediaKey) keys.add(r.mediaKey);
+    }
     return [...keys];
   }
 
@@ -940,6 +1119,8 @@ export class MemoryPapaStore implements PapaStore {
     this.creativesList = this.creativesList.filter((c) => c.orgId !== orgId);
     this.sharesList = this.sharesList.filter((s) => s.orgId !== orgId);
     this.exportsList = this.exportsList.filter((e) => e.orgId !== orgId);
+    this.visualRefs = this.visualRefs.filter((r) => r.orgId !== orgId);
+    this.outbox = this.outbox.filter((o) => o.orgId !== orgId);
     this.audits = this.audits.filter((a) => a.orgId !== orgId);
     for (const k of Array.from(this.byok.keys())) {
       if (k.startsWith(`${orgId}:`)) this.byok.delete(k);
@@ -950,6 +1131,167 @@ export class MemoryPapaStore implements PapaStore {
 
   async listAuditEvents(orgId: string, limit = 50): Promise<AuditEventRecord[]> {
     return this.audits.filter((a) => a.orgId === orgId).slice(0, limit);
+  }
+
+  private enqueueOutbox(
+    orgId: string,
+    entityType: SearchEntityType,
+    entityId: string,
+    operation: "upsert" | "delete",
+    payload: Record<string, unknown>,
+  ) {
+    this.outbox.push({
+      id: randomUUID(),
+      orgId,
+      entityType,
+      entityId,
+      operation,
+      payload,
+      status: "pending",
+      attempts: 0,
+      lastError: null,
+      createdAt: new Date().toISOString(),
+      processedAt: null,
+    });
+  }
+
+  async listVisualReferences(orgId: string, brandId?: string, productId?: string): Promise<VisualReferenceRecord[]> {
+    return this.visualRefs.filter(
+      (r) => r.orgId === orgId && (!brandId || r.brandId === brandId) && (!productId || r.productId === productId),
+    );
+  }
+
+  async getVisualReference(orgId: string, refId: string): Promise<VisualReferenceRecord | null> {
+    return this.visualRefs.find((r) => r.orgId === orgId && r.id === refId) ?? null;
+  }
+
+  async createVisualReference(
+    orgId: string,
+    actorSub: string,
+    input: CreateVisualReferenceInput,
+  ): Promise<VisualReferenceRecord | null> {
+    if (!this.brands.some((b) => b.orgId === orgId && b.id === input.brandId)) return null;
+    if (
+      input.productId &&
+      !this.products.some((p) => p.orgId === orgId && p.id === input.productId && p.brandId === input.brandId)
+    ) {
+      return null;
+    }
+    const rec: VisualReferenceRecord = {
+      id: randomUUID(),
+      orgId,
+      brandId: input.brandId,
+      productId: input.productId ?? null,
+      kind: input.kind,
+      label: input.label,
+      mediaKey: `obj/${randomUUID()}.${extForContentType(input.contentType)}`,
+      contentType: input.contentType,
+      width: null,
+      height: null,
+      aspectRatio: null,
+      status: "pending_upload",
+      createdAt: new Date().toISOString(),
+    };
+    this.visualRefs.push(rec);
+    this.logAudit(orgId, "visual_reference.create", "visual_reference", rec.id, "ok", { actorSub, kind: rec.kind });
+    return rec;
+  }
+
+  async verifyVisualReference(
+    orgId: string,
+    actorSub: string,
+    refId: string,
+    meta: { width: number; height: number; aspectRatio: string; status: VisualReferenceStatus },
+  ): Promise<VisualReferenceRecord | null> {
+    const rec = this.visualRefs.find((r) => r.orgId === orgId && r.id === refId);
+    if (!rec) return null;
+    rec.width = meta.width;
+    rec.height = meta.height;
+    rec.aspectRatio = meta.aspectRatio;
+    rec.status = meta.status;
+    if (meta.status === "verified") {
+      this.enqueueOutbox(orgId, "visual_reference", rec.id, "upsert", visualRefSearchPayload(rec));
+    }
+    this.logAudit(orgId, "visual_reference.verify", "visual_reference", rec.id, meta.status === "verified" ? "ok" : "rejected", {
+      actorSub,
+      width: meta.width,
+      height: meta.height,
+    });
+    return rec;
+  }
+
+  async deleteVisualReference(
+    orgId: string,
+    actorSub: string,
+    refId: string,
+  ): Promise<{ deleted: boolean; mediaKey: string | null }> {
+    const idx = this.visualRefs.findIndex((r) => r.orgId === orgId && r.id === refId);
+    if (idx < 0) return { deleted: false, mediaKey: null };
+    const [removed] = this.visualRefs.splice(idx, 1);
+    this.enqueueOutbox(orgId, "visual_reference", refId, "delete", {});
+    this.logAudit(orgId, "visual_reference.delete", "visual_reference", refId, "ok", { actorSub });
+    return { deleted: true, mediaKey: removed?.mediaKey ?? null };
+  }
+
+  async getProductLockReference(orgId: string, productId: string): Promise<VisualReferenceRecord | null> {
+    return (
+      this.visualRefs.find(
+        (r) => r.orgId === orgId && r.productId === productId && r.kind === "product_lock" && r.status === "verified",
+      ) ?? null
+    );
+  }
+
+  async listPendingSearchOutbox(orgId: string, limit = 50): Promise<SearchOutboxRecord[]> {
+    return this.outbox
+      .filter((o) => o.orgId === orgId && (o.status === "pending" || o.status === "failed"))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .slice(0, limit);
+  }
+
+  async markSearchOutboxStatus(
+    orgId: string,
+    outboxId: string,
+    status: "indexed" | "failed" | "dead_letter",
+    lastError: string | null = null,
+  ): Promise<void> {
+    const rec = this.outbox.find((o) => o.orgId === orgId && o.id === outboxId);
+    if (!rec) return;
+    rec.status = status;
+    rec.attempts += 1;
+    rec.lastError = lastError;
+    rec.processedAt = status === "failed" ? null : new Date().toISOString();
+  }
+
+  async reconcileSearchOutbox(orgId: string, actorSub: string): Promise<{ enqueued: number }> {
+    let enqueued = 0;
+    for (const b of this.brands.filter((x) => x.orgId === orgId)) {
+      this.enqueueOutbox(orgId, "brand", b.id, "upsert", brandSearchPayload(b));
+      enqueued += 1;
+    }
+    for (const p of this.products.filter((x) => x.orgId === orgId)) {
+      this.enqueueOutbox(orgId, "product", p.id, "upsert", productSearchPayload(p));
+      enqueued += 1;
+    }
+    for (const f of this.facts.filter((x) => x.orgId === orgId)) {
+      this.enqueueOutbox(orgId, "fact", f.id, "upsert", factSearchPayload(f));
+      enqueued += 1;
+    }
+    for (const r of this.visualRefs.filter((x) => x.orgId === orgId && x.status === "verified")) {
+      this.enqueueOutbox(orgId, "visual_reference", r.id, "upsert", visualRefSearchPayload(r));
+      enqueued += 1;
+    }
+    this.logAudit(orgId, "search.reconcile", "search_outbox", orgId, "ok", { actorSub, enqueued });
+    return { enqueued };
+  }
+
+  async searchWorkspace(orgId: string, input: SearchQueryInput): Promise<SearchHit[]> {
+    const docs: SearchHit[] = [
+      ...this.brands.filter((b) => b.orgId === orgId).map(brandHit),
+      ...this.products.filter((p) => p.orgId === orgId).map(productHit),
+      ...this.facts.filter((f) => f.orgId === orgId).map(factHit),
+      ...this.visualRefs.filter((r) => r.orgId === orgId && r.status === "verified").map(visualRefHit),
+    ];
+    return filterHits(docs, input);
   }
 }
 
@@ -1048,6 +1390,13 @@ export class PgPapaStore implements PapaStore {
   async createBrand(orgId: string, actorSub: string, input: CreateBrandInput): Promise<BrandRecord> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const [row] = await tx.insert(brands).values({ orgId, name: input.name, slug: input.slug }).returning();
+      await tx.insert(searchOutbox).values({
+        orgId,
+        entityType: "brand",
+        entityId: row!.id,
+        operation: "upsert",
+        payload: brandSearchPayload(row!),
+      });
       await tx.insert(auditEvents).values({
         orgId,
         action: "brand.create",
@@ -1089,6 +1438,13 @@ export class PgPapaStore implements PapaStore {
           summary: input.summary,
         })
         .returning();
+      await tx.insert(searchOutbox).values({
+        orgId,
+        entityType: "product",
+        entityId: row!.id,
+        operation: "upsert",
+        payload: productSearchPayload(row!),
+      });
       await tx.insert(auditEvents).values({
         orgId,
         action: "product.create",
@@ -1141,6 +1497,13 @@ export class PgPapaStore implements PapaStore {
           verified,
         })
         .returning();
+      await tx.insert(searchOutbox).values({
+        orgId,
+        entityType: "fact",
+        entityId: row!.id,
+        operation: "upsert",
+        payload: factSearchPayload(row!),
+      });
       await tx.insert(auditEvents).values({
         orgId,
         action: "brand_fact.add",
@@ -2077,12 +2440,19 @@ export class PgPapaStore implements PapaStore {
         .select({ artifactKey: exportRequests.artifactKey })
         .from(exportRequests)
         .where(eq(exportRequests.orgId, orgId));
+      const rRows = await tx
+        .select({ mediaKey: visualReferences.mediaKey })
+        .from(visualReferences)
+        .where(eq(visualReferences.orgId, orgId));
       const keys = new Set<string>();
       for (const r of cRows) {
         if (r.mediaKey) keys.add(r.mediaKey);
       }
       for (const r of eRows) {
         if (r.artifactKey) keys.add(r.artifactKey);
+      }
+      for (const r of rRows) {
+        if (r.mediaKey) keys.add(r.mediaKey);
       }
       return [...keys];
     });
@@ -2158,6 +2528,362 @@ export class PgPapaStore implements PapaStore {
         .orderBy(desc(auditEvents.createdAt))
         .limit(limit);
       return rows.map((r) => ({ ...r, createdAt: r.createdAt.toISOString() }));
+    });
+  }
+
+  async listVisualReferences(orgId: string, brandId?: string, productId?: string): Promise<VisualReferenceRecord[]> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const conds = [eq(visualReferences.orgId, orgId)];
+      if (brandId) conds.push(eq(visualReferences.brandId, brandId));
+      if (productId) conds.push(eq(visualReferences.productId, productId));
+      const rows = await tx
+        .select()
+        .from(visualReferences)
+        .where(and(...conds))
+        .orderBy(desc(visualReferences.createdAt));
+      return rows.map((r) => ({
+        ...r,
+        kind: r.kind as VisualReferenceKind,
+        status: r.status as VisualReferenceStatus,
+        createdAt: r.createdAt.toISOString(),
+      }));
+    });
+  }
+
+  async getVisualReference(orgId: string, refId: string): Promise<VisualReferenceRecord | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const [r] = await tx
+        .select()
+        .from(visualReferences)
+        .where(and(eq(visualReferences.orgId, orgId), eq(visualReferences.id, refId)))
+        .limit(1);
+      if (!r) return null;
+      return {
+        ...r,
+        kind: r.kind as VisualReferenceKind,
+        status: r.status as VisualReferenceStatus,
+        createdAt: r.createdAt.toISOString(),
+      };
+    });
+  }
+
+  async createVisualReference(
+    orgId: string,
+    actorSub: string,
+    input: CreateVisualReferenceInput,
+  ): Promise<VisualReferenceRecord | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const [brand] = await tx
+        .select({ id: brands.id })
+        .from(brands)
+        .where(and(eq(brands.orgId, orgId), eq(brands.id, input.brandId)))
+        .limit(1);
+      if (!brand) return null;
+      if (input.productId) {
+        const [prod] = await tx
+          .select({ id: brandProducts.id })
+          .from(brandProducts)
+          .where(
+            and(
+              eq(brandProducts.orgId, orgId),
+              eq(brandProducts.brandId, input.brandId),
+              eq(brandProducts.id, input.productId),
+            ),
+          )
+          .limit(1);
+        if (!prod) return null;
+      }
+      const mediaKey = `obj/${randomUUID()}.${extForContentType(input.contentType)}`;
+      const [row] = await tx
+        .insert(visualReferences)
+        .values({
+          orgId,
+          brandId: input.brandId,
+          productId: input.productId ?? null,
+          kind: input.kind,
+          label: input.label,
+          mediaKey,
+          contentType: input.contentType,
+          status: "pending_upload",
+        })
+        .returning();
+      if (!row) throw new Error("Failed to insert visual reference.");
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "visual_reference.create",
+        targetType: "visual_reference",
+        targetId: row.id,
+        outcome: "ok",
+        metadata: { actorSub, kind: row.kind },
+      });
+      return {
+        ...row,
+        kind: row.kind as VisualReferenceKind,
+        status: row.status as VisualReferenceStatus,
+        createdAt: row.createdAt.toISOString(),
+      };
+    });
+  }
+
+  async verifyVisualReference(
+    orgId: string,
+    actorSub: string,
+    refId: string,
+    meta: { width: number; height: number; aspectRatio: string; status: VisualReferenceStatus },
+  ): Promise<VisualReferenceRecord | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const [row] = await tx
+        .update(visualReferences)
+        .set({
+          width: meta.width,
+          height: meta.height,
+          aspectRatio: meta.aspectRatio,
+          status: meta.status,
+        })
+        .where(and(eq(visualReferences.orgId, orgId), eq(visualReferences.id, refId)))
+        .returning();
+      if (!row) return null;
+      const record: VisualReferenceRecord = {
+        ...row,
+        kind: row.kind as VisualReferenceKind,
+        status: row.status as VisualReferenceStatus,
+        createdAt: row.createdAt.toISOString(),
+      };
+      if (meta.status === "verified") {
+        await tx.insert(searchOutbox).values({
+          orgId,
+          entityType: "visual_reference",
+          entityId: row.id,
+          operation: "upsert",
+          payload: visualRefSearchPayload(record),
+        });
+      }
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "visual_reference.verify",
+        targetType: "visual_reference",
+        targetId: row.id,
+        outcome: meta.status === "verified" ? "ok" : "rejected",
+        metadata: { actorSub, width: meta.width, height: meta.height },
+      });
+      return record;
+    });
+  }
+
+  async deleteVisualReference(
+    orgId: string,
+    actorSub: string,
+    refId: string,
+  ): Promise<{ deleted: boolean; mediaKey: string | null }> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const [row] = await tx
+        .delete(visualReferences)
+        .where(and(eq(visualReferences.orgId, orgId), eq(visualReferences.id, refId)))
+        .returning();
+      if (!row) return { deleted: false, mediaKey: null };
+      await tx.insert(searchOutbox).values({
+        orgId,
+        entityType: "visual_reference",
+        entityId: refId,
+        operation: "delete",
+        payload: {},
+      });
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "visual_reference.delete",
+        targetType: "visual_reference",
+        targetId: refId,
+        outcome: "ok",
+        metadata: { actorSub },
+      });
+      return { deleted: true, mediaKey: row.mediaKey };
+    });
+  }
+
+  async getProductLockReference(orgId: string, productId: string): Promise<VisualReferenceRecord | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const [r] = await tx
+        .select()
+        .from(visualReferences)
+        .where(
+          and(
+            eq(visualReferences.orgId, orgId),
+            eq(visualReferences.productId, productId),
+            eq(visualReferences.kind, "product_lock"),
+            eq(visualReferences.status, "verified"),
+          ),
+        )
+        .orderBy(desc(visualReferences.createdAt))
+        .limit(1);
+      if (!r) return null;
+      return {
+        ...r,
+        kind: r.kind as VisualReferenceKind,
+        status: r.status as VisualReferenceStatus,
+        createdAt: r.createdAt.toISOString(),
+      };
+    });
+  }
+
+  async listPendingSearchOutbox(orgId: string, limit = 50): Promise<SearchOutboxRecord[]> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const rows = await tx
+        .select()
+        .from(searchOutbox)
+        .where(and(eq(searchOutbox.orgId, orgId), inArray(searchOutbox.status, ["pending", "failed"])))
+        .orderBy(asc(searchOutbox.createdAt))
+        .limit(limit);
+      return rows.map((r) => ({
+        ...r,
+        entityType: r.entityType as SearchEntityType,
+        operation: r.operation as "upsert" | "delete",
+        status: r.status as SearchOutboxRecord["status"],
+        createdAt: r.createdAt.toISOString(),
+        processedAt: r.processedAt ? r.processedAt.toISOString() : null,
+      }));
+    });
+  }
+
+  async markSearchOutboxStatus(
+    orgId: string,
+    outboxId: string,
+    status: "indexed" | "failed" | "dead_letter",
+    lastError: string | null = null,
+  ): Promise<void> {
+    await withTenantTx(this.db, orgId, async (tx) => {
+      await tx
+        .update(searchOutbox)
+        .set({
+          status,
+          attempts: sql`${searchOutbox.attempts} + 1`,
+          lastError,
+          processedAt: status === "failed" ? null : new Date(),
+        })
+        .where(and(eq(searchOutbox.orgId, orgId), eq(searchOutbox.id, outboxId)));
+    });
+  }
+
+  async reconcileSearchOutbox(orgId: string, actorSub: string): Promise<{ enqueued: number }> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const brandRows = await tx.select().from(brands).where(eq(brands.orgId, orgId));
+      const productRows = await tx.select().from(brandProducts).where(eq(brandProducts.orgId, orgId));
+      const factRows = await tx.select().from(brandFacts).where(eq(brandFacts.orgId, orgId));
+      const refRows = await tx
+        .select()
+        .from(visualReferences)
+        .where(and(eq(visualReferences.orgId, orgId), eq(visualReferences.status, "verified")));
+
+      const entries: Array<typeof searchOutbox.$inferInsert> = [
+        ...brandRows.map((b) => ({
+          orgId,
+          entityType: "brand",
+          entityId: b.id,
+          operation: "upsert",
+          payload: brandSearchPayload(b),
+        })),
+        ...productRows.map((p) => ({
+          orgId,
+          entityType: "product",
+          entityId: p.id,
+          operation: "upsert",
+          payload: productSearchPayload(p),
+        })),
+        ...factRows.map((f) => ({
+          orgId,
+          entityType: "fact",
+          entityId: f.id,
+          operation: "upsert",
+          payload: factSearchPayload(f),
+        })),
+        ...refRows.map((r) => ({
+          orgId,
+          entityType: "visual_reference",
+          entityId: r.id,
+          operation: "upsert",
+          payload: visualRefSearchPayload({
+            ...r,
+            kind: r.kind as VisualReferenceKind,
+            status: r.status as VisualReferenceStatus,
+          }),
+        })),
+      ];
+      if (entries.length > 0) {
+        await tx.insert(searchOutbox).values(entries);
+      }
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "search.reconcile",
+        targetType: "search_outbox",
+        targetId: orgId,
+        outcome: "ok",
+        metadata: { actorSub, enqueued: entries.length },
+      });
+      return { enqueued: entries.length };
+    });
+  }
+
+  async searchWorkspace(orgId: string, input: SearchQueryInput): Promise<SearchHit[]> {
+    const cap = Math.min(200, Math.max(input.limit * 4, 50));
+    const qPattern = `%${input.q.trim().replace(/[%_\\]/g, "\\$&")}%`;
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const bRows = await tx
+        .select()
+        .from(brands)
+        .where(
+          and(
+            eq(brands.orgId, orgId),
+            input.brandId ? eq(brands.id, input.brandId) : undefined,
+            or(ilike(brands.name, qPattern), ilike(brands.slug, qPattern)),
+          ),
+        )
+        .limit(cap);
+      const pRows = await tx
+        .select()
+        .from(brandProducts)
+        .where(
+          and(
+            eq(brandProducts.orgId, orgId),
+            input.brandId ? eq(brandProducts.brandId, input.brandId) : undefined,
+            or(ilike(brandProducts.name, qPattern), ilike(brandProducts.summary, qPattern)),
+          ),
+        )
+        .limit(cap);
+      const fRows = await tx
+        .select()
+        .from(brandFacts)
+        .where(
+          and(
+            eq(brandFacts.orgId, orgId),
+            input.brandId ? eq(brandFacts.brandId, input.brandId) : undefined,
+            or(ilike(brandFacts.claim, qPattern), ilike(brandFacts.sourceQuote, qPattern)),
+          ),
+        )
+        .limit(cap);
+      const rRows = await tx
+        .select()
+        .from(visualReferences)
+        .where(
+          and(
+            eq(visualReferences.orgId, orgId),
+            eq(visualReferences.status, "verified"),
+            input.brandId ? eq(visualReferences.brandId, input.brandId) : undefined,
+            or(ilike(visualReferences.label, qPattern), ilike(visualReferences.kind, qPattern)),
+          ),
+        )
+        .limit(cap);
+      const docs: SearchHit[] = [
+        ...bRows.map(brandHit),
+        ...pRows.map(productHit),
+        ...fRows.map(factHit),
+        ...rRows.map((r) =>
+          visualRefHit({
+            ...r,
+            kind: r.kind as VisualReferenceKind,
+            status: r.status as VisualReferenceStatus,
+          }),
+        ),
+      ];
+      return filterHits(docs, input);
     });
   }
 }

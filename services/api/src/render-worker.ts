@@ -46,7 +46,11 @@ async function defaultFetchImageBytes(url: string): Promise<{ bytes: Uint8Array;
   }
 }
 
-export async function processRenderMessage(deps: RenderWorkerDeps, msg: RenderQueueMessage): Promise<void> {
+export async function processRenderMessage(
+  deps: RenderWorkerDeps,
+  msg: RenderQueueMessage,
+  options?: { rethrowOnError?: boolean },
+): Promise<void> {
   const claimed = await deps.store.claimRenderJob(msg.orgId, msg.jobId);
   if (!claimed) return;
 
@@ -96,6 +100,22 @@ export async function processRenderMessage(deps: RenderWorkerDeps, msg: RenderQu
       }
     }
 
+    const productLockRef = await deps.store.getProductLockReference(msg.orgId, record.batch.productId);
+    if (productLockRef) {
+      const lockCheck = await deps.invokePixels({
+        action: "check_product_lock_s3",
+        key: finalKey,
+        reference_key: productLockRef.mediaKey,
+      });
+      if (lockCheck.passes_product_lock !== true) {
+        defects.push({
+          code: "PRODUCT_LOCK_MISMATCH",
+          severity: "critical",
+          message: `Rendered creative failed deterministic product-lock proportion check against "${productLockRef.label}".`,
+        });
+      }
+    }
+
     await deps.store.completeRenderJob(
       msg.orgId,
       msg.jobId,
@@ -104,12 +124,20 @@ export async function processRenderMessage(deps: RenderWorkerDeps, msg: RenderQu
       defects,
       deriveQaStatus(defects),
     );
-  } catch {
+  } catch (err) {
     await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, "Creative render pipeline failed.");
+    if (options?.rethrowOnError) {
+      throw err;
+    }
   }
 }
 
-export async function handler(event: { Records?: Array<{ body?: string }> }): Promise<void> {
+export async function handler(event: {
+  Records?: Array<{ body?: string }>;
+  orgId?: string;
+  jobId?: string;
+  creativeId?: string;
+}): Promise<{ ok: true }> {
   const region = process.env.AWS_REGION ?? "ap-southeast-2";
   const dbClusterArn = process.env.DB_CLUSTER_ARN;
   const dbSecretArn = process.env.DB_SECRET_ARN;
@@ -158,9 +186,23 @@ export async function handler(event: { Records?: Array<{ body?: string }> }): Pr
     },
   };
 
+  if (event.orgId && event.jobId && event.creativeId) {
+    await processRenderMessage(
+      deps,
+      {
+        orgId: event.orgId,
+        jobId: event.jobId,
+        creativeId: event.creativeId,
+      },
+      { rethrowOnError: true },
+    );
+    return { ok: true };
+  }
+
   for (const rec of event.Records ?? []) {
     if (!rec.body) continue;
     const msg = JSON.parse(rec.body) as RenderQueueMessage;
     await processRenderMessage(deps, msg);
   }
+  return { ok: true };
 }

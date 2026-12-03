@@ -273,6 +273,38 @@ export function App() {
   const [factBrandId, setFactBrandId] = useState("b-1");
   const [factClaim, setFactClaim] = useState("");
   const [factUrl, setFactUrl] = useState("");
+  const [visualRefs, setVisualRefs] = useState<
+    Array<{
+      id: string;
+      brandId: string;
+      productId?: string | null;
+      kind: "product_lock" | "packaging" | "logo" | "lifestyle" | "other";
+      label: string;
+      status: "pending_upload" | "verified" | "rejected";
+      dimensions?: string;
+    }>
+  >([
+    {
+      id: "vr-1",
+      brandId: "b-1",
+      productId: "p-1",
+      kind: "product_lock",
+      label: "Cold Brew 250ml Bottle — Front Packshot",
+      status: "verified",
+      dimensions: "1200 × 1500",
+    },
+  ]);
+  const [refLabel, setRefLabel] = useState("");
+  const [refKind, setRefKind] = useState<"product_lock" | "packaging" | "logo">("product_lock");
+  const [refProductId, setRefProductId] = useState("");
+  const [refFile, setRefFile] = useState<File | null>(null);
+  useEffect(() => {
+    if (tab !== "brands") setRefFile(null);
+  }, [tab]);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchHits, setSearchHits] = useState<
+    Array<{ entityType: string; entityId: string; title: string; snippet: string }>
+  >([]);
   const [parallelKeyInput, setParallelKeyInput] = useState("");
   const [falKeyInput, setFalKeyInput] = useState("");
   const [grantUrl, setGrantUrl] = useState("");
@@ -334,6 +366,9 @@ export function App() {
             const factResults = await Promise.allSettled(
               brandRes.value.brands.map((b) => api.listFacts(firstOrgId, b.id)),
             );
+            const refResults = await Promise.allSettled(
+              brandRes.value.brands.map((b) => api.listVisualReferences(firstOrgId, b.id)),
+            );
             if (isStale()) return;
             const loadedFacts = factResults.flatMap((r) =>
               r.status === "fulfilled"
@@ -347,9 +382,24 @@ export function App() {
                 : [],
             );
             setFacts(loadedFacts);
+            const loadedRefs = refResults.flatMap((r) =>
+              r.status === "fulfilled"
+                ? r.value.references.map((vr) => ({
+                    id: vr.id,
+                    brandId: vr.brandId,
+                    productId: vr.productId,
+                    kind: vr.kind,
+                    label: vr.label,
+                    status: vr.status,
+                    dimensions: vr.width && vr.height ? `${vr.width} × ${vr.height}` : undefined,
+                  }))
+                : [],
+            );
+            setVisualRefs(loadedRefs);
           } else {
             setActiveBrandId("");
             setFacts([]);
+            setVisualRefs([]);
           }
         }
         if (prodRes.status === "fulfilled") {
@@ -455,6 +505,8 @@ export function App() {
     setActiveBrandId("");
     setProducts([]);
     setFacts([]);
+    setVisualRefs([]);
+    setSearchHits([]);
     setCreatives([]);
     setShares([]);
     setExportsList([]);
@@ -722,6 +774,148 @@ export function App() {
       ...prev.map((c) => (c.id === item.id ? { ...c, promoted: true } : c)),
     ]);
     pushAudit("creative.promote_final", `${item.title} (${finalItem.width}x${finalItem.height})`);
+  }
+
+  async function handleAddVisualRef(e: FormEvent) {
+    e.preventDefault();
+    const label = refLabel.trim();
+    const targetBrandId = activeBrandId || brands[0]?.id;
+    if (label.length < 2 || !targetBrandId) return;
+    const brandProductsList = products.filter((p) => p.brandId === targetBrandId);
+    const targetProductId =
+      brandProductsList.find((p) => p.id === refProductId)?.id ?? brandProductsList[0]?.id;
+    if (refKind === "product_lock" && !targetProductId) {
+      setAuthStatusNote("Add a product to this brand before uploading a product-lock reference.");
+      return;
+    }
+    const contentType: "image/png" | "image/jpeg" | "image/webp" =
+      refFile?.type === "image/jpeg"
+        ? "image/jpeg"
+        : refFile?.type === "image/webp"
+          ? "image/webp"
+          : "image/png";
+
+    const sid = authSessionRef.current;
+    if (liveConfig) {
+      if (!accessToken || !activeOrgId) {
+        setAuthStatusNote("Sign in with Cognito to upload visual references.");
+        return;
+      }
+      if (!refFile) {
+        setAuthStatusNote("Choose a PNG, JPEG, or WebP image file before uploading.");
+        return;
+      }
+      try {
+        const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
+        const created = await api.createVisualReference(activeOrgId, targetBrandId, {
+          productId: targetProductId,
+          kind: refKind,
+          label,
+          contentType,
+        });
+        if (authSessionRef.current !== sid) return;
+        let finalStatus = created.reference.status;
+        let dimensions: string | undefined;
+        if (created.uploadUrl && refFile) {
+          const putRes = await fetch(created.uploadUrl, {
+            method: "PUT",
+            headers: { "Content-Type": contentType },
+            body: refFile,
+          });
+          if (putRes.ok) {
+            const verified = await api.verifyVisualReference(activeOrgId, targetBrandId, created.reference.id);
+            if (authSessionRef.current !== sid) return;
+            finalStatus = verified.reference.status;
+            if (verified.reference.width && verified.reference.height) {
+              dimensions = `${verified.reference.width} × ${verified.reference.height}`;
+            }
+          }
+        }
+        if (authSessionRef.current !== sid) return;
+        setVisualRefs((prev) => [
+          {
+            id: created.reference.id,
+            brandId: created.reference.brandId,
+            productId: created.reference.productId,
+            kind: created.reference.kind,
+            label: created.reference.label,
+            status: finalStatus,
+            dimensions,
+          },
+          ...prev,
+        ]);
+        pushAudit("visual_reference.create", `${label} (${refKind})`);
+        setRefLabel("");
+        setRefFile(null);
+        return;
+      } catch {
+        if (authSessionRef.current === sid) {
+          setAuthStatusNote("Could not save visual reference against live API.");
+        }
+        return;
+      }
+    }
+
+    setVisualRefs((prev) => [
+      {
+        id: `vr-${Date.now()}`,
+        brandId: targetBrandId,
+        productId: targetProductId,
+        kind: refKind,
+        label,
+        status: "verified",
+        dimensions: "1200 × 1500",
+      },
+      ...prev,
+    ]);
+    pushAudit("visual_reference.create", `${label} (${refKind})`);
+    setRefLabel("");
+    setRefFile(null);
+  }
+
+  async function handleWorkspaceSearch(e: FormEvent) {
+    e.preventDefault();
+    const q = searchQuery.trim();
+    if (!q) {
+      setSearchHits([]);
+      return;
+    }
+    if (liveConfig && accessToken && activeOrgId) {
+      const sid = authSessionRef.current;
+      try {
+        const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
+        const res = await api.searchWorkspace(activeOrgId, q, activeBrandId || undefined);
+        if (authSessionRef.current !== sid) return;
+        setSearchHits(res.hits);
+        return;
+      } catch {
+        if (authSessionRef.current === sid) {
+          setAuthStatusNote("Could not search workspace against live API.");
+        }
+        return;
+      }
+    }
+    const lower = q.toLowerCase();
+    const localHits = [
+      ...brands
+        .filter((b) => b.name.toLowerCase().includes(lower))
+        .map((b) => ({ entityType: "brand", entityId: b.id, title: b.name, snippet: b.slug })),
+      ...products
+        .filter((p) => p.name.toLowerCase().includes(lower))
+        .map((p) => ({ entityType: "product", entityId: p.id, title: p.name, snippet: p.productUrl ?? "Product" })),
+      ...facts
+        .filter((f) => f.claim.toLowerCase().includes(lower))
+        .map((f) => ({
+          entityType: "fact",
+          entityId: f.id,
+          title: f.claim,
+          snippet: f.verified ? "Verified fact" : "Unverified",
+        })),
+      ...visualRefs
+        .filter((r) => r.label.toLowerCase().includes(lower))
+        .map((r) => ({ entityType: "visual_reference", entityId: r.id, title: r.label, snippet: r.kind })),
+    ];
+    setSearchHits(localHits);
   }
 
   async function handleCreateShare(e: FormEvent) {
@@ -1642,6 +1836,144 @@ export function App() {
                           </Button>
                         </div>
                       </form>
+                    </div>
+
+                    <Separator />
+
+                    {/* Visual References & Product-Lock Uploads */}
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <h3 className="text-[14px] font-semibold">Visual references & product lock</h3>
+                          <p className="text-[12px] text-muted-foreground">
+                            Packshots and logos stored in private SSE-KMS S3 to enforce product proportions in QA.
+                          </p>
+                        </div>
+                        <Badge variant="solid" size="compact" color="blue">
+                          {visualRefs.filter((r) => r.brandId === activeBrandId && r.status === "verified").length} verified
+                        </Badge>
+                      </div>
+
+                      <div className="divide-y divide-border rounded-lg border border-border">
+                        {visualRefs.filter((r) => r.brandId === activeBrandId).length === 0 ? (
+                          <p className="p-4 text-[13px] text-muted-foreground">
+                            No visual references uploaded yet.
+                          </p>
+                        ) : (
+                          visualRefs
+                            .filter((r) => r.brandId === activeBrandId)
+                            .map((r) => (
+                              <div
+                                key={r.id}
+                                className="flex flex-col gap-1.5 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                              >
+                                <div className="space-y-0.5">
+                                  <p className="text-[13px] font-medium text-foreground">{r.label}</p>
+                                  <p className="font-mono text-[11px] text-muted-foreground">
+                                    {r.kind} {r.dimensions ? `· ${r.dimensions}` : ""}
+                                  </p>
+                                </div>
+                                <Badge
+                                  variant="dot"
+                                  size="compact"
+                                  color={r.status === "verified" ? "green" : r.status === "rejected" ? "red" : "amber"}
+                                >
+                                  {r.status}
+                                </Badge>
+                              </div>
+                            ))
+                        )}
+                      </div>
+
+                      <form onSubmit={(e) => void handleAddVisualRef(e)} className="grid gap-2.5 sm:grid-cols-12">
+                        <div className="sm:col-span-3">
+                          <Input
+                            value={refLabel}
+                            onChange={(e) => setRefLabel(e.target.value)}
+                            placeholder="Label (e.g. Bottle Front Packshot)"
+                            required
+                          />
+                        </div>
+                        <div className="sm:col-span-3">
+                          <select
+                            value={refProductId}
+                            onChange={(e) => setRefProductId(e.target.value)}
+                            aria-label="Target product for visual reference"
+                            className="h-9 w-full rounded-lg border border-input bg-card px-2.5 text-[13px]"
+                          >
+                            {products
+                              .filter((p) => p.brandId === activeBrandId)
+                              .map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.name}
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <select
+                            value={refKind}
+                            onChange={(e) =>
+                              setRefKind(e.target.value as "product_lock" | "packaging" | "logo")
+                            }
+                            className="h-9 w-full rounded-lg border border-input bg-card px-2.5 text-[13px]"
+                          >
+                            <option value="product_lock">Product lock</option>
+                            <option value="packaging">Packaging</option>
+                            <option value="logo">Logo</option>
+                          </select>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            onChange={(e) => setRefFile(e.target.files?.[0] ?? null)}
+                            className="block w-full text-[11px] text-muted-foreground file:mr-2 file:rounded-md file:border file:border-border file:bg-secondary file:px-2 file:py-1.5 file:text-[11px] file:font-medium"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <Button type="submit" variant="primary" size="default" className="w-full">
+                            Upload
+                          </Button>
+                        </div>
+                      </form>
+                    </div>
+
+                    <Separator />
+
+                    {/* Tenant-scoped Workspace Search */}
+                    <div className="space-y-3">
+                      <div>
+                        <h3 className="text-[14px] font-semibold">Search Brand Brain</h3>
+                        <p className="text-[12px] text-muted-foreground">
+                          Tenant-isolated search across brands, products, verified claims, and visual references.
+                        </p>
+                      </div>
+                      <form onSubmit={(e) => void handleWorkspaceSearch(e)} className="flex gap-2">
+                        <Input
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          placeholder="Search claims, products, packshots..."
+                        />
+                        <Button type="submit" variant="secondary" size="default">
+                          Search
+                        </Button>
+                      </form>
+                      {searchHits.length > 0 && (
+                        <div className="divide-y divide-border rounded-lg border border-border">
+                          {searchHits.map((h) => (
+                            <div key={`${h.entityType}-${h.entityId}`} className="flex items-center justify-between px-3.5 py-2">
+                              <div>
+                                <p className="text-[13px] font-medium text-foreground">{h.title}</p>
+                                <p className="text-[11px] text-muted-foreground">{h.snippet}</p>
+                              </div>
+                              <Badge variant="solid" size="compact" color="gray">
+                                {h.entityType}
+                              </Badge>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </>
                 )}

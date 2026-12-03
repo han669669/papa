@@ -1,11 +1,15 @@
 import {
   AddBrandFactInputSchema,
+  canManageSecretsAndGrants,
   CreateBatchInputSchema,
   CreateBrandInputSchema,
   CreateProductInputSchema,
   CreateShareLinkInputSchema,
+  CreateVisualReferenceInputSchema,
   RecordQaResultInputSchema,
+  SearchQueryInputSchema,
   SetApprovalInputSchema,
+  type OrgRole,
 } from "@papa/domain";
 import type { PapaStore } from "../store/repository.js";
 
@@ -29,9 +33,11 @@ export interface JsonRpcRequest {
 export interface McpContext {
   orgId: string;
   actorSub: string;
+  actorRole?: OrgRole;
   grantId: string;
   scopeMode: string;
   store?: PapaStore;
+  deleteMediaKeys?: (keys: string[]) => Promise<void>;
 }
 
 const MCP_TOOLS = [
@@ -217,6 +223,67 @@ const MCP_TOOLS = [
       type: "object",
       properties: { shareId: { type: "string" } },
       required: ["shareId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "visual_references_list",
+    description: "List visual references (product_lock, packaging, logo) for a brand or product.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        brandId: { type: "string" },
+        productId: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "visual_reference_create",
+    description: "Register a visual reference record for a brand/product (supports product_lock).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        brandId: { type: "string" },
+        productId: { type: "string" },
+        kind: { type: "string", enum: ["product_lock", "packaging", "logo", "lifestyle", "other"] },
+        label: { type: "string" },
+        contentType: { type: "string", enum: ["image/png", "image/jpeg", "image/webp"] },
+      },
+      required: ["brandId", "label"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "visual_reference_delete",
+    description: "Delete a visual reference and propagate deletion to search index outbox.",
+    inputSchema: {
+      type: "object",
+      properties: { refId: { type: "string" } },
+      required: ["refId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "workspace_search",
+    description: "Tenant-scoped search across brands, products, verified facts, and visual references.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        q: { type: "string" },
+        brandId: { type: "string" },
+        limit: { type: "number" },
+      },
+      required: ["q"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "search_reconcile",
+    description: "Rebuild the transactional search outbox from Aurora PostgreSQL source of truth.",
+    inputSchema: {
+      type: "object",
+      properties: {},
       additionalProperties: false,
     },
   },
@@ -418,6 +485,43 @@ export async function handleMcpMessage(
       const share = await ctx.store.revokeShareLink(ctx.orgId, ctx.actorSub, shareId);
       if (!share) return rpcError(id, -32602, "Share link not found in active organisation.");
       return textResult(id, { share });
+    }
+    if (name === "visual_references_list") {
+      const brandId = typeof args.brandId === "string" ? args.brandId : undefined;
+      const productId = typeof args.productId === "string" ? args.productId : undefined;
+      if (brandId && !UUID_RE.test(brandId)) return rpcError(id, -32602, "brandId must be a valid UUID.");
+      if (productId && !UUID_RE.test(productId)) return rpcError(id, -32602, "productId must be a valid UUID.");
+      return textResult(id, { references: await ctx.store.listVisualReferences(ctx.orgId, brandId, productId) });
+    }
+    if (name === "visual_reference_create") {
+      if (isReadOnly) return rpcError(id, -32001, "Agent grant is read-only.");
+      const parsed = CreateVisualReferenceInputSchema.safeParse(args);
+      if (!parsed.success) return rpcError(id, -32602, parsed.error.issues[0]?.message ?? "Invalid arguments.");
+      const ref = await ctx.store.createVisualReference(ctx.orgId, ctx.actorSub, parsed.data);
+      if (!ref) return rpcError(id, -32602, "Brand or product not found in active organisation.");
+      return textResult(id, { reference: ref });
+    }
+    if (name === "visual_reference_delete") {
+      if (isReadOnly) return rpcError(id, -32001, "Agent grant is read-only.");
+      const refId = typeof args.refId === "string" ? args.refId : "";
+      if (!UUID_RE.test(refId)) return rpcError(id, -32602, "refId must be a valid UUID.");
+      const res = await ctx.store.deleteVisualReference(ctx.orgId, ctx.actorSub, refId);
+      if (!res.deleted) return rpcError(id, -32602, "Visual reference not found in active organisation.");
+      if (res.mediaKey && ctx.deleteMediaKeys) {
+        await ctx.deleteMediaKeys([res.mediaKey]).catch(() => {});
+      }
+      return textResult(id, { ok: true, deletedId: refId });
+    }
+    if (name === "workspace_search") {
+      const parsed = SearchQueryInputSchema.safeParse(args);
+      if (!parsed.success) return rpcError(id, -32602, parsed.error.issues[0]?.message ?? "Invalid arguments.");
+      return textResult(id, { hits: await ctx.store.searchWorkspace(ctx.orgId, parsed.data) });
+    }
+    if (name === "search_reconcile") {
+      if (isReadOnly || !ctx.actorRole || !canManageSecretsAndGrants(ctx.actorRole)) {
+        return rpcError(id, -32001, "Only workspace owners and admins can reconcile search indexing.");
+      }
+      return textResult(id, await ctx.store.reconcileSearchOutbox(ctx.orgId, ctx.actorSub));
     }
 
     return rpcError(id, -32602, `Unknown tool: ${String(name ?? "")}`);
