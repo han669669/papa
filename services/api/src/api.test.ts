@@ -9,7 +9,7 @@ import { withTenantTx, type PapaDb } from "./db/rls.js";
 import { buildScenePrompt, processRenderMessage } from "./render-worker.js";
 import { buildSearchDocId, processSearchOutboxForOrg, sanitizeSearchDocument } from "./search-indexer.js";
 import { createTestEnvelopeVault, maskKeyHint } from "./security/kms-vault.js";
-import { MemoryPapaStore } from "./store/repository.js";
+import { MemoryPapaStore, type RenderJobRecord } from "./store/repository.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -870,7 +870,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       prompt: "Cold brew can on limestone pedestal",
       verifiedFactIds: [],
     }))!;
-    const job = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id))!;
+    const job = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id)) as RenderJobRecord;
     let productLockChecked = false;
     await processRenderMessage(
       {
