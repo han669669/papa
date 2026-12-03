@@ -63,6 +63,8 @@ export async function processRenderMessage(
     return;
   }
 
+  const rawKey = `obj/${randomUUID()}.png`;
+  const finalKey = `obj/${randomUUID()}.png`;
   try {
     const headlineNote =
       record.creative.treatment === "headline" && record.batch.headline
@@ -73,8 +75,6 @@ export async function processRenderMessage(
       stage: record.creative.stage,
     });
     const { bytes, contentType } = await deps.fetchImageBytes(rendered.imageUrl);
-    const rawKey = `obj/${randomUUID()}.png`;
-    const finalKey = `obj/${randomUUID()}.png`;
     await deps.uploadMedia(rawKey, bytes, contentType);
 
     await deps.invokePixels({ action: "verify_s3_4x5", key: rawKey });
@@ -124,7 +124,15 @@ export async function processRenderMessage(
       defects,
       deriveQaStatus(defects),
     );
+    // A new render replaces the image, so the old object must not stay in storage.
+    const previousKey = record.creative.mediaKey;
+    if (deps.deleteMedia && previousKey && previousKey !== finalKey) {
+      await deps.deleteMedia(previousKey).catch(() => {});
+    }
   } catch (err) {
+    if (deps.deleteMedia) {
+      await Promise.all([rawKey, finalKey].map((key) => deps.deleteMedia!(key).catch(() => {})));
+    }
     await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, "Creative render pipeline failed.");
     if (options?.rethrowOnError) {
       throw err;

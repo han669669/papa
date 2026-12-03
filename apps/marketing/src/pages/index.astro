@@ -12,14 +12,13 @@ const fan = [
   { image: "hydration", brand: "Solis", treatment: "WILD", tone: "dark", alt: "Sample ad: electrolyte sachets beside sparkling water", cls: "rotate-[14deg] translate-y-[22%]" },
 ] as const;
 
-const flowIn = [
-  { group: "Your brand", items: ["Products", "Pack photos", "Logo", "Facts and rules"] },
-  { group: "Your brief", items: ["Style: WILD or HEADLINE", "Your exact headline", "2, 6, or 10 drafts"] },
+const steps = [
+  { title: "Add your brand", body: "Products, pack photos, logo, and the facts you can prove. Once." },
+  { title: "Write a brief", body: "Pick WILD or HEADLINE. Type your exact headline. Get 2, 6, or 10 drafts." },
+  { title: "Approve and export", body: "Every draft is checked. Clients approve on one link. Export the finals." },
 ];
-const flowOut = [
-  { group: "You get", items: ["Drafts", "Checks on every draft", "Full-size finals", "Client review link", "Export pack"] },
-  { group: "Optional: your AI", items: ["Claude", "ChatGPT", "Codex", "Devin"] },
-];
+const tick = `<svg class="h-4 w-4 shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="8" fill="currentColor"/><path d="m4.8 8.2 2.1 2.1 4.3-4.6" stroke="var(--tick, #FBFAF7)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const draftGrid = ["coldbrew", "oatlatte", "granola", "matcha", "serum", "hydration"] as const;
 ---
 
 <BaseLayout
@@ -31,7 +30,7 @@ const flowOut = [
     <div class="mx-auto max-w-[1320px] px-5 pb-20 pt-8 text-center sm:px-10 sm:pb-28 sm:pt-12">
       <div class="mx-auto flex max-w-[980px] items-start justify-center" aria-label="Sample ads">
         {fan.map((ad, i) => (
-          <div class:list={["w-[40%] shrink-0 sm:w-[21%]", i > 0 && "-ml-[12%] sm:-ml-[2.5%]", (i === 0 || i === 4) && "hidden sm:block", ad.cls]}>
+          <div class:list={["shrink-0 sm:w-[21%]", i === 2 ? "w-[44%]" : "w-[34%]", i > 0 && "sm:-ml-[2.5%]", (i === 2 || i === 3) && "max-sm:-ml-[9%]", (i === 0 || i === 4) && "hidden sm:block", ad.cls]}>
             <AdCard {...ad} eager={true} class="shadow-[0_30px_60px_-24px_rgba(0,0,0,0.9)] ring-1 ring-white/10 text-[10px] sm:text-[13px]" />
           </div>
         ))}
@@ -79,77 +78,89 @@ const flowOut = [
         </div>
 
         <div class="mt-10 grid gap-2.5 lg:grid-cols-3">
-          <article class="tile flex min-h-[440px] flex-col p-5">
+          <article class="tile flex flex-col p-6 lg:min-h-[460px]">
             <h3 class="tile-title">Brand Brain</h3>
             <p class="tile-sub">Products, pack photos, facts. Saved once.</p>
-            <div class="mt-auto rounded-2xl bg-white p-4 shadow-[0_1px_0_rgba(25,27,25,0.04)]">
-              <p class="text-[13px] text-[#6B6D66]">Kopi Lab · Ready to make ads</p>
-              <ul class="mt-3 space-y-2 text-[14px]">
-                {["Brand added", "A product", "Product lock photo", "A verified fact"].map((row) => (
-                  <li class="flex items-center justify-between gap-3 border-t border-[#EFECE5] pt-2">
-                    <span>{row}</span>
-                    <svg class="h-4 w-4" viewBox="0 0 16 16" fill="none" aria-label="Done"><circle cx="8" cy="8" r="8" fill="#191B19" /><path d="m4.8 8.2 2.1 2.1 4.3-4.6" stroke="#FBFAF7" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            <div class="mt-10 rounded-2xl bg-white p-4 lg:mt-auto">
+              <div class="flex items-center gap-3.5">
+                <img src="/samples/coldbrew-480.webp" width="480" height="600" alt="" loading="lazy" decoding="async" class="h-16 w-[52px] rounded-lg object-cover" />
+                <div class="min-w-0">
+                  <p class="text-[15px] font-medium leading-tight">Cold Brew 250 ml</p>
+                  <p class="mt-0.5 text-[14px] text-[#6B6D66]">Kopi Lab</p>
+                </div>
+                <span class="ml-auto whitespace-nowrap rounded-full bg-[#F1EFEA] px-2.5 py-1 text-[12px]">Photo locked</span>
+              </div>
+              <ul class="mt-4 text-[14px]">
+                {["Steeped 18 hours", "Single-origin Arabica", "Zero sugar"].map((fact) => (
+                  <li class="flex items-center justify-between gap-3 border-t border-[#EFECE5] py-2.5 last:pb-0">
+                    <span>{fact}</span>
+                    <span class="inline-flex items-center gap-1.5 text-[13px] text-[#6B6D66]"><Fragment set:html={tick} />Verified</span>
                   </li>
                 ))}
               </ul>
             </div>
           </article>
 
-          <article class="tile tile-dark flex min-h-[440px] flex-col p-5">
+          <article class="tile tile-dark flex flex-col p-6 pb-0 lg:min-h-[460px]">
             <h3 class="tile-title">Drafts</h3>
             <p class="tile-sub">2, 6, or 10 per brief.</p>
-            <div class="mt-auto grid grid-cols-3 gap-2 pt-8 text-[7px]">
-              <AdCard image="coldbrew" brand="Kopi Lab" treatment="WILD" tone="light" alt="Draft: cold brew bottle on slate" class="!rounded-lg" />
-              <AdCard image="oatlatte" brand="Kopi Lab" treatment="WILD" tone="dark" alt="Draft: oat latte carton on steel" class="!rounded-lg translate-y-[-14%]" />
-              <AdCard image="granola" brand="Fig & Oat" treatment="WILD" tone="light" alt="Draft: granola pouch at breakfast" class="!rounded-lg" />
+            <div class="mt-10 grid grid-cols-3 gap-2 text-[7px] lg:mt-auto" style="margin-bottom:-18%">
+              {draftGrid.map((image, i) => (
+                <AdCard image={image} brand="Kopi Lab" treatment="WILD" tone={i % 2 ? "dark" : "light"} alt={`Draft ${i + 1} of 6`} class="!rounded-lg" />
+              ))}
             </div>
           </article>
 
-          <article class="tile tile-dark flex min-h-[440px] flex-col p-5">
+          <article class="tile tile-dark flex flex-col p-6 lg:min-h-[460px]">
             <h3 class="tile-title">Checks</h3>
             <p class="tile-sub">Warped packs and unreadable text get flagged.</p>
-            <ul class="mt-auto space-y-2 text-[14px]">
-              {[["Pack matches the product photo", "Passed"], ["Logo is the real logo", "Passed"], ["Headline is readable", "Clear (74)"], ["Text matches your words", "Exact"]].map(([k, v]) => (
-                <li class="flex items-center justify-between gap-3 rounded-xl bg-white/[0.06] px-3.5 py-2.5">
-                  <span class="text-[#FBFAF7]/70">{k}</span>
-                  <span>{v}</span>
-                </li>
-              ))}
-            </ul>
+            <div class="mt-10 lg:mt-auto">
+              <div class="flex items-center gap-3.5">
+                <img src="/samples/oatlatte-480.webp" width="480" height="600" alt="" loading="lazy" decoding="async" class="h-16 w-[52px] rounded-lg object-cover" />
+                <p class="text-[14px] text-[#FBFAF7]/55">Draft 2 of 6<br /><span class="text-[#FBFAF7]">Ready for review</span></p>
+              </div>
+              <ul class="mt-4 text-[14px] text-[#FBFAF7]" style="--tick:#0B0C0B">
+                {["Pack matches the product photo", "Logo is the real logo", "Headline is easy to read", "Text matches your words"].map((row) => (
+                  <li class="flex items-center justify-between gap-3 border-t border-white/10 py-2.5 last:pb-0">
+                    <span class="text-[#FBFAF7]/75">{row}</span>
+                    <Fragment set:html={tick} />
+                  </li>
+                ))}
+              </ul>
+            </div>
           </article>
         </div>
 
         <div class="mt-2.5 grid gap-2.5 lg:grid-cols-3">
-          <article class="tile flex min-h-[400px] flex-col p-5">
+          <article class="tile flex flex-col p-6 lg:min-h-[420px]">
             <h3 class="tile-title">Approve</h3>
             <p class="tile-sub">Send clients one link. Revoke any time.</p>
-            <div class="mt-auto flex flex-col items-center pb-2 pt-8">
-              <div class="flex items-center justify-center text-[7px]">
-                <AdCard image="serum" brand="Sola Skin" treatment="WILD" alt="Final: serum bottle" class="w-24 -rotate-6 !rounded-lg shadow-lg" />
-                <AdCard image="matcha" brand="Uji Works" treatment="WILD" tone="light" alt="Final: matcha tin" class="z-10 -mx-5 w-28 !rounded-lg shadow-xl" />
-                <AdCard image="hydration" brand="Solis" treatment="WILD" alt="Final: electrolyte sachets" class="w-24 rotate-6 !rounded-lg shadow-lg" />
+            <div class="mt-10 rounded-2xl bg-white p-4 lg:mt-auto">
+              <p class="text-[14px] text-[#6B6D66]">Uji Works · 3 ads to review</p>
+              <div class="mt-3 grid grid-cols-3 gap-2 text-[6px]">
+                <AdCard image="matcha" brand="Uji Works" treatment="WILD" tone="light" alt="Ad for review: matcha tin" class="!rounded-md" />
+                <AdCard image="serum" brand="Uji Works" treatment="WILD" alt="Ad for review: serum bottle" class="!rounded-md" />
+                <AdCard image="hydration" brand="Uji Works" treatment="WILD" alt="Ad for review: electrolyte sachets" class="!rounded-md" />
               </div>
-              <p class="mt-6 text-[15px]">3 finals ready for Uji Works</p>
-              <span class="chip mt-3"><span class="chip-dot"><svg class="h-2.5 w-2.5" viewBox="0 0 12 12" fill="none"><path d="M5 7a2.5 2.5 0 0 0 3.5 0l1.8-1.8A2.5 2.5 0 0 0 6.8 1.7M7 5a2.5 2.5 0 0 0-3.5 0L1.7 6.8A2.5 2.5 0 0 0 5.2 10.3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" /></svg></span>Copy review link</span>
+              <div class="mt-3 grid grid-cols-2 gap-2 text-[14px] font-medium" aria-hidden="true">
+                <span class="flex h-9 items-center justify-center rounded-[10px] bg-[#191B19] text-[#FBFAF7]">Approve</span>
+                <span class="flex h-9 items-center justify-center rounded-[10px] border border-[#DDDAD1]">Ask for changes</span>
+              </div>
             </div>
           </article>
 
-          <article class="tile flex min-h-[400px] flex-col p-5 lg:col-span-2">
+          <article class="tile flex flex-col p-6 lg:col-span-2 lg:min-h-[420px]">
             <h3 class="tile-title">Finals</h3>
             <p class="tile-sub">Pick a draft. Get it full size.</p>
-            <div class="mt-auto grid items-end gap-4 rounded-2xl bg-[#E9E6DF] p-5 sm:grid-cols-[auto_1fr_auto]">
+            <div class="mt-10 flex items-end justify-center gap-5 sm:gap-10 lg:mt-auto">
               <div class="text-[7px]">
-                <AdCard image="serum" brand="Sola Skin" treatment="HEADLINE" headline="Calm skin, daily." alt="Draft of the serum ad" class="w-28 !rounded-lg" />
-                <p class="mt-2 font-mono text-[11px] text-[#6B6D66]">Draft · 1024 × 1280</p>
+                <AdCard image="serum" brand="Sola Skin" treatment="HEADLINE" headline="Calm skin, daily." alt="Draft of the serum ad" class="w-24 !rounded-lg sm:w-28" />
+                <p class="mt-2.5 text-[13px] text-[#6B6D66]">Draft<br />1024 × 1280</p>
               </div>
-              <div class="hidden items-center gap-2 self-center sm:flex" aria-hidden="true">
-                <span class="h-px flex-1 bg-[#191B19]/25"></span>
-                <span class="rounded-full bg-white px-3 py-1 text-[13px]">Approved</span>
-                <span class="h-px flex-1 bg-[#191B19]/25"></span>
-              </div>
-              <div class="text-[11px]">
-                <AdCard image="serum" brand="Sola Skin" treatment="HEADLINE" headline="Calm skin, daily." subline="2% centella extract." alt="Final of the serum ad" class="w-44 !rounded-xl shadow-[0_24px_40px_-24px_rgba(25,27,25,0.5)]" />
-                <p class="mt-2 font-mono text-[11px] text-[#6B6D66]">Final · 1536 × 1920</p>
+              <svg class="mb-24 h-5 w-10 shrink-0 text-[#191B19]/40 sm:w-16" viewBox="0 0 64 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 10h58M52 3l8 7-8 7" /></svg>
+              <div class="text-[10px] sm:text-[11px]">
+                <AdCard image="serum" brand="Sola Skin" treatment="HEADLINE" headline="Calm skin, daily." subline="2% centella extract." alt="Final of the serum ad" class="w-36 !rounded-xl shadow-[0_24px_40px_-24px_rgba(25,27,25,0.5)] sm:w-44" />
+                <p class="mt-2.5 text-[13px] text-[#6B6D66]">Final<br />1536 × 1920</p>
               </div>
             </div>
           </article>
@@ -165,51 +176,19 @@ const flowOut = [
         <a href="/examples" class="btn btn-ink mt-6">See examples</a>
       </section>
 
-      <section aria-label="How Papa. fits together" class="py-16 sm:py-24">
-        <div class="grid items-center gap-8 lg:grid-cols-[1fr_auto_1fr] lg:gap-0">
-          <div class="space-y-6">
-            {flowIn.map((g) => (
-              <div>
-                <p class="mb-2 text-[13px] text-[#6B6D66]">{g.group}</p>
-                <ul class="space-y-1.5">
-                  {g.items.map((item) => (
-                    <li class="flex items-center">
-                      <span class="chip w-full max-w-[17rem]"><span class="chip-dot text-[10px]">+</span>{item}</span>
-                      <span class="hidden h-px flex-1 bg-[#191B19]/15 lg:block" aria-hidden="true"></span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ))}
-          </div>
-
-          <div class="relative mx-auto flex h-44 w-44 items-center justify-center rounded-[28px] border border-[#DDDAD1] bg-[#F1EFEA] lg:mx-0 lg:h-56 lg:w-56">
-            <div class="absolute inset-3 rounded-[20px] border border-dashed border-[#191B19]/15"></div>
-            <svg class="h-16 w-16 text-[#191B19] lg:h-20 lg:w-20" viewBox="0 0 64 64" fill="none" aria-label="Papa.">
-              <rect x="12" y="8" width="12" height="48" fill="currentColor" />
-              <path d="M29 8H37.5C46.6127 8 54 15.3873 54 24.5C54 33.6127 46.6127 41 37.5 41H29V29.5H37C40.0376 29.5 42.5 27.2614 42.5 24.5C42.5 21.7386 40.0376 19.5 37 19.5H29V8Z" fill="currentColor" />
-              <circle cx="46.5" cy="49.5" r="6.5" fill="#3659CF" />
-            </svg>
-          </div>
-
-          <div class="space-y-6">
-            {flowOut.map((g) => (
-              <div>
-                <p class="mb-2 text-[13px] text-[#6B6D66] lg:pl-[calc(100%-17rem)]">{g.group}</p>
-                <ul class="space-y-1.5">
-                  {g.items.map((item) => (
-                    <li class="flex items-center">
-                      <span class="hidden h-px flex-1 bg-[#191B19]/15 lg:block" aria-hidden="true"></span>
-                      <span class="chip w-full max-w-[17rem]"><span class="chip-dot text-[10px]">→</span>{item}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ))}
-          </div>
-        </div>
-        <p class="mt-8 text-center text-[14px] text-[#6B6D66]">
-          Papa. runs no AI of its own. Connect yours over <a href="/mcp" class="ulink text-[#191B19]">MCP</a>, or just use the app.
+      <section class="py-16 sm:py-24">
+        <h2 class="display-sm">Brand in. Approved ads out.</h2>
+        <ol class="mt-10 grid gap-x-10 lg:grid-cols-3">
+          {steps.map((step, i) => (
+            <li class="border-t border-[#191B19]/15 py-6 lg:pb-0">
+              <p class="text-[14px] text-[#8F8F86]">{`0${i + 1}`}</p>
+              <h3 class="mt-6 text-[22px] leading-tight tracking-[-0.025em] lg:mt-12">{step.title}</h3>
+              <p class="mt-2 max-w-[22rem] text-[17px] leading-[1.45] text-[#6B6D66]">{step.body}</p>
+            </li>
+          ))}
+        </ol>
+        <p class="mt-10 border-t border-[#191B19]/15 pt-6 text-[15px] text-[#6B6D66]">
+          Have an AI agent? Claude, ChatGPT, Codex, and Devin can run every step over <a href="/mcp" class="ulink text-[#191B19]">MCP</a>.
         </p>
       </section>
 
@@ -252,7 +231,6 @@ const flowOut = [
         </svg>
         <h2 class="display mt-8">Make your first drafts.</h2>
         <a href="/pricing" class="btn btn-ink mt-7">Get started</a>
-        <p class="mt-4 text-[14px] text-[#6B6D66]">From US$49 a month. <a href="/pricing" class="ulink text-[#191B19]">See pricing</a></p>
       </section>
     </div>
   </div>

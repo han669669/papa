@@ -14,3 +14,5 @@ coverage/
 *.tsbuildinfo
 .DS_Store
 e2e-live-report.json
+e2e-live-draft.png
+e2e-live-export.bin

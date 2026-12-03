@@ -2120,7 +2120,8 @@ export class PgPapaStore implements PapaStore {
 
   async claimRenderJob(orgId: string, jobId: string): Promise<boolean> {
     return withTenantTx(this.db, orgId, async (tx) => {
-      const staleCutoff = new Date(Date.now() - 120_000);
+      // The Data API sends a Date in raw SQL as text, so the cast is required.
+      const staleCutoff = new Date(Date.now() - 120_000).toISOString();
       const rows = await tx
         .update(jobs)
         .set({ status: "running", updatedAt: new Date() })
@@ -2128,7 +2129,7 @@ export class PgPapaStore implements PapaStore {
           and(
             eq(jobs.orgId, orgId),
             eq(jobs.id, jobId),
-            sql`(${jobs.status} = 'queued' OR (${jobs.status} = 'running' AND ${jobs.updatedAt} < ${staleCutoff}))`,
+            sql`(${jobs.status} = 'queued' OR (${jobs.status} = 'running' AND ${jobs.updatedAt} < ${staleCutoff}::timestamptz))`,
           ),
         )
         .returning({ id: jobs.id });
