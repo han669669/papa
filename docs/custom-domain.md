@@ -24,7 +24,8 @@
 
 ```bash
 cd infra
-npx cdk deploy PapaDnsStack PapaDevStack   # the DNS stack first: the stage stack imports the zone from it
+# The DNS stack first: the stage stack imports the zone from it.
+npx cdk deploy PapaDnsStack PapaDevStack
 cd .. && scripts/deploy-static.sh PapaDevStack
 ```
 

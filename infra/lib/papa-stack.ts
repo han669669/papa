@@ -1,10 +1,12 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ArnFormat, CfnOutput, Duration, RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
+import { ArnFormat, CfnOutput, Duration, RemovalPolicy, Stack, Tags, type StackProps } from "aws-cdk-lib";
 import * as acm from "aws-cdk-lib/aws-certificatemanager";
 import * as apigwv2 from "aws-cdk-lib/aws-apigatewayv2";
 import * as integrations from "aws-cdk-lib/aws-apigatewayv2-integrations";
 import * as cloudfront from "aws-cdk-lib/aws-cloudfront";
+import * as cloudwatch from "aws-cdk-lib/aws-cloudwatch";
+import * as cloudwatchActions from "aws-cdk-lib/aws-cloudwatch-actions";
 import * as origins from "aws-cdk-lib/aws-cloudfront-origins";
 import * as cognito from "aws-cdk-lib/aws-cognito";
 import * as ec2 from "aws-cdk-lib/aws-ec2";
@@ -23,11 +25,15 @@ import * as route53 from "aws-cdk-lib/aws-route53";
 import * as route53Targets from "aws-cdk-lib/aws-route53-targets";
 import * as s3 from "aws-cdk-lib/aws-s3";
 import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
+import * as sns from "aws-cdk-lib/aws-sns";
+import * as ssm from "aws-cdk-lib/aws-ssm";
+import * as snsSubscriptions from "aws-cdk-lib/aws-sns-subscriptions";
 import * as sqs from "aws-cdk-lib/aws-sqs";
 import * as sfn from "aws-cdk-lib/aws-stepfunctions";
 import * as sfnTasks from "aws-cdk-lib/aws-stepfunctions-tasks";
 import * as cr from "aws-cdk-lib/custom-resources";
 import type { Construct } from "constructs";
+import { ALARM_EMAIL_PARAMETER } from "./github-deploy-stack.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../..");
@@ -172,6 +178,8 @@ export class PapaStack extends Stack {
         ]),
       });
       writerCleanup.node.addDependency(expressCluster);
+      // Backups on a11-dev: 1 day of point-in-time restore. The AWS Free account plan refuses a longer
+      // period ("exceeds the maximum available to free tier customers"), so 7 days needs a paid account plan.
 
       const devDbSecret = new secretsmanager.Secret(this, "DevAppDbSecret", {
         description: "RDS Data API credentials for Papa a11-dev papa_app (NOBYPASSRLS) role",
@@ -235,6 +243,8 @@ export class PapaStack extends Stack {
         vpc,
         vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
         deletionProtection: true,
+        // Daily automatic backups with point-in-time restore. The blueprint caps backup life at 90 days.
+        backup: { retention: Duration.days(35) },
         removalPolicy,
       });
 
@@ -569,7 +579,10 @@ function handler(event) {
       retryOnServiceExceptions: true,
       taskTimeout: sfn.Timeout.duration(Duration.minutes(2)),
     });
+    // A worker that throws has already marked the job failed, so a retry would find nothing to do and
+    // report success. Retry only when the worker did not start or gave no answer, and let a thrown error fail the run.
     invokeRenderStep.addRetry({
+      errors: [sfn.Errors.TIMEOUT, "Lambda.Unknown", "Lambda.TooManyRequestsException"],
       maxAttempts: 2,
       interval: Duration.seconds(120),
       backoffRate: 1.5,
@@ -639,6 +652,78 @@ function handler(event) {
     grantDataApi(searchIndexer);
     dataKey.grantEncryptDecrypt(searchIndexer);
     searchIndexer.addEventSource(new lambdaEvents.SqsEventSource(searchIndexQueue, { batchSize: 5 }));
+
+    // CloudFormation puts no stack tag on a distribution. The deploy role may clear only caches with this tag.
+    for (const distribution of [webDistribution, marketingDistribution]) {
+      Tags.of(distribution).add("papa:stack", id);
+    }
+
+    // Alarms. Each one emails the operator through one encrypted topic. CloudFormation reads the
+    // address from Parameter Store at deploy time, so it is never in this public repository or in a build log.
+    const alarmTopic = new sns.Topic(this, "AlarmTopic", { enforceSSL: true });
+    // enforceSSL replaces the default topic policy, so CloudWatch needs its own permission to publish.
+    alarmTopic.addToResourcePolicy(
+      new iam.PolicyStatement({
+        actions: ["sns:Publish"],
+        principals: [new iam.ServicePrincipal("cloudwatch.amazonaws.com")],
+        resources: [alarmTopic.topicArn],
+        conditions: { StringEquals: { "aws:SourceAccount": this.account } },
+      }),
+    );
+    alarmTopic.addSubscription(
+      new snsSubscriptions.EmailSubscription(ssm.StringParameter.valueForStringParameter(this, ALARM_EMAIL_PARAMETER)),
+    );
+    const alarm = (id: string, description: string, metric: cloudwatch.IMetric, threshold = 1) => {
+      new cloudwatch.Alarm(this, id, {
+        alarmDescription: description,
+        metric,
+        threshold,
+        evaluationPeriods: 1,
+        comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      }).addAlarmAction(new cloudwatchActions.SnsAction(alarmTopic));
+    };
+    const five = { period: Duration.minutes(5), statistic: "Sum" };
+    alarm("ApiServerErrorAlarm", "The API answered 5 or more server errors in 5 minutes.", httpApi.metricServerError(five), 5);
+    for (const [name, fn] of [
+      ["Api", apiFunction],
+      ["RenderWorker", renderWorker],
+      ["Pixel", pixelFunction],
+      ["SearchIndexer", searchIndexer],
+    ] as const) {
+      alarm(`${name}ErrorAlarm`, `The ${name} function failed 3 or more times in 5 minutes.`, fn.metricErrors(five), 3);
+      alarm(`${name}ThrottleAlarm`, `The ${name} function was refused for lack of capacity.`, fn.metricThrottles(five));
+    }
+    alarm(
+      "RenderDlqAlarm",
+      "An image job failed all its retries and is in the dead-letter queue.",
+      renderDlq.metricApproximateNumberOfMessagesVisible({ period: Duration.minutes(5), statistic: "Maximum" }),
+    );
+    alarm(
+      "SearchIndexDlqAlarm",
+      "A search-index message failed all its retries and is in the dead-letter queue.",
+      searchIndexDlq.metricApproximateNumberOfMessagesVisible({ period: Duration.minutes(5), statistic: "Maximum" }),
+    );
+    alarm(
+      "RenderQueueAgeAlarm",
+      "The oldest image job has waited 15 minutes or more.",
+      renderQueue.metricApproximateAgeOfOldestMessage({ period: Duration.minutes(5), statistic: "Maximum" }),
+      900,
+    );
+    // Step Functions counts a run that passed its deadline or was stopped apart from a failed run.
+    alarm(
+      "RenderStateMachineFailedAlarm",
+      "An image job state machine run failed, timed out or was stopped.",
+      new cloudwatch.MathExpression({
+        expression: "failed + timedOut + aborted",
+        usingMetrics: {
+          failed: renderStateMachine.metricFailed(five),
+          timedOut: renderStateMachine.metricTimedOut(five),
+          aborted: renderStateMachine.metricAborted(five),
+        },
+        period: Duration.minutes(5),
+      }),
+    );
     apiFunction.addEnvironment("SEARCH_INDEX_QUEUE_URL", searchIndexQueue.queueUrl);
     searchIndexQueue.grantSendMessages(apiFunction);
 

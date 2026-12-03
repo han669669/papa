@@ -1,0 +1,82 @@
+name: Deploy a11-dev
+
+# Runs only after CI passes on a push to main. Production is never deployed from here.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  # A rerun of CI on an older commit must not put that older commit back on a11-dev.
+  # This job is outside the deploy queue, so a stale run cannot push a waiting deploy out of it.
+  gate:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      current: ${{ steps.tip.outputs.current }}
+    steps:
+      - name: Check that this commit is the tip of main
+        id: tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          tip="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          if [ "$tip" = "$HEAD_SHA" ]; then echo "current=true" >> "$GITHUB_OUTPUT"; else echo "main is at $tip, skipping $HEAD_SHA"; fi
+
+  deploy:
+    needs: gate
+    if: needs.gate.outputs.current == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: deploy-a11-dev
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # A retry of this job alone reuses the old gate result, so check again here.
+      - name: Fail if main has moved on
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$HEAD_SHA"
+
+      - name: Checkout the commit that passed CI
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # No stored AWS key: GitHub proves its identity and AWS gives a 1-hour session for the dev role.
+      - name: Sign in to AWS
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.PAPA_DEV_DEPLOY_ROLE_ARN }}
+          aws-region: ap-southeast-2
+
+      # The Lambda bundles import the built domain package.
+      - name: Build the shared package
+        run: npm run build -w @papa/domain
+
+      - name: Deploy the stack
+        working-directory: infra
+        run: npx cdk deploy PapaDevStack --require-approval never
+
+      - name: Publish the workspace and the marketing site
+        run: scripts/deploy-static.sh PapaDevStack

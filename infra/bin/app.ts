@@ -48,5 +48,6 @@ new PapaGithubDeployStack(app, "PapaGithubDeployStack", {
     name: "papa",
     id: 1481174537,
   },
+  monthlyBudgetUsd: 25,
   env: { region },
 });
