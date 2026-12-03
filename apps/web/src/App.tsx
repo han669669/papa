@@ -125,6 +125,9 @@ interface AuditItem {
   action: string;
   target: string;
   targetId?: string;
+  /** Name of the review link, when a client made the decision on it. */
+  via?: string;
+  outcome?: string;
   at: string;
 }
 
@@ -161,10 +164,10 @@ const ACTIVITY_LABELS: Record<string, string> = {
   "creative.approved": "Approved",
   "creative.changes_requested": "Changes asked",
   "creative.approval": "Decision saved",
-  "creative.promote_final": "Final made",
+  "creative.promote_final": "Full-size ad made",
   "visual_reference.create": "Photo added",
   "share.create": "Review link made",
-  "share.revoke": "Review link revoked",
+  "share.revoke": "Review link switched off",
   "export.create": "Export made",
   "brand.create": "Brand added",
   "product.create": "Product added",
@@ -536,6 +539,8 @@ export function App() {
               action: ev.action,
               target: ev.targetType.replace(/_/g, " "),
               targetId: ev.targetId,
+              via: typeof ev.metadata?.shareLabel === "string" ? ev.metadata.shareLabel : undefined,
+              outcome: ev.outcome,
               at: new Date(ev.createdAt).toLocaleTimeString(),
             })),
           );
@@ -841,7 +846,7 @@ export function App() {
           await api.queueRender(activeOrgId, res.creative.id);
           finalState = "queued";
         } catch {
-          setAuthStatusNote("Final created. Tap Make image to render it.");
+          setAuthStatusNote("Full-size ad added. Tap Make image.");
         }
         if (authSessionRef.current !== sid) return;
         const liveFinal: CreativeItem = {
@@ -1086,7 +1091,7 @@ export function App() {
         await api.revokeShare(activeOrgId, id);
         if (authSessionRef.current !== sid) return;
       } catch {
-        if (authSessionRef.current === sid) setAuthStatusNote("Couldn't revoke the link. Try again.");
+        if (authSessionRef.current === sid) setAuthStatusNote("Couldn't switch off the link. Try again.");
         return;
       }
     }
@@ -1118,8 +1123,14 @@ export function App() {
         ]);
         pushAudit("export.create", scope === "batch_pack" ? "Brief" : "Workspace");
         return;
-      } catch {
-        if (authSessionRef.current === sid) setAuthStatusNote("Export failed. Try again.");
+      } catch (err) {
+        if (authSessionRef.current === sid) {
+          setAuthStatusNote(
+            err instanceof ApiRequestError && err.status === 409
+              ? "Nothing to download yet. Approve a full-size ad first."
+              : "Export failed. Try again.",
+          );
+        }
         return;
       }
     }
@@ -1332,7 +1343,7 @@ export function App() {
         await api.revokeGrant(activeOrgId, id);
         if (authSessionRef.current !== sid) return;
       } catch {
-        if (authSessionRef.current === sid) setAuthStatusNote("Couldn't revoke. Try again.");
+        if (authSessionRef.current === sid) setAuthStatusNote("Couldn't disconnect. Try again.");
         return;
       }
     }
@@ -2050,7 +2061,7 @@ export function App() {
                           <div className="min-w-0">
                             <h2 className="text-[17px] font-medium tracking-[-0.01em]">Facts</h2>
                             <p className="text-[12px] text-muted-foreground">
-                              Add a source link to verify a fact. No link, no verified.
+                              Add a link that proves each fact. A fact with no link stays unverified.
                             </p>
                           </div>
                           <Badge variant="solid" size="compact" color="green" className="shrink-0">
@@ -2129,7 +2140,7 @@ export function App() {
                           <div className="min-w-0">
                             <h2 className="text-[17px] font-medium tracking-[-0.01em]">Photos</h2>
                             <p className="text-[12px] text-muted-foreground">
-                              Real pack photos and logos. Drafts are checked against them.
+                              Photos of the real product, and your logo. Every ad starts from them.
                             </p>
                           </div>
                           <Badge variant="solid" size="compact" color="blue" className="shrink-0">
@@ -2140,7 +2151,7 @@ export function App() {
                         <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card">
                           {brandVisualRefs.length === 0 ? (
                             <p className="p-4 text-[13px] text-muted-foreground">
-                              No photos yet. Start with one product lock photo.
+                              No photos yet. Start with one clear photo of the product.
                             </p>
                           ) : (
                             brandVisualRefs.map((r) => (
@@ -2351,7 +2362,7 @@ export function App() {
                               size="compact"
                               color={s.status === "active" ? "green" : "gray"}
                             >
-                              {s.status === "active" ? "Active" : "Revoked"}
+                              {s.status === "active" ? "Active" : "Off"}
                             </Badge>
                           </div>
                           <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
@@ -2379,7 +2390,7 @@ export function App() {
                               size="compact"
                               onClick={() => void handleRevokeShare(s.id)}
                             >
-                              Revoke
+                              Switch off
                             </Button>
                           )}
                         </div>
@@ -2394,7 +2405,7 @@ export function App() {
                 <div>
                   <h2 className="text-[17px] font-medium tracking-[-0.01em]">Exports</h2>
                   <p className="text-[13px] text-muted-foreground">
-                    Download one brief's ads, or your whole workspace. Keys are never included. Links last 5 minutes.
+                    Download one brief's approved ads as a ZIP, or all your workspace data. Keys are never included. A download link lasts 5 minutes.
                   </p>
                 </div>
 
@@ -2472,9 +2483,9 @@ export function App() {
               {/* BYOK Vault */}
               <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-5">
                 <div>
-                  <h2 className="text-[17px] font-medium tracking-[-0.01em]">Your API keys</h2>
+                  <h2 className="text-[17px] font-medium tracking-[-0.01em]">Your fal.ai and Parallel keys</h2>
                   <p className="text-[13px] text-muted-foreground">
-                    fal.ai makes images. Parallel runs research. Keys are encrypted and never shown again.
+                    fal.ai makes the images. Parallel does web research. You pay them directly. Keys are encrypted and never shown again.
                   </p>
                 </div>
 
@@ -2616,7 +2627,7 @@ export function App() {
                             size="compact"
                             color={g.status === "active" ? "green" : "gray"}
                           >
-                            {g.status === "active" ? "Active" : "Revoked"}
+                            {g.status === "active" ? "Connected" : "Disconnected"}
                           </Badge>
                           <span className="text-[11px] text-muted-foreground">
                             {g.scopeMode === "read_only" ? "Read only" : "Full access"}
@@ -2630,7 +2641,7 @@ export function App() {
                           className="shrink-0"
                           onClick={() => void handleRevokeGrant(g.id)}
                         >
-                          Revoke
+                          Disconnect
                         </Button>
                       )}
                     </div>
@@ -2646,8 +2657,13 @@ export function App() {
                 {audits.slice(0, 12).map((ev) => (
                   <div key={ev.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
                     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
-                      <span className="font-medium text-foreground">{activityLabel(ev.action)}</span>
-                      <span dir="auto" className="break-words [overflow-wrap:anywhere] text-muted-foreground first-letter:uppercase">{auditTargetName(ev)}</span>
+                      <span className="font-medium text-foreground">
+                        {ev.via ? (ev.outcome === "approved" ? "Client approved" : "Client asked for changes") : activityLabel(ev.action)}
+                      </span>
+                      <span dir="auto" className="break-words [overflow-wrap:anywhere] text-muted-foreground first-letter:uppercase">
+                        {auditTargetName(ev)}
+                        {ev.via ? `, on the link "${ev.via}"` : ""}
+                      </span>
                     </div>
                     <span className="shrink-0 text-[11px] text-muted-foreground">{ev.at}</span>
                   </div>
@@ -2812,14 +2828,14 @@ export function App() {
                         size="default"
                         onClick={() => handleRunQa(lightboxCreative.id, true)}
                       >
-                        Pass check (demo)
+                        Mark as passed (demo)
                       </Button>
                       <Button
                         variant="secondary"
                         size="default"
                         onClick={() => handleRunQa(lightboxCreative.id, false)}
                       >
-                        Fail check (demo)
+                        Mark as failed (demo)
                       </Button>
                     </div>
                   )}

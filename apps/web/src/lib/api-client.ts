@@ -138,14 +138,23 @@ export class PapaApiClient {
   ) {}
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
-    const res = await fetch(`${this.baseUrl}${path}`, {
-      ...init,
-      headers: {
-        authorization: `Bearer ${this.accessToken}`,
-        ...(init.body ? { "content-type": "application/json" } : {}),
-        ...(init.headers ?? {}),
-      },
-    });
+    const send = () =>
+      fetch(`${this.baseUrl}${path}`, {
+        ...init,
+        headers: {
+          authorization: `Bearer ${this.accessToken}`,
+          ...(init.body ? { "content-type": "application/json" } : {}),
+          ...(init.headers ?? {}),
+        },
+      });
+    let res = await send();
+    // A read is safe to repeat. The gateway answers 429 or 503 when it is briefly out of capacity.
+    const isRead = (init.method ?? "GET") === "GET";
+    for (const waitMs of [300, 900]) {
+      if (!isRead || (res.status !== 429 && res.status !== 503)) break;
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+      res = await send();
+    }
     if (!res.ok) {
       const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
       throw new ApiRequestError(res.status, typeof body?.error === "string" ? body.error : undefined);
@@ -355,7 +364,15 @@ export class PapaApiClient {
 
   listAuditEvents(orgId: string) {
     return this.request<{
-      events: Array<{ id: string; action: string; targetType: string; targetId: string; createdAt: string }>;
+      events: Array<{
+        id: string;
+        action: string;
+        targetType: string;
+        targetId: string;
+        outcome?: string;
+        metadata?: { shareLabel?: unknown };
+        createdAt: string;
+      }>;
     }>(`/v1/orgs/${orgId}/audit`);
   }
 

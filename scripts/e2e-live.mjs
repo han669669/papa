@@ -479,6 +479,8 @@ try {
       await phone.close();
       const after = (await get(`/creatives?batchId=${batchId}`)).json.creatives.find((c) => c.id === finalId);
       expect(after.approvalState === "approved", `final after the client tap is ${after.approvalState}`);
+      const trail = (await get("/audit")).json.events.find((e) => e.targetId === finalId && e.metadata?.shareLabel);
+      expect(trail?.metadata.shareLabel === "E2E client review" && trail.outcome === "approved", "the client decision is not in Activity under the link name");
 
       const revoke = await post(`/shares/${share.json.share.id}/revoke`);
       expect(revoke.status === 200, `revoke -> ${revoke.status}`);
