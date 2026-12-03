@@ -31,6 +31,12 @@ export type OrgGrantAuthorizer = (
   requestedOrgId?: string,
 ) => Promise<{ orgId: string; grantId: string; scopeMode: string } | null>;
 
+export interface ExportStorage {
+  writeArtifact(key: string, body: Uint8Array, contentType: string): Promise<void>;
+  presignDownload(key: string, expiresInSeconds?: number): Promise<string>;
+  deleteMediaKeys(keys: string[]): Promise<void>;
+}
+
 export interface AppConfig {
   stage: string;
   region: string;
@@ -42,6 +48,7 @@ export interface AppConfig {
   store?: PapaStore;
   parallelClient?: ParallelClient;
   enqueueRender?: (msg: { orgId: string; jobId: string; creativeId: string }) => Promise<void>;
+  exportStorage?: ExportStorage;
 }
 
 function buildVerifier(config: AppConfig): TokenVerifier {
@@ -540,7 +547,30 @@ export function createApp(config: AppConfig) {
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     const exp = await store!.createExport(member.orgId, user.sub, parsed.data);
     if (!exp) return c.json({ error: "batch_not_found" }, 404);
-    return c.json({ export: exp }, 201);
+    let downloadUrl: string | null = null;
+    if (config.exportStorage && exp.artifactKey) {
+      const bundle = await store!.buildExportBundle(member.orgId, parsed.data.scope, exp.batchId);
+      const encoded = new TextEncoder().encode(JSON.stringify(bundle, null, 2));
+      await config.exportStorage.writeArtifact(exp.artifactKey, encoded, "application/json");
+      downloadUrl = await config.exportStorage.presignDownload(exp.artifactKey, 300);
+    }
+    c.header("Cache-Control", "no-store");
+    return c.json({ export: exp, downloadUrl }, 201);
+  });
+
+  app.get("/v1/orgs/:orgId/exports/:exportId/download", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
+    const exportId = c.req.param("exportId");
+    if (!UUID_RE.test(exportId)) return c.json({ error: "invalid_export_id" }, 400);
+    const exp = await store!.getExport(member.orgId, exportId);
+    if (!exp || !exp.artifactKey) return c.json({ error: "export_not_found" }, 404);
+    if (!config.exportStorage) return c.json({ error: "export_storage_not_configured" }, 503);
+    const downloadUrl = await config.exportStorage.presignDownload(exp.artifactKey, 300);
+    c.header("Cache-Control", "no-store");
+    return c.json({ downloadUrl, expiresInSeconds: 300 });
   });
 
   app.delete("/v1/orgs/:orgId", async (c) => {
@@ -550,9 +580,13 @@ export function createApp(config: AppConfig) {
     if (!member || member.role !== "owner") return c.json({ error: "forbidden" }, 403);
     const parsed = DeleteOrgInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const mediaKeys = config.exportStorage ? await store!.collectOrgMediaKeys(member.orgId) : [];
     const res = await store!.deleteOrg(member.orgId, user.sub, parsed.data.confirmSlug);
     if (!res.ok) return c.json({ error: "confirm_slug_mismatch", message: res.reason }, 400);
-    return c.json({ ok: true, deletedOrgId: member.orgId });
+    if (config.exportStorage && mediaKeys.length > 0) {
+      await config.exportStorage.deleteMediaKeys(mediaKeys).catch(() => {});
+    }
+    return c.json({ ok: true, deletedOrgId: member.orgId, deletedMediaCount: mediaKeys.length });
   });
 
   return app;

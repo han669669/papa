@@ -1,4 +1,6 @@
+import { DeleteObjectsCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { handle } from "hono/aws-lambda";
 import { createApp } from "./app.js";
 import { createDataApiDb } from "./db/rls.js";
@@ -11,8 +13,10 @@ const dbSecretArn = process.env.DB_SECRET_ARN;
 const dbName = process.env.DB_NAME ?? "papa";
 const byokKmsKeyArn = process.env.BYOK_KMS_KEY_ARN;
 const renderQueueUrl = process.env.RENDER_QUEUE_URL;
+const mediaBucketName = process.env.MEDIA_BUCKET;
 
 const sqs = renderQueueUrl ? new SQSClient({ region }) : undefined;
+const s3 = mediaBucketName ? new S3Client({ region }) : undefined;
 
 const store =
   dbClusterArn && dbSecretArn && byokKmsKeyArn
@@ -38,6 +42,42 @@ const app = createApp({
               MessageBody: JSON.stringify(msg),
             }),
           );
+        }
+      : undefined,
+  exportStorage:
+    s3 && mediaBucketName && byokKmsKeyArn
+      ? {
+          async writeArtifact(key, body, contentType) {
+            await s3.send(
+              new PutObjectCommand({
+                Bucket: mediaBucketName,
+                Key: key,
+                Body: body,
+                ContentType: contentType,
+                ServerSideEncryption: "aws:kms",
+                SSEKMSKeyId: byokKmsKeyArn,
+              }),
+            );
+          },
+          async presignDownload(key, expiresInSeconds = 300) {
+            return getSignedUrl(
+              s3,
+              new GetObjectCommand({ Bucket: mediaBucketName, Key: key }),
+              { expiresIn: expiresInSeconds },
+            );
+          },
+          async deleteMediaKeys(keys) {
+            const safeKeys = keys.filter((k) => /^obj\/[a-f0-9-]+\.(png|jpg|jpeg|webp|json)$/.test(k));
+            for (let i = 0; i < safeKeys.length; i += 1000) {
+              const chunk = safeKeys.slice(i, i + 1000);
+              await s3.send(
+                new DeleteObjectsCommand({
+                  Bucket: mediaBucketName,
+                  Delete: { Objects: chunk.map((Key) => ({ Key })), Quiet: true },
+                }),
+              );
+            }
+          },
         }
       : undefined,
 });
