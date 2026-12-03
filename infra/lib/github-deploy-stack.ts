@@ -1,4 +1,4 @@
-import { CfnOutput, Duration, Stack, type StackProps } from "aws-cdk-lib";
+import { CfnOutput, CfnParameter, Duration, Stack, type StackProps } from "aws-cdk-lib";
 import * as budgets from "aws-cdk-lib/aws-budgets";
 import * as iam from "aws-cdk-lib/aws-iam";
 import * as ssm from "aws-cdk-lib/aws-ssm";
@@ -105,24 +105,28 @@ export class PapaGithubDeployStack extends Stack {
       }),
     );
 
-    // This stack is deployed by hand with the operator address. It is never in the repository or in a GitHub log.
-    const budgetEmail = this.node.tryGetContext("alarmEmail") as string | undefined;
-    if (budgetEmail) {
-      new ssm.StringParameter(this, "AlarmEmail", { parameterName: ALARM_EMAIL_PARAMETER, stringValue: budgetEmail });
-      const notify = (notificationType: "ACTUAL" | "FORECASTED", threshold: number) => ({
-        notification: { notificationType, comparisonOperator: "GREATER_THAN", threshold, thresholdType: "PERCENTAGE" },
-        subscribers: [{ subscriptionType: "EMAIL", address: budgetEmail }],
-      });
-      // No fixed name: a new address replaces the budget, and a fixed name would block that.
-      new budgets.CfnBudget(this, "MonthlyBudget", {
-        budget: {
-          budgetType: "COST",
-          timeUnit: "MONTHLY",
-          budgetLimit: { amount: props.monthlyBudgetUsd, unit: "USD" },
-        },
-        notificationsWithSubscribers: [notify("ACTUAL", 80), notify("ACTUAL", 100), notify("FORECASTED", 100)],
-      });
-    }
+    // The operator address is a stack parameter. The first deploy sets it by hand; a later deploy keeps the
+    // stored value, so the budget and the parameter stay. It is never in the repository or in a GitHub log.
+    const alarmEmail = new CfnParameter(this, "AlarmEmailAddress", {
+      type: "String",
+      noEcho: true,
+      allowedPattern: "^[^@\\s]+@[^@\\s]+$",
+      description: "Address for alarm and budget emails.",
+    }).valueAsString;
+    new ssm.StringParameter(this, "AlarmEmail", { parameterName: ALARM_EMAIL_PARAMETER, stringValue: alarmEmail });
+    const notify = (notificationType: "ACTUAL" | "FORECASTED", threshold: number) => ({
+      notification: { notificationType, comparisonOperator: "GREATER_THAN", threshold, thresholdType: "PERCENTAGE" },
+      subscribers: [{ subscriptionType: "EMAIL", address: alarmEmail }],
+    });
+    // No fixed name: a new address replaces the budget, and a fixed name would block that.
+    new budgets.CfnBudget(this, "MonthlyBudget", {
+      budget: {
+        budgetType: "COST",
+        timeUnit: "MONTHLY",
+        budgetLimit: { amount: props.monthlyBudgetUsd, unit: "USD" },
+      },
+      notificationsWithSubscribers: [notify("ACTUAL", 80), notify("ACTUAL", 100), notify("FORECASTED", 100)],
+    });
 
     new CfnOutput(this, "DevDeployRoleArn", { value: devRole.roleArn });
     new CfnOutput(this, "ProdDeployRoleArn", { value: prodRole.roleArn });
