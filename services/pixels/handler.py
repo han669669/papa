@@ -174,9 +174,11 @@ def verify_reference_image(path: str) -> dict[str, Any]:
 def _foreground_aspect_ratio(img: Image.Image) -> tuple[float, float]:
     """Estimate foreground subject bounding-box aspect ratio (w/h) and tonal std.
 
-    Uses alpha channel mask when transparent pixels are present, otherwise border-median contrast.
+    Downsamples large images to <=512px max side to bound memory, using alpha mask when transparent.
     """
-    rgba = img.convert("RGBA")
+    thumb = img.copy()
+    thumb.thumbnail((512, 512), Image.Resampling.BILINEAR)
+    rgba = thumb.convert("RGBA")
     arr_rgba = np.asarray(rgba, dtype=np.float32)
     alpha = arr_rgba[:, :, 3]
     rgb = arr_rgba[:, :, :3]
