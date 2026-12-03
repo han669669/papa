@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
-import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import type { QaDefect } from "@papa/domain";
 import { deriveQaStatus } from "@papa/domain";
 import { createDataApiDb } from "./db/rls.js";
@@ -20,6 +20,7 @@ export interface RenderWorkerDeps {
   store: PapaStore;
   falClient: FalClient;
   uploadMedia(key: string, body: Uint8Array, contentType: string): Promise<void>;
+  deleteMedia?(key: string): Promise<void>;
   invokePixels(payload: Record<string, unknown>): Promise<Record<string, unknown>>;
   fetchImageBytes(url: string): Promise<{ bytes: Uint8Array; contentType: string }>;
 }
@@ -74,6 +75,9 @@ export async function processRenderMessage(deps: RenderWorkerDeps, msg: RenderQu
 
     await deps.invokePixels({ action: "verify_s3_4x5", key: rawKey });
     await deps.invokePixels({ action: "photo_finish_s3", key: rawKey, output_key: finalKey });
+    if (deps.deleteMedia) {
+      await deps.deleteMedia(rawKey).catch(() => {});
+    }
 
     const defects: QaDefect[] = [];
     if (record.creative.treatment === "headline") {
@@ -137,6 +141,9 @@ export async function handler(event: { Records?: Array<{ body?: string }> }): Pr
           SSEKMSKeyId: byokKmsKeyArn,
         }),
       );
+    },
+    async deleteMedia(key) {
+      await s3.send(new DeleteObjectCommand({ Bucket: mediaBucket, Key: key }));
     },
     async invokePixels(payload) {
       const out = await lambda.send(

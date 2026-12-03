@@ -50,6 +50,14 @@ export class PapaStack extends Stack {
       enforceSSL: true,
       objectOwnership: s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
       versioned: isProd,
+      lifecycleRules: isProd
+        ? [
+            {
+              noncurrentVersionExpiration: Duration.days(7),
+              expiredObjectDeleteMarker: true,
+            },
+          ]
+        : undefined,
       removalPolicy,
       autoDeleteObjects: !isProd,
     });
@@ -397,6 +405,7 @@ export class PapaStack extends Stack {
 
     grantDataApi(renderWorker);
     mediaBucket.grantReadWrite(renderWorker, "obj/*");
+    mediaBucket.grantDelete(renderWorker, "obj/*");
     dataKey.grantEncryptDecrypt(renderWorker);
     pixelFunction.grantInvoke(renderWorker);
     renderWorker.addEventSource(new lambdaEvents.SqsEventSource(renderQueue, { batchSize: 1 }));
