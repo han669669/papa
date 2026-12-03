@@ -37,6 +37,7 @@ export interface McpContext {
   grantId: string;
   scopeMode: string;
   store?: PapaStore;
+  deleteMediaKeys?: (keys: string[]) => Promise<void>;
 }
 
 const MCP_TOOLS = [
@@ -506,6 +507,9 @@ export async function handleMcpMessage(
       if (!UUID_RE.test(refId)) return rpcError(id, -32602, "refId must be a valid UUID.");
       const res = await ctx.store.deleteVisualReference(ctx.orgId, ctx.actorSub, refId);
       if (!res.deleted) return rpcError(id, -32602, "Visual reference not found in active organisation.");
+      if (res.mediaKey && ctx.deleteMediaKeys) {
+        await ctx.deleteMediaKeys([res.mediaKey]).catch(() => {});
+      }
       return textResult(id, { ok: true, deletedId: refId });
     }
     if (name === "workspace_search") {

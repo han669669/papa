@@ -178,6 +178,9 @@ export function createApp(config: AppConfig) {
       grantId: grant.grantId,
       scopeMode: grant.scopeMode,
       store,
+      deleteMediaKeys: config.exportStorage
+        ? (keys) => config.exportStorage!.deleteMediaKeys(keys)
+        : undefined,
     });
     if (res.status === 202) {
       return c.body(null, 202);
@@ -675,17 +678,21 @@ export function createApp(config: AppConfig) {
     let status: "verified" | "rejected" = "verified";
 
     if (config.invokePixels) {
+      let out: Record<string, unknown>;
       try {
-        const out = await config.invokePixels({ action: "verify_reference_s3", key: existing.mediaKey });
-        if (out.ok === true && typeof out.width === "number" && typeof out.height === "number") {
-          width = out.width;
-          height = out.height;
-          aspectRatio = typeof out.aspect_ratio === "string" ? out.aspect_ratio : (width / height).toFixed(4);
-          status = "verified";
-        } else {
-          status = "rejected";
-        }
+        out = await config.invokePixels({ action: "verify_reference_s3", key: existing.mediaKey });
       } catch {
+        return c.json(
+          { error: "pixel_service_unavailable", message: "Reference verification is temporarily unavailable; please retry." },
+          503,
+        );
+      }
+      if (out.ok === true && typeof out.width === "number" && typeof out.height === "number") {
+        width = out.width;
+        height = out.height;
+        aspectRatio = typeof out.aspect_ratio === "string" ? out.aspect_ratio : (width / height).toFixed(4);
+        status = "verified";
+      } else {
         status = "rejected";
       }
     }

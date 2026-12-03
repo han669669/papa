@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import {
   canPromoteToFinal,
   deriveQaStatus,
@@ -2822,41 +2822,51 @@ export class PgPapaStore implements PapaStore {
 
   async searchWorkspace(orgId: string, input: SearchQueryInput): Promise<SearchHit[]> {
     const cap = Math.min(200, Math.max(input.limit * 4, 50));
+    const qPattern = `%${input.q.trim().replace(/[%_\\]/g, "\\$&")}%`;
     return withTenantTx(this.db, orgId, async (tx) => {
       const bRows = await tx
         .select()
         .from(brands)
-        .where(input.brandId ? and(eq(brands.orgId, orgId), eq(brands.id, input.brandId)) : eq(brands.orgId, orgId))
+        .where(
+          and(
+            eq(brands.orgId, orgId),
+            input.brandId ? eq(brands.id, input.brandId) : undefined,
+            or(ilike(brands.name, qPattern), ilike(brands.slug, qPattern)),
+          ),
+        )
         .limit(cap);
       const pRows = await tx
         .select()
         .from(brandProducts)
         .where(
-          input.brandId
-            ? and(eq(brandProducts.orgId, orgId), eq(brandProducts.brandId, input.brandId))
-            : eq(brandProducts.orgId, orgId),
+          and(
+            eq(brandProducts.orgId, orgId),
+            input.brandId ? eq(brandProducts.brandId, input.brandId) : undefined,
+            or(ilike(brandProducts.name, qPattern), ilike(brandProducts.summary, qPattern)),
+          ),
         )
         .limit(cap);
       const fRows = await tx
         .select()
         .from(brandFacts)
         .where(
-          input.brandId
-            ? and(eq(brandFacts.orgId, orgId), eq(brandFacts.brandId, input.brandId))
-            : eq(brandFacts.orgId, orgId),
+          and(
+            eq(brandFacts.orgId, orgId),
+            input.brandId ? eq(brandFacts.brandId, input.brandId) : undefined,
+            or(ilike(brandFacts.claim, qPattern), ilike(brandFacts.sourceQuote, qPattern)),
+          ),
         )
         .limit(cap);
       const rRows = await tx
         .select()
         .from(visualReferences)
         .where(
-          input.brandId
-            ? and(
-                eq(visualReferences.orgId, orgId),
-                eq(visualReferences.status, "verified"),
-                eq(visualReferences.brandId, input.brandId),
-              )
-            : and(eq(visualReferences.orgId, orgId), eq(visualReferences.status, "verified")),
+          and(
+            eq(visualReferences.orgId, orgId),
+            eq(visualReferences.status, "verified"),
+            input.brandId ? eq(visualReferences.brandId, input.brandId) : undefined,
+            or(ilike(visualReferences.label, qPattern), ilike(visualReferences.kind, qPattern)),
+          ),
         )
         .limit(cap);
       const docs: SearchHit[] = [

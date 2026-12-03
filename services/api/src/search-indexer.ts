@@ -100,7 +100,14 @@ export function createOpenSearchSink(endpoint: string, region: string): SearchIn
       await signedRequest(
         "POST",
         `/${encodeURIComponent(index)}/_delete_by_query`,
-        JSON.stringify({ query: { term: { org_id: orgId } } }),
+        JSON.stringify({
+          query: {
+            bool: {
+              should: [{ term: { "org_id.keyword": orgId } }, { term: { org_id: orgId } }],
+              minimum_should_match: 1,
+            },
+          },
+        }),
       );
     },
   };
