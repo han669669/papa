@@ -36,6 +36,7 @@ export async function queueRender(
   }
   const job = await store.queueRenderJob(orgId, actorSub, creativeId);
   if (!job) return fail(404, "not_found");
+  if (job === "busy") return fail(409, "render_in_progress", "This image is being made. Wait until it is ready or failed.");
   if (deps.enqueueRender) {
     try {
       await deps.enqueueRender({ orgId, jobId: job.id, creativeId });

@@ -537,6 +537,8 @@ try {
       const other = (await tool("creatives_list", { batchId: mcpBatchId })).data.creatives[0];
       const queued = await tool("creative_render", { creativeId: other.id });
       expect(queued.data?.job?.id, `creative_render -> ${queued.error}`);
+      const twice = await tool("creative_render", { creativeId: other.id });
+      expect(twice.error && !twice.data, "a second render of the same image was accepted");
       let made;
       for (let i = 0; i < 60; i += 1) {
         await new Promise((r) => setTimeout(r, 5000));

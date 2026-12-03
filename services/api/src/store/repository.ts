@@ -161,6 +161,13 @@ export interface CreativeRecord {
   updatedAt: string;
 }
 
+const RENDER_STUCK_AFTER_MS = 15 * 60 * 1000;
+
+/** A queued render blocks a second one, so one image is paid for once. A job stuck for 15 minutes can be sent again. */
+function renderIsRunning(productionState: string, updatedAt: string | Date): boolean {
+  return productionState === "queued" && Date.now() - new Date(updatedAt).getTime() < RENDER_STUCK_AFTER_MS;
+}
+
 export interface RenderJobRecord {
   id: string;
   orgId: string;
@@ -418,7 +425,7 @@ export interface PapaStore {
     orgId: string,
     creativeId: string,
   ): Promise<{ creative: CreativeRecord; batch: CreativeBatchRecord } | null>;
-  queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | null>;
+  queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | "busy" | null>;
   claimRenderJob(orgId: string, jobId: string): Promise<boolean>;
   completeRenderJob(
     orgId: string,
@@ -894,9 +901,10 @@ export class MemoryPapaStore implements PapaStore {
     return { creative, batch };
   }
 
-  async queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | null> {
+  async queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | "busy" | null> {
     const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
     if (!creative) return null;
+    if (renderIsRunning(creative.productionState, creative.updatedAt)) return "busy";
     const now = new Date().toISOString();
     const job: RenderJobRecord = {
       id: randomUUID(),
@@ -2133,14 +2141,17 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | null> {
+  async queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | "busy" | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
+      // The row lock makes two requests for one creative run one after the other, so only one job is made.
       const [existing] = await tx
-        .select({ id: creatives.id })
+        .select({ id: creatives.id, productionState: creatives.productionState, updatedAt: creatives.updatedAt })
         .from(creatives)
         .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)))
-        .limit(1);
+        .limit(1)
+        .for("update");
       if (!existing) return null;
+      if (renderIsRunning(existing.productionState, existing.updatedAt)) return "busy";
       const [jobRow] = await tx
         .insert(jobs)
         .values({
