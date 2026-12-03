@@ -1,0 +1,34 @@
+@import "tailwindcss";
+@import "@fontsource-variable/plus-jakarta-sans/wght.css";
+
+@theme inline {
+  --font-sans: "Plus Jakarta Sans Variable", "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-chalk: #F5F3EE;
+  --color-chalk-tint: #ECE8DF;
+  --color-ink: #191B19;
+  --color-ink-deep: #111211;
+  --color-stone: #DDDAD1;
+  --color-cobalt: #3659CF;
+  --color-cobalt-hover: #2947AD;
+}
+
+@layer base {
+  html {
+    font-optical-sizing: auto;
+    scroll-behavior: smooth;
+  }
+  body {
+    background-color: #F5F3EE;
+    color: #191B19;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+  h1, h2, h3 {
+    text-wrap: balance;
+  }
+  p {
+    text-wrap: pretty;
+  }
+}
