@@ -1080,8 +1080,8 @@ export function App() {
     <div className="min-h-screen bg-background text-foreground flex flex-col">
       {/* Studio Top Bar */}
       <header className="sticky top-0 z-30 border-b border-border bg-background/90 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center gap-6">
+        <div className="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2 sm:px-6 lg:px-8">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
             <a
               href="/"
               onClick={(e) => {
@@ -1657,9 +1657,30 @@ export function App() {
               <p className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">
                 Client Handoff & Portability
               </p>
-              <h1 className="mt-1 text-2xl font-semibold tracking-[-0.025em]">
-                Review links and export packs
-              </h1>
+              <div className="mt-1 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+                <h1 className="text-2xl font-semibold tracking-[-0.025em]">
+                  Review links and export packs
+                </h1>
+                {batches.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    <Label htmlFor="share-batch-select" className="text-[12px] text-muted-foreground">
+                      Target batch
+                    </Label>
+                    <select
+                      id="share-batch-select"
+                      value={selectedBatchId || batches[0]?.id || ""}
+                      onChange={(e) => setSelectedBatchId(e.target.value)}
+                      className="h-8 rounded-md border border-input bg-card px-2.5 text-[12px] text-foreground shadow-xs"
+                    >
+                      {batches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.title}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="grid gap-6 lg:grid-cols-2">
@@ -1708,13 +1729,20 @@ export function App() {
                           </p>
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">
-                          <Button
-                            variant="ghost"
-                            size="icon-compact"
-                            aria-label="Copy link"
-                            leadingIcon={copiedId === s.id ? Check : Copy}
-                            onClick={() => handleCopy(s.id, s.reviewPath)}
-                          />
+                          {(s.reviewPath.startsWith("/") || s.reviewPath.startsWith("http")) && (
+                            <Button
+                              variant="ghost"
+                              size="icon-compact"
+                              aria-label="Copy link"
+                              onClick={() => handleCopy(s.id, s.reviewPath)}
+                            >
+                              {copiedId === s.id ? (
+                                <Check className="h-3.5 w-3.5" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                              )}
+                            </Button>
+                          )}
                           {s.status === "active" && (
                             <Button
                               variant="destructive"
@@ -2089,15 +2117,15 @@ export function App() {
 
                 <div className="space-y-2.5 border-t border-border pt-4">
                   {isLiveConnected &&
-                    (lightboxCreative.productionState === "validated" ||
-                      lightboxCreative.productionState === "failed") && (
+                    lightboxCreative.productionState !== "queued" &&
+                    lightboxCreative.productionState !== "generating" && (
                       <Button
                         variant="primary"
                         size="default"
                         className="w-full"
                         onClick={() => void handleQueueLiveRender(lightboxCreative.id)}
                       >
-                        Queue live render
+                        {mediaUrls[lightboxCreative.id] ? "Re-render creative" : "Queue live render"}
                       </Button>
                     )}
 
