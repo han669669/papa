@@ -13,6 +13,8 @@ interface ReviewAd {
 
 interface ReviewView {
   label: string;
+  /** False on a view-only link. Missing means the link can decide. */
+  canApprove?: boolean;
   batch: { title: string };
   creatives: ReviewAd[];
 }
@@ -37,7 +39,10 @@ const STATE_LABEL: Record<string, string> = {
 
 export function ReviewPage({ token }: { token: string }) {
   const [apiUrl] = useState(() => readLiveAuthConfig()?.apiUrl ?? null);
-  const [view, setView] = useState<ReviewView | null>(apiUrl ? null : DEMO_VIEW);
+  const [view, setView] = useState<ReviewView | null>(
+    // A demo link has no server, so the link itself says if it is view-only.
+    apiUrl ? null : { ...DEMO_VIEW, canApprove: !token.startsWith("papa_sh_demo_view_") },
+  );
   const [missing, setMissing] = useState(false);
   const [index, setIndex] = useState(0);
   const [asking, setAsking] = useState(false);
@@ -224,7 +229,9 @@ export function ReviewPage({ token }: { token: string }) {
         {message && (
           <p role="alert" className="mb-3 text-[14px] text-[#B45309]">{message}</p>
         )}
-        {asking ? (
+        {view.canApprove === false ? (
+          <p className="py-3 text-center text-[14px] text-[#6B6D66]">This link is for viewing only.</p>
+        ) : asking ? (
           <form
             onSubmit={(event) => {
               event.preventDefault();

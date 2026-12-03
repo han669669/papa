@@ -183,6 +183,7 @@ export interface ShareLinkRecord {
   batchId: string;
   label: string;
   status: string;
+  canApprove: boolean;
   expiresAt: string;
   createdAt: string;
   revokedAt: string | null;
@@ -190,6 +191,7 @@ export interface ShareLinkRecord {
 
 export interface PublicShareView {
   label: string;
+  canApprove: boolean;
   expiresAt: string;
   batch: {
     id: string;
@@ -450,7 +452,7 @@ export interface PapaStore {
     rawToken: string,
     creativeId: string,
     input: SetApprovalInput,
-  ): Promise<CreativeRecord | "stale" | null>;
+  ): Promise<CreativeRecord | "stale" | "view_only" | null>;
 
   listExports(orgId: string): Promise<ExportRequestRecord[]>;
   getExport(orgId: string, exportId: string): Promise<ExportRequestRecord | null>;
@@ -971,6 +973,7 @@ export class MemoryPapaStore implements PapaStore {
         batchId: s.batchId,
         label: s.label,
         status: s.status,
+        canApprove: s.canApprove,
         expiresAt: s.expiresAt,
         createdAt: s.createdAt,
         revokedAt: s.revokedAt,
@@ -992,6 +995,7 @@ export class MemoryPapaStore implements PapaStore {
       batchId: input.batchId,
       label: input.label,
       status: "active",
+      canApprove: input.canApprove,
       expiresAt: new Date(now.getTime() + input.expiresInHours * 3600_000).toISOString(),
       createdAt: now.toISOString(),
       revokedAt: null,
@@ -1013,6 +1017,7 @@ export class MemoryPapaStore implements PapaStore {
       batchId: share.batchId,
       label: share.label,
       status: share.status,
+      canApprove: share.canApprove,
       expiresAt: share.expiresAt,
       createdAt: share.createdAt,
       revokedAt: share.revokedAt,
@@ -1042,6 +1047,7 @@ export class MemoryPapaStore implements PapaStore {
       }));
     return {
       label: share.label,
+      canApprove: share.canApprove,
       expiresAt: share.expiresAt,
       batch: {
         id: batch.id,
@@ -1058,12 +1064,13 @@ export class MemoryPapaStore implements PapaStore {
     rawToken: string,
     creativeId: string,
     input: SetApprovalInput,
-  ): Promise<CreativeRecord | "stale" | null> {
+  ): Promise<CreativeRecord | "stale" | "view_only" | null> {
     const hash = hashShareToken(rawToken);
     const share = this.sharesList.find(
       (s) => s.tokenHash === hash && s.status === "active" && new Date(s.expiresAt).getTime() > Date.now(),
     );
     if (!share) return null;
+    if (!share.canApprove) return "view_only";
     const creative = this.creativesList.find(
       (c) => c.orgId === share.orgId && c.batchId === share.batchId && c.id === creativeId,
     );
@@ -2281,6 +2288,7 @@ export class PgPapaStore implements PapaStore {
         batchId: r.batchId,
         label: r.label,
         status: r.status,
+        canApprove: r.canApprove,
         expiresAt: r.expiresAt.toISOString(),
         createdAt: r.createdAt.toISOString(),
         revokedAt: r.revokedAt ? r.revokedAt.toISOString() : null,
@@ -2310,6 +2318,7 @@ export class PgPapaStore implements PapaStore {
           tokenHash: hashShareToken(rawToken),
           label: input.label,
           status: "active",
+          canApprove: input.canApprove,
           expiresAt,
         })
         .returning();
@@ -2329,6 +2338,7 @@ export class PgPapaStore implements PapaStore {
           batchId: row.batchId,
           label: row.label,
           status: row.status,
+          canApprove: row.canApprove,
           expiresAt: row.expiresAt.toISOString(),
           createdAt: row.createdAt.toISOString(),
           revokedAt: null,
@@ -2361,6 +2371,7 @@ export class PgPapaStore implements PapaStore {
         batchId: row.batchId,
         label: row.label,
         status: row.status,
+        canApprove: row.canApprove,
         expiresAt: row.expiresAt.toISOString(),
         createdAt: row.createdAt.toISOString(),
         revokedAt: row.revokedAt ? row.revokedAt.toISOString() : null,
@@ -2394,6 +2405,7 @@ export class PgPapaStore implements PapaStore {
         .orderBy(desc(creatives.createdAt));
       return {
         label: share.label,
+        canApprove: share.canApprove,
         expiresAt: share.expiresAt.toISOString(),
         batch: {
           id: batch.id,
@@ -2421,12 +2433,13 @@ export class PgPapaStore implements PapaStore {
     rawToken: string,
     creativeId: string,
     input: SetApprovalInput,
-  ): Promise<CreativeRecord | "stale" | null> {
+  ): Promise<CreativeRecord | "stale" | "view_only" | null> {
     const tokenHash = hashShareToken(rawToken);
     return this.db.transaction(async (tx) => {
       await tx.execute(sql`SELECT set_config('app.share_token_hash', ${tokenHash}, true)`);
       const [share] = await tx.select().from(shareLinks).where(eq(shareLinks.tokenHash, tokenHash)).limit(1);
       if (!share || share.status !== "active" || share.expiresAt.getTime() <= Date.now()) return null;
+      if (!share.canApprove) return "view_only";
       await tx.execute(sql`SELECT set_config('app.org_id', ${share.orgId}, true)`);
       // Hold the link row until this decision commits, so a revoke cannot land between the check and the write.
       const [live] = await tx

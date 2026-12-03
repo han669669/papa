@@ -183,6 +183,7 @@ export const shareLinks = pgTable("share_links", {
   tokenHash: text("token_hash").notNull().unique(),
   label: text("label").notNull(),
   status: text("status").notNull().default("active"),
+  canApprove: boolean("can_approve").notNull().default(true),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   revokedAt: timestamp("revoked_at", { withTimezone: true }),

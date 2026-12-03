@@ -18,6 +18,10 @@ One repository variable is necessary (Settings, Secrets and variables, Actions, 
 
 After a deploy, run the live test: `PAPA_E2E_STACK=PapaDevStack npm run test:e2e:live`.
 
+## Database changes
+
+The deploy does not change the database. Apply a new file in `services/api/src/db/migrations/` to the stage as the database owner before the code that needs it merges. Each file is additive and safe to run again.
+
 ## Production: manual
 
 Production needs the owner's approval each time. It is not deployed from a workflow.

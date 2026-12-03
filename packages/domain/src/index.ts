@@ -177,6 +177,8 @@ export const CreateShareLinkInputSchema = z.object({
   batchId: z.string().uuid(),
   label: z.string().trim().min(2).max(120),
   expiresInHours: z.number().int().min(1).max(720).default(168),
+  /** False makes a view-only link: the holder sees the ads and cannot decide. */
+  canApprove: z.boolean().default(true),
 });
 export type CreateShareLinkInput = z.infer<typeof CreateShareLinkInputSchema>;
 
