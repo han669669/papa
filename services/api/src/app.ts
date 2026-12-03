@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { CognitoJwtVerifier } from "aws-jwt-verify";
 import { Hono } from "hono";
 import {
@@ -19,6 +20,7 @@ import {
   SearchEntityTypeSchema,
   SearchQueryInputSchema,
   SetApprovalInputSchema,
+  ShareDecisionInputSchema,
   StoreByokKeyInputSchema,
 } from "@papa/domain";
 import { handleMcpMessage } from "./mcp/server.js";
@@ -576,16 +578,58 @@ export function createApp(config: AppConfig) {
   });
 
   // Public revocable client review endpoint — returns only client-safe fields (no prompts, secrets, or emails).
+  // The client review link. The token is the only credential, so each answer holds the least it can.
+  const shareToken = (raw: string | undefined) => (raw && raw.length >= 16 && raw.length <= 128 ? raw : null);
+  // The client names the image they saw by this value. The storage key itself never leaves the server.
+  const imageVersion = (mediaKey: string) => createHash("sha256").update(mediaKey).digest("hex").slice(0, 32);
+
   app.get("/r/:token", async (c) => {
     c.header("Cache-Control", "no-store");
+    c.header("Referrer-Policy", "no-referrer");
     if (!store) return c.json({ error: "not_found" }, 404);
-    const token = c.req.param("token");
-    if (!token || token.length < 16 || token.length > 128) {
-      return c.json({ error: "not_found" }, 404);
-    }
+    const token = shareToken(c.req.param("token"));
+    if (!token) return c.json({ error: "not_found" }, 404);
     const view = await store.getPublicShareView(token);
     if (!view) return c.json({ error: "not_found" }, 404);
-    return c.json(view);
+    const storage = config.exportStorage;
+    const creatives = await Promise.all(
+      view.creatives.map(async ({ mediaKey, ...creative }) => {
+        // A client sees an image only after it passed its checks.
+        const visible = Boolean(storage && mediaKey && creative.qaStatus === "pass");
+        return {
+          ...creative,
+          imageUrl: visible ? await storage!.presignDownload(mediaKey!, 300) : null,
+          imageVersion: visible ? imageVersion(mediaKey!) : null,
+        };
+      }),
+    );
+    return c.json({ ...view, creatives });
+  });
+
+  app.post("/r/:token/creatives/:creativeId/decision", async (c) => {
+    c.header("Cache-Control", "no-store");
+    if (!store) return c.json({ error: "not_found" }, 404);
+    const token = shareToken(c.req.param("token"));
+    const creativeId = c.req.param("creativeId");
+    if (!token || !UUID_RE.test(creativeId)) return c.json({ error: "not_found" }, 404);
+    const parsed = ShareDecisionInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const view = await store.getPublicShareView(token);
+    const seen = view?.creatives.find(
+      (cr) => cr.id === creativeId && cr.mediaKey && imageVersion(cr.mediaKey) === parsed.data.imageVersion,
+    );
+    if (!view) return c.json({ error: "not_found" }, 404);
+    const stale = () =>
+      c.json({ error: "stale_image", message: "This image changed. Look at the new one, then decide." }, 409);
+    if (!seen) return view.creatives.some((cr) => cr.id === creativeId) ? stale() : c.json({ error: "not_found" }, 404);
+    const creative = await store.setCreativeApprovalByShare(token, creativeId, {
+      approvalState: parsed.data.decision,
+      note: parsed.data.note,
+      reviewedMediaKey: seen.mediaKey!,
+    });
+    if (!creative) return c.json({ error: "not_found" }, 404);
+    if (creative === "stale") return stale();
+    return c.json({ creative: { id: creative.id, approvalState: creative.approvalState } });
   });
 
   app.get("/v1/orgs/:orgId/exports", async (c) => {
@@ -609,20 +653,19 @@ export function createApp(config: AppConfig) {
       if (!config.invokePixels) return c.json({ error: "pixel_service_not_configured" }, 503);
       const creatives = await store!.listCreatives(member.orgId, parsed.data.batchId);
       packItems = creatives
-        // A final that failed its checks, or that a reviewer sent back, does not ship.
+        // Only a final that passed its checks and that a person approved goes into a pack.
         .filter(
           (cr) =>
             cr.stage === "final" &&
             cr.mediaKey &&
             cr.qaStatus === "pass" &&
-            cr.approvalState !== "changes_requested" &&
-            cr.approvalState !== "rejected",
+            cr.approvalState === "approved",
         )
         .slice(0, 20)
         .map((cr, index) => ({ key: cr.mediaKey!, name: `final-${String(index + 1).padStart(2, "0")}` }));
       if (creatives.length === 0) return c.json({ error: "batch_not_found" }, 404);
       if (packItems.length === 0) {
-        return c.json({ error: "no_finals_ready", message: "Make at least one final image first." }, 409);
+        return c.json({ error: "no_finals_ready", message: "Approve at least one final image first." }, 409);
       }
     }
     const exp = await store!.createExport(member.orgId, user.sub, parsed.data);

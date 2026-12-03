@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* global Buffer, fetch, setTimeout, URLSearchParams, sessionStorage, localStorage */
+/* global Buffer, fetch, setTimeout, URLSearchParams, sessionStorage, localStorage, window */
 // Live end-to-end check of signed-in flows and an outside MCP client against a deployed stage.
 // It creates one temporary Cognito user and one temporary app client, and removes both
 // (and the test workspace) at the end. Needs AWS credentials for the target account.
@@ -435,16 +435,56 @@ try {
       writeFileSync("e2e-live-final.png", bytes);
     });
 
-    await step("review: link shows the work without internal fields, then revokes", async () => {
+    await step("export: a final that nobody approved stays out of the pack", async () => {
+      const exp = await post("/exports", { scope: "batch_pack", batchId });
+      expect(exp.status === 409, `export with an unapproved final -> ${exp.status}`);
+    });
+
+    await step("review: a client sees the ads on the link, approves the final, and the link revokes", async () => {
       const share = await post("/shares", { batchId, label: "E2E client review" });
       expect(share.status === 201, `share -> ${share.status}`);
-      const pub = await fetch(`${API}${share.json.reviewPath}`);
+      const link = `${API}${share.json.reviewPath}`;
+      const pub = await fetch(link);
       const text = await pub.text();
       expect(pub.status === 200, `review -> ${pub.status}`);
-      expect(!/prompt|example\.com|@/.test(text.replace(/https:\/\/[^"]*/g, "")), "review view leaks internal fields");
+      expect(!/prompt|example\.com|@|mediaKey/.test(text.replace(/https:\/\/[^"]*/g, "")), "review view leaks internal fields");
+      const final = JSON.parse(text).creatives.find((c) => c.id === finalId);
+      expect(final?.imageUrl && final.imageVersion, "the link shows no image for the final");
+      expect((await fetch(final.imageUrl)).ok, "the image on the link does not load");
+      const decide = (path, body) =>
+        fetch(`${link}/creatives/${path}/decision`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      const unseen = await decide(finalId, { decision: "approved", imageVersion: "0".repeat(32) });
+      expect(unseen.status === 409, `client approval of an image not seen -> ${unseen.status}`);
+      const outside = await decide("00000000-0000-4000-8000-000000000000", { decision: "approved", imageVersion: final.imageVersion });
+      expect(outside.status === 404, `client decision outside the shared brief -> ${outside.status}`);
+
+      const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+      const page = await phone.newPage();
+      const errors = [];
+      page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+      await page.goto(`${WEB}${share.json.reviewPath}`, { waitUntil: "networkidle" });
+      await page.getByRole("button", { name: "Approve", exact: true }).waitFor({ timeout: 15000 });
+      expect(await page.locator("img").first().evaluate((img) => img.complete && img.naturalWidth > 0), "the review page shows no image");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "the review page scrolls sideways");
+      await page.screenshot({ path: "e2e-live-review.png" });
+      for (let i = 0; i < 4; i += 1) {
+        if (await page.getByText(/Final/).first().isVisible().catch(() => false)) break;
+        await page.getByRole("button", { name: "Next ad" }).click();
+        await page.waitForTimeout(700);
+      }
+      await page.getByRole("button", { name: "Approve", exact: true }).click();
+      await page.getByText(/Final · Approved|decided/).first().waitFor({ timeout: 10000 });
+      await page.waitForTimeout(1500);
+      expect(errors.length === 0, `review page console errors: ${errors.join(" | ").slice(0, 300)}`);
+      await phone.close();
+      const after = (await get(`/creatives?batchId=${batchId}`)).json.creatives.find((c) => c.id === finalId);
+      expect(after.approvalState === "approved", `final after the client tap is ${after.approvalState}`);
+
       const revoke = await post(`/shares/${share.json.share.id}/revoke`);
       expect(revoke.status === 200, `revoke -> ${revoke.status}`);
-      expect((await fetch(`${API}${share.json.reviewPath}`)).status === 404, "revoked link still opens");
+      expect((await fetch(link)).status === 404, "revoked link still opens");
+      const late = await decide(finalId, { decision: "changes_requested", imageVersion: final.imageVersion });
+      expect(late.status === 404, `decision on a revoked link -> ${late.status}`);
     });
 
     await step("export: pack is a ZIP with the PNG, the JPEG and the manifest", async () => {

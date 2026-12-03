@@ -165,6 +165,14 @@ export const ResearchQueryInputSchema = z.object({
 });
 export type ResearchQueryInput = z.infer<typeof ResearchQueryInputSchema>;
 
+/** What the holder of a review link sends. The version names the image they saw. */
+export const ShareDecisionInputSchema = z.object({
+  decision: z.enum(["approved", "changes_requested"]),
+  note: z.string().trim().max(500).optional(),
+  imageVersion: z.string().regex(/^[0-9a-f]{32}$/),
+});
+export type ShareDecisionInput = z.infer<typeof ShareDecisionInputSchema>;
+
 export const CreateShareLinkInputSchema = z.object({
   batchId: z.string().uuid(),
   label: z.string().trim().min(2).max(120),

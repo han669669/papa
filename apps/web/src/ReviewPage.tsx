@@ -1,0 +1,273 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { readLiveAuthConfig } from "./lib/api-client.js";
+
+type Decision = "approved" | "changes_requested";
+
+interface ReviewAd {
+  id: string;
+  stage: "draft" | "final";
+  approvalState: string;
+  imageUrl: string | null;
+  imageVersion: string | null;
+}
+
+interface ReviewView {
+  label: string;
+  batch: { title: string };
+  creatives: ReviewAd[];
+}
+
+// Shown when the workspace runs with no API, so the demo link opens a real page.
+const DEMO_VIEW: ReviewView = {
+  label: "Demo",
+  batch: { title: "Sample ads" },
+  creatives: ["coldbrew", "oatlatte", "matcha"].map((name, index) => ({
+    id: `demo-${name}`,
+    stage: index === 0 ? "final" : "draft",
+    approvalState: "pending",
+    imageUrl: `/samples/${name}-800.webp`,
+    imageVersion: "demo",
+  })),
+};
+
+const STATE_LABEL: Record<string, string> = {
+  approved: "Approved",
+  changes_requested: "Changes asked",
+};
+
+export function ReviewPage({ token }: { token: string }) {
+  const [apiUrl] = useState(() => readLiveAuthConfig()?.apiUrl ?? null);
+  const [view, setView] = useState<ReviewView | null>(apiUrl ? null : DEMO_VIEW);
+  const [missing, setMissing] = useState(false);
+  const [index, setIndex] = useState(0);
+  const [asking, setAsking] = useState(false);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const rowRef = useRef<HTMLDivElement>(null);
+
+  const load = useCallback(async () => {
+    if (!apiUrl) return;
+    try {
+      const res = await fetch(`${apiUrl}/r/${encodeURIComponent(token)}`, { referrerPolicy: "no-referrer" });
+      if (!res.ok) return setMissing(true);
+      const data = (await res.json()) as ReviewView;
+      setView({ ...data, creatives: data.creatives.filter((ad) => ad.imageUrl) });
+    } catch {
+      setMessage("Could not load. Check your connection, then reload.");
+    }
+  }, [apiUrl, token]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const ads = view?.creatives ?? [];
+  const ad = ads[Math.min(index, ads.length - 1)];
+
+  function goTo(next: number) {
+    const row = rowRef.current;
+    const card = row?.children[next] as HTMLElement | undefined;
+    if (row && card) row.scrollTo({ left: card.offsetLeft - row.offsetLeft, behavior: "smooth" });
+  }
+
+  function onScroll() {
+    const row = rowRef.current;
+    if (!row) return;
+    const next = Math.round(row.scrollLeft / row.clientWidth);
+    if (next !== index) {
+      setIndex(next);
+      setAsking(false);
+      setMessage(null);
+    }
+  }
+
+  async function decide(decision: Decision) {
+    if (!ad || !view) return;
+    const text = note.trim();
+    if (apiUrl) {
+      setBusy(true);
+      try {
+        const res = await fetch(`${apiUrl}/r/${encodeURIComponent(token)}/creatives/${ad.id}/decision`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          referrerPolicy: "no-referrer",
+          body: JSON.stringify({ decision, imageVersion: ad.imageVersion, ...(text ? { note: text } : {}) }),
+        });
+        if (res.status === 409) {
+          await load();
+          setMessage("This image changed. Look at the new one, then decide.");
+          return;
+        }
+        if (!res.ok) {
+          setMessage(res.status === 404 ? "This link is no longer active." : "Could not save. Try again.");
+          return;
+        }
+      } catch {
+        setMessage("Could not save. Try again.");
+        return;
+      } finally {
+        setBusy(false);
+      }
+    }
+    setView({
+      ...view,
+      creatives: view.creatives.map((item) => (item.id === ad.id ? { ...item, approvalState: decision } : item)),
+    });
+    setAsking(false);
+    setNote("");
+    setMessage(null);
+    if (index < ads.length - 1) goTo(index + 1);
+  }
+
+  const shell = "flex min-h-dvh flex-col bg-[#FBFAF7] text-[#191B19]";
+  const wordmark = (
+    <p className="text-[18px] font-medium tracking-[-0.04em]">
+      Papa<span className="text-[#3659CF]">.</span>
+    </p>
+  );
+
+  if (missing || (view && ads.length === 0)) {
+    return (
+      <main className={`${shell} items-center justify-center px-6 text-center`}>
+        {wordmark}
+        <h1 className="mt-6 text-[28px] font-medium leading-[1.1] tracking-[-0.04em]">
+          {missing ? "This link is not active." : "Nothing to review yet."}
+        </h1>
+        <p className="mt-3 max-w-[22rem] text-[15px] text-[#6B6D66]">
+          {missing ? "It expired or was switched off. Ask the sender for a new one." : "The ads are still being made. Try again later."}
+        </p>
+      </main>
+    );
+  }
+
+  if (!view || !ad) {
+    return (
+      <main className={`${shell} items-center justify-center px-6 text-center`}>
+        {wordmark}
+        <p role="status" className="mt-4 text-[15px] text-[#6B6D66]">{message ?? "Loading"}</p>
+      </main>
+    );
+  }
+
+  const decided = STATE_LABEL[ad.approvalState];
+  const done = ads.filter((item) => STATE_LABEL[item.approvalState]).length;
+
+  return (
+    <main className={shell}>
+      <header className="mx-auto flex w-full max-w-[560px] items-center justify-between px-5 pt-5">
+        {wordmark}
+        <p className="text-[13px] text-[#6B6D66]">
+          {done} of {ads.length} decided
+        </p>
+      </header>
+
+      <div className="mx-auto w-full max-w-[560px] px-5 pt-6">
+        <h1 dir="auto" className="text-[24px] font-medium leading-[1.1] tracking-[-0.035em]">{view.batch.title}</h1>
+      </div>
+
+      <div
+        ref={rowRef}
+        onScroll={onScroll}
+        role="region"
+        tabIndex={0}
+        aria-label={`Ads to review. ${ads.length > 1 ? "Swipe or use the arrow keys to see the next one." : ""}`}
+        className="mx-auto mt-4 flex w-full max-w-[560px] snap-x snap-mandatory overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
+        {ads.map((item, i) => (
+          <div key={item.id} className="w-full flex-none snap-center px-5">
+            <img
+              src={item.imageUrl!}
+              alt={`Ad ${i + 1} of ${ads.length}, ${item.stage === "final" ? "final" : "draft"}`}
+              draggable={false}
+              className="aspect-[4/5] w-full rounded-2xl bg-[#ECE9E2] object-cover"
+            />
+          </div>
+        ))}
+      </div>
+
+      <div className="mx-auto flex w-full max-w-[560px] items-center justify-between px-5 pt-3">
+        <p className="text-[13px] text-[#6B6D66]">
+          {index + 1} of {ads.length} · {ad.stage === "final" ? "Final" : "Draft"}
+          {decided ? ` · ${decided}` : ""}
+        </p>
+        {ads.length > 1 && (
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              aria-label="Previous ad"
+              disabled={index === 0}
+              onClick={() => goTo(index - 1)}
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-[#F1EFE9] text-[18px] transition-colors hover:bg-[#E6E3DB] disabled:opacity-35"
+            >
+              ←
+            </button>
+            <button
+              type="button"
+              aria-label="Next ad"
+              disabled={index === ads.length - 1}
+              onClick={() => goTo(index + 1)}
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-[#F1EFE9] text-[18px] transition-colors hover:bg-[#E6E3DB] disabled:opacity-35"
+            >
+              →
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="sticky bottom-0 mx-auto mt-auto w-full max-w-[560px] bg-[#FBFAF7] px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-4">
+        {message && (
+          <p role="alert" className="mb-3 text-[14px] text-[#B45309]">{message}</p>
+        )}
+        {asking ? (
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void decide("changes_requested");
+            }}
+            className="space-y-2"
+          >
+            <label htmlFor="review-note" className="text-[14px] text-[#6B6D66]">What should change?</label>
+            <textarea
+              id="review-note"
+              value={note}
+              onChange={(event) => setNote(event.target.value)}
+              maxLength={500}
+              rows={3}
+              autoFocus
+              required
+              className="block w-full rounded-2xl border border-[#E6E3DB] bg-white p-3 text-[16px] outline-none focus-visible:border-[#191B19]"
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <button type="button" onClick={() => setAsking(false)} className="h-12 rounded-full bg-[#F1EFE9] text-[15px] font-medium">
+                Back
+              </button>
+              <button type="submit" disabled={busy} className="h-12 rounded-full bg-[#191B19] text-[15px] font-medium text-[#FBFAF7] disabled:opacity-50">
+                Send
+              </button>
+            </div>
+          </form>
+        ) : (
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setAsking(true)}
+              className="h-12 rounded-full bg-[#F1EFE9] text-[15px] font-medium transition-colors hover:bg-[#E6E3DB] active:scale-[0.98] disabled:opacity-50"
+            >
+              Ask for changes
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void decide("approved")}
+              className="h-12 rounded-full bg-[#191B19] text-[15px] font-medium text-[#FBFAF7] transition-colors hover:bg-black active:scale-[0.98] disabled:opacity-50"
+            >
+              Approve
+            </button>
+          </div>
+        )}
+      </div>
+    </main>
+  );
+}

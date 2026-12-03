@@ -500,7 +500,7 @@ export function App() {
               id: s.id,
               label: s.label,
               status: s.status,
-              reviewPath: "(token shown once on creation)",
+              reviewPath: "Link shown once, when made",
             })),
           );
         }
@@ -1019,7 +1019,7 @@ export function App() {
         })),
       ...visualRefs
         .filter((r) => r.label.toLowerCase().includes(lower))
-        .map((r) => ({ entityType: "visual_reference", entityId: r.id, title: r.label, snippet: r.kind === "product_lock" ? "Product lock" : r.kind === "logo" ? "Logo" : r.kind === "packaging" ? "Packaging" : "Photo" })),
+        .map((r) => ({ entityType: "visual_reference", entityId: r.id, title: r.label, snippet: r.kind === "product_lock" ? "Product photo" : r.kind === "logo" ? "Logo" : r.kind === "packaging" ? "Packaging" : "Photo" })),
     ];
     setSearchHits(localHits);
   }
@@ -1048,7 +1048,7 @@ export function App() {
             id: res.share.id,
             label: res.share.label,
             status: res.share.status,
-            reviewPath: `${liveConfig.apiUrl}${res.reviewPath}`,
+            reviewPath: `${window.location.origin}${res.reviewPath}`,
           },
           ...prev,
         ]);
@@ -1064,7 +1064,7 @@ export function App() {
       id: `sh-${Date.now()}`,
       label,
       status: "active",
-      reviewPath: `/r/papa_sh_${Math.random().toString(36).slice(2, 12)}`,
+      reviewPath: `${window.location.origin}/r/papa_sh_demo_${Math.random().toString(36).slice(2, 12)}`,
     };
     setShares((prev) => [item, ...prev]);
     setShareLabel("");
@@ -1395,6 +1395,14 @@ export function App() {
     if (studioFilter === "finals") return item.stage === "final";
     return true;
   });
+
+  // In the open ad, a swipe or an arrow key moves to the next ad in the list.
+  const lightboxIndex = filteredCreatives.findIndex((item) => item.id === lightboxCreativeId);
+  const stepLightbox = (step: number) => {
+    const next = filteredCreatives[lightboxIndex + step];
+    if (lightboxIndex >= 0 && next) void handleOpenLightbox(next.id);
+  };
+  const swipeStart = useRef<{ x: number; y: number } | null>(null);
 
   const pendingDecisionCount = brandCreatives.filter(isNeedsDecision).length;
   const finalsReadyCount = brandCreatives.filter(
@@ -1826,11 +1834,11 @@ export function App() {
 
         {/* BRANDS TAB */}
         {tab === "brands" && (
-          <section aria-label="Brand Brain and Truth" className="space-y-6">
+          <section aria-label="Brand, products and facts" className="space-y-6">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
               <div>
                 <p className="text-[14px] text-muted-foreground">
-                  Brand Brain
+                  Brand
                 </p>
                 <h1 className="mt-1 text-[28px] font-medium leading-[1.05] tracking-[-0.04em] sm:text-[40px]">
                   {selectedBrand ? selectedBrand.name : "Brands"}
@@ -1872,7 +1880,7 @@ export function App() {
                   {[
                     ["Brand added", Boolean(selectedBrand)],
                     ["A product", brandProducts.length > 0],
-                    ["Product lock photo", hasVerifiedPackshot],
+                    ["A product photo", hasVerifiedPackshot],
                     ["A verified fact", brandFacts.some((f) => f.verified)],
                   ].map(([label, ok]) => (
                     <div
@@ -1957,11 +1965,11 @@ export function App() {
                     className="min-w-0 space-y-4"
                   >
                     <TabsList className="w-full justify-start overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                      <TabsTrigger value="truth">Products and facts</TabsTrigger>
-                      <TabsTrigger value="visuals">
+                      <TabsTrigger value="truth" className="flex-none px-3">Products and facts</TabsTrigger>
+                      <TabsTrigger value="visuals" className="flex-none px-3">
                         Photos ({brandVisualRefs.length})
                       </TabsTrigger>
-                      <TabsTrigger value="search">Search</TabsTrigger>
+                      <TabsTrigger value="search" className="flex-none px-3">Search</TabsTrigger>
                     </TabsList>
 
                     <TabsContent value="truth" className="min-w-0 space-y-6">
@@ -2137,7 +2145,7 @@ export function App() {
                                     {r.label}
                                   </p>
                                   <p className="font-mono text-[11px] text-muted-foreground">
-                                    {r.kind === "product_lock" ? "Product lock" : r.kind === "logo" ? "Logo" : "Packaging"}{r.dimensions ? ` · ${r.dimensions}` : ""}
+                                    {r.kind === "product_lock" ? "Product photo" : r.kind === "logo" ? "Logo" : "Packaging"}{r.dimensions ? ` · ${r.dimensions}` : ""}
                                   </p>
                                 </div>
                                 <Badge
@@ -2187,7 +2195,7 @@ export function App() {
                               aria-label="Photo type"
                               className="h-9 w-full min-w-0 rounded-lg border border-input bg-card px-2.5 text-[13px]"
                             >
-                              <option value="product_lock">Product lock</option>
+                              <option value="product_lock">Product photo</option>
                               <option value="packaging">Packaging</option>
                               <option value="logo">Logo</option>
                             </select>
@@ -2300,11 +2308,11 @@ export function App() {
                 <div>
                   <h2 className="text-[17px] font-medium tracking-[-0.01em]">Review links</h2>
                   <p className="text-[13px] text-muted-foreground">
-                    Clients see approved ads only. Notes and keys stay private. Revoke any time.
+                    Your client opens the link, sees the ads that passed checks, and approves or asks for changes. No sign-in. Switch a link off any time.
                   </p>
                 </div>
 
-                <form onSubmit={(e) => void handleCreateShare(e)} className="flex gap-2">
+                <form onSubmit={(e) => void handleCreateShare(e)} className="flex flex-col gap-2 sm:flex-row">
                   <Input
                     value={shareLabel}
                     onChange={(e) => setShareLabel(e.target.value)}
@@ -2550,12 +2558,12 @@ export function App() {
                 <div>
                   <h2 className="text-[17px] font-medium tracking-[-0.01em]">Connected AI</h2>
                   <p className="text-[13px] text-muted-foreground">
-                    Let Claude, ChatGPT, Codex, or Devin work in Papa. over MCP. Revoke any time.
+                    Let Claude, ChatGPT, Codex, or Devin work in Papa. for you. Disconnect any time.
                   </p>
                 </div>
 
                 <form onSubmit={(e) => void handleAddGrant(e)} className="space-y-2.5">
-                  <Label htmlFor="grant-url">Client ID link (HTTPS)</Label>
+                  <Label htmlFor="grant-url">Link from your AI app</Label>
                   <Input
                     id="grant-url"
                     value={grantUrl}
@@ -2647,11 +2655,33 @@ export function App() {
           if (!open) setLightboxCreativeId(null);
         }}
       >
-        <DialogContent className="max-w-4xl overflow-hidden p-0 sm:max-w-4xl">
+        <DialogContent
+          className="max-w-4xl overflow-hidden p-0 sm:max-w-4xl"
+          onKeyDown={(event) => {
+            const tag = (event.target as HTMLElement).tagName;
+            if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+            if (event.key === "ArrowRight") stepLightbox(1);
+            if (event.key === "ArrowLeft") stepLightbox(-1);
+          }}
+        >
           {lightboxCreative && (
             <div className="grid max-h-[88dvh] overflow-y-auto md:grid-cols-12">
               {/* Artwork Canvas */}
-              <div className="flex items-center justify-center bg-[#0B0C0B] p-6 md:col-span-7">
+              <div
+                className="flex touch-pan-y items-center justify-center bg-[#0B0C0B] p-6 md:col-span-7"
+                onTouchStart={(event) => {
+                  const touch = event.touches[0];
+                  swipeStart.current = touch ? { x: touch.clientX, y: touch.clientY } : null;
+                }}
+                onTouchEnd={(event) => {
+                  const start = swipeStart.current;
+                  const touch = event.changedTouches[0];
+                  swipeStart.current = null;
+                  if (!start || !touch) return;
+                  const dx = touch.clientX - start.x;
+                  if (Math.abs(dx) > 48 && Math.abs(dx) > 2 * Math.abs(touch.clientY - start.y)) stepLightbox(dx < 0 ? 1 : -1);
+                }}
+              >
                 <div className="aspect-[4/5] w-full max-w-[380px] overflow-hidden rounded-lg border border-white/10">
                   {!brokenMedia[lightboxCreative.id] && mediaUrls[lightboxCreative.id] ? (
                     <img
@@ -2700,9 +2730,12 @@ export function App() {
                       {lightboxCreative.title}
                     </DialogTitle>
                     <DialogDescription className="text-[12px]">
-                      {lightboxCreative.treatment.toUpperCase()} · {lightboxCreative.stage === "final" ? "Final" : "Draft"} ·{" "}
+                      {TREATMENT_LABEL[lightboxCreative.treatment]} · {lightboxCreative.stage === "final" ? "Final" : "Draft"} ·{" "}
                       {lightboxCreative.variantLabel ? `${lightboxCreative.variantLabel} · ` : ""}
                       {lightboxCreative.width} × {lightboxCreative.height}
+                      {filteredCreatives.length > 1 && lightboxIndex >= 0
+                        ? ` · ${lightboxIndex + 1} of ${filteredCreatives.length}`
+                        : ""}
                     </DialogDescription>
                   </DialogHeader>
 
