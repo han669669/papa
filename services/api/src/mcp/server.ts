@@ -1,5 +1,6 @@
 import {
   AddBrandFactInputSchema,
+  canManageSecretsAndGrants,
   CreateBatchInputSchema,
   CreateBrandInputSchema,
   CreateProductInputSchema,
@@ -8,6 +9,7 @@ import {
   RecordQaResultInputSchema,
   SearchQueryInputSchema,
   SetApprovalInputSchema,
+  type OrgRole,
 } from "@papa/domain";
 import type { PapaStore } from "../store/repository.js";
 
@@ -31,6 +33,7 @@ export interface JsonRpcRequest {
 export interface McpContext {
   orgId: string;
   actorSub: string;
+  actorRole?: OrgRole;
   grantId: string;
   scopeMode: string;
   store?: PapaStore;
@@ -511,7 +514,9 @@ export async function handleMcpMessage(
       return textResult(id, { hits: await ctx.store.searchWorkspace(ctx.orgId, parsed.data) });
     }
     if (name === "search_reconcile") {
-      if (isReadOnly) return rpcError(id, -32001, "Agent grant is read-only.");
+      if (isReadOnly || !ctx.actorRole || !canManageSecretsAndGrants(ctx.actorRole)) {
+        return rpcError(id, -32001, "Only workspace owners and admins can reconcile search indexing.");
+      }
       return textResult(id, await ctx.store.reconcileSearchOutbox(ctx.orgId, ctx.actorSub));
     }
 

@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import {
   canPromoteToFinal,
   deriveQaStatus,
@@ -1242,6 +1242,7 @@ export class MemoryPapaStore implements PapaStore {
   async listPendingSearchOutbox(orgId: string, limit = 50): Promise<SearchOutboxRecord[]> {
     return this.outbox
       .filter((o) => o.orgId === orgId && (o.status === "pending" || o.status === "failed"))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
       .slice(0, limit);
   }
 
@@ -2728,6 +2729,7 @@ export class PgPapaStore implements PapaStore {
         .select()
         .from(searchOutbox)
         .where(and(eq(searchOutbox.orgId, orgId), inArray(searchOutbox.status, ["pending", "failed"])))
+        .orderBy(asc(searchOutbox.createdAt))
         .limit(limit);
       return rows.map((r) => ({
         ...r,

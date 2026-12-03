@@ -27,7 +27,7 @@ CREATE INDEX IF NOT EXISTS idx_visual_references_org_brand
   ON visual_references (org_id, brand_id, created_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_visual_references_org_product
-  ON visual_references (org_id, product_id)
+  ON visual_references (org_id, product_id, kind, status)
   WHERE product_id IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_visual_references_org_status

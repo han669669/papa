@@ -636,6 +636,12 @@ function handler(event) {
       });
       searchIndexer.addEnvironment("OPENSEARCH_ENDPOINT", collection.attrCollectionEndpoint);
       apiFunction.addEnvironment("OPENSEARCH_ENDPOINT", collection.attrCollectionEndpoint);
+      const aossAccessPolicy = new iam.PolicyStatement({
+        actions: ["aoss:APIAccessAll"],
+        resources: [collection.attrArn],
+      });
+      searchIndexer.addToRolePolicy(aossAccessPolicy);
+      apiFunction.addToRolePolicy(aossAccessPolicy);
       new CfnOutput(this, "SearchCollectionEndpoint", { value: collection.attrCollectionEndpoint });
     }
 

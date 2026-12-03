@@ -32,7 +32,7 @@ export type TokenVerifier = (token: string) => Promise<VerifiedToken | null>;
 export type OrgGrantAuthorizer = (
   claims: VerifiedToken,
   requestedOrgId?: string,
-) => Promise<{ orgId: string; grantId: string; scopeMode: string } | null>;
+) => Promise<{ orgId: string; grantId: string; scopeMode: string; role?: "owner" | "admin" | "member" | "client_reviewer" } | null>;
 
 export interface ExportStorage {
   writeArtifact(key: string, body: Uint8Array, contentType: string): Promise<void>;
@@ -95,7 +95,7 @@ function buildGrantAuthorizer(config: AppConfig): OrgGrantAuthorizer {
     if (!grant) return null;
     // Never allow a read-only org member (e.g. client_reviewer) to escalate via an owner_equivalent grant.
     const effectiveScope = canEditWorkspaceEntities(membership.role) ? grant.scopeMode : "read_only";
-    return { orgId: requestedOrgId, grantId: grant.id, scopeMode: effectiveScope };
+    return { orgId: requestedOrgId, grantId: grant.id, scopeMode: effectiveScope, role: membership.role };
   };
 }
 
@@ -174,6 +174,7 @@ export function createApp(config: AppConfig) {
     const res = await handleMcpMessage(payload, {
       orgId: grant.orgId,
       actorSub: verified.sub,
+      actorRole: grant.role,
       grantId: grant.grantId,
       scopeMode: grant.scopeMode,
       store,
@@ -658,10 +659,12 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const brandId = c.req.param("brandId");
     const refId = c.req.param("refId");
+    if (!UUID_RE.test(brandId)) return c.json({ error: "invalid_brand_id" }, 400);
     if (!UUID_RE.test(refId)) return c.json({ error: "invalid_reference_id" }, 400);
     const existing = await store!.getVisualReference(member.orgId, refId);
-    if (!existing) return c.json({ error: "reference_not_found" }, 404);
+    if (!existing || existing.brandId !== brandId) return c.json({ error: "reference_not_found" }, 404);
 
     let width = 1024;
     let height = 1024;
@@ -690,6 +693,9 @@ export function createApp(config: AppConfig) {
       aspectRatio,
       status,
     });
+    if (status === "rejected" && config.exportStorage) {
+      await config.exportStorage.deleteMediaKeys([existing.mediaKey]).catch(() => {});
+    }
     if (status === "verified" && config.enqueueSearchIndex) {
       await config.enqueueSearchIndex(member.orgId).catch(() => {});
     }
@@ -701,8 +707,12 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const brandId = c.req.param("brandId");
     const refId = c.req.param("refId");
+    if (!UUID_RE.test(brandId)) return c.json({ error: "invalid_brand_id" }, 400);
     if (!UUID_RE.test(refId)) return c.json({ error: "invalid_reference_id" }, 400);
+    const existing = await store!.getVisualReference(member.orgId, refId);
+    if (!existing || existing.brandId !== brandId) return c.json({ error: "reference_not_found" }, 404);
     const res = await store!.deleteVisualReference(member.orgId, user.sub, refId);
     if (!res.deleted) return c.json({ error: "reference_not_found" }, 404);
     if (config.exportStorage && res.mediaKey) {
