@@ -1,4 +1,5 @@
 import { CfnOutput, Duration, Stack, type StackProps } from "aws-cdk-lib";
+import * as budgets from "aws-cdk-lib/aws-budgets";
 import * as iam from "aws-cdk-lib/aws-iam";
 import type { Construct } from "constructs";
 
@@ -6,6 +7,8 @@ const GITHUB_ISSUER = "token.actions.githubusercontent.com";
 
 export interface PapaGithubDeployStackProps extends StackProps {
   repository: { owner: string; ownerId: number; name: string; id: number };
+  /** The monthly AWS cost, in US dollars, at which the owner gets an email. */
+  monthlyBudgetUsd: number;
 }
 
 export function immutableSubject(
@@ -25,16 +28,16 @@ export class PapaGithubDeployStack extends Stack {
     });
 
     const devRole = new iam.Role(this, "DevDeployRole", {
-      description: "GitHub Actions deploy role for Papa a11-dev (develop branch only).",
+      description: "GitHub Actions deploy role for Papa a11-dev (main branch only).",
       maxSessionDuration: Duration.hours(1),
       assumedBy: new iam.WebIdentityPrincipal(provider.oidcProviderArn, {
         StringEquals: {
           [`${GITHUB_ISSUER}:aud`]: "sts.amazonaws.com",
-          [`${GITHUB_ISSUER}:sub`]: immutableSubject(props.repository, "ref:refs/heads/develop"),
+          [`${GITHUB_ISSUER}:sub`]: immutableSubject(props.repository, "ref:refs/heads/main"),
         },
       }),
     });
-    // Isolated CDK bootstrap qualifier so develop workflows cannot assume production deploy roles.
+    // Isolated CDK bootstrap qualifier so this role cannot assume production deploy roles.
     devRole.addToPolicy(
       new iam.PolicyStatement({
         actions: ["sts:AssumeRole"],
@@ -46,6 +49,31 @@ export class PapaGithubDeployStack extends Stack {
             resourceName: "cdk-papadev-*",
           }),
         ],
+      }),
+    );
+
+    // The static sites are published after the stack: read the stack outputs, sync two buckets, clear the CDN.
+    // The media bucket is not in this list, so the deploy role cannot read customer files.
+    devRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ["cloudformation:DescribeStacks"],
+        resources: [this.formatArn({ service: "cloudformation", resource: "stack", resourceName: "PapaDevStack/*" })],
+      }),
+    );
+    devRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ["s3:ListBucket", "s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+        resources: ["webbucket", "marketingbucket"].flatMap((name) => [
+          `arn:${this.partition}:s3:::papadevstack-${name}*`,
+          `arn:${this.partition}:s3:::papadevstack-${name}*/*`,
+        ]),
+      }),
+    );
+    devRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ["cloudfront:CreateInvalidation"],
+        resources: [this.formatArn({ service: "cloudfront", region: "", resource: "distribution", resourceName: "*" })],
+        conditions: { StringEquals: { "aws:ResourceTag/aws:cloudformation:stack-name": "PapaDevStack" } },
       }),
     );
 
@@ -72,6 +100,24 @@ export class PapaGithubDeployStack extends Stack {
         ],
       }),
     );
+
+    // One account-wide cost alert. The address is given at deploy time, never stored in the repository.
+    const budgetEmail = this.node.tryGetContext("alarmEmail") as string | undefined;
+    if (budgetEmail) {
+      const notify = (notificationType: "ACTUAL" | "FORECASTED", threshold: number) => ({
+        notification: { notificationType, comparisonOperator: "GREATER_THAN", threshold, thresholdType: "PERCENTAGE" },
+        subscribers: [{ subscriptionType: "EMAIL", address: budgetEmail }],
+      });
+      new budgets.CfnBudget(this, "MonthlyBudget", {
+        budget: {
+          budgetName: "papa-monthly",
+          budgetType: "COST",
+          timeUnit: "MONTHLY",
+          budgetLimit: { amount: props.monthlyBudgetUsd, unit: "USD" },
+        },
+        notificationsWithSubscribers: [notify("ACTUAL", 80), notify("ACTUAL", 100), notify("FORECASTED", 100)],
+      });
+    }
 
     new CfnOutput(this, "DevDeployRoleArn", { value: devRole.roleArn });
     new CfnOutput(this, "ProdDeployRoleArn", { value: prodRole.roleArn });
