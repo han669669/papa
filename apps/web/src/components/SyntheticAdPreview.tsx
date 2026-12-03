@@ -47,6 +47,15 @@ function pickSample(title: string, productName: string | undefined, directionInd
   return matched ?? ROTATION[(hash(title) + directionIndex) % ROTATION.length];
 }
 
+// One photograph per product, so each idea gets its own crop. Bottom-anchored: the pack stays in frame.
+const FRAMINGS = [
+  { transform: "none", transformOrigin: "50% 100%" },
+  { transform: "scale(1.22)", transformOrigin: "20% 100%" },
+  { transform: "scale(1.22)", transformOrigin: "80% 100%" },
+  { transform: "scale(1.4)", transformOrigin: "50% 85%" },
+  { transform: "scale(1.22) scaleX(-1)", transformOrigin: "50% 100%" },
+];
+
 /** Demo-only stand-in for a rendered ad: a sample photograph with the brief's text set over it. */
 export function SyntheticAdPreview({
   brand,
@@ -71,6 +80,7 @@ export function SyntheticAdPreview({
         loading="lazy"
         decoding="async"
         className="absolute inset-0 h-full w-full object-cover"
+        style={FRAMINGS[directionIndex % FRAMINGS.length]}
       />
       {light && showCopy && <div className="absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-black/45 to-transparent" />}
       <div className={compact ? "relative p-4" : "relative p-7"}>
