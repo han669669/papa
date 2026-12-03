@@ -59,6 +59,11 @@ jobs:
           role-to-assume: ${{ vars.PAPA_DEV_DEPLOY_ROLE_ARN }}
           aws-region: ap-southeast-2
 
+      # The Lambda bundles import the built domain package.
+      - name: Build the shared package
+        if: steps.tip.outputs.current == 'true'
+        run: npm run build -w @papa/domain
+
       - name: Deploy the stack
         if: steps.tip.outputs.current == 'true'
         working-directory: infra

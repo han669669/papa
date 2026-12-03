@@ -73,7 +73,7 @@ export class PapaGithubDeployStack extends Stack {
       new iam.PolicyStatement({
         actions: ["cloudfront:CreateInvalidation"],
         resources: [this.formatArn({ service: "cloudfront", region: "", resource: "distribution", resourceName: "*" })],
-        conditions: { StringEquals: { "aws:ResourceTag/aws:cloudformation:stack-name": "PapaDevStack" } },
+        conditions: { StringEquals: { "aws:ResourceTag/papa:stack": "PapaDevStack" } },
       }),
     );
 

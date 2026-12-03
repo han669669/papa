@@ -1,6 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ArnFormat, CfnOutput, Duration, RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
+import { ArnFormat, CfnOutput, Duration, RemovalPolicy, Stack, Tags, type StackProps } from "aws-cdk-lib";
 import * as acm from "aws-cdk-lib/aws-certificatemanager";
 import * as apigwv2 from "aws-cdk-lib/aws-apigatewayv2";
 import * as integrations from "aws-cdk-lib/aws-apigatewayv2-integrations";
@@ -645,6 +645,11 @@ function handler(event) {
     grantDataApi(searchIndexer);
     dataKey.grantEncryptDecrypt(searchIndexer);
     searchIndexer.addEventSource(new lambdaEvents.SqsEventSource(searchIndexQueue, { batchSize: 5 }));
+
+    // CloudFormation puts no stack tag on a distribution. The deploy role may clear only caches with this tag.
+    for (const distribution of [webDistribution, marketingDistribution]) {
+      Tags.of(distribution).add("papa:stack", id);
+    }
 
     // Alarms. Each one emails the operator through one encrypted topic. The address is given at
     // deploy time (context "alarmEmail") so that it never sits in this public repository.
