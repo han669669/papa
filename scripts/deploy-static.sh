@@ -24,6 +24,8 @@ for key in ApiUrl CognitoDomainUrl WebClientId WebPublicUrl WebBucketName Market
   declare "OUT_$key=$value"
 done
 
+npm run build -w @papa/domain
+npm run build -w @papa/ui
 VITE_PAPA_API_URL="$OUT_ApiUrl" VITE_PAPA_COGNITO_DOMAIN="$OUT_CognitoDomainUrl" \
   VITE_PAPA_COGNITO_CLIENT_ID="$OUT_WebClientId" npm run build -w @papa/web
 PUBLIC_PAPA_WEB_URL="$OUT_WebPublicUrl" npm run build -w @papa/marketing
