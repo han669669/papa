@@ -327,7 +327,11 @@ export function App() {
     const title = batchTitle.trim();
     if (title.length < 2) return;
     const sid = authSessionRef.current;
-    if (liveConfig && accessToken && activeOrgId) {
+    if (liveConfig) {
+      if (!accessToken || !activeOrgId) {
+        setAuthStatusNote("Sign in with Cognito to create a live creative batch.");
+        return;
+      }
       const targetProduct =
         products.find((p) => p.id === batchProductId && brands.some((b) => b.id === p.brandId)) ??
         products.find((p) => brands.some((b) => b.id === p.brandId));
@@ -454,7 +458,12 @@ export function App() {
 
   async function handleSetApproval(id: string, approvalState: ApprovalState) {
     const sid = authSessionRef.current;
-    if (liveConfig && accessToken && activeOrgId && approvalState !== "pending") {
+    if (liveConfig) {
+      if (!accessToken || !activeOrgId) {
+        setAuthStatusNote("Sign in with Cognito to update approvals.");
+        return;
+      }
+      if (approvalState === "pending") return;
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         const res = await api.setApproval(activeOrgId, id, approvalState);
@@ -485,7 +494,11 @@ export function App() {
   async function handlePromoteFinal(item: CreativeItem) {
     if (!canPromoteToFinal(item) || item.stage !== "draft" || item.promoted) return;
     const sid = authSessionRef.current;
-    if (liveConfig && accessToken && activeOrgId) {
+    if (liveConfig) {
+      if (!accessToken || !activeOrgId) {
+        setAuthStatusNote("Sign in with Cognito to promote finals.");
+        return;
+      }
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         const res = await api.promoteFinal(activeOrgId, item.id);
@@ -543,7 +556,11 @@ export function App() {
     const label = shareLabel.trim();
     if (label.length < 2) return;
     const sid = authSessionRef.current;
-    if (liveConfig && accessToken && activeOrgId) {
+    if (liveConfig) {
+      if (!accessToken || !activeOrgId) {
+        setAuthStatusNote("Sign in with Cognito to create review links.");
+        return;
+      }
       const targetBatchId = selectedBatchId || batches[0]?.id;
       if (!targetBatchId) {
         setAuthStatusNote("Create a creative batch first before creating a live client review link.");
@@ -558,7 +575,7 @@ export function App() {
             id: res.share.id,
             label: res.share.label,
             status: res.share.status,
-            reviewPath: res.reviewPath,
+            reviewPath: `${liveConfig.apiUrl}${res.reviewPath}`,
           },
           ...prev,
         ]);
@@ -656,7 +673,11 @@ export function App() {
     const sid = authSessionRef.current;
     let id = `b-${Date.now()}`;
     let slug = slugify(name) || id;
-    if (liveConfig && accessToken && activeOrgId) {
+    if (liveConfig) {
+      if (!accessToken || !activeOrgId) {
+        setAuthStatusNote("Sign in with Cognito to save brands.");
+        return;
+      }
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         const res = await api.createBrand(activeOrgId, name, slug);
@@ -681,7 +702,11 @@ export function App() {
     if (name.length < 2 || !productBrandId) return;
     const sid = authSessionRef.current;
     let id = `p-${Date.now()}`;
-    if (liveConfig && accessToken && activeOrgId) {
+    if (liveConfig) {
+      if (!accessToken || !activeOrgId) {
+        setAuthStatusNote("Sign in with Cognito to save products.");
+        return;
+      }
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         const res = await api.createProduct(activeOrgId, productBrandId, name, slugify(name) || `prod-${Date.now()}`);
@@ -716,7 +741,11 @@ export function App() {
     let verified = rawUrl.length > 0 && isValidHttpUrl(rawUrl);
     let id = `f-${Date.now()}`;
     let sourceUrl: string | undefined = verified ? rawUrl : undefined;
-    if (liveConfig && accessToken && activeOrgId) {
+    if (liveConfig) {
+      if (!accessToken || !activeOrgId) {
+        setAuthStatusNote("Sign in with Cognito to save brand facts.");
+        return;
+      }
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         const res = await api.addFact(activeOrgId, factBrandId, claim, sourceUrl);
@@ -744,7 +773,11 @@ export function App() {
     const sid = authSessionRef.current;
     let hint = maskKey(trimmed);
     let updatedAt = new Date().toLocaleTimeString();
-    if (liveConfig && accessToken && activeOrgId) {
+    if (liveConfig) {
+      if (!accessToken || !activeOrgId) {
+        setAuthStatusNote("Sign in with Cognito to save BYOK keys.");
+        return;
+      }
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         const res = await api.saveByok(activeOrgId, provider, trimmed);
@@ -786,7 +819,11 @@ export function App() {
     if (!url.startsWith("https://")) return;
     const sid = authSessionRef.current;
     let id = `g-${Date.now()}`;
-    if (liveConfig && accessToken && activeOrgId) {
+    if (liveConfig) {
+      if (!accessToken || !activeOrgId) {
+        setAuthStatusNote("Sign in with Cognito to manage agent grants.");
+        return;
+      }
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         const res = await api.createGrant(activeOrgId, url, grantScope);
