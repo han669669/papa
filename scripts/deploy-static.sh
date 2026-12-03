@@ -14,11 +14,21 @@ out() {
 }
 cd "$(dirname "$0")/.."
 
-VITE_PAPA_API_URL="$(out ApiUrl)" VITE_PAPA_COGNITO_DOMAIN="$(out CognitoDomainUrl)" \
-  VITE_PAPA_COGNITO_CLIENT_ID="$(out WebClientId)" npm run build -w @papa/web
-PUBLIC_PAPA_WEB_URL="$(out WebPublicUrl)" npm run build -w @papa/marketing
+# A missing value would publish a workspace with no sign-in, so stop before building.
+for key in ApiUrl CognitoDomainUrl WebClientId WebPublicUrl WebBucketName MarketingBucketName WebDistributionId MarketingDistributionId; do
+  value="$(out "$key")"
+  if [[ -z "$value" || "$value" == "None" ]]; then
+    echo "Stack output $key is missing on $STACK" >&2
+    exit 1
+  fi
+  declare "OUT_$key=$value"
+done
 
-aws s3 sync apps/web/dist "s3://$(out WebBucketName)" --delete --region "$REGION" --only-show-errors
-aws s3 sync apps/marketing/dist "s3://$(out MarketingBucketName)" --delete --region "$REGION" --only-show-errors
-aws cloudfront create-invalidation --distribution-id "$(out WebDistributionId)" --paths '/*' --query Invalidation.Id --output text
-aws cloudfront create-invalidation --distribution-id "$(out MarketingDistributionId)" --paths '/*' --query Invalidation.Id --output text
+VITE_PAPA_API_URL="$OUT_ApiUrl" VITE_PAPA_COGNITO_DOMAIN="$OUT_CognitoDomainUrl" \
+  VITE_PAPA_COGNITO_CLIENT_ID="$OUT_WebClientId" npm run build -w @papa/web
+PUBLIC_PAPA_WEB_URL="$OUT_WebPublicUrl" npm run build -w @papa/marketing
+
+aws s3 sync apps/web/dist "s3://$OUT_WebBucketName" --delete --region "$REGION" --only-show-errors
+aws s3 sync apps/marketing/dist "s3://$OUT_MarketingBucketName" --delete --region "$REGION" --only-show-errors
+aws cloudfront create-invalidation --distribution-id "$OUT_WebDistributionId" --paths '/*' --query Invalidation.Id --output text
+aws cloudfront create-invalidation --distribution-id "$OUT_MarketingDistributionId" --paths '/*' --query Invalidation.Id --output text
