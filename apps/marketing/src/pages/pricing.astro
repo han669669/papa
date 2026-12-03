@@ -9,8 +9,8 @@ const plans = [
     price: "US$49",
     period: "/month",
     brands: "1 active brand",
-    concurrency: "1 concurrent production job",
-    fit: "Independent strategists, founders, and single-brand operators.",
+    concurrency: "1 job at a time",
+    fit: "Founders and freelancers with one brand.",
     highlight: false,
   },
   {
@@ -18,8 +18,8 @@ const plans = [
     price: "US$129",
     period: "/month",
     brands: "3 active brands",
-    concurrency: "3 concurrent production jobs",
-    fit: "In-house creative teams and boutique studios managing multiple lines.",
+    concurrency: "3 jobs at a time",
+    fit: "In-house teams and small studios.",
     highlight: false,
   },
   {
@@ -27,8 +27,8 @@ const plans = [
     price: "US$299",
     period: "/month",
     brands: "10 active brands",
-    concurrency: "8 concurrent production jobs",
-    fit: "Specialist performance and creative agencies shipping weekly static ads.",
+    concurrency: "8 jobs at a time",
+    fit: "Agencies shipping ads every week.",
     highlight: true,
   },
   {
@@ -36,8 +36,8 @@ const plans = [
     price: "Custom",
     period: "",
     brands: "25+ active brands",
-    concurrency: "Negotiated concurrency",
-    fit: "High-volume agencies needing dedicated capacity and custom governance.",
+    concurrency: "Jobs at a time to suit you",
+    fit: "Large agencies that need more room.",
     highlight: false,
   },
 ];
@@ -45,18 +45,16 @@ const plans = [
 
 <BaseLayout
   title="Pricing | Papa."
-  description="Simple monthly plans based on active brands and job concurrency, with zero per-seat fees and transparent provider usage."
+  description="Monthly plans priced by active brand. No seat fees. Bring your own keys with no markup."
 >
   <section class="mx-auto max-w-6xl px-5 py-16 sm:px-8 lg:py-24">
     <div class="max-w-2xl space-y-4">
       <p class="text-[12px] font-semibold uppercase tracking-[0.1em] text-[#3659CF]">Pricing</p>
       <h1 class="text-4xl font-semibold leading-[1.08] tracking-[-0.03em] sm:text-5xl">
-        Same creative quality on every plan. Pay for active brands, never seats.
+        Pay per brand. Never per seat.
       </h1>
       <p class="text-[16px] leading-relaxed text-[#585B55]">
-        Every plan includes Brand Brain, WILD and HEADLINE workflows, product accuracy checks,
-        client review links, exports, and remote MCP access. Internal teammates and client
-        reviewers are always free.
+        Every plan gets every feature. Your team and your clients are always free.
       </p>
     </div>
 
@@ -75,7 +73,7 @@ const plans = [
               <h2 class="text-[18px] font-semibold">{plan.name}</h2>
               {plan.highlight && (
                 <span class="rounded-full bg-[#3659CF] px-2.5 py-0.5 text-[11px] font-semibold text-white">
-                  Most popular
+                  Best for agencies
                 </span>
               )}
             </div>
@@ -101,9 +99,9 @@ const plans = [
             >
               <li>{plan.brands}</li>
               <li>{plan.concurrency}</li>
-              <li>Unlimited team &amp; client seats</li>
-              <li>WILD &amp; HEADLINE treatments</li>
-              <li>Remote MCP included</li>
+              <li>Unlimited seats</li>
+              <li>WILD and HEADLINE</li>
+              <li>MCP included</li>
             </ul>
           </div>
 
@@ -117,7 +115,7 @@ const plans = [
                   : "bg-[#191B19] text-[#F5F3EE] hover:bg-[#3659CF]",
               ]}
             >
-              {plan.name === "Agency Scale" ? "Contact us" : "Open interactive demo"}
+              {plan.name === "Agency Scale" ? "Talk to us" : "Try the demo"}
             </a>
           </div>
         </article>
@@ -127,24 +125,22 @@ const plans = [
     <div class="mt-8 rounded-2xl border border-[#DDDAD1] bg-white p-6 sm:p-8">
       <div class="grid gap-8 md:grid-cols-3">
         <div class="space-y-2">
-          <h3 class="text-[15px] font-semibold">Add a brand slot anytime</h3>
+          <h3 class="text-[15px] font-semibold">Need one more brand?</h3>
           <p class="text-[14px] leading-relaxed text-[#585B55]">
-            Need a fourth brand on Studio? Add an extra active brand slot for US$25/month without
-            jumping a full tier.
+            Add it for US$25 a month. No need to change plans.
           </p>
         </div>
         <div class="space-y-2">
-          <h3 class="text-[15px] font-semibold">Honest provider usage</h3>
+          <h3 class="text-[15px] font-semibold">Your keys, no markup</h3>
           <p class="text-[14px] leading-relaxed text-[#585B55]">
-            Bring your own fal.ai and Parallel keys at zero markup, or set a monthly managed spend
-            cap once public checkout opens. During current alpha, Papa. runs in BYOK mode.
+            In alpha, you bring your own fal.ai and Parallel keys. You pay them direct. We add
+            nothing.
           </p>
         </div>
         <div class="space-y-2">
-          <h3 class="text-[15px] font-semibold">No free trial or hidden lock-in</h3>
+          <h3 class="text-[15px] font-semibold">No trial. No lock-in.</h3>
           <p class="text-[14px] leading-relaxed text-[#585B55]">
-            Paid activation is required before running real production jobs. Try the pre-seeded
-            interactive demo anytime to explore the full workflow first.
+            Real jobs need a paid plan. The demo is free, so try every step first.
           </p>
         </div>
       </div>
@@ -153,11 +149,10 @@ const plans = [
     <div class="mt-8 flex flex-col items-start justify-between gap-4 rounded-2xl border border-[#DDDAD1] bg-[#ECE8DF]/60 p-6 sm:flex-row sm:items-center sm:px-8">
       <div>
         <p class="text-[15px] font-semibold text-[#191B19]">
-          Prefer a done-for-you creative service?
+          Want us to make the ads?
         </p>
         <p class="mt-1 text-[14px] text-[#585B55]">
-          a11 Studio is our separate done-for-you static ad service for brands that want human art
-          direction end to end.
+          a11 Studio is our done-for-you service, art directed by people.
         </p>
       </div>
       <a
@@ -166,7 +161,7 @@ const plans = [
         rel="noreferrer"
         class="shrink-0 rounded-xl border border-[#191B19]/20 bg-white px-5 py-2.5 text-[14px] font-semibold text-[#191B19] transition-colors hover:border-[#3659CF] hover:text-[#3659CF]"
       >
-        Explore a11 Studio
+        Try a11 Studio
       </a>
     </div>
   </section>

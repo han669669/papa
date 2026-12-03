@@ -175,7 +175,7 @@ const DEMO_CREATIVES: CreativeItem[] = [
     id: "c-2",
     brandId: "b-1",
     title: "Ceremonial Matcha: Morning Ritual",
-    subtitle: "Pure image, zero overlay copy. Exact tin proportion lock.",
+    subtitle: "First-harvest Uji tencha.",
     treatment: "wild",
     stage: "draft",
     width: OUTPUT_TARGETS.draft.width,
@@ -190,7 +190,7 @@ const DEMO_CREATIVES: CreativeItem[] = [
     id: "c-3",
     brandId: "b-1",
     title: "Oat Latte Pack: Subscription Launch",
-    subtitle: "Verified price claim from source URL. Ready for client handoff.",
+    subtitle: "Six cartons. Ready to pour.",
     treatment: "headline",
     stage: "final",
     width: OUTPUT_TARGETS.final.width,
@@ -279,7 +279,7 @@ export function App() {
     },
   ]);
   const [audits, setAudits] = useState<AuditItem[]>([
-    { id: "a-1", action: "org.ready", target: "a11-dev (BYOK mode)", at: "Just now" },
+    { id: "a-1", action: "Workspace ready", target: "Demo", at: "Just now" },
   ]);
   const [shares, setShares] = useState<ShareItem[]>([]);
   const [shareLabel, setShareLabel] = useState("");
@@ -515,7 +515,7 @@ export function App() {
           clearStoredAccessToken();
           setAccessToken(null);
           setActiveOrgId(null);
-          setAuthStatusNote("Live API session expired. Sign in again to continue.");
+          setAuthStatusNote("You were signed out. Sign in again.");
         }
       }
     })();
@@ -575,7 +575,7 @@ export function App() {
       const targetProduct =
         activeBrandProducts.find((p) => p.id === batchProductId) ?? activeBrandProducts[0];
       if (!targetProduct) {
-        setAuthStatusNote("Add a product to the selected brand in Brands before creating a live brief.");
+        setAuthStatusNote("Add a product in Brands first.");
         return;
       }
       try {
@@ -595,7 +595,7 @@ export function App() {
           productionState = "queued";
         } catch {
           setAuthStatusNote(
-            "Draft saved. Add a fal.ai key in Settings -> BYOK Vault and click Queue render.",
+            "Brief saved. Add a fal.ai key in Settings, then open a draft and tap Make image.",
           );
         }
         if (authSessionRef.current !== sid) return;
@@ -621,14 +621,14 @@ export function App() {
         pushAudit("batch.create", `${title} (${batchTreatment})`);
         return;
       } catch {
-        if (authSessionRef.current === sid) setAuthStatusNote("Could not create live creative batch.");
+        if (authSessionRef.current === sid) setAuthStatusNote("Couldn't save the brief. Try again.");
         return;
       }
     }
     const count = batchPreset === "focused" ? 2 : batchPreset === "expanded" ? 10 : 6;
     const selectedProduct = brandProducts.find((p) => p.id === batchProductId) ?? brandProducts[0];
     if (!selectedProduct) {
-      setAuthStatusNote("Add a product to the selected brand in Brands before creating a brief.");
+      setAuthStatusNote("Add a product in Brands first.");
       return;
     }
     const now = Date.now();
@@ -667,7 +667,7 @@ export function App() {
     setShowNewDraft(false);
     if (liveConfig) {
       setAuthStatusNote(
-        `Created ${count} interactive demo drafts. Sign in to save and render via live API.`,
+        `${count} demo drafts made. Sign in to save real work.`,
       );
     }
     pushAudit("batch.create", `${title} (${batchTreatment}, ${count} drafts)`);
@@ -710,7 +710,7 @@ export function App() {
         })),
       );
     } catch {
-      if (authSessionRef.current === sid) setAuthStatusNote("Could not refresh creatives from live API.");
+      if (authSessionRef.current === sid) setAuthStatusNote("Couldn't load drafts. Try again.");
     }
   }
 
@@ -730,7 +730,7 @@ export function App() {
       pushAudit("creative.render_queued", id);
     } catch {
       if (authSessionRef.current === sid) {
-        setAuthStatusNote("Save a fal.ai BYOK key in Settings before queueing a live render.");
+        setAuthStatusNote("Add a fal.ai key in Settings first.");
       }
     } finally {
       queuingRenderIdsRef.current.delete(id);
@@ -761,7 +761,7 @@ export function App() {
         return;
       } catch {
         if (authSessionRef.current === sid) {
-          setAuthStatusNote("Could not update approval state against live API.");
+          setAuthStatusNote("Couldn't save your decision. Try again.");
         }
         return;
       }
@@ -783,7 +783,7 @@ export function App() {
           await api.queueRender(activeOrgId, res.creative.id);
           finalState = "queued";
         } catch {
-          setAuthStatusNote("Final promoted; click Queue render once a fal.ai key is saved.");
+          setAuthStatusNote("Final created. Tap Make image to render it.");
         }
         if (authSessionRef.current !== sid) return;
         const liveFinal: CreativeItem = {
@@ -805,7 +805,7 @@ export function App() {
         return;
       } catch {
         if (authSessionRef.current === sid) {
-          setAuthStatusNote("Could not promote final creative against live API.");
+          setAuthStatusNote("Couldn't make the final. Try again.");
         }
         return;
       }
@@ -837,7 +837,7 @@ export function App() {
     const targetProductId =
       brandProductsList.find((p) => p.id === refProductId)?.id ?? brandProductsList[0]?.id;
     if (refKind === "product_lock" && !targetProductId) {
-      setAuthStatusNote("Add a product to this brand before uploading a product-lock reference.");
+      setAuthStatusNote("Add a product first.");
       return;
     }
     const contentType: "image/png" | "image/jpeg" | "image/webp" =
@@ -850,7 +850,7 @@ export function App() {
     const sid = authSessionRef.current;
     if (liveConfig && accessToken && activeOrgId) {
       if (!refFile) {
-        setAuthStatusNote("Choose a PNG, JPEG, or WebP image file before uploading.");
+        setAuthStatusNote("Choose a PNG, JPEG, or WebP file.");
         return;
       }
       try {
@@ -899,7 +899,7 @@ export function App() {
         return;
       } catch {
         if (authSessionRef.current === sid) {
-          setAuthStatusNote("Could not save visual reference against live API.");
+          setAuthStatusNote("Couldn't upload the photo. Try again.");
         }
         return;
       }
@@ -919,7 +919,7 @@ export function App() {
     ]);
     pushAudit("visual_reference.create", `${label} (${refKind})`);
     if (liveConfig && !accessToken) {
-      setAuthStatusNote("Added to interactive demo preview. Sign in to upload to private S3.");
+      setAuthStatusNote("Added to the demo. Sign in to upload for real.");
     }
     setRefLabel("");
     setRefFile(null);
@@ -943,7 +943,7 @@ export function App() {
         return;
       } catch {
         if (authSessionRef.current === sid) {
-          setAuthStatusNote("Could not search workspace against live API.");
+          setAuthStatusNote("Search failed. Try again.");
         }
         return;
       }
@@ -978,12 +978,12 @@ export function App() {
     const sid = authSessionRef.current;
     if (liveConfig) {
       if (!accessToken || !activeOrgId) {
-        setAuthStatusNote("Sign in with Cognito to create review links.");
+        setAuthStatusNote("Sign in to make review links.");
         return;
       }
       const targetBatchId = selectedBatchId || batches[0]?.id;
       if (!targetBatchId) {
-        setAuthStatusNote("Create a creative batch first before creating a live client review link.");
+        setAuthStatusNote("Make a brief in Studio first.");
         return;
       }
       try {
@@ -1003,7 +1003,7 @@ export function App() {
         pushAudit("share.create", label);
         return;
       } catch {
-        if (authSessionRef.current === sid) setAuthStatusNote("Could not create live client review link.");
+        if (authSessionRef.current === sid) setAuthStatusNote("Couldn't make the link. Try again.");
         return;
       }
     }
@@ -1026,7 +1026,7 @@ export function App() {
         await api.revokeShare(activeOrgId, id);
         if (authSessionRef.current !== sid) return;
       } catch {
-        if (authSessionRef.current === sid) setAuthStatusNote("Could not revoke review link against live API.");
+        if (authSessionRef.current === sid) setAuthStatusNote("Couldn't revoke the link. Try again.");
         return;
       }
     }
@@ -1039,7 +1039,7 @@ export function App() {
     if (liveConfig && accessToken && activeOrgId) {
       const targetBatchId = scope === "batch_pack" ? selectedBatchId || batches[0]?.id : undefined;
       if (scope === "batch_pack" && !targetBatchId) {
-        setAuthStatusNote("Create a live batch in Studio before exporting a batch pack.");
+        setAuthStatusNote("Make a brief in Studio first.");
         return;
       }
       try {
@@ -1059,7 +1059,7 @@ export function App() {
         pushAudit("export.create", scope);
         return;
       } catch {
-        if (authSessionRef.current === sid) setAuthStatusNote("Could not create live export.");
+        if (authSessionRef.current === sid) setAuthStatusNote("Export failed. Try again.");
         return;
       }
     }
@@ -1082,7 +1082,7 @@ export function App() {
       if (authSessionRef.current !== sid) return;
       window.open(downloadUrl, "_blank", "noopener,noreferrer");
     } catch {
-      if (authSessionRef.current === sid) setAuthStatusNote("Could not refresh export download URL.");
+      if (authSessionRef.current === sid) setAuthStatusNote("Couldn't get the download. Try again.");
     }
   }
 
@@ -1095,7 +1095,7 @@ export function App() {
     let slug = slugify(name) || id;
     if (liveConfig) {
       if (!accessToken || !activeOrgId) {
-        setAuthStatusNote("Sign in with Cognito to save brands.");
+        setAuthStatusNote("Sign in to save brands.");
         return;
       }
       try {
@@ -1105,7 +1105,7 @@ export function App() {
         id = res.brand.id;
         slug = res.brand.slug;
       } catch {
-        if (authSessionRef.current === sid) setAuthStatusNote("Could not create brand against live API.");
+        if (authSessionRef.current === sid) setAuthStatusNote("Couldn't add the brand. Try again.");
         return;
       }
     }
@@ -1126,7 +1126,7 @@ export function App() {
     let id = `p-${Date.now()}`;
     if (liveConfig) {
       if (!accessToken || !activeOrgId) {
-        setAuthStatusNote("Sign in with Cognito to save products.");
+        setAuthStatusNote("Sign in to save products.");
         return;
       }
       try {
@@ -1140,7 +1140,7 @@ export function App() {
         if (authSessionRef.current !== sid) return;
         id = res.product.id;
       } catch {
-        if (authSessionRef.current === sid) setAuthStatusNote("Could not create product against live API.");
+        if (authSessionRef.current === sid) setAuthStatusNote("Couldn't add the product. Try again.");
         return;
       }
     }
@@ -1171,7 +1171,7 @@ export function App() {
     let sourceUrl: string | undefined = verified ? rawUrl : undefined;
     if (liveConfig) {
       if (!accessToken || !activeOrgId) {
-        setAuthStatusNote("Sign in with Cognito to save brand facts.");
+        setAuthStatusNote("Sign in to save facts.");
         return;
       }
       try {
@@ -1182,7 +1182,7 @@ export function App() {
         verified = res.fact.verified;
         sourceUrl = res.fact.sourceUrl ?? undefined;
       } catch {
-        if (authSessionRef.current === sid) setAuthStatusNote("Could not save brand fact against live API.");
+        if (authSessionRef.current === sid) setAuthStatusNote("Couldn't save the fact. Try again.");
         return;
       }
     }
@@ -1200,7 +1200,7 @@ export function App() {
     let updatedAt = new Date().toLocaleTimeString();
     if (liveConfig) {
       if (!accessToken || !activeOrgId) {
-        setAuthStatusNote("Sign in with Cognito to save BYOK keys.");
+        setAuthStatusNote("Sign in to save keys.");
         return;
       }
       try {
@@ -1210,7 +1210,7 @@ export function App() {
         hint = res.credential.keyHint;
         updatedAt = new Date(res.credential.updatedAt).toLocaleTimeString();
       } catch {
-        if (authSessionRef.current === sid) setAuthStatusNote("Could not save BYOK key against live API.");
+        if (authSessionRef.current === sid) setAuthStatusNote("Couldn't save the key. Try again.");
         return;
       }
     }
@@ -1230,7 +1230,7 @@ export function App() {
         await api.deleteByok(activeOrgId, provider);
         if (authSessionRef.current !== sid) return;
       } catch {
-        if (authSessionRef.current === sid) setAuthStatusNote("Could not delete BYOK key against live API.");
+        if (authSessionRef.current === sid) setAuthStatusNote("Couldn't remove the key. Try again.");
         return;
       }
     }
@@ -1246,7 +1246,7 @@ export function App() {
     let id = `g-${Date.now()}`;
     if (liveConfig) {
       if (!accessToken || !activeOrgId) {
-        setAuthStatusNote("Sign in with Cognito to manage agent grants.");
+        setAuthStatusNote("Sign in to connect an AI.");
         return;
       }
       try {
@@ -1255,7 +1255,7 @@ export function App() {
         if (authSessionRef.current !== sid) return;
         id = res.grant.id;
       } catch {
-        if (authSessionRef.current === sid) setAuthStatusNote("Could not create agent grant against live API.");
+        if (authSessionRef.current === sid) setAuthStatusNote("Couldn't connect. Check the link and try again.");
         return;
       }
     }
@@ -1272,7 +1272,7 @@ export function App() {
         await api.revokeGrant(activeOrgId, id);
         if (authSessionRef.current !== sid) return;
       } catch {
-        if (authSessionRef.current === sid) setAuthStatusNote("Could not revoke agent grant against live API.");
+        if (authSessionRef.current === sid) setAuthStatusNote("Couldn't revoke. Try again.");
         return;
       }
     }
@@ -1429,7 +1429,7 @@ export function App() {
               color={isLiveConnected ? "green" : "accent"}
               className="hidden sm:inline-flex"
             >
-              {isLiveConnected ? "Live workspace" : "Interactive demo"}
+              {isLiveConnected ? "Live" : "Demo"}
             </Badge>
 
             {liveConfig && !accessToken && (
@@ -1457,10 +1457,10 @@ export function App() {
           <div className="mb-6" role="alert">
             <Banner status="error">
               <BannerTitle className="inline-flex items-center gap-1.5">
-                <WifiOff className="h-3.5 w-3.5" /> You are offline
+                <WifiOff className="h-3.5 w-3.5" /> You're offline
               </BannerTitle>
               <BannerDescription>
-                Changes cannot be saved to the workspace until your connection returns.
+                Changes won't save until you're back online.
               </BannerDescription>
             </Banner>
           </div>
@@ -1469,7 +1469,7 @@ export function App() {
         {authStatusNote && (
           <div className="mb-6" role="status">
             <Banner status="warning" onDismiss={() => setAuthStatusNote(null)}>
-              <BannerTitle>Workspace notice</BannerTitle>
+              <BannerTitle>Heads up</BannerTitle>
               <BannerDescription>{authStatusNote}</BannerDescription>
             </Banner>
           </div>
@@ -1482,19 +1482,21 @@ export function App() {
             <div className="flex flex-col gap-4 rounded-2xl border border-border bg-card p-5 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0 space-y-1">
                 <p className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#3659CF]">
-                  {selectedBrand ? selectedBrand.name : "Workspace"} · Studio
+                  {selectedBrand ? selectedBrand.name : "Studio"}
                 </p>
                 <h1 className="text-xl font-semibold tracking-[-0.025em] text-foreground sm:text-2xl">
                   {pendingDecisionCount > 0
-                    ? `${pendingDecisionCount} ${pendingDecisionCount === 1 ? "draft needs" : "drafts need"} your decision`
+                    ? `${pendingDecisionCount} ${pendingDecisionCount === 1 ? "draft needs" : "drafts need"} you`
                     : finalsReadyCount > 0
                       ? `${finalsReadyCount} ${finalsReadyCount === 1 ? "final is" : "finals are"} ready to share`
-                      : "Start your next static ad batch"}
+                      : "Start a new brief"}
                 </h1>
                 <p className="text-[13px] text-muted-foreground">
                   {pendingDecisionCount > 0
-                    ? "Open any draft below to inspect accuracy checks, approve your pick, or promote to final."
-                    : "All current drafts are decided. Queue a new brief or share finals with your client."}
+                    ? "Open a draft. Check it. Approve or ask for changes."
+                    : creatives.length > 0
+                      ? "All caught up. Share finals or start a new brief."
+                      : "Pick a product and a style. Drafts appear here."}
                 </p>
               </div>
 
@@ -1526,7 +1528,7 @@ export function App() {
                 {(
                   [
                     ["all", `All (${creatives.length})`],
-                    ["ready", `Needs decision (${pendingDecisionCount})`],
+                    ["ready", `To review (${pendingDecisionCount})`],
                     [
                       "approved",
                       `Approved (${creatives.filter((c) => c.approvalState === "approved").length})`,
@@ -1548,15 +1550,17 @@ export function App() {
                   </button>
                 ))}
               </div>
-              <p className="text-[12px] text-muted-foreground">4:5 static format</p>
+              <p className="text-[12px] text-muted-foreground">4:5</p>
             </div>
 
             {/* 4:5 Creative Contact Sheet (Max 2 elements per card footer: title + 1 status badge) */}
             {filteredCreatives.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-border bg-card/60 px-6 py-16 text-center">
-                <p className="text-[15px] font-semibold text-foreground">No creatives match this filter.</p>
+                <p className="text-[15px] font-semibold text-foreground">
+                  {creatives.length === 0 ? "No drafts yet" : "Nothing here"}
+                </p>
                 <p className="mt-1 text-[13px] text-muted-foreground">
-                  Switch filters or create a new brief to generate 4:5 drafts.
+                  {creatives.length === 0 ? "Start a brief to make your first drafts." : "Try another filter."}
                 </p>
                 <div className="mt-5 flex justify-center">
                   <Button
@@ -1577,12 +1581,12 @@ export function App() {
                     item.stage === "final"
                       ? { label: "Final ready", color: "green" as const }
                       : item.qaStatus === "fail"
-                        ? { label: "QA check failed", color: "red" as const }
+                        ? { label: "Failed check", color: "red" as const }
                         : item.approvalState === "approved"
-                          ? { label: "Ready for final", color: "blue" as const }
+                          ? { label: "Approved", color: "blue" as const }
                           : item.approvalState === "changes_requested"
-                            ? { label: "Changes requested", color: "amber" as const }
-                            : { label: "Needs approval", color: "amber" as const };
+                            ? { label: "Changes asked", color: "amber" as const }
+                            : { label: "To review", color: "amber" as const };
                   return (
                     <article
                       key={item.id}
@@ -1590,7 +1594,7 @@ export function App() {
                     >
                       <button
                         type="button"
-                        aria-label={`Inspect ${item.title} (${item.treatment.toUpperCase()})`}
+                        aria-label={`Open ${item.title} (${item.treatment.toUpperCase()})`}
                         onClick={() => void handleOpenLightbox(item.id)}
                         className="relative aspect-[4/5] w-full overflow-hidden text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3659CF]"
                       >
@@ -1608,9 +1612,9 @@ export function App() {
                             <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em]">
                               {item.treatment} · {item.stage}
                             </span>
-                            <p className="text-[14px] font-semibold">Artwork not rendered yet</p>
+                            <p className="text-[14px] font-semibold">No image yet</p>
                             <p className="text-[12px] text-[#B5B2AA]">
-                              Open to queue a live render before approval.
+                              Open it to make the image.
                             </p>
                           </div>
                         ) : (
@@ -1654,10 +1658,10 @@ export function App() {
               <DialogContent className="max-h-[90dvh] max-w-lg overflow-y-auto bg-card p-6">
                 <DialogHeader>
                   <DialogTitle className="text-lg font-semibold tracking-[-0.02em]">
-                    New creative brief
+                    New brief
                   </DialogTitle>
                   <DialogDescription className="text-[13px] text-muted-foreground">
-                    Choose a product and treatment for {selectedBrand?.name ?? "your brand"}.
+                    For {selectedBrand?.name ?? "your brand"}.
                   </DialogDescription>
                 </DialogHeader>
 
@@ -1671,34 +1675,36 @@ export function App() {
 
                 <form onSubmit={(e) => void handleCreateCreative(e)} className="mt-4 space-y-4">
                   <div className="space-y-1.5">
-                    <Label htmlFor="batch-title">Brief title or approved headline</Label>
+                    <Label htmlFor="batch-title">
+                      {batchTreatment === "headline" ? "Headline (exact words)" : "Brief name"}
+                    </Label>
                     <Input
                       id="batch-title"
                       dir="auto"
                       value={batchTitle}
                       onChange={(e) => setBatchTitle(e.target.value)}
-                      placeholder="e.g. Cold Brew 18h Steep"
+                      placeholder={batchTreatment === "headline" ? "Steeped 18 hours. Never bitter." : "Cold brew, summer"}
                       required
                     />
                   </div>
 
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div className="space-y-1.5">
-                      <Label htmlFor="batch-treatment">Treatment</Label>
+                      <Label htmlFor="batch-treatment">Style</Label>
                       <select
                         id="batch-treatment"
                         value={batchTreatment}
                         onChange={(e) => setBatchTreatment(e.target.value as Treatment)}
                         className="flex h-9 w-full rounded-md border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
-                        <option value="wild">WILD (visual-led, no copy)</option>
-                        <option value="headline">HEADLINE (exact approved copy)</option>
+                        <option value="wild">WILD (no text)</option>
+                        <option value="headline">HEADLINE (your words)</option>
                       </select>
                     </div>
 
                     {!isLiveConnected && (
                       <div className="space-y-1.5">
-                        <Label htmlFor="batch-preset">Batch size</Label>
+                        <Label htmlFor="batch-preset">Drafts</Label>
                         <select
                           id="batch-preset"
                           value={batchPreset}
@@ -1707,9 +1713,9 @@ export function App() {
                           }
                           className="flex h-9 w-full rounded-md border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         >
-                          <option value="focused">Focused (1 direction x 2 drafts)</option>
-                          <option value="standard">Standard (3 directions x 2 drafts)</option>
-                          <option value="expanded">Expanded (5 directions x 2 drafts)</option>
+                          <option value="focused">2 (1 idea)</option>
+                          <option value="standard">6 (3 ideas)</option>
+                          <option value="expanded">10 (5 ideas)</option>
                         </select>
                       </div>
                     )}
@@ -1724,7 +1730,7 @@ export function App() {
                       className="flex h-9 w-full rounded-md border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       {brandProducts.length === 0 ? (
-                        <option value="">Add a product to {selectedBrand?.name ?? "this brand"} first</option>
+                        <option value="">Add a product in Brands first</option>
                       ) : (
                         brandProducts.map((p) => (
                           <option key={p.id} value={p.id}>
@@ -1745,7 +1751,7 @@ export function App() {
                       Cancel
                     </Button>
                     <Button type="submit" variant="primary" size="default" leadingIcon={Sparkles}>
-                      Create draft batch
+                      Make drafts
                     </Button>
                   </div>
                 </form>
@@ -1763,12 +1769,12 @@ export function App() {
                   Brand Brain
                 </p>
                 <h1 className="mt-1 text-2xl font-semibold tracking-[-0.025em]">
-                  {selectedBrand ? selectedBrand.name : "Brands and product truth"}
+                  {selectedBrand ? selectedBrand.name : "Brands"}
                 </h1>
               </div>
               {selectedBrand && (
                 <p className="text-[13px] text-muted-foreground">
-                  {brandProducts.length} products · {brandFacts.filter((f) => f.verified).length} verified facts · {brandVisualRefs.filter((r) => r.status === "verified").length} packshots
+                  {brandProducts.length} {brandProducts.length === 1 ? "product" : "products"} · {brandFacts.filter((f) => f.verified).length} verified {brandFacts.filter((f) => f.verified).length === 1 ? "fact" : "facts"} · {brandVisualRefs.filter((r) => r.status === "verified").length} verified {brandVisualRefs.filter((r) => r.status === "verified").length === 1 ? "photo" : "photos"}
                 </p>
               )}
             </div>
@@ -1778,7 +1784,7 @@ export function App() {
               <div className="rounded-2xl border border-border bg-card p-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-[13px] font-semibold text-foreground">
-                    Production readiness checklist
+                    Ready to make ads?
                   </p>
                   <Badge
                     variant="solid"
@@ -1794,16 +1800,16 @@ export function App() {
                     {brandProducts.length > 0 &&
                     brandFacts.some((f) => f.verified) &&
                     hasVerifiedPackshot
-                      ? "Ready to produce"
-                      : "Setup incomplete"}
+                      ? "Ready"
+                      : "Not yet"}
                   </Badge>
                 </div>
                 <div className="mt-3 grid gap-2 sm:grid-cols-4 text-[12px]">
                   {[
-                    ["Brand profile", Boolean(selectedBrand)],
-                    ["At least 1 product", brandProducts.length > 0],
-                    ["Verified packshot", hasVerifiedPackshot],
-                    ["Verified product claim", brandFacts.some((f) => f.verified)],
+                    ["Brand added", Boolean(selectedBrand)],
+                    ["A product", brandProducts.length > 0],
+                    ["Product lock photo", hasVerifiedPackshot],
+                    ["A verified fact", brandFacts.some((f) => f.verified)],
                   ].map(([label, ok]) => (
                     <div
                       key={String(label)}
@@ -1825,7 +1831,7 @@ export function App() {
               {/* Brand list sidebar */}
               <div className="min-w-0 lg:col-span-4 space-y-4">
                 <div className="rounded-2xl border border-border bg-card p-4">
-                  <h2 className="text-[13px] font-semibold text-foreground">Active brands</h2>
+                  <h2 className="text-[13px] font-semibold text-foreground">Brands</h2>
                   <div className="mt-3 space-y-1">
                     {brands.map((b) => (
                       <button
@@ -1863,7 +1869,7 @@ export function App() {
                         id="new-brand"
                         value={brandName}
                         onChange={(e) => setBrandName(e.target.value)}
-                        placeholder="e.g. Matcha Works"
+                        placeholder="Brand name"
                         required
                       />
                       <Button type="submit" variant="primary" size="default">
@@ -1878,7 +1884,7 @@ export function App() {
               <div className="min-w-0 lg:col-span-8 space-y-6">
                 {!selectedBrand ? (
                   <div className="rounded-2xl border border-dashed border-border bg-card/50 p-10 text-center text-[13px] text-muted-foreground">
-                    Create your first brand to store products and verified claims.
+                    Add a brand to get started.
                   </div>
                 ) : (
                   <Tabs
@@ -1887,9 +1893,9 @@ export function App() {
                     className="min-w-0 space-y-4"
                   >
                     <TabsList className="w-full justify-start overflow-x-auto">
-                      <TabsTrigger value="truth">Products &amp; Facts</TabsTrigger>
+                      <TabsTrigger value="truth">Products and facts</TabsTrigger>
                       <TabsTrigger value="visuals">
-                        Visual Library ({brandVisualRefs.length})
+                        Photos ({brandVisualRefs.length})
                       </TabsTrigger>
                       <TabsTrigger value="search">Search</TabsTrigger>
                     </TabsList>
@@ -1900,21 +1906,21 @@ export function App() {
                         <div className="flex items-center justify-between gap-2">
                           <div className="min-w-0">
                             <h2 className="truncate text-[15px] font-semibold">
-                              Products ({selectedBrand.name})
+                              Products
                             </h2>
                             <p className="text-[12px] text-muted-foreground">
-                              Authoritative product records linked to creative briefs.
+                              Every brief starts from one of these.
                             </p>
                           </div>
                           <Badge variant="solid" size="compact" color="gray" className="shrink-0">
-                            {brandProducts.length} products
+                            {brandProducts.length}
                           </Badge>
                         </div>
 
                         <div className="divide-y divide-border rounded-lg border border-border">
                           {brandProducts.length === 0 ? (
                             <p className="p-4 text-[13px] text-muted-foreground">
-                              No products added yet.
+                              No products yet.
                             </p>
                           ) : (
                             brandProducts.map((p) => (
@@ -1946,7 +1952,7 @@ export function App() {
                             className="min-w-0 flex-1"
                             value={productName}
                             onChange={(e) => setProductName(e.target.value)}
-                            placeholder="Add product name..."
+                            placeholder="Product name"
                             required
                           />
                           <Button type="submit" variant="secondary" size="default" leadingIcon={Plus} className="shrink-0">
@@ -1959,9 +1965,9 @@ export function App() {
                       <div className="min-w-0 rounded-2xl border border-border bg-card p-5 space-y-4">
                         <div className="flex items-center justify-between gap-2">
                           <div className="min-w-0">
-                            <h2 className="text-[15px] font-semibold">Verified product facts</h2>
+                            <h2 className="text-[15px] font-semibold">Facts</h2>
                             <p className="text-[12px] text-muted-foreground">
-                              Claims with an HTTPS source URL are marked verified. Unsourced claims stay flagged.
+                              Add a source link to verify a fact. No link, no verified.
                             </p>
                           </div>
                           <Badge variant="solid" size="compact" color="green" className="shrink-0">
@@ -1972,7 +1978,7 @@ export function App() {
                         <div className="divide-y divide-border rounded-lg border border-border">
                           {brandFacts.length === 0 ? (
                             <p className="p-4 text-[13px] text-muted-foreground">
-                              No claims recorded yet.
+                              No facts yet.
                             </p>
                           ) : (
                             brandFacts.map((f) => (
@@ -2014,7 +2020,7 @@ export function App() {
                               dir="auto"
                               value={factClaim}
                               onChange={(e) => setFactClaim(e.target.value)}
-                              placeholder="Claim (e.g. Zero refined sugar, 140 kcal)"
+                              placeholder="Fact, e.g. 140 kcal per can"
                               required
                             />
                           </div>
@@ -2022,7 +2028,7 @@ export function App() {
                             <Input
                               value={factUrl}
                               onChange={(e) => setFactUrl(e.target.value)}
-                              placeholder="https://source-url (optional)"
+                              placeholder="Source link (https://)"
                             />
                           </div>
                           <div className="sm:col-span-2">
@@ -2038,9 +2044,9 @@ export function App() {
                       <div className="min-w-0 rounded-2xl border border-border bg-card p-5 space-y-4">
                         <div className="flex items-center justify-between gap-2">
                           <div className="min-w-0">
-                            <h2 className="text-[15px] font-semibold">Visual reference library</h2>
+                            <h2 className="text-[15px] font-semibold">Photos</h2>
                             <p className="text-[12px] text-muted-foreground">
-                              Authoritative packshots and logos used to verify packaging accuracy.
+                              Real pack photos and logos. Drafts are checked against them.
                             </p>
                           </div>
                           <Badge variant="solid" size="compact" color="blue" className="shrink-0">
@@ -2051,7 +2057,7 @@ export function App() {
                         <div className="divide-y divide-border rounded-lg border border-border">
                           {brandVisualRefs.length === 0 ? (
                             <p className="p-4 text-[13px] text-muted-foreground">
-                              No visual references uploaded yet.
+                              No photos yet. Start with one product lock photo.
                             </p>
                           ) : (
                             brandVisualRefs.map((r) => (
@@ -2067,7 +2073,7 @@ export function App() {
                                     {r.label}
                                   </p>
                                   <p className="font-mono text-[11px] text-muted-foreground">
-                                    {r.kind} {r.dimensions ? `· ${r.dimensions}` : ""}
+                                    {r.kind === "product_lock" ? "Product lock" : r.kind === "logo" ? "Logo" : "Packaging"}{r.dimensions ? ` · ${r.dimensions}` : ""}
                                   </p>
                                 </div>
                                 <Badge
@@ -2076,7 +2082,7 @@ export function App() {
                                   color={r.status === "verified" ? "green" : r.status === "rejected" ? "red" : "amber"}
                                   className="w-fit shrink-0"
                                 >
-                                  {r.status}
+                                  {r.status === "verified" ? "Verified" : r.status === "rejected" ? "Rejected" : "Checking"}
                                 </Badge>
                               </div>
                             ))
@@ -2089,7 +2095,7 @@ export function App() {
                               dir="auto"
                               value={refLabel}
                               onChange={(e) => setRefLabel(e.target.value)}
-                              placeholder="Label (e.g. Bottle Front Packshot)"
+                              placeholder="Name, e.g. Bottle front"
                               required
                             />
                           </div>
@@ -2097,7 +2103,7 @@ export function App() {
                             <select
                               value={refProductId}
                               onChange={(e) => setRefProductId(e.target.value)}
-                              aria-label="Target product for visual reference"
+                              aria-label="Product"
                               className="h-9 w-full min-w-0 rounded-lg border border-input bg-card px-2.5 text-[13px]"
                             >
                               {brandProducts.map((p) => (
@@ -2113,7 +2119,7 @@ export function App() {
                               onChange={(e) =>
                                 setRefKind(e.target.value as "product_lock" | "packaging" | "logo")
                               }
-                              aria-label="Visual reference type"
+                              aria-label="Photo type"
                               className="h-9 w-full min-w-0 rounded-lg border border-input bg-card px-2.5 text-[13px]"
                             >
                               <option value="product_lock">Product lock</option>
@@ -2132,7 +2138,7 @@ export function App() {
                           </div>
                           <div className="sm:col-span-12 flex justify-end">
                             <Button type="submit" variant="primary" size="default">
-                              Upload reference
+                              Upload
                             </Button>
                           </div>
                         </form>
@@ -2142,9 +2148,9 @@ export function App() {
                     <TabsContent value="search" className="min-w-0">
                       <div className="min-w-0 rounded-2xl border border-border bg-card p-5 space-y-4">
                         <div>
-                          <h2 className="text-[15px] font-semibold">Search Brand Brain</h2>
+                          <h2 className="text-[15px] font-semibold">Search</h2>
                           <p className="text-[12px] text-muted-foreground">
-                            Search across brands, products, verified claims, and visual references.
+                            Find any brand, product, fact, or photo.
                           </p>
                         </div>
                         <form onSubmit={(e) => void handleWorkspaceSearch(e)} className="flex min-w-0 gap-2">
@@ -2153,7 +2159,7 @@ export function App() {
                             className="min-w-0 flex-1"
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
-                            placeholder="Search claims, products, packshots..."
+                            placeholder="Search"
                           />
                           <Button type="submit" variant="secondary" size="default" className="shrink-0">
                             Search
@@ -2175,7 +2181,7 @@ export function App() {
                                   </p>
                                 </div>
                                 <Badge variant="solid" size="compact" color="gray" className="shrink-0">
-                                  {h.entityType}
+                                  {h.entityType.replace(/_/g, " ")}
                                 </Badge>
                               </div>
                             ))}
@@ -2194,17 +2200,17 @@ export function App() {
         {tab === "shares" && (
           <section aria-label="Client Shares and Exports" className="space-y-6">
             <div>
-              <p className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">
-                Client Handoff & Portability
+              <p className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#3659CF]">
+                Shares
               </p>
               <div className="mt-1 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
                 <h1 className="text-2xl font-semibold tracking-[-0.025em]">
-                  Review links and export packs
+                  Send work to clients
                 </h1>
                 {batches.length > 0 && (
                   <div className="flex items-center gap-2">
                     <Label htmlFor="share-batch-select" className="text-[12px] text-muted-foreground">
-                      Target batch
+                      Brief
                     </Label>
                     <select
                       id="share-batch-select"
@@ -2227,9 +2233,9 @@ export function App() {
               {/* Review Links */}
               <div className="rounded-xl border border-border bg-card p-5 space-y-4">
                 <div>
-                  <h2 className="text-[15px] font-semibold">Revocable client review links</h2>
+                  <h2 className="text-[15px] font-semibold">Review links</h2>
                   <p className="text-[13px] text-muted-foreground">
-                    Clients view only approved batch creatives. Prompts, provider keys, and internal notes stay hidden.
+                    Clients see approved ads only. Notes and keys stay private. Revoke any time.
                   </p>
                 </div>
 
@@ -2237,7 +2243,7 @@ export function App() {
                   <Input
                     value={shareLabel}
                     onChange={(e) => setShareLabel(e.target.value)}
-                    placeholder="e.g. Q4 Client Review (Kopi Lab)"
+                    placeholder="Link name, e.g. Kopi Lab, week 12"
                     required
                   />
                   <Button type="submit" variant="primary" size="default" leadingIcon={Link2}>
@@ -2248,7 +2254,7 @@ export function App() {
                 <div className="divide-y divide-border rounded-lg border border-border">
                   {shares.length === 0 ? (
                     <p className="p-4 text-[13px] text-muted-foreground">
-                      No review links created yet.
+                      No links yet.
                     </p>
                   ) : (
                     shares.map((s) => (
@@ -2261,7 +2267,7 @@ export function App() {
                               size="compact"
                               color={s.status === "active" ? "green" : "gray"}
                             >
-                              {s.status}
+                              {s.status === "active" ? "Active" : "Revoked"}
                             </Badge>
                           </div>
                           <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
@@ -2302,9 +2308,9 @@ export function App() {
               {/* Exports */}
               <div className="rounded-xl border border-border bg-card p-5 space-y-4">
                 <div>
-                  <h2 className="text-[15px] font-semibold">Zero-secret export packs</h2>
+                  <h2 className="text-[15px] font-semibold">Exports</h2>
                   <p className="text-[13px] text-muted-foreground">
-                    Export an organisation snapshot or approved batch pack to SSE-KMS S3 with a 5-minute presigned URL.
+                    Download one brief's ads, or your whole workspace. Keys are never included. Links last 5 minutes.
                   </p>
                 </div>
 
@@ -2315,7 +2321,7 @@ export function App() {
                     leadingIcon={Download}
                     onClick={() => void handleCreateExport("batch_pack")}
                   >
-                    Export batch pack
+                    Export brief
                   </Button>
                   <Button
                     variant="secondary"
@@ -2323,21 +2329,21 @@ export function App() {
                     leadingIcon={Download}
                     onClick={() => void handleCreateExport("org_snapshot")}
                   >
-                    Export org snapshot
+                    Export workspace
                   </Button>
                 </div>
 
                 <div className="divide-y divide-border rounded-lg border border-border">
                   {exportsList.length === 0 ? (
                     <p className="p-4 text-[13px] text-muted-foreground">
-                      No exports generated yet.
+                      No exports yet.
                     </p>
                   ) : (
                     exportsList.map((ex) => (
                       <div key={ex.id} className="flex items-center justify-between gap-3 p-3.5">
                         <div>
                           <p className="text-[13px] font-medium">
-                            {ex.scope === "batch_pack" ? "Batch pack" : "Organisation snapshot"}
+                            {ex.scope === "batch_pack" ? "Brief" : "Workspace"}
                           </p>
                           <p className="font-mono text-[11px] text-muted-foreground">
                             {ex.createdAt}
@@ -2370,11 +2376,11 @@ export function App() {
         {tab === "settings" && (
           <section aria-label="Workspace Settings" className="space-y-6">
             <div>
-              <p className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">
-                Security, BYOK & Remote MCP
+              <p className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#3659CF]">
+                Settings
               </p>
               <h1 className="mt-1 text-2xl font-semibold tracking-[-0.025em]">
-                Provider vault and agent access
+                Keys and connected AI
               </h1>
             </div>
 
@@ -2382,9 +2388,9 @@ export function App() {
               {/* BYOK Vault */}
               <div className="min-w-0 rounded-xl border border-border bg-card p-5 space-y-5">
                 <div>
-                  <h2 className="text-[15px] font-semibold">BYOK provider vault (KMS envelope)</h2>
+                  <h2 className="text-[15px] font-semibold">Your API keys</h2>
                   <p className="text-[13px] text-muted-foreground">
-                    Keys are write-only, encrypted with AWS KMS + AES-GCM AAD, and never returned to browsers or MCP agents.
+                    fal.ai makes images. Parallel runs research. Keys are encrypted and never shown again.
                   </p>
                 </div>
 
@@ -2397,7 +2403,7 @@ export function App() {
                         type="password"
                         value={falKeyInput}
                         onChange={(e) => setFalKeyInput(e.target.value)}
-                        placeholder="fal_key_..."
+                        placeholder="Paste key"
                         autoComplete="off"
                         className="min-w-0 flex-1"
                       />
@@ -2424,7 +2430,7 @@ export function App() {
                         type="password"
                         value={parallelKeyInput}
                         onChange={(e) => setParallelKeyInput(e.target.value)}
-                        placeholder="par_key_..."
+                        placeholder="Paste key"
                         autoComplete="off"
                         className="min-w-0 flex-1"
                       />
@@ -2449,15 +2455,15 @@ export function App() {
                 <div className="divide-y divide-border rounded-lg border border-border">
                   {byok.length === 0 ? (
                     <p className="p-3.5 text-[13px] text-muted-foreground">
-                      No provider keys stored yet.
+                      No keys yet. Add fal.ai to make images.
                     </p>
                   ) : (
                     byok.map((k) => (
                       <div key={k.provider} className="flex items-center justify-between p-3.5">
                         <div>
-                          <p className="text-[13px] font-medium uppercase">{k.provider}</p>
+                          <p className="text-[13px] font-medium">{k.provider === "fal" ? "fal.ai" : "Parallel"}</p>
                           <p className="font-mono text-[11px] text-muted-foreground">
-                            {k.keyHint} · updated {k.updatedAt}
+                            {k.keyHint} · saved {k.updatedAt}
                           </p>
                         </div>
                         <Button
@@ -2477,14 +2483,14 @@ export function App() {
               {/* MCP Grants */}
               <div className="min-w-0 rounded-xl border border-border bg-card p-5 space-y-5">
                 <div>
-                  <h2 className="text-[15px] font-semibold">Remote MCP agent grants</h2>
+                  <h2 className="text-[15px] font-semibold">Connected AI</h2>
                   <p className="text-[13px] text-muted-foreground">
-                    Authorise Claude, ChatGPT, Codex, or Devin via Cognito OAuth 2.1 CIMD. Revoke instantly at any time.
+                    Let Claude, ChatGPT, Codex, or Devin work in Papa. over MCP. Revoke any time.
                   </p>
                 </div>
 
                 <form onSubmit={(e) => void handleAddGrant(e)} className="space-y-2.5">
-                  <Label htmlFor="grant-url">Client metadata URL (HTTPS)</Label>
+                  <Label htmlFor="grant-url">Client ID link (HTTPS)</Label>
                   <Input
                     id="grant-url"
                     value={grantUrl}
@@ -2494,23 +2500,26 @@ export function App() {
                   />
                   <div className="flex min-w-0 gap-2">
                     <select
-                      aria-label="Agent scope"
+                      aria-label="Access level"
                       value={grantScope}
                       onChange={(e) =>
                         setGrantScope(e.target.value as "owner_equivalent" | "read_only")
                       }
                       className="flex h-9 min-w-0 flex-1 rounded-md border border-input bg-card px-3 text-[13px] text-foreground shadow-xs"
                     >
-                      <option value="owner_equivalent">Owner-equivalent</option>
-                      <option value="read_only">Read-only</option>
+                      <option value="owner_equivalent">Full access</option>
+                      <option value="read_only">Read only</option>
                     </select>
                     <Button type="submit" variant="primary" size="default" className="shrink-0">
-                      Authorise
+                      Connect
                     </Button>
                   </div>
                 </form>
 
                 <div className="divide-y divide-border rounded-lg border border-border">
+                  {grants.length === 0 && (
+                    <p className="p-3.5 text-[13px] text-muted-foreground">No AI connected.</p>
+                  )}
                   {grants.map((g) => (
                     <div key={g.id} className="flex min-w-0 items-center justify-between gap-3 p-3.5">
                       <div className="min-w-0 flex-1">
@@ -2523,10 +2532,10 @@ export function App() {
                             size="compact"
                             color={g.status === "active" ? "green" : "gray"}
                           >
-                            {g.status}
+                            {g.status === "active" ? "Active" : "Revoked"}
                           </Badge>
-                          <span className="font-mono text-[11px] text-muted-foreground">
-                            {g.scopeMode}
+                          <span className="text-[11px] text-muted-foreground">
+                            {g.scopeMode === "read_only" ? "Read only" : "Full access"}
                           </span>
                         </div>
                       </div>
@@ -2548,12 +2557,12 @@ export function App() {
 
             {/* Audit Trail */}
             <div className="min-w-0 rounded-xl border border-border bg-card p-5 space-y-3">
-              <h2 className="text-[15px] font-semibold">Audit trail</h2>
+              <h2 className="text-[15px] font-semibold">Activity</h2>
               <div className="divide-y divide-border rounded-lg border border-border font-mono text-[12px]">
                 {audits.slice(0, 12).map((ev) => (
                   <div key={ev.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
                     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
-                      <span className="font-semibold text-foreground">{ev.action}</span>
+                      <span className="font-semibold text-foreground first-letter:uppercase">{ev.action.replace(/[._]/g, " ")}</span>
                       <span className="break-all text-muted-foreground">{ev.target}</span>
                     </div>
                     <span className="shrink-0 text-[11px] text-muted-foreground">{ev.at}</span>
@@ -2592,9 +2601,9 @@ export function App() {
                       <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em]">
                         {lightboxCreative.treatment} · {lightboxCreative.stage}
                       </span>
-                      <p className="text-[15px] font-semibold">Live artwork unavailable</p>
+                      <p className="text-[15px] font-semibold">No image yet</p>
                       <p className="text-[12px] text-[#B5B2AA]">
-                        Queue a live render or wait for the image to finish before approving.
+                        Make the image, or wait for it to finish. Then approve.
                       </p>
                     </div>
                   ) : (
@@ -2618,8 +2627,8 @@ export function App() {
                     <DialogTitle dir="auto" className="text-lg font-semibold tracking-[-0.02em]">
                       {lightboxCreative.title}
                     </DialogTitle>
-                    <DialogDescription className="font-mono text-[12px]">
-                      {lightboxCreative.treatment.toUpperCase()} · {lightboxCreative.stage.toUpperCase()} ·{" "}
+                    <DialogDescription className="text-[12px]">
+                      {lightboxCreative.treatment.toUpperCase()} · {lightboxCreative.stage === "final" ? "Final" : "Draft"} ·{" "}
                       {lightboxCreative.width} × {lightboxCreative.height}
                     </DialogDescription>
                   </DialogHeader>
@@ -2632,25 +2641,27 @@ export function App() {
 
                   <div className="grid grid-cols-2 gap-3 rounded-lg border border-border bg-muted/40 p-3.5 text-[12px]">
                     <div>
-                      <p className="text-muted-foreground">Production</p>
-                      <p className="mt-0.5 font-medium capitalize">
-                        {lightboxCreative.productionState.replace("_", " ")}
+                      <p className="text-muted-foreground">Image</p>
+                      <p className="mt-0.5 font-medium first-letter:uppercase">
+                        {lightboxCreative.productionState.replace(/_/g, " ")}
                       </p>
                     </div>
                     <div>
-                      <p className="text-muted-foreground">Pixel QA</p>
-                      <p className="mt-0.5 font-medium uppercase">{lightboxCreative.qaStatus}</p>
+                      <p className="text-muted-foreground">Checks</p>
+                      <p className="mt-0.5 font-medium first-letter:uppercase">
+                        {lightboxCreative.qaStatus === "pass" ? "Passed" : lightboxCreative.qaStatus === "fail" ? "Failed" : "Not run"}
+                      </p>
                     </div>
                     <div>
                       <p className="text-muted-foreground">Approval</p>
-                      <p className="mt-0.5 font-medium capitalize">
-                        {lightboxCreative.approvalState.replace("_", " ")}
+                      <p className="mt-0.5 font-medium">
+                        {lightboxCreative.approvalState === "approved" ? "Approved" : lightboxCreative.approvalState === "changes_requested" ? "Changes asked" : "To review"}
                       </p>
                     </div>
                     <div>
-                      <p className="text-muted-foreground">APCA Contrast</p>
+                      <p className="text-muted-foreground">Text contrast</p>
                       <p className="mt-0.5 font-mono font-medium">
-                        {lightboxCreative.apcaLc ? `Lc ${lightboxCreative.apcaLc.toFixed(1)}` : "N/A"}
+                        {lightboxCreative.apcaLc ? `Lc ${lightboxCreative.apcaLc.toFixed(1)}` : "Not measured"}
                       </p>
                     </div>
                   </div>
@@ -2666,7 +2677,7 @@ export function App() {
                         className="w-full"
                         onClick={() => void handleQueueLiveRender(lightboxCreative.id)}
                       >
-                        {mediaUrls[lightboxCreative.id] ? "Re-render creative" : "Queue live render"}
+                        {mediaUrls[lightboxCreative.id] ? "Make again" : "Make image"}
                       </Button>
                     )}
 
@@ -2677,14 +2688,14 @@ export function App() {
                         size="default"
                         onClick={() => handleRunQa(lightboxCreative.id, true)}
                       >
-                        Simulate QA pass
+                        Pass check (demo)
                       </Button>
                       <Button
                         variant="secondary"
                         size="default"
                         onClick={() => handleRunQa(lightboxCreative.id, false)}
                       >
-                        Simulate QA fail
+                        Fail check (demo)
                       </Button>
                     </div>
                   )}
@@ -2709,7 +2720,7 @@ export function App() {
                         void handleSetApproval(lightboxCreative.id, "changes_requested")
                       }
                     >
-                      Request edit
+                      Ask for changes
                     </Button>
                   </div>
 
@@ -2724,8 +2735,8 @@ export function App() {
                       onClick={() => void handlePromoteFinal(lightboxCreative)}
                     >
                       {lightboxCreative.promoted
-                        ? "Promoted to 1536 × 1920 final"
-                        : "Promote to 1536 × 1920 final"}
+                        ? "Final made"
+                        : "Make final (1536 × 1920)"}
                     </Button>
                   )}
                 </div>
