@@ -31,6 +31,8 @@ export interface JsonRpcRequest {
 }
 
 export interface McpContext {
+  /** Says if the pixel service can place this copy exactly. */
+  copyIsPlaceable?: (headline: string, subline?: string | null) => Promise<boolean>;
   orgId: string;
   actorSub: string;
   actorRole?: OrgRole;
@@ -430,6 +432,9 @@ export async function handleMcpMessage(
       if (isReadOnly) return rpcError(id, -32001, "Agent grant is read-only.");
       const parsed = CreateBatchInputSchema.safeParse(args);
       if (!parsed.success) return rpcError(id, -32602, parsed.error.issues[0]?.message ?? "Invalid arguments.");
+      if (parsed.data.headline && ctx.copyIsPlaceable && !(await ctx.copyIsPlaceable(parsed.data.headline, parsed.data.subline))) {
+        return rpcError(id, -32602, "The headline has a character or a word that cannot be placed.");
+      }
       const created = await ctx.store.createBatch(ctx.orgId, ctx.actorSub, parsed.data);
       if (!created) return rpcError(id, -32602, "Brand or product not found in active organisation.");
       return textResult(id, created);

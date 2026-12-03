@@ -109,6 +109,12 @@ export function createApp(config: AppConfig) {
   const verifyToken = buildVerifier(config);
   const authorizeOrgGrant = buildGrantAuthorizer(config);
   const store = config.store;
+  /** The pixel service is the authority on what the font can draw and fit. Used by REST and MCP before a brief is saved. */
+  const copyIsPlaceable = async (headline: string, subline?: string | null): Promise<boolean> => {
+    if (!config.invokePixels) return true;
+    const out = await config.invokePixels({ action: "check_copy", headline, ...(subline ? { subline } : {}) });
+    return out.placeable === true;
+  };
   const parallelClient = config.parallelClient ?? createParallelClient();
 
   // API Gateway adds the CORS headers. The preflight itself must still answer 2xx, or browsers block every call.
@@ -184,6 +190,7 @@ export function createApp(config: AppConfig) {
       deleteMediaKeys: config.exportStorage
         ? (keys) => config.exportStorage!.deleteMediaKeys(keys)
         : undefined,
+      copyIsPlaceable,
     });
     if (res.status === 202) {
       return c.body(null, 202);
@@ -403,19 +410,11 @@ export function createApp(config: AppConfig) {
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
     const parsed = CreateBatchInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
-    if (parsed.data.headline && config.invokePixels) {
-      // The pixel service is the authority on what the font can draw and fit. Ask before the brief is saved.
-      const copy = await config.invokePixels({
-        action: "check_copy",
-        headline: parsed.data.headline,
-        ...(parsed.data.subline ? { subline: parsed.data.subline } : {}),
-      });
-      if (copy.placeable !== true) {
-        return c.json(
-          { error: "copy_not_placeable", message: "The headline has a character or a word that cannot be placed." },
-          400,
-        );
-      }
+    if (parsed.data.headline && !(await copyIsPlaceable(parsed.data.headline, parsed.data.subline))) {
+      return c.json(
+        { error: "copy_not_placeable", message: "The headline has a character or a word that cannot be placed." },
+        400,
+      );
     }
     const created = await store!.createBatch(member.orgId, user.sub, parsed.data);
     if (!created) return c.json({ error: "product_not_found" }, 404);
