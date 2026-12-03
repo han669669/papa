@@ -389,6 +389,7 @@ export function App() {
           ...prev,
         ]);
         setBatchTitle("");
+        setShowNewDraft(false);
         pushAudit("batch.create", `${title} (${batchTreatment})`);
         return;
       } catch {
@@ -409,6 +410,7 @@ export function App() {
     };
     setCreatives((prev) => [item, ...prev]);
     setBatchTitle("");
+    setShowNewDraft(false);
     pushAudit("batch.create", `${title} (${batchTreatment})`);
   }
 
@@ -930,9 +932,10 @@ export function App() {
         <div className="studio-topbar-inner">
           <div className="studio-left">
             <span className="studio-wordmark">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <rect x="3" y="2" width="18" height="20" rx="4" stroke="#F5F3EE" strokeWidth="2" />
-                <circle cx="12" cy="12" r="3" fill="#3659CF" />
+              <svg width="24" height="24" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+                <rect x="12" y="8" width="12" height="48" fill="#F5F3EE" />
+                <path d="M29 8H37.5C46.6127 8 54 15.3873 54 24.5C54 33.6127 46.6127 41 37.5 41H29V29.5H37C40.0376 29.5 42.5 27.2614 42.5 24.5C42.5 21.7386 40.0376 19.5 37 19.5H29V8Z" fill="#F5F3EE" />
+                <circle cx="46.5" cy="49.5" r="6.5" fill="#3659CF" />
               </svg>
               <span>
                 Papa<span className="studio-wordmark-dot">.</span>
@@ -1065,7 +1068,6 @@ export function App() {
               <form
                 onSubmit={(e) => {
                   void handleCreateCreative(e);
-                  setShowNewDraft(false);
                 }}
                 className="drawer-form"
               >
@@ -1737,6 +1739,12 @@ export function App() {
                 </div>
                 <div>Approval: {lightboxCreative.approvalState}</div>
               </div>
+
+              {authStatusNote && (
+                <div role="status" className="studio-banner">
+                  {authStatusNote}
+                </div>
+              )}
 
               <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
                 {liveConfig && accessToken && activeOrgId ? (
