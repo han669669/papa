@@ -53,7 +53,7 @@ const draftGrid = ["coldbrew", "oatlatte", "granola", "matcha", "serum", "hydrat
           </div>
         ))}
       </div>
-      <div class="swipe-row -mx-5 flex gap-3 px-[19%] sm:hidden" aria-label="Sample ads. Swipe to see more." data-start-centre>
+      <div class="swipe-row -mx-5 flex gap-3 px-[19%] sm:hidden" role="region" tabindex="0" aria-label="Sample ads. Swipe to see more." data-start-centre>
         {fan.map((ad) => (
           <div class="w-[62vw] max-w-[300px]">
             <AdCard image={ad.image} alt={ad.alt} eager={true} class="ring-1 ring-white/10" />
