@@ -1,7 +1,7 @@
 ---
 import BaseLayout from "../layouts/BaseLayout.astro";
 import AdCard from "../components/AdCard.astro";
-import { categoryNames, sampleNote, samples, type Category } from "../data/samples";
+import { categoryNames, sampleNote, sampleShape, samples, type Category } from "../data/samples";
 
 const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "https://app.heypapa.pro";
 const groups = (Object.keys(categoryNames) as Category[]).map((key) => ({
@@ -19,7 +19,7 @@ const groups = (Object.keys(categoryNames) as Category[]).map((key) => ({
     <div class="mx-auto max-w-[46rem] text-center">
       <p class="text-[14px] text-[#6B6D66]">Examples</p>
       <h1 class="display mt-4">Real products. The pack stays true.</h1>
-      <p class="lede mx-auto mt-5 max-w-[32rem]">Image only, or with a headline. Every ad is 4:5, ready for Meta.</p>
+      <p class="lede mx-auto mt-5 max-w-[32rem]">Image only, or with a headline. Papa. makes 4:5 feed ads, ready for Meta. The few story and other sizes were made by a11 Studio.</p>
       <p class="mx-auto mt-4 max-w-[32rem] text-[13px] text-[#6B6D66]">{sampleNote} Want yours removed? Email <a class="underline" href="mailto:support@heypapa.pro">support@heypapa.pro</a>.</p>
       <div class="mt-7 flex flex-wrap justify-center gap-2">
         <a href={workspaceUrl} class="btn btn-ink">Try the demo</a>
@@ -30,11 +30,11 @@ const groups = (Object.keys(categoryNames) as Category[]).map((key) => ({
     {groups.map((group) => (
       <section class="mt-20" aria-labelledby={`cat-${group.key}`}>
         <h2 id={`cat-${group.key}`} class="tile-title">{group.name}</h2>
-        <ul class="mt-5 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
+        <ul class="mt-5 grid grid-cols-2 items-start gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
           {group.ads.map((ad) => (
             <li>
               <AdCard image={ad.image} alt={ad.alt} />
-              <p class="mt-2 text-[13px] text-[#6B6D66]">{ad.brand} · {ad.kind === "headline" ? "Image with headline" : "Image only"}</p>
+              <p class="mt-2 text-[13px] text-[#6B6D66]">{ad.brand} · {ad.kind === "headline" ? "Image with headline" : "Image only"}{sampleShape(ad) === "story" ? " · 9:16 story" : ""}</p>
             </li>
           ))}
         </ul>

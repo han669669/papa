@@ -1,6 +1,6 @@
 ---
 /** A sample ad. The words and the logo are part of the image. */
-import type { SampleImage } from "../data/samples";
+import { sample, type SampleImage } from "../data/samples";
 
 interface Props {
   image: SampleImage;
@@ -9,15 +9,16 @@ interface Props {
   class?: string;
 }
 const { image, alt, eager = false, class: cls } = Astro.props;
+const { width, height } = sample(image);
 ---
 
-<figure class:list={["relative aspect-[4/5] overflow-hidden rounded-[14px] bg-[#1B1C1A]", cls]}>
+<figure style={`aspect-ratio:${width}/${height}`} class:list={["relative overflow-hidden rounded-[14px] bg-[#1B1C1A]", cls]}>
   <img
     src={`/samples/${image}-800.webp`}
     srcset={`/samples/${image}-480.webp 480w, /samples/${image}-800.webp 800w`}
     sizes="(min-width: 1024px) 320px, 60vw"
     width="800"
-    height="1000"
+    height={Math.round((800 * height) / width)}
     alt={alt}
     loading={eager ? "eager" : "lazy"}
     decoding="async"
