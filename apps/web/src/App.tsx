@@ -294,7 +294,12 @@ export function App() {
           );
         }
       } catch {
-        if (!cancelled) setAuthStatusNote("Live API session expired — sign in again.");
+        if (!cancelled) {
+          clearStoredAccessToken();
+          setAccessToken(null);
+          setActiveOrgId(null);
+          setAuthStatusNote("Live API session expired — sign in again.");
+        }
       }
     })();
     return () => {
