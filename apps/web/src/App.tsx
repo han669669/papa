@@ -77,6 +77,8 @@ interface CreativeItem {
   productionState: ProductionState;
   qaStatus: QaStatus;
   approvalState: ApprovalState;
+  /** What the reviewer asked to change. */
+  approvalNote?: string | null;
   apcaLc?: number;
   promoted?: boolean;
   subtitle?: string;
@@ -491,6 +493,7 @@ export function App() {
               productionState: c.productionState,
               qaStatus: c.qaStatus,
               approvalState: c.approvalState,
+              approvalNote: c.approvalNote,
             })),
           );
         }
@@ -659,6 +662,7 @@ export function App() {
             productionState,
             qaStatus: res.draft.qaStatus,
             approvalState: res.draft.approvalState,
+            approvalNote: res.draft.approvalNote,
           },
           ...prev,
         ]);
@@ -754,6 +758,7 @@ export function App() {
           productionState: c.productionState,
           qaStatus: c.qaStatus,
           approvalState: c.approvalState,
+          approvalNote: c.approvalNote,
         })),
       );
     } catch {
@@ -800,6 +805,7 @@ export function App() {
                   productionState: res.creative.productionState,
                   qaStatus: res.creative.qaStatus,
                   approvalState: res.creative.approvalState,
+                  approvalNote: res.creative.approvalNote,
                 }
               : c,
           ),
@@ -847,6 +853,7 @@ export function App() {
           productionState: finalState,
           qaStatus: res.creative.qaStatus,
           approvalState: res.creative.approvalState,
+          approvalNote: res.creative.approvalNote,
           promoted: true,
         };
         setCreatives((prev) => [
@@ -2763,6 +2770,11 @@ export function App() {
                       <p className="mt-0.5 font-medium">
                         {lightboxCreative.approvalState === "approved" ? "Approved" : lightboxCreative.approvalState === "changes_requested" ? "Changes asked" : "To review"}
                       </p>
+                      {lightboxCreative.approvalState === "changes_requested" && lightboxCreative.approvalNote && (
+                        <p dir="auto" className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">
+                          {lightboxCreative.approvalNote}
+                        </p>
+                      )}
                     </div>
                     <div>
                       <p className="text-muted-foreground">Text contrast</p>

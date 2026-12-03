@@ -221,6 +221,7 @@ export class PapaApiClient {
         productionState: ProductionState;
         qaStatus: QaStatus;
         approvalState: ApprovalState;
+        approvalNote?: string | null;
       }>;
     }>(`/v1/orgs/${orgId}/creatives`);
   }
@@ -248,6 +249,7 @@ export class PapaApiClient {
         productionState: ProductionState;
         qaStatus: QaStatus;
         approvalState: ApprovalState;
+        approvalNote?: string | null;
       };
     }>(`/v1/orgs/${orgId}/batches`, { method: "POST", body: JSON.stringify(input) });
   }
@@ -277,6 +279,7 @@ export class PapaApiClient {
         productionState: ProductionState;
         qaStatus: QaStatus;
         approvalState: ApprovalState;
+        approvalNote?: string | null;
       };
     }>(`/v1/orgs/${orgId}/creatives/${creativeId}/approval`, {
       method: "POST",
@@ -296,6 +299,7 @@ export class PapaApiClient {
         productionState: ProductionState;
         qaStatus: QaStatus;
         approvalState: ApprovalState;
+        approvalNote?: string | null;
       };
     }>(`/v1/orgs/${orgId}/creatives/${creativeId}/promote-final`, { method: "POST" });
   }
