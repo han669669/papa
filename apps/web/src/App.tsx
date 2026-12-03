@@ -85,6 +85,7 @@ interface CreativeItem {
   apcaLc?: number;
   promoted?: boolean;
   subtitle?: string;
+  variantLabel?: string;
   palette?: [string, string, string];
 }
 
@@ -695,10 +696,11 @@ export function App() {
         brandId: activeBrandId || undefined,
         productName: selectedProduct?.name,
         directionIndex: dirIdx,
-        title: batchTreatment === "headline" ? title : `${title} (Dir ${dirIdx + 1}, Draft ${(idx % 2) + 1})`,
+        title,
+        variantLabel: `Idea ${dirIdx + 1}, draft ${(idx % 2) + 1}`,
         subtitle:
           batchTreatment === "wild"
-            ? `${dirLabel}. Pure image concept, zero overlay copy.`
+            ? `${dirLabel}.`
             : undefined,
         treatment: batchTreatment,
         stage: "draft",
@@ -1642,7 +1644,7 @@ export function App() {
                     >
                       <button
                         type="button"
-                        aria-label={`Open ${item.title} (${item.treatment.toUpperCase()})`}
+                        aria-label={`Open ${item.title}${item.variantLabel ? `, ${item.variantLabel}` : ""} (${item.treatment.toUpperCase()})`}
                         onClick={() => void handleOpenLightbox(item.id)}
                         className="relative aspect-[4/5] w-full overflow-hidden text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3659CF]"
                       >
@@ -1679,13 +1681,18 @@ export function App() {
                         )}
                       </button>
 
-                      <div className="flex items-center justify-between gap-3 px-4 py-3.5 min-w-0">
-                        <h3
-                          dir="auto"
-                          className="min-w-0 truncate text-[14px] font-semibold tracking-[-0.01em] text-foreground"
-                        >
-                          {item.title}
-                        </h3>
+                      <div className="flex items-start justify-between gap-3 px-4 py-3.5 min-w-0">
+                        <div className="min-w-0">
+                          <h3
+                            dir="auto"
+                            className="line-clamp-2 break-words [overflow-wrap:anywhere] text-[14px] font-semibold leading-snug tracking-[-0.01em] text-foreground"
+                          >
+                            {item.title}
+                          </h3>
+                          {item.variantLabel && (
+                            <p className="mt-0.5 text-[12px] text-muted-foreground">{item.variantLabel}</p>
+                          )}
+                        </div>
                         <Badge
                           variant="dot"
                           size="compact"
@@ -2677,6 +2684,7 @@ export function App() {
                     </DialogTitle>
                     <DialogDescription className="text-[12px]">
                       {lightboxCreative.treatment.toUpperCase()} · {lightboxCreative.stage === "final" ? "Final" : "Draft"} ·{" "}
+                      {lightboxCreative.variantLabel ? `${lightboxCreative.variantLabel} · ` : ""}
                       {lightboxCreative.width} × {lightboxCreative.height}
                     </DialogDescription>
                   </DialogHeader>
