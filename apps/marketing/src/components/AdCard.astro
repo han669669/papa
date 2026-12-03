@@ -1,0 +1,40 @@
+---
+interface Props {
+  image: "coldbrew" | "matcha" | "serum" | "hydration" | "granola" | "oatlatte";
+  brand: string;
+  treatment: "WILD" | "HEADLINE";
+  headline?: string;
+  subline?: string;
+  tone?: "light" | "dark";
+  alt: string;
+  eager?: boolean;
+  class?: string;
+}
+const { image, brand, treatment, headline, subline, tone = "dark", alt, eager = false, class: cls } = Astro.props;
+const light = tone === "light";
+---
+
+<figure class:list={["relative aspect-[4/5] overflow-hidden rounded-[14px] bg-[#1B1C1A]", cls]}>
+  <img
+    src={`/samples/${image}-800.webp`}
+    srcset={`/samples/${image}-480.webp 480w, /samples/${image}-800.webp 800w`}
+    sizes="(min-width: 1024px) 320px, 60vw"
+    width="800"
+    height="1000"
+    alt={alt}
+    loading={eager ? "eager" : "lazy"}
+    decoding="async"
+    class="absolute inset-0 h-full w-full object-cover"
+  />
+  {light && headline && <div class="absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-black/45 to-transparent"></div>}
+  <figcaption class:list={["absolute inset-x-0 top-0 p-[7%]", light ? "text-white" : "text-[#191B19]"]}>
+    <div class="flex items-center justify-between text-[clamp(8px,0.62em,11px)] uppercase tracking-[0.16em] opacity-80">
+      <span>{brand}</span>
+      <span>{treatment}</span>
+    </div>
+    {headline && (
+      <p class="mt-[6%] text-[clamp(15px,1.5em,26px)] font-medium leading-[1.05] tracking-[-0.035em]">{headline}</p>
+    )}
+    {subline && <p class="mt-[3%] text-[clamp(10px,0.8em,14px)] opacity-75">{subline}</p>}
+  </figcaption>
+</figure>
