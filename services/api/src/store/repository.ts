@@ -297,7 +297,14 @@ export interface PapaStore {
   getPublicShareView(rawToken: string): Promise<PublicShareView | null>;
 
   listExports(orgId: string): Promise<ExportRequestRecord[]>;
+  getExport(orgId: string, exportId: string): Promise<ExportRequestRecord | null>;
   createExport(orgId: string, actorSub: string, input: CreateExportInput): Promise<ExportRequestRecord | null>;
+  buildExportBundle(
+    orgId: string,
+    scope: "org_snapshot" | "batch_pack",
+    batchId: string | null,
+  ): Promise<Record<string, unknown>>;
+  collectOrgMediaKeys(orgId: string): Promise<string[]>;
   deleteOrg(orgId: string, actorSub: string, confirmSlug: string): Promise<{ ok: true } | { ok: false; reason: string }>;
 
   listAuditEvents(orgId: string, limit?: number): Promise<AuditEventRecord[]>;
@@ -853,6 +860,42 @@ export class MemoryPapaStore implements PapaStore {
 
   async listExports(orgId: string): Promise<ExportRequestRecord[]> {
     return this.exportsList.filter((e) => e.orgId === orgId);
+  }
+
+  async getExport(orgId: string, exportId: string): Promise<ExportRequestRecord | null> {
+    return this.exportsList.find((e) => e.orgId === orgId && e.id === exportId) ?? null;
+  }
+
+  async buildExportBundle(
+    orgId: string,
+    scope: "org_snapshot" | "batch_pack",
+    batchId: string | null,
+  ): Promise<Record<string, unknown>> {
+    const batches = this.batches.filter((b) => b.orgId === orgId && (scope !== "batch_pack" || b.id === batchId));
+    const batchIds = new Set(batches.map((b) => b.id));
+    const creatives = this.creativesList.filter((c) => c.orgId === orgId && batchIds.has(c.batchId));
+    return {
+      version: "papa.export.v1",
+      exportedAt: new Date().toISOString(),
+      scope,
+      orgId,
+      brands: scope === "org_snapshot" ? this.brands.filter((b) => b.orgId === orgId) : [],
+      products: scope === "org_snapshot" ? this.products.filter((p) => p.orgId === orgId) : [],
+      facts: scope === "org_snapshot" ? this.facts.filter((f) => f.orgId === orgId) : [],
+      batches,
+      creatives,
+    };
+  }
+
+  async collectOrgMediaKeys(orgId: string): Promise<string[]> {
+    const keys = new Set<string>();
+    for (const c of this.creativesList) {
+      if (c.orgId === orgId && c.mediaKey) keys.add(c.mediaKey);
+    }
+    for (const e of this.exportsList) {
+      if (e.orgId === orgId && e.artifactKey) keys.add(e.artifactKey);
+    }
+    return [...keys];
   }
 
   async createExport(orgId: string, actorSub: string, input: CreateExportInput): Promise<ExportRequestRecord | null> {
@@ -1958,6 +2001,85 @@ export class PgPapaStore implements PapaStore {
         createdAt: r.createdAt.toISOString(),
         completedAt: r.completedAt ? r.completedAt.toISOString() : null,
       }));
+    });
+  }
+
+  async getExport(orgId: string, exportId: string): Promise<ExportRequestRecord | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const [r] = await tx
+        .select()
+        .from(exportRequests)
+        .where(and(eq(exportRequests.orgId, orgId), eq(exportRequests.id, exportId)))
+        .limit(1);
+      if (!r) return null;
+      return {
+        id: r.id,
+        orgId: r.orgId,
+        scope: r.scope,
+        batchId: r.batchId,
+        status: r.status,
+        artifactKey: r.artifactKey,
+        createdAt: r.createdAt.toISOString(),
+        completedAt: r.completedAt ? r.completedAt.toISOString() : null,
+      };
+    });
+  }
+
+  async buildExportBundle(
+    orgId: string,
+    scope: "org_snapshot" | "batch_pack",
+    batchId: string | null,
+  ): Promise<Record<string, unknown>> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const batchRows =
+        scope === "batch_pack" && batchId
+          ? await tx
+              .select()
+              .from(creativeBatches)
+              .where(and(eq(creativeBatches.orgId, orgId), eq(creativeBatches.id, batchId)))
+          : await tx.select().from(creativeBatches).where(eq(creativeBatches.orgId, orgId));
+      const creativeRows =
+        scope === "batch_pack" && batchId
+          ? await tx
+              .select()
+              .from(creatives)
+              .where(and(eq(creatives.orgId, orgId), eq(creatives.batchId, batchId)))
+          : await tx.select().from(creatives).where(eq(creatives.orgId, orgId));
+      const brandRows =
+        scope === "org_snapshot" ? await tx.select().from(brands).where(eq(brands.orgId, orgId)) : [];
+      const productRows =
+        scope === "org_snapshot" ? await tx.select().from(brandProducts).where(eq(brandProducts.orgId, orgId)) : [];
+      const factRows =
+        scope === "org_snapshot" ? await tx.select().from(brandFacts).where(eq(brandFacts.orgId, orgId)) : [];
+
+      return {
+        version: "papa.export.v1",
+        exportedAt: new Date().toISOString(),
+        scope,
+        orgId,
+        brands: brandRows,
+        products: productRows,
+        facts: factRows,
+        batches: batchRows,
+        creatives: creativeRows,
+      };
+    });
+  }
+
+  async collectOrgMediaKeys(orgId: string): Promise<string[]> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const [cRows, eRows] = await Promise.all([
+        tx.select({ mediaKey: creatives.mediaKey }).from(creatives).where(eq(creatives.orgId, orgId)),
+        tx.select({ artifactKey: exportRequests.artifactKey }).from(exportRequests).where(eq(exportRequests.orgId, orgId)),
+      ]);
+      const keys = new Set<string>();
+      for (const r of cRows) {
+        if (r.mediaKey) keys.add(r.mediaKey);
+      }
+      for (const r of eRows) {
+        if (r.artifactKey) keys.add(r.artifactKey);
+      }
+      return [...keys];
     });
   }
 

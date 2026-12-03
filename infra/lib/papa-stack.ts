@@ -297,6 +297,7 @@ export class PapaStack extends Stack {
 
     grantDataApi(apiFunction);
     mediaBucket.grantReadWrite(apiFunction, "obj/*");
+    mediaBucket.grantDelete(apiFunction, "obj/*");
     dataKey.grantEncryptDecrypt(apiFunction);
 
     const httpApi = new apigwv2.HttpApi(this, "HttpApi", {

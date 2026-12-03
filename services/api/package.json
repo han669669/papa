@@ -12,6 +12,7 @@
     "@aws-sdk/client-rds-data": "^3.787.0",
     "@aws-sdk/client-s3": "^3.1184.0",
     "@aws-sdk/client-sqs": "^3.1184.0",
+    "@aws-sdk/s3-request-presigner": "^3.1184.0",
     "@papa/domain": "*",
     "aws-jwt-verify": "^5.1.1",
     "drizzle-orm": "^0.41.0",

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
   canPromoteToFinal,
   OUTPUT_TARGETS,
@@ -9,6 +9,14 @@ import {
   type Treatment,
 } from "@papa/domain";
 import { PAPA_TOKENS } from "@papa/ui";
+import {
+  clearStoredAccessToken,
+  completeCognitoPkceCallback,
+  getStoredAccessToken,
+  PapaApiClient,
+  readLiveAuthConfig,
+  startCognitoPkceLogin,
+} from "./lib/api-client.js";
 
 type TabId = "studio" | "brands" | "shares" | "byok" | "grants" | "audit";
 
@@ -24,6 +32,7 @@ interface ExportItem {
   scope: "org_snapshot" | "batch_pack";
   status: "completed";
   createdAt: string;
+  downloadUrl?: string | null;
 }
 
 interface CreativeItem {
@@ -142,6 +151,51 @@ export function App() {
   const [shares, setShares] = useState<ShareItem[]>([]);
   const [shareLabel, setShareLabel] = useState("");
   const [exportsList, setExportsList] = useState<ExportItem[]>([]);
+  const [liveConfig] = useState(() => readLiveAuthConfig());
+  const [accessToken, setAccessToken] = useState<string | null>(() => getStoredAccessToken());
+  const [activeOrgId, setActiveOrgId] = useState<string | null>(null);
+  const [authStatusNote, setAuthStatusNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!liveConfig) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const token = await completeCognitoPkceCallback(liveConfig);
+        if (cancelled) return;
+        setAccessToken(token);
+        if (!token) return;
+        const api = new PapaApiClient(liveConfig.apiUrl, token);
+        const { orgs } = await api.listOrgs();
+        if (cancelled || orgs.length === 0) return;
+        const firstOrgId = orgs[0]!.id;
+        setActiveOrgId(firstOrgId);
+        const [shareRes, exportRes] = await Promise.all([api.listShares(firstOrgId), api.listExports(firstOrgId)]);
+        if (cancelled) return;
+        setShares(
+          shareRes.shares.map((s) => ({
+            id: s.id,
+            label: s.label,
+            status: s.status,
+            reviewPath: "(token shown once on creation)",
+          })),
+        );
+        setExportsList(
+          exportRes.exports.map((ex) => ({
+            id: ex.id,
+            scope: ex.scope,
+            status: "completed",
+            createdAt: new Date(ex.createdAt).toLocaleTimeString(),
+          })),
+        );
+      } catch {
+        if (!cancelled) setAuthStatusNote("Live API session expired — sign in again.");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [liveConfig]);
 
   const [brandName, setBrandName] = useState("");
   const [productName, setProductName] = useState("");
@@ -225,12 +279,42 @@ export function App() {
     pushAudit("share.create", label);
   }
 
-  function handleRevokeShare(id: string) {
+  async function handleRevokeShare(id: string) {
+    if (liveConfig && accessToken && activeOrgId) {
+      try {
+        const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
+        await api.revokeShare(activeOrgId, id);
+      } catch {
+        setAuthStatusNote("Could not revoke review link against live API.");
+        return;
+      }
+    }
     setShares((prev) => prev.map((s) => (s.id === id ? { ...s, status: "revoked" } : s)));
     pushAudit("share.revoke", id);
   }
 
-  function handleCreateExport(scope: "org_snapshot" | "batch_pack") {
+  async function handleCreateExport(scope: "org_snapshot" | "batch_pack") {
+    if (liveConfig && accessToken && activeOrgId && scope === "org_snapshot") {
+      try {
+        const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
+        const res = await api.createExport(activeOrgId, "org_snapshot");
+        setExportsList((prev) => [
+          {
+            id: res.export.id,
+            scope: res.export.scope,
+            status: "completed",
+            createdAt: new Date(res.export.createdAt).toLocaleTimeString(),
+            downloadUrl: res.downloadUrl,
+          },
+          ...prev,
+        ]);
+        pushAudit("export.create", scope);
+        return;
+      } catch {
+        setAuthStatusNote("Could not create live export.");
+        return;
+      }
+    }
     const item: ExportItem = {
       id: `exp-${Date.now()}`,
       scope,
@@ -378,8 +462,47 @@ export function App() {
           <div style={{ display: "flex", alignItems: "baseline", gap: "10px", flexWrap: "wrap" }}>
             <strong style={{ fontSize: "1.3rem", letterSpacing: "-0.02em" }}>Papa.</strong>
             <span style={{ color: PAPA_TOKENS.colors.mutedInk, fontSize: "0.9rem" }}>
-              Phase 4 Workspace
+              {liveConfig && accessToken ? "Live API Connected" : "Preview Workspace"}
             </span>
+            {liveConfig && !accessToken && (
+              <button
+                type="button"
+                onClick={() => void startCognitoPkceLogin(liveConfig)}
+                style={{
+                  background: PAPA_TOKENS.colors.signalCobalt,
+                  color: "#fff",
+                  border: "none",
+                  borderRadius: "8px",
+                  padding: "6px 12px",
+                  fontSize: "0.84rem",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Sign in with Cognito
+              </button>
+            )}
+            {liveConfig && accessToken && (
+              <button
+                type="button"
+                onClick={() => {
+                  clearStoredAccessToken();
+                  setAccessToken(null);
+                  setActiveOrgId(null);
+                }}
+                style={{
+                  background: "transparent",
+                  color: PAPA_TOKENS.colors.deepInk,
+                  border: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                  borderRadius: "8px",
+                  padding: "6px 12px",
+                  fontSize: "0.84rem",
+                  cursor: "pointer",
+                }}
+              >
+                Sign out
+              </button>
+            )}
           </div>
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", fontSize: "0.82rem" }}>
             <span
@@ -407,6 +530,20 @@ export function App() {
             </span>
           </div>
         </header>
+
+        {authStatusNote && (
+          <div
+            role="status"
+            style={{
+              ...cardStyle,
+              borderColor: PAPA_TOKENS.colors.signalCobalt,
+              color: PAPA_TOKENS.colors.deepInk,
+              fontSize: "0.88rem",
+            }}
+          >
+            {authStatusNote}
+          </div>
+        )}
 
         <nav style={{ display: "flex", gap: "8px", flexWrap: "wrap" }} aria-label="Workspace sections">
           {(
@@ -835,6 +972,14 @@ export function App() {
                   <span>{ex.scope}</span>
                   <span style={{ color: PAPA_TOKENS.colors.mutedInk }}>
                     {ex.status} · {ex.createdAt}
+                    {ex.downloadUrl && (
+                      <>
+                        {" · "}
+                        <a href={ex.downloadUrl} target="_blank" rel="noreferrer" style={{ color: PAPA_TOKENS.colors.signalCobalt }}>
+                          Download JSON
+                        </a>
+                      </>
+                    )}
                   </span>
                 </div>
               ))}

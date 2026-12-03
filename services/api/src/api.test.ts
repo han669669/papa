@@ -448,6 +448,8 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
 
     const store = new MemoryPapaStore(createTestEnvelopeVault());
     const enqueued: Array<{ orgId: string; jobId: string; creativeId: string }> = [];
+    const writtenArtifacts = new Map<string, string>();
+    const deletedMedia: string[] = [];
     const app = createApp({
       stage: "test",
       region: "ap-southeast-2",
@@ -455,6 +457,17 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       store,
       enqueueRender: async (msg) => {
         enqueued.push(msg);
+      },
+      exportStorage: {
+        async writeArtifact(key, body) {
+          writtenArtifacts.set(key, new TextDecoder().decode(body));
+        },
+        async presignDownload(key) {
+          return `https://s3.example.test/${key}?sig=presigned`;
+        },
+        async deleteMediaKeys(keys) {
+          deletedMedia.push(...keys);
+        },
       },
       verifyToken: async (token) => {
         if (token === "owner-web") return { sub: "sub-owner", email: "owner@example.test", scope: "papa/org", clientId: "web-client-1" };
@@ -607,8 +620,23 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       body: JSON.stringify({ scope: "batch_pack", batchId: batch.id }),
     });
     expect(okExport.status).toBe(201);
+    const exportBody = (await okExport.json()) as {
+      export: { id: string; artifactKey: string };
+      downloadUrl: string;
+    };
+    expect(exportBody.downloadUrl).toContain(exportBody.export.artifactKey);
+    const writtenJson = writtenArtifacts.get(exportBody.export.artifactKey) ?? "";
+    expect(writtenJson).toContain("Morning Crema");
+    expect(writtenJson).not.toContain("fal_live_secret");
 
-    // Org deletion requires owner role + exact confirmSlug
+    // Presigned download endpoint returns fresh URL for owner/admin and 403 for member
+    const dlRes = await app.request(`https://api.example.test/v1/orgs/${org.id}/exports/${exportBody.export.id}/download`, {
+      headers: { authorization: "Bearer owner-web" },
+    });
+    expect(dlRes.status).toBe(200);
+    expect(dlRes.headers.get("cache-control")).toBe("no-store");
+
+    // Org deletion requires owner role + exact confirmSlug and sweeps S3 media + export keys
     const badDel = await app.request(`https://api.example.test/v1/orgs/${org.id}`, {
       method: "DELETE",
       headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
@@ -622,5 +650,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       body: JSON.stringify({ confirmSlug: "roast-co" }),
     });
     expect(okDel.status).toBe(200);
+    expect(deletedMedia).toContain(exportBody.export.artifactKey);
+    expect(deletedMedia).toContain(updatedCreatives[0]?.mediaKey);
   });
 });
