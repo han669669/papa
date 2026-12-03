@@ -298,6 +298,9 @@ export function App() {
   const [refKind, setRefKind] = useState<"product_lock" | "packaging" | "logo">("product_lock");
   const [refProductId, setRefProductId] = useState("");
   const [refFile, setRefFile] = useState<File | null>(null);
+  useEffect(() => {
+    if (tab !== "brands") setRefFile(null);
+  }, [tab]);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchHits, setSearchHits] = useState<
     Array<{ entityType: string; entityId: string; title: string; snippet: string }>

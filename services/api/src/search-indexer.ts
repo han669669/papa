@@ -61,7 +61,12 @@ export function createOpenSearchSink(endpoint: string, region: string): SearchIn
     sha256: Sha256,
   });
 
-  async function signedRequest(method: "PUT" | "POST" | "DELETE", path: string, body?: string) {
+  async function signedRequest(
+    method: "PUT" | "POST" | "DELETE",
+    path: string,
+    body?: string,
+    contentType = "application/json",
+  ): Promise<Response> {
     const req = {
       method,
       protocol: baseUrl.protocol,
@@ -70,7 +75,7 @@ export function createOpenSearchSink(endpoint: string, region: string): SearchIn
       path,
       headers: {
         host: baseUrl.host,
-        ...(body ? { "content-type": "application/json" } : {}),
+        ...(body ? { "content-type": contentType } : {}),
       },
       body,
     };
@@ -83,6 +88,7 @@ export function createOpenSearchSink(endpoint: string, region: string): SearchIn
     if (!res.ok && !(method === "DELETE" && res.status === 404)) {
       throw new Error(`OpenSearch ${method} ${path} failed with HTTP ${res.status}`);
     }
+    return res;
   }
 
   return {
@@ -97,18 +103,36 @@ export function createOpenSearchSink(endpoint: string, region: string): SearchIn
       await signedRequest("DELETE", `/${encodeURIComponent(index)}/_doc/${encodeURIComponent(docId)}`);
     },
     async deleteOrgDocuments(index, orgId) {
-      await signedRequest(
-        "POST",
-        `/${encodeURIComponent(index)}/_delete_by_query`,
-        JSON.stringify({
-          query: {
-            bool: {
-              should: [{ term: { "org_id.keyword": orgId } }, { term: { org_id: orgId } }],
-              minimum_should_match: 1,
+      // OpenSearch Serverless does not support _delete_by_query; search IDs and bulk-delete instead.
+      const encodedIndex = encodeURIComponent(index);
+      for (let page = 0; page < 20; page += 1) {
+        const res = await signedRequest(
+          "POST",
+          `/${encodedIndex}/_search`,
+          JSON.stringify({
+            size: 100,
+            _source: false,
+            query: {
+              bool: {
+                should: [{ term: { "org_id.keyword": orgId } }, { term: { org_id: orgId } }],
+                minimum_should_match: 1,
+              },
             },
-          },
-        }),
-      );
+          }),
+        );
+        const data = (await res.json().catch(() => ({}))) as {
+          hits?: { hits?: Array<{ _id?: string }> };
+        };
+        const ids = (data.hits?.hits ?? [])
+          .map((h) => h._id)
+          .filter((id): id is string => typeof id === "string" && id.length > 0);
+        if (ids.length === 0) break;
+        const ndjson = ids
+          .map((id) => JSON.stringify({ delete: { _index: index, _id: id } }))
+          .join("\n") + "\n";
+        await signedRequest("POST", "/_bulk", ndjson, "application/x-ndjson");
+        if (ids.length < 100) break;
+      }
     },
   };
 }

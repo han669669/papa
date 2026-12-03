@@ -22,7 +22,9 @@ const pixelFunctionName = process.env.PIXEL_FUNCTION_NAME;
 
 const sfn = renderStateMachineArn ? new SFNClient({ region }) : undefined;
 const sqs = renderQueueUrl || searchIndexQueueUrl ? new SQSClient({ region }) : undefined;
-const s3 = mediaBucketName ? new S3Client({ region }) : undefined;
+const s3 = mediaBucketName
+  ? new S3Client({ region, requestChecksumCalculation: "WHEN_REQUIRED" })
+  : undefined;
 const lambdaClient = pixelFunctionName ? new LambdaClient({ region }) : undefined;
 
 const store =
