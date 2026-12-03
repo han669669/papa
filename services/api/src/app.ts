@@ -26,6 +26,7 @@ import {
 import { handleMcpMessage } from "./mcp/server.js";
 import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
 import { SlugConflictError, type PapaStore } from "./store/repository.js";
+import { createExport, creativeMedia, exportDownload, queueRender, research, type Failure, type ProductionDeps } from "./services/production.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -118,6 +119,10 @@ export function createApp(config: AppConfig) {
     return out.placeable === true;
   };
   const parallelClient = config.parallelClient ?? createParallelClient();
+  const production: ProductionDeps | undefined = store
+    ? { store, parallelClient, exportStorage: config.exportStorage, enqueueRender: config.enqueueRender, invokePixels: config.invokePixels }
+    : undefined;
+  const failure = (f: Failure) => ({ error: f.error, ...(f.message ? { message: f.message } : {}) });
 
   // API Gateway adds the CORS headers. The preflight itself must still answer 2xx, or browsers block every call.
   app.options("*", (c) => c.body(null, 204));
@@ -193,6 +198,7 @@ export function createApp(config: AppConfig) {
         ? (keys) => config.exportStorage!.deleteMediaKeys(keys)
         : undefined,
       copyIsPlaceable,
+      production,
     });
     if (res.status === 202) {
       return c.body(null, 202);
@@ -483,16 +489,8 @@ export function createApp(config: AppConfig) {
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
     const parsed = ResearchQueryInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
-    const apiKey = await store!.getDecryptedByokKey(member.orgId, "parallel");
-    if (!apiKey) {
-      return c.json({ error: "byok_key_missing", message: "Configure a Parallel BYOK API key first." }, 400);
-    }
-    try {
-      const response = await parallelClient.search(apiKey, parsed.data.query, parsed.data.maxResults);
-      return c.json(response);
-    } catch {
-      return c.json({ error: "provider_error", message: "Parallel search request failed." }, 502);
-    }
+    const result = await research(production!, member.orgId, parsed.data.query, parsed.data.maxResults);
+    return result.ok ? c.json(result.response) : c.json(failure(result), result.status);
   });
 
   // --- Phase 4: Async Render Queue, Client-Safe Sharing, Exports & Org Deletion ---
@@ -503,26 +501,8 @@ export function createApp(config: AppConfig) {
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
     const creativeId = c.req.param("creativeId");
     if (!UUID_RE.test(creativeId)) return c.json({ error: "invalid_request", message: "creativeId must be a valid UUID." }, 400);
-    const falKey = await store!.getDecryptedByokKey(member.orgId, "fal");
-    if (!falKey) {
-      return c.json({ error: "byok_key_missing", message: "Configure a fal.ai BYOK API key first." }, 400);
-    }
-    const target = await store!.getCreativeWithBatch(member.orgId, creativeId);
-    if (!target) return c.json({ error: "not_found" }, 404);
-    if (!(await store!.getProductLockReference(member.orgId, target.batch.productId))) {
-      return c.json({ error: "product_photo_missing", message: "Add and verify a product photo first." }, 409);
-    }
-    const job = await store!.queueRenderJob(member.orgId, user.sub, creativeId);
-    if (!job) return c.json({ error: "not_found" }, 404);
-    if (config.enqueueRender) {
-      try {
-        await config.enqueueRender({ orgId: member.orgId, jobId: job.id, creativeId });
-      } catch {
-        await store!.failRenderJob(member.orgId, job.id, creativeId, "Failed to enqueue render job.");
-        return c.json({ error: "queue_error", message: "Failed to enqueue render job." }, 502);
-      }
-    }
-    return c.json({ job }, 202);
+    const result = await queueRender(production!, member.orgId, user.sub, creativeId);
+    return result.ok ? c.json({ job: result.job }, 202) : c.json(failure(result), result.status);
   });
 
   app.get("/v1/orgs/:orgId/shares", async (c) => {
@@ -544,12 +524,10 @@ export function createApp(config: AppConfig) {
     if (!member) return c.json({ error: "forbidden" }, 403);
     const creativeId = c.req.param("creativeId");
     if (!UUID_RE.test(creativeId)) return c.json({ error: "invalid_creative_id" }, 400);
-    const found = await store!.getCreativeWithBatch(member.orgId, creativeId);
-    if (!found || !found.creative.mediaKey) return c.json({ error: "media_not_found" }, 404);
-    if (!config.exportStorage) return c.json({ error: "media_storage_not_configured" }, 503);
-    const url = await config.exportStorage.presignDownload(found.creative.mediaKey, 300);
+    const result = await creativeMedia(production!, member.orgId, creativeId);
+    if (!result.ok) return c.json(failure(result), result.status);
     c.header("Cache-Control", "no-store");
-    return c.json({ url, mediaKey: found.creative.mediaKey, expiresInSeconds: 300 });
+    return c.json({ url: result.url, mediaKey: result.mediaKey, expiresInSeconds: result.expiresInSeconds });
   });
 
   app.post("/v1/orgs/:orgId/shares", async (c) => {
@@ -647,49 +625,10 @@ export function createApp(config: AppConfig) {
     if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
     const parsed = CreateExportInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
-    // A pack holds finished images. Refuse before a record is made when there are none.
-    let packItems: { key: string; name: string }[] = [];
-    if (parsed.data.scope === "batch_pack" && parsed.data.batchId && config.exportStorage) {
-      if (!config.invokePixels) return c.json({ error: "pixel_service_not_configured" }, 503);
-      const creatives = await store!.listCreatives(member.orgId, parsed.data.batchId);
-      packItems = creatives
-        // Only a final that passed its checks and that a person approved goes into a pack.
-        .filter(
-          (cr) =>
-            cr.stage === "final" &&
-            cr.mediaKey &&
-            cr.qaStatus === "pass" &&
-            cr.approvalState === "approved",
-        )
-        .slice(0, 20)
-        .map((cr, index) => ({ key: cr.mediaKey!, name: `final-${String(index + 1).padStart(2, "0")}` }));
-      if (creatives.length === 0) return c.json({ error: "batch_not_found" }, 404);
-      if (packItems.length === 0) {
-        return c.json({ error: "no_finals_ready", message: "Approve at least one final image first." }, 409);
-      }
-    }
-    const exp = await store!.createExport(member.orgId, user.sub, parsed.data);
-    if (!exp) return c.json({ error: "batch_not_found" }, 404);
-    let downloadUrl: string | null = null;
-    if (config.exportStorage && exp.artifactKey) {
-      const bundle = await store!.buildExportBundle(member.orgId, parsed.data.scope, exp.batchId);
-      const manifest = JSON.stringify(bundle, null, 2);
-      if (parsed.data.scope === "batch_pack") {
-        const packed = await config
-          .invokePixels!({ action: "pack_s3", items: packItems, manifest, output_key: exp.artifactKey })
-          .catch(() => ({ ok: false }));
-        if (packed.ok !== true) {
-          // No ZIP exists, so the history must not offer one.
-          await store!.deleteExport(member.orgId, exp.id);
-          return c.json({ error: "pack_failed", message: "The pack could not be built. Try again." }, 502);
-        }
-      } else {
-        await config.exportStorage.writeArtifact(exp.artifactKey, new TextEncoder().encode(manifest), "application/json");
-      }
-      downloadUrl = await config.exportStorage.presignDownload(exp.artifactKey, 300);
-    }
+    const result = await createExport(production!, member.orgId, user.sub, parsed.data);
+    if (!result.ok) return c.json(failure(result), result.status);
     c.header("Cache-Control", "no-store");
-    return c.json({ export: exp, downloadUrl }, 201);
+    return c.json({ export: result.export, downloadUrl: result.downloadUrl }, 201);
   });
 
   app.get("/v1/orgs/:orgId/exports/:exportId/download", async (c) => {
@@ -699,12 +638,10 @@ export function createApp(config: AppConfig) {
     if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
     const exportId = c.req.param("exportId");
     if (!UUID_RE.test(exportId)) return c.json({ error: "invalid_export_id" }, 400);
-    const exp = await store!.getExport(member.orgId, exportId);
-    if (!exp || !exp.artifactKey) return c.json({ error: "export_not_found" }, 404);
-    if (!config.exportStorage) return c.json({ error: "export_storage_not_configured" }, 503);
-    const downloadUrl = await config.exportStorage.presignDownload(exp.artifactKey, 300);
+    const result = await exportDownload(production!, member.orgId, exportId);
+    if (!result.ok) return c.json(failure(result), result.status);
     c.header("Cache-Control", "no-store");
-    return c.json({ downloadUrl, expiresInSeconds: 300 });
+    return c.json({ downloadUrl: result.downloadUrl, expiresInSeconds: result.expiresInSeconds });
   });
 
   app.delete("/v1/orgs/:orgId", async (c) => {
