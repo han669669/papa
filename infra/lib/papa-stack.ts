@@ -710,7 +710,20 @@ function handler(event) {
       renderQueue.metricApproximateAgeOfOldestMessage({ period: Duration.minutes(5), statistic: "Maximum" }),
       900,
     );
-    alarm("RenderStateMachineFailedAlarm", "An image job state machine run failed.", renderStateMachine.metricFailed(five));
+    // Step Functions counts a run that passed its deadline or was stopped apart from a failed run.
+    alarm(
+      "RenderStateMachineFailedAlarm",
+      "An image job state machine run failed, timed out or was stopped.",
+      new cloudwatch.MathExpression({
+        expression: "failed + timedOut + aborted",
+        usingMetrics: {
+          failed: renderStateMachine.metricFailed(five),
+          timedOut: renderStateMachine.metricTimedOut(five),
+          aborted: renderStateMachine.metricAborted(five),
+        },
+        period: Duration.minutes(5),
+      }),
+    );
     apiFunction.addEnvironment("SEARCH_INDEX_QUEUE_URL", searchIndexQueue.queueUrl);
     searchIndexQueue.grantSendMessages(apiFunction);
 
