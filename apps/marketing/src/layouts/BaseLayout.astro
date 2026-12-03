@@ -13,8 +13,9 @@ const pathname = Astro.url.pathname.replace(/\/$/, "") || "/";
 
 const navLinks = [
   { href: "/product", label: "Product" },
-  { href: "/agencies", label: "Solutions" },
-  { href: "/examples", label: "Creative examples" },
+  { href: "/agencies", label: "Agencies" },
+  { href: "/in-house", label: "In-house" },
+  { href: "/examples", label: "Examples" },
   { href: "/mcp", label: "MCP" },
   { href: "/pricing", label: "Pricing" },
 ];
@@ -94,7 +95,7 @@ const navLinks = [
                 : "text-[#585B55] hover:text-[#191B19]",
             ]}
           >
-            Login
+            Sign in
           </a>
           <a
             href="/pricing"
@@ -133,18 +134,12 @@ const navLinks = [
                   {item.label}
                 </a>
               ))}
-              <a
-                href="/in-house"
-                class="block rounded-lg px-3 py-2 text-[14px] font-medium hover:bg-[#3659CF]/10"
-              >
-                For in-house teams
-              </a>
               <div class="my-1.5 border-t border-current/10"></div>
               <a
                 href={workspaceUrl}
                 class="block rounded-lg px-3 py-2 text-[14px] font-semibold text-[#3659CF]"
               >
-                Login to workspace
+                Sign in
               </a>
             </div>
           </details>
@@ -172,31 +167,30 @@ const navLinks = [
               <span>Papa<span class="text-[#3659CF]">.</span></span>
             </a>
             <p class="max-w-sm text-[14px] leading-relaxed text-[#585B55]">
-              A creative production workspace for agencies and in-house teams making on-brand
-              static paid-social ads for packaged food, beverage, skincare, and wellness brands.
+              On-brand static ads for food, drink, skincare, and wellness brands.
+              Built for agencies and in-house teams.
             </p>
             <p class="text-[13px] text-[#585B55]">
-              Prefer a done-for-you service?{" "}
+              Want us to make them for you?{" "}
               <a
                 href="https://a11studio.pro"
                 target="_blank"
                 rel="noreferrer"
                 class="font-medium text-[#191B19] underline decoration-[#191B19]/30 underline-offset-4 hover:decoration-[#3659CF]"
               >
-                Explore a11 Studio
+                Try a11 Studio
               </a>
-              .
             </p>
           </div>
 
           <div class="space-y-3">
             <p class="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#585B55]">Product</p>
             <ul class="space-y-2 text-[14px]">
-              <li><a href="/product" class="hover:text-[#3659CF]">Product &amp; workflow</a></li>
+              <li><a href="/product" class="hover:text-[#3659CF]">How it works</a></li>
               <li><a href="/agencies" class="hover:text-[#3659CF]">For agencies</a></li>
               <li><a href="/in-house" class="hover:text-[#3659CF]">For in-house teams</a></li>
-              <li><a href="/examples" class="hover:text-[#3659CF]">Creative examples</a></li>
-              <li><a href="/mcp" class="hover:text-[#3659CF]">MCP &amp; integrations</a></li>
+              <li><a href="/examples" class="hover:text-[#3659CF]">Examples</a></li>
+              <li><a href="/mcp" class="hover:text-[#3659CF]">MCP</a></li>
               <li><a href="/pricing" class="hover:text-[#3659CF]">Pricing</a></li>
             </ul>
           </div>
@@ -204,30 +198,30 @@ const navLinks = [
           <div class="space-y-3">
             <p class="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#585B55]">Company</p>
             <ul class="space-y-2 text-[14px]">
-              <li><a href="/docs" class="hover:text-[#3659CF]">Documentation</a></li>
+              <li><a href="/docs" class="hover:text-[#3659CF]">Docs</a></li>
               <li><a href="/about" class="hover:text-[#3659CF]">About</a></li>
               <li><a href="/changelog" class="hover:text-[#3659CF]">Changelog</a></li>
-              <li><a href="/status" class="hover:text-[#3659CF]">Service status</a></li>
+              <li><a href="/status" class="hover:text-[#3659CF]">Status</a></li>
               <li><a href="/contact" class="hover:text-[#3659CF]">Contact</a></li>
             </ul>
           </div>
 
           <div class="space-y-3">
-            <p class="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#585B55]">Trust &amp; Legal</p>
+            <p class="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#585B55]">Legal</p>
             <ul class="space-y-2 text-[14px]">
-              <li><a href="/terms" class="hover:text-[#3659CF]">Terms of Service</a></li>
-              <li><a href="/privacy" class="hover:text-[#3659CF]">Privacy Policy</a></li>
+              <li><a href="/terms" class="hover:text-[#3659CF]">Terms</a></li>
+              <li><a href="/privacy" class="hover:text-[#3659CF]">Privacy</a></li>
               <li><a href="/acceptable-use" class="hover:text-[#3659CF]">Acceptable use</a></li>
-              <li><a href="/refund-policy" class="hover:text-[#3659CF]">Refund &amp; billing</a></li>
+              <li><a href="/refund-policy" class="hover:text-[#3659CF]">Refunds</a></li>
               <li><a href="/subprocessors" class="hover:text-[#3659CF]">Subprocessors</a></li>
-              <li><a href="/security" class="hover:text-[#3659CF]">Security reporting</a></li>
+              <li><a href="/security" class="hover:text-[#3659CF]">Security</a></li>
             </ul>
           </div>
         </div>
 
         <div class="mt-12 flex flex-col gap-2 border-t border-[#DDDAD1] pt-6 text-[13px] text-[#585B55] sm:flex-row sm:items-center sm:justify-between">
-          <p>Papa. is run by a11 Studio &amp; han (UEN 53534572X), registered in Singapore.</p>
-          <p>Primary data region: Sydney (ap-southeast-2)</p>
+          <p>Papa. is run by a11 Studio &amp; han (UEN 53534572X), Singapore.</p>
+          <p>Data stored in Sydney, Australia.</p>
         </div>
       </div>
     </footer>
