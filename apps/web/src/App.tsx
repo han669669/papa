@@ -794,6 +794,10 @@ export function App() {
         setAuthStatusNote("Sign in with Cognito to upload visual references.");
         return;
       }
+      if (!refFile) {
+        setAuthStatusNote("Choose a PNG, JPEG, or WebP image file before uploading.");
+        return;
+      }
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         const created = await api.createVisualReference(activeOrgId, targetBrandId, {

@@ -185,10 +185,10 @@ def _foreground_aspect_ratio(img: Image.Image) -> tuple[float, float]:
     # Composite onto white for tonal std when transparent
     if float(alpha.min()) < 250.0:
         a = (alpha / 255.0)[:, :, None]
-        comp = rgb * a + 255.0 * (1.0 - a)
+        comp = rgb * a + 128.0 * (1.0 - a)
         gray = 0.299 * comp[:, :, 0] + 0.587 * comp[:, :, 1] + 0.114 * comp[:, :, 2]
         ys, xs = np.where(alpha >= 16.0)
-        std = float(gray.std())
+        std = max(float(gray.std()), float(alpha.std()))
         if ys.size < 16 or xs.size < 16:
             return 0.0, std
         bw = int(xs.max() - xs.min() + 1)
@@ -275,8 +275,11 @@ def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any
                 return {"ok": True, "key": key, "width": width, "height": height, "aspect": "4:5"}
 
             if action == "verify_reference_s3":
-                res = verify_reference_image(src)
-                return {**res, "key": key}
+                try:
+                    res = verify_reference_image(src)
+                    return {**res, "key": key}
+                except Refused as exc:
+                    return {"ok": False, "key": key, "error": str(exc)}
 
             if action == "check_product_lock_s3":
                 ref_key = event.get("reference_key")
