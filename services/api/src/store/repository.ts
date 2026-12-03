@@ -310,13 +310,15 @@ function productHit(p: Pick<ProductRecord, "id" | "brandId" | "name" | "slug" | 
   };
 }
 
-function factHit(f: Pick<BrandFactRecord, "id" | "brandId" | "productId" | "claim" | "verified">): SearchHit {
+function factHit(
+  f: Pick<BrandFactRecord, "id" | "brandId" | "productId" | "claim" | "sourceQuote" | "verified">,
+): SearchHit {
   return {
     entityType: "fact",
     entityId: f.id,
     brandId: f.brandId,
     title: f.claim,
-    snippet: f.verified ? "Verified fact" : "Unverified claim",
+    snippet: f.sourceQuote || (f.verified ? "Verified fact" : "Unverified claim"),
     metadata: { verified: f.verified, productId: f.productId },
   };
 }

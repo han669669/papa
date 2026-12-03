@@ -122,32 +122,41 @@ export async function processSearchOutboxForOrg(
   orgId: string,
 ): Promise<{ indexed: number; failed: number; deadLettered: number }> {
   const indexName = deps.indexName ?? "papa-workspace-v1";
-  const pending = await deps.store.listPendingSearchOutbox(orgId, 50);
   let indexed = 0;
   let failed = 0;
   let deadLettered = 0;
 
-  for (const rec of pending) {
-    const docId = buildSearchDocId(rec);
-    try {
-      if (rec.operation === "delete") {
-        await deps.sink.deleteDocument(indexName, docId);
-      } else {
-        await deps.sink.upsertDocument(indexName, docId, sanitizeSearchDocument(rec));
-      }
-      await deps.store.markSearchOutboxStatus(orgId, rec.id, "indexed", null);
-      indexed += 1;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "OpenSearch indexing failed.";
-      const nextAttempts = rec.attempts + 1;
-      if (nextAttempts >= MAX_ATTEMPTS) {
-        await deps.store.markSearchOutboxStatus(orgId, rec.id, "dead_letter", msg);
-        deadLettered += 1;
-      } else {
-        await deps.store.markSearchOutboxStatus(orgId, rec.id, "failed", msg);
-        failed += 1;
+  for (let page = 0; page < 10; page += 1) {
+    const pending = await deps.store.listPendingSearchOutbox(orgId, 50);
+    if (pending.length === 0) break;
+    let pageProgressed = 0;
+
+    for (const rec of pending) {
+      const docId = buildSearchDocId(rec);
+      try {
+        if (rec.operation === "delete") {
+          await deps.sink.deleteDocument(indexName, docId);
+        } else {
+          await deps.sink.upsertDocument(indexName, docId, sanitizeSearchDocument(rec));
+        }
+        await deps.store.markSearchOutboxStatus(orgId, rec.id, "indexed", null);
+        indexed += 1;
+        pageProgressed += 1;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "OpenSearch indexing failed.";
+        const nextAttempts = rec.attempts + 1;
+        if (nextAttempts >= MAX_ATTEMPTS) {
+          await deps.store.markSearchOutboxStatus(orgId, rec.id, "dead_letter", msg);
+          deadLettered += 1;
+          pageProgressed += 1;
+        } else {
+          await deps.store.markSearchOutboxStatus(orgId, rec.id, "failed", msg);
+          failed += 1;
+        }
       }
     }
+
+    if (pending.length < 50 || pageProgressed === 0) break;
   }
 
   return { indexed, failed, deadLettered };

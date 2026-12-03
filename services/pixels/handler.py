@@ -269,18 +269,19 @@ def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any
         s3 = boto3.client("s3")
         with tempfile.TemporaryDirectory() as td:
             src = os.path.join(td, "src.img")
+            if action == "verify_reference_s3":
+                try:
+                    _safe_s3_download(s3, bucket, key, src)
+                    res = verify_reference_image(src)
+                    return {**res, "key": key}
+                except (Refused, OSError, ValueError) as exc:
+                    return {"ok": False, "key": key, "error": str(exc)}
+
             _safe_s3_download(s3, bucket, key, src)
 
             if action == "verify_s3_4x5":
                 width, height = verify_four_by_five(src)
                 return {"ok": True, "key": key, "width": width, "height": height, "aspect": "4:5"}
-
-            if action == "verify_reference_s3":
-                try:
-                    res = verify_reference_image(src)
-                    return {**res, "key": key}
-                except Refused as exc:
-                    return {"ok": False, "key": key, "error": str(exc)}
 
             if action == "check_product_lock_s3":
                 ref_key = event.get("reference_key")
