@@ -7,7 +7,7 @@
 //   PAPA_E2E_STACK=PapaDevStack AWS_PROFILE=... node scripts/e2e-live.mjs
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { chromium } from "playwright";
 
@@ -301,6 +301,118 @@ try {
     const res = await mcp(extToken, orgId, { jsonrpc: "2.0", id: 7, method: "tools/list", params: {} });
     expect(res.status === 403, `status after revoke ${res.status}`);
   });
+
+  // Production path. It spends a few cents on the image provider, so it runs only when a key is given.
+  const FAL_KEY = process.env.PAPA_E2E_FAL_KEY;
+  if (FAL_KEY) {
+    const post = async (path, body, method = "POST") => {
+      const res = await rest(webToken, `/v1/orgs/${orgId}${path}`, { method, body: JSON.stringify(body ?? {}) });
+      const json = await res.json().catch(() => ({}));
+      return { status: res.status, json };
+    };
+    const get = async (path) => {
+      const res = await rest(webToken, `/v1/orgs/${orgId}${path}`);
+      return { status: res.status, json: await res.json().catch(() => ({})) };
+    };
+    let brandId, productId, factId, batchId, creatives, draft, finalCreative;
+
+    await step("make: brand, product and one verified fact", async () => {
+      const brand = await post("/brands", { name: "E2E Test Brand", slug: `e2e-${Date.now()}` });
+      expect(brand.status === 201, `brand -> ${brand.status}`);
+      brandId = (brand.json.brand ?? brand.json).id;
+      const product = await post("/products", { brandId, name: "E2E Cold Brew", slug: "e2e-cold-brew", productUrl: "https://example.com/cold-brew", summary: "Made-up test product." });
+      expect(product.status === 201, `product -> ${product.status}`);
+      productId = (product.json.product ?? product.json).id;
+      const fact = await post(`/brands/${brandId}/facts`, { brandId, productId, claim: "Steeped for 18 hours.", sourceUrl: "https://example.com/cold-brew", sourceQuote: "Steeped for 18 hours.", verified: true });
+      expect(fact.status === 201, `fact -> ${fact.status}`);
+      factId = (fact.json.fact ?? fact.json).id;
+    });
+
+    await step("make: product photograph uploads to private storage and verifies", async () => {
+      const ref = await post(`/brands/${brandId}/references`, { productId, kind: "product_lock", label: "E2E pack shot", contentType: "image/png" });
+      expect(ref.status === 201 && ref.json.uploadUrl, `reference -> ${ref.status}`);
+      const png = readFileSync(new URL("./fixtures/e2e-product.png", import.meta.url));
+      const put = await fetch(ref.json.uploadUrl, { method: "PUT", headers: { "content-type": "image/png" }, body: png });
+      expect(put.ok, `upload -> ${put.status}`);
+      const verified = await post(`/brands/${brandId}/references/${ref.json.reference.id}/verify`);
+      expect(verified.json.reference?.status === "verified", `verify -> ${verified.status} ${verified.json.reference?.status ?? verified.json.error}`);
+    });
+
+    await step("make: provider key is stored and never returned", async () => {
+      const put = await post("/byok/fal", { provider: "fal", apiKey: FAL_KEY }, "PUT");
+      expect(put.status < 300, `store key -> ${put.status}`);
+      const status = await get("/byok");
+      expect(status.status === 200 && !JSON.stringify([put.json, status.json]).includes(FAL_KEY), "key came back in a response");
+    });
+
+    await step("make: HEADLINE brief makes drafts", async () => {
+      const batch = await post("/batches", { brandId, productId, treatment: "headline", title: "E2E Cold Brew", headline: "Steeped 18 hours.", subline: "Poured over ice.", prompt: "A dark glass bottle of cold brew coffee on wet black stone with ice, moody studio light, product centred in the lower half, empty dark space at the top.", verifiedFactIds: [factId] });
+      expect(batch.status === 201, `batch -> ${batch.status} ${JSON.stringify(batch.json).slice(0, 200)}`);
+      batchId = (batch.json.batch ?? batch.json).id;
+      creatives = batch.json.creatives ?? (await get(`/creatives?batchId=${batchId}`)).json.creatives;
+      expect(creatives?.length >= 1, "no drafts");
+      draft = creatives[0];
+    });
+
+    await step("make: draft renders to a 4:5 image in private storage", async () => {
+      const render = await post(`/creatives/${draft.id}/render`);
+      expect(render.status === 202, `render -> ${render.status} ${JSON.stringify(render.json).slice(0, 200)}`);
+      for (let i = 0; i < 60; i += 1) {
+        await new Promise((r) => setTimeout(r, 5000));
+        draft = (await get(`/creatives?batchId=${batchId}`)).json.creatives.find((c) => c.id === draft.id);
+        if (draft.mediaKey || /fail/.test(draft.productionState)) break;
+      }
+      expect(draft.mediaKey, `no image; state ${draft.productionState}`);
+      const media = await get(`/creatives/${draft.id}/media`);
+      expect(media.status === 200, `media -> ${media.status}`);
+      const img = await fetch(media.json.url);
+      const bytes = Buffer.from(await img.arrayBuffer());
+      const [w, h] = [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
+      expect(img.ok && w * 5 === h * 4, `image ${img.status} ${w}x${h}`);
+      writeFileSync("e2e-live-draft.png", bytes);
+      const direct = await fetch(media.json.url.split("?")[0]);
+      expect(direct.status === 403, `unsigned storage address -> ${direct.status}`);
+    });
+
+    await step("make: a draft that fails checks cannot become a final", async () => {
+      const qa = await post(`/creatives/${draft.id}/qa`, { defects: [{ code: "E2E_BLOCK", severity: "critical", message: "Made-up blocking defect." }] });
+      expect(qa.status === 200 && qa.json.creative.qaStatus === "fail", `qa -> ${qa.status}`);
+      const promote = await post(`/creatives/${draft.id}/promote-final`);
+      expect(promote.status >= 400, `promote with failed checks -> ${promote.status}`);
+    });
+
+    await step("make: checks pass, approve, make the final", async () => {
+      const qa = await post(`/creatives/${draft.id}/qa`, { defects: [], apcaLc: 75 });
+      expect(qa.json.creative?.qaStatus === "pass", `qa -> ${qa.status}`);
+      const early = await post(`/creatives/${draft.id}/promote-final`);
+      const approval = await post(`/creatives/${draft.id}/approval`, { approvalState: "approved" });
+      expect(approval.status === 200, `approve -> ${approval.status} ${JSON.stringify(approval.json).slice(0, 200)}`);
+      const promote = early.status === 201 ? early : await post(`/creatives/${draft.id}/promote-final`);
+      expect(promote.status === 201, `promote -> ${promote.status} ${JSON.stringify(promote.json).slice(0, 200)}`);
+      expect(early.status !== 201, "an unapproved draft became a final");
+      finalCreative = promote.json.creative;
+    });
+
+    await step("review: link shows the work without internal fields, then revokes", async () => {
+      const share = await post("/shares", { batchId, label: "E2E client review" });
+      expect(share.status === 201, `share -> ${share.status}`);
+      const pub = await fetch(`${API}${share.json.reviewPath}`);
+      const text = await pub.text();
+      expect(pub.status === 200, `review -> ${pub.status}`);
+      expect(!/prompt|example\.com|@/.test(text.replace(/https:\/\/[^"]*/g, "")), "review view leaks internal fields");
+      const revoke = await post(`/shares/${share.json.share.id}/revoke`);
+      expect(revoke.status === 200, `revoke -> ${revoke.status}`);
+      expect((await fetch(`${API}${share.json.reviewPath}`)).status === 404, "revoked link still opens");
+    });
+
+    await step("export: batch pack downloads", async () => {
+      const exp = await post("/exports", { scope: "batch_pack", batchId });
+      expect(exp.status === 201 && exp.json.downloadUrl, `export -> ${exp.status}`);
+      const file = await fetch(exp.json.downloadUrl);
+      expect(file.ok, `download -> ${file.status}`);
+      writeFileSync("e2e-live-export.bin", Buffer.from(await file.arrayBuffer()));
+    });
+  }
 
   await step("web: sign out returns to demo mode", async () => {
     await page.bringToFront();
