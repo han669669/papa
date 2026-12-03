@@ -62,7 +62,8 @@ export function buildScenePrompt(prompt: string, isHeadline: boolean, copy: (str
             "",
           )
         : text,
-    prompt,
+    // Stored copy is NFC. Compare in the same form, or a pasted accent hides the match.
+    prompt.normalize("NFC"),
   );
   return `${scene.trim()}${SCENE_RULES}${isHeadline ? " Keep the top third of the frame calm and uncluttered." : ""}`;
 }
