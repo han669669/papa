@@ -121,6 +121,7 @@ export function App() {
   ]);
   const [batchTitle, setBatchTitle] = useState("");
   const [batchTreatment, setBatchTreatment] = useState<Treatment>("wild");
+  const [batchProductId, setBatchProductId] = useState("p-1");
   const [brands, setBrands] = useState<BrandItem[]>([
     { id: "b-1", name: "Kopi Lab", slug: "kopi-lab" },
   ]);
@@ -217,14 +218,14 @@ export function App() {
           }
         }
         if (prodRes.status === "fulfilled") {
-          setProducts(
-            prodRes.value.products.map((p) => ({
-              id: p.id,
-              brandId: p.brandId,
-              name: p.name,
-              productUrl: p.productUrl ?? undefined,
-            })),
-          );
+          const loadedProducts = prodRes.value.products.map((p) => ({
+            id: p.id,
+            brandId: p.brandId,
+            name: p.name,
+            productUrl: p.productUrl ?? undefined,
+          }));
+          setProducts(loadedProducts);
+          setBatchProductId(loadedProducts[0]?.id ?? "");
         }
         if (batchRes.status === "fulfilled" && creativeRes.status === "fulfilled") {
           const titleByBatch = new Map(batchRes.value.batches.map((b) => [b.id, b.title]));
@@ -314,7 +315,9 @@ export function App() {
     if (title.length < 2) return;
     const sid = authSessionRef.current;
     if (liveConfig && accessToken && activeOrgId) {
-      const targetProduct = products.find((p) => brands.some((b) => b.id === p.brandId));
+      const targetProduct =
+        products.find((p) => p.id === batchProductId && brands.some((b) => b.id === p.brandId)) ??
+        products.find((p) => brands.some((b) => b.id === p.brandId));
       if (!targetProduct) {
         setAuthStatusNote("Create a brand and product in Brands & Truth before queueing a live draft.");
         return;
@@ -636,6 +639,7 @@ export function App() {
       }
     }
     setProducts((prev) => [{ id, brandId: productBrandId, name }, ...prev]);
+    setBatchProductId(id);
     setProductName("");
     pushAudit("product.create", name);
   }
@@ -849,6 +853,16 @@ export function App() {
                   setByok([]);
                   setGrants([]);
                   setAudits([]);
+                  setParallelKeyInput("");
+                  setFalKeyInput("");
+                  setBatchTitle("");
+                  setBatchProductId("");
+                  setBrandName("");
+                  setProductName("");
+                  setFactClaim("");
+                  setFactUrl("");
+                  setGrantUrl("");
+                  setShareLabel("");
                   setAuthStatusNote(null);
                 }}
                 style={{
@@ -972,6 +986,24 @@ export function App() {
                   <option value="wild">WILD (pure visual)</option>
                   <option value="headline">HEADLINE (APCA Lc &gt;= 40)</option>
                 </select>
+                <select
+                  id="batch-product"
+                  name="batchProductId"
+                  aria-label="Product"
+                  value={batchProductId}
+                  onChange={(e) => setBatchProductId(e.target.value)}
+                  style={inputStyle}
+                >
+                  {products.length === 0 ? (
+                    <option value="">No products yet</option>
+                  ) : (
+                    products.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))
+                  )}
+                </select>
               </div>
               <div>
                 <button type="submit" style={primaryBtnStyle}>
@@ -1041,12 +1073,38 @@ export function App() {
                       <span>QA: {c.qaStatus}{typeof c.apcaLc === "number" ? ` (Lc ${c.apcaLc})` : ""}</span>
                       <span>Approval: {c.approvalState}</span>
                     </div>
-                    {c.stage === "draft" && (
-                      <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
-                        {liveConfig && accessToken && activeOrgId ? (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                      {liveConfig && accessToken && activeOrgId ? (
+                        (() => {
+                          const renderInFlight =
+                            c.productionState === "queued" ||
+                            c.productionState === "generating" ||
+                            c.productionState === "pixel_processing" ||
+                            c.productionState === "qa";
+                          return (
+                            <button
+                              type="button"
+                              disabled={renderInFlight}
+                              onClick={() => void handleQueueLiveRender(c.id)}
+                              style={{
+                                background: "transparent",
+                                border: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                                borderRadius: "6px",
+                                padding: "5px 10px",
+                                cursor: renderInFlight ? "not-allowed" : "pointer",
+                                opacity: renderInFlight ? 0.55 : 1,
+                                color: PAPA_TOKENS.colors.deepInk,
+                              }}
+                            >
+                              {renderInFlight ? "Render Queued" : c.productionState === "failed" ? "Retry Render" : "Queue Render"}
+                            </button>
+                          );
+                        })()
+                      ) : c.stage === "draft" ? (
+                        <>
                           <button
                             type="button"
-                            onClick={() => void handleQueueLiveRender(c.id)}
+                            onClick={() => handleRunQa(c.id, true)}
                             style={{
                               background: "transparent",
                               border: `1px solid ${PAPA_TOKENS.colors.stone}`,
@@ -1056,68 +1114,53 @@ export function App() {
                               color: PAPA_TOKENS.colors.deepInk,
                             }}
                           >
-                            Queue Render
+                            Pass QA
                           </button>
-                        ) : (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => handleRunQa(c.id, true)}
-                              style={{
-                                background: "transparent",
-                                border: `1px solid ${PAPA_TOKENS.colors.stone}`,
-                                borderRadius: "6px",
-                                padding: "5px 10px",
-                                cursor: "pointer",
-                                color: PAPA_TOKENS.colors.deepInk,
-                              }}
-                            >
-                              Pass QA
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleRunQa(c.id, false)}
-                              style={{
-                                background: "transparent",
-                                border: `1px solid ${PAPA_TOKENS.colors.stone}`,
-                                borderRadius: "6px",
-                                padding: "5px 10px",
-                                cursor: "pointer",
-                                color: PAPA_TOKENS.colors.deepInk,
-                              }}
-                            >
-                              Flag Defect
-                            </button>
-                          </>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => handleSetApproval(c.id, "approved")}
-                          style={{
-                            background: "transparent",
-                            border: `1px solid ${PAPA_TOKENS.colors.stone}`,
-                            borderRadius: "6px",
-                            padding: "5px 10px",
-                            cursor: "pointer",
-                            color: PAPA_TOKENS.colors.deepInk,
-                          }}
-                        >
-                          Approve
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleSetApproval(c.id, "changes_requested")}
-                          style={{
-                            background: "transparent",
-                            border: `1px solid ${PAPA_TOKENS.colors.stone}`,
-                            borderRadius: "6px",
-                            padding: "5px 10px",
-                            cursor: "pointer",
-                            color: PAPA_TOKENS.colors.deepInk,
-                          }}
-                        >
-                          Request Changes
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRunQa(c.id, false)}
+                            style={{
+                              background: "transparent",
+                              border: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                              borderRadius: "6px",
+                              padding: "5px 10px",
+                              cursor: "pointer",
+                              color: PAPA_TOKENS.colors.deepInk,
+                            }}
+                          >
+                            Flag Defect
+                          </button>
+                        </>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => handleSetApproval(c.id, "approved")}
+                        style={{
+                          background: "transparent",
+                          border: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                          borderRadius: "6px",
+                          padding: "5px 10px",
+                          cursor: "pointer",
+                          color: PAPA_TOKENS.colors.deepInk,
+                        }}
+                      >
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSetApproval(c.id, "changes_requested")}
+                        style={{
+                          background: "transparent",
+                          border: `1px solid ${PAPA_TOKENS.colors.stone}`,
+                          borderRadius: "6px",
+                          padding: "5px 10px",
+                          cursor: "pointer",
+                          color: PAPA_TOKENS.colors.deepInk,
+                        }}
+                      >
+                        Request Changes
+                      </button>
+                      {c.stage === "draft" && (
                         <button
                           type="button"
                           disabled={!eligible}
@@ -1131,8 +1174,8 @@ export function App() {
                         >
                           Promote to 1536 × 1920 Final
                         </button>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </div>
                 );
               })}
