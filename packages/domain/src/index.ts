@@ -111,7 +111,7 @@ export type QaDefect = z.infer<typeof QaDefectSchema>;
  * Copy the pixel service can place with the bundled font: Latin letters, digits, punctuation and common symbols.
  * Checked before any paid render. The pixel service checks each glyph again.
  */
-const PLACEABLE_COPY = /^[\p{Script=Latin}\p{N}\p{P}\p{Sc}\p{Zs}+=<>°™®©]*$/u;
+const PLACEABLE_COPY = /^[\p{Script=Latin}\p{N}\p{P}\p{Sc}\p{Sm}\p{Zs}°™®©]*$/u;
 
 export const CreateBatchInputSchema = z
   .object({

@@ -403,6 +403,20 @@ export function createApp(config: AppConfig) {
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
     const parsed = CreateBatchInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    if (parsed.data.headline && config.invokePixels) {
+      // The pixel service is the authority on what the font can draw and fit. Ask before the brief is saved.
+      const copy = await config.invokePixels({
+        action: "check_copy",
+        headline: parsed.data.headline,
+        ...(parsed.data.subline ? { subline: parsed.data.subline } : {}),
+      });
+      if (copy.placeable !== true) {
+        return c.json(
+          { error: "copy_not_placeable", message: "The headline has a character or a word that cannot be placed." },
+          400,
+        );
+      }
+    }
     const created = await store!.createBatch(member.orgId, user.sub, parsed.data);
     if (!created) return c.json({ error: "product_not_found" }, 404);
     return c.json(created, 201);
