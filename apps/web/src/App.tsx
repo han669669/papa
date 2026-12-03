@@ -298,8 +298,12 @@ export function App() {
   const [refKind, setRefKind] = useState<"product_lock" | "packaging" | "logo">("product_lock");
   const [refProductId, setRefProductId] = useState("");
   const [refFile, setRefFile] = useState<File | null>(null);
+  const refFileInputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
-    if (tab !== "brands") setRefFile(null);
+    if (tab !== "brands") {
+      setRefFile(null);
+      if (refFileInputRef.current) refFileInputRef.current.value = "";
+    }
   }, [tab]);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchHits, setSearchHits] = useState<
@@ -796,11 +800,7 @@ export function App() {
           : "image/png";
 
     const sid = authSessionRef.current;
-    if (liveConfig) {
-      if (!accessToken || !activeOrgId) {
-        setAuthStatusNote("Sign in with Cognito to upload visual references.");
-        return;
-      }
+    if (liveConfig && accessToken && activeOrgId) {
       if (!refFile) {
         setAuthStatusNote("Choose a PNG, JPEG, or WebP image file before uploading.");
         return;
@@ -847,6 +847,7 @@ export function App() {
         pushAudit("visual_reference.create", `${label} (${refKind})`);
         setRefLabel("");
         setRefFile(null);
+        if (refFileInputRef.current) refFileInputRef.current.value = "";
         return;
       } catch {
         if (authSessionRef.current === sid) {
@@ -869,8 +870,12 @@ export function App() {
       ...prev,
     ]);
     pushAudit("visual_reference.create", `${label} (${refKind})`);
+    if (liveConfig && !accessToken) {
+      setAuthStatusNote("Added to local preview — sign in with Cognito to upload to S3.");
+    }
     setRefLabel("");
     setRefFile(null);
+    if (refFileInputRef.current) refFileInputRef.current.value = "";
   }
 
   async function handleWorkspaceSearch(e: FormEvent) {
@@ -1925,10 +1930,11 @@ export function App() {
                         </div>
                         <div className="sm:col-span-2">
                           <input
+                            ref={refFileInputRef}
                             type="file"
                             accept="image/png,image/jpeg,image/webp"
                             onChange={(e) => setRefFile(e.target.files?.[0] ?? null)}
-                            className="block w-full text-[11px] text-muted-foreground file:mr-2 file:rounded-md file:border file:border-border file:bg-secondary file:px-2 file:py-1.5 file:text-[11px] file:font-medium"
+                            className="block w-full min-w-0 text-[11px] text-muted-foreground file:mr-2 file:rounded-md file:border file:border-border file:bg-secondary file:px-2 file:py-1.5 file:text-[11px] file:font-medium"
                           />
                         </div>
                         <div className="sm:col-span-2">
@@ -2172,7 +2178,7 @@ export function App() {
 
             <div className="grid gap-6 lg:grid-cols-2">
               {/* BYOK Vault */}
-              <div className="rounded-xl border border-border bg-card p-5 space-y-5">
+              <div className="min-w-0 rounded-xl border border-border bg-card p-5 space-y-5">
                 <div>
                   <h2 className="text-[15px] font-semibold">BYOK provider vault (KMS envelope)</h2>
                   <p className="text-[13px] text-muted-foreground">
@@ -2183,7 +2189,7 @@ export function App() {
                 <div className="space-y-3">
                   <div className="space-y-1.5">
                     <Label htmlFor="fal-key">fal.ai API key</Label>
-                    <div className="flex gap-2">
+                    <div className="flex min-w-0 gap-2">
                       <Input
                         id="fal-key"
                         type="password"
@@ -2191,12 +2197,14 @@ export function App() {
                         onChange={(e) => setFalKeyInput(e.target.value)}
                         placeholder="fal_key_..."
                         autoComplete="off"
+                        className="min-w-0 flex-1"
                       />
                       <Button
                         type="button"
                         variant="primary"
                         size="default"
                         leadingIcon={KeyRound}
+                        className="shrink-0"
                         onClick={() =>
                           void handleSaveKey("fal", falKeyInput, () => setFalKeyInput(""))
                         }
@@ -2208,7 +2216,7 @@ export function App() {
 
                   <div className="space-y-1.5">
                     <Label htmlFor="parallel-key">Parallel API key</Label>
-                    <div className="flex gap-2">
+                    <div className="flex min-w-0 gap-2">
                       <Input
                         id="parallel-key"
                         type="password"
@@ -2216,12 +2224,14 @@ export function App() {
                         onChange={(e) => setParallelKeyInput(e.target.value)}
                         placeholder="par_key_..."
                         autoComplete="off"
+                        className="min-w-0 flex-1"
                       />
                       <Button
                         type="button"
                         variant="secondary"
                         size="default"
                         leadingIcon={KeyRound}
+                        className="shrink-0"
                         onClick={() =>
                           void handleSaveKey("parallel", parallelKeyInput, () =>
                             setParallelKeyInput(""),
@@ -2263,7 +2273,7 @@ export function App() {
               </div>
 
               {/* MCP Grants */}
-              <div className="rounded-xl border border-border bg-card p-5 space-y-5">
+              <div className="min-w-0 rounded-xl border border-border bg-card p-5 space-y-5">
                 <div>
                   <h2 className="text-[15px] font-semibold">Remote MCP agent grants</h2>
                   <p className="text-[13px] text-muted-foreground">
@@ -2280,19 +2290,19 @@ export function App() {
                     placeholder="https://claude.ai/oauth/client.json"
                     required
                   />
-                  <div className="flex gap-2">
+                  <div className="flex min-w-0 gap-2">
                     <select
                       aria-label="Agent scope"
                       value={grantScope}
                       onChange={(e) =>
                         setGrantScope(e.target.value as "owner_equivalent" | "read_only")
                       }
-                      className="flex h-9 flex-1 rounded-md border border-input bg-card px-3 text-[13px] text-foreground shadow-xs"
+                      className="flex h-9 min-w-0 flex-1 rounded-md border border-input bg-card px-3 text-[13px] text-foreground shadow-xs"
                     >
                       <option value="owner_equivalent">Owner-equivalent</option>
                       <option value="read_only">Read-only</option>
                     </select>
-                    <Button type="submit" variant="primary" size="default">
+                    <Button type="submit" variant="primary" size="default" className="shrink-0">
                       Authorise
                     </Button>
                   </div>
@@ -2300,12 +2310,12 @@ export function App() {
 
                 <div className="divide-y divide-border rounded-lg border border-border">
                   {grants.map((g) => (
-                    <div key={g.id} className="flex items-center justify-between gap-3 p-3.5">
-                      <div className="min-w-0">
+                    <div key={g.id} className="flex min-w-0 items-center justify-between gap-3 p-3.5">
+                      <div className="min-w-0 flex-1">
                         <p className="truncate font-mono text-[12px] text-foreground">
                           {g.clientIdUrl}
                         </p>
-                        <div className="mt-1 flex items-center gap-2">
+                        <div className="mt-1 flex flex-wrap items-center gap-2">
                           <Badge
                             variant="dot"
                             size="compact"
@@ -2322,6 +2332,7 @@ export function App() {
                         <Button
                           variant="destructive"
                           size="compact"
+                          className="shrink-0"
                           onClick={() => void handleRevokeGrant(g.id)}
                         >
                           Revoke
@@ -2334,16 +2345,16 @@ export function App() {
             </div>
 
             {/* Audit Trail */}
-            <div className="rounded-xl border border-border bg-card p-5 space-y-3">
+            <div className="min-w-0 rounded-xl border border-border bg-card p-5 space-y-3">
               <h2 className="text-[15px] font-semibold">Audit trail</h2>
               <div className="divide-y divide-border rounded-lg border border-border font-mono text-[12px]">
                 {audits.slice(0, 12).map((ev) => (
-                  <div key={ev.id} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
-                    <div className="flex items-center gap-3">
+                  <div key={ev.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
                       <span className="font-semibold text-foreground">{ev.action}</span>
-                      <span className="text-muted-foreground">{ev.target}</span>
+                      <span className="break-all text-muted-foreground">{ev.target}</span>
                     </div>
-                    <span className="text-[11px] text-muted-foreground">{ev.at}</span>
+                    <span className="shrink-0 text-[11px] text-muted-foreground">{ev.at}</span>
                   </div>
                 ))}
               </div>
