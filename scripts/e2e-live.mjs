@@ -558,6 +558,8 @@ try {
       const again = await tool("export_download_url", { exportId: made.data.export.id });
       const zip = Buffer.from(await (await fetch(again.data.downloadUrl)).arrayBuffer());
       expect(zip.subarray(0, 2).toString() === "PK" && zip.toString("latin1").includes("png/final-01.png"), "the pack is not the ZIP");
+      const noBrief = await tool("export_create", { scope: "batch_pack" });
+      expect(/batchId/.test(noBrief.error ?? ""), "a pack with no brief was not refused clearly");
       const snapshot = await tool("export_create", { scope: "org_snapshot" });
       expect(snapshot.data?.downloadUrl, `export_create org_snapshot -> ${snapshot.error}`);
       const listed = await tool("exports_list");

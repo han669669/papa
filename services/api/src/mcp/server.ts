@@ -593,6 +593,9 @@ export async function handleMcpMessage(
       if (isReadOnly) return rpcError(id, -32001, "Agent grant is read-only.");
       const parsed = CreateExportInputSchema.safeParse(args);
       if (!parsed.success) return rpcError(id, -32602, parsed.error.issues[0]?.message ?? "Invalid arguments.");
+      if (parsed.data.scope === "batch_pack" && !parsed.data.batchId) {
+        return rpcError(id, -32602, "batchId is required for scope 'batch_pack'.");
+      }
       const made = await createExport(production, ctx.orgId, ctx.actorSub, parsed.data);
       return made.ok ? textResult(id, { export: made.export, downloadUrl: made.downloadUrl }) : failed(made);
     }
