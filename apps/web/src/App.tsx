@@ -626,7 +626,11 @@ export function App() {
       }
     }
     const count = batchPreset === "focused" ? 2 : batchPreset === "expanded" ? 10 : 6;
-    const selectedProduct = products.find((p) => p.id === batchProductId) ?? brandProducts[0];
+    const selectedProduct = brandProducts.find((p) => p.id === batchProductId) ?? brandProducts[0];
+    if (!selectedProduct) {
+      setAuthStatusNote("Add a product to the selected brand in Brands before creating a brief.");
+      return;
+    }
     const now = Date.now();
     const directionLabels = [
       "Studio table lighting",
