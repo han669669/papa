@@ -8,6 +8,7 @@
       "_2ec6ccba17a017f34c87f7d1cd88bdae": "_f35c839815f3410490f908c3ec3d7390.wzccmgtwzk.acm-validations.aws.",
       "_ebe930586b2592a5e911b6c18298223d.app": "_0813f0e07d790edf6dd686a1ea5b147a.wzccmgtwzk.acm-validations.aws.",
       "_d075c83f7f9be54815fb1eb321dc8fdc.www": "_ba9567788e6f5eeea59b33dd6d58f831.wzccmgtwzk.acm-validations.aws."
-    }
+    },
+    "domainStage": "dev"
   }
 }

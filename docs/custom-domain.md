@@ -6,7 +6,7 @@
 
 - The Route 53 hosted zone (`PapaDnsStack`).
 - The DNS validation records for the certificate (`certificateValidationRecords` in `infra/cdk.json`).
-- The CloudFront aliases, the alias records, the Cognito callback and sign-out addresses, and API CORS (`PapaStack`, when `-c domainStage=dev` or `-c domainStage=prod` is set). Only one stage can hold the domain at a time.
+- The CloudFront aliases, the alias records, the Cognito callback and sign-out addresses, and API CORS (`PapaStack`). `domainStage` in `infra/cdk.json` names the stage that holds the domain. It is `dev` now. Only one stage can hold the domain at a time.
 
 ## One-time manual steps
 
@@ -24,8 +24,8 @@
 
 ```bash
 cd infra
-npx cdk deploy PapaDnsStack                       # validation records
-npx cdk deploy PapaDevStack -c domainStage=dev    # after the certificate status is ISSUED
+npx cdk deploy PapaDnsStack PapaDevStack   # the DNS stack first: the stage stack imports the zone from it
+cd .. && scripts/deploy-static.sh PapaDevStack
 ```
 
-Every later deploy of the stage that holds the domain must pass the same `-c domainStage` value, or the aliases are removed.
+To move the domain to production, change `domainStage` to `prod`, deploy the dev stage (releases the aliases), then deploy the production stage.
