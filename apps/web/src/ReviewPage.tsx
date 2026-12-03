@@ -44,6 +44,8 @@ export function ReviewPage({ token }: { token: string }) {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  // Image versions that have finished loading. A client can decide only on an image they can see.
+  const [loaded, setLoaded] = useState<ReadonlySet<string>>(new Set());
   const rowRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
@@ -78,13 +80,14 @@ export function ReviewPage({ token }: { token: string }) {
     if (next !== index) {
       setIndex(next);
       setAsking(false);
+      setNote("");
       setMessage(null);
     }
   }
 
   async function decide(decision: Decision) {
     if (!ad || !view) return;
-    const text = note.trim();
+    const text = decision === "changes_requested" ? note.trim() : "";
     if (apiUrl) {
       setBusy(true);
       try {
@@ -151,6 +154,7 @@ export function ReviewPage({ token }: { token: string }) {
   }
 
   const decided = STATE_LABEL[ad.approvalState];
+  const canDecide = !busy && loaded.has(`${ad.id}:${ad.imageVersion}`);
   const done = ads.filter((item) => STATE_LABEL[item.approvalState]).length;
 
   return (
@@ -180,6 +184,7 @@ export function ReviewPage({ token }: { token: string }) {
               src={item.imageUrl!}
               alt={`Ad ${i + 1} of ${ads.length}, ${item.stage === "final" ? "final" : "draft"}`}
               draggable={false}
+              onLoad={() => setLoaded((prev) => new Set(prev).add(`${item.id}:${item.imageVersion}`))}
               className="aspect-[4/5] w-full rounded-2xl bg-[#ECE9E2] object-cover"
             />
           </div>
@@ -239,10 +244,16 @@ export function ReviewPage({ token }: { token: string }) {
               className="block w-full rounded-2xl border border-[#E6E3DB] bg-white p-3 text-[16px] outline-none focus-visible:border-[#191B19]"
             />
             <div className="grid grid-cols-2 gap-2">
-              <button type="button" onClick={() => setAsking(false)} className="h-12 rounded-full bg-[#F1EFE9] text-[15px] font-medium">
+              <button
+                type="button"
+                onClick={() => {
+                  setAsking(false);
+                  setNote("");
+                }}
+                className="h-12 rounded-full bg-[#F1EFE9] text-[15px] font-medium">
                 Back
               </button>
-              <button type="submit" disabled={busy} className="h-12 rounded-full bg-[#191B19] text-[15px] font-medium text-[#FBFAF7] disabled:opacity-50">
+              <button type="submit" disabled={!canDecide} className="h-12 rounded-full bg-[#191B19] text-[15px] font-medium text-[#FBFAF7] disabled:opacity-50">
                 Send
               </button>
             </div>
@@ -251,7 +262,7 @@ export function ReviewPage({ token }: { token: string }) {
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
-              disabled={busy}
+              disabled={!canDecide}
               onClick={() => setAsking(true)}
               className="h-12 rounded-full bg-[#F1EFE9] text-[15px] font-medium transition-colors hover:bg-[#E6E3DB] active:scale-[0.98] disabled:opacity-50"
             >
@@ -259,7 +270,7 @@ export function ReviewPage({ token }: { token: string }) {
             </button>
             <button
               type="button"
-              disabled={busy}
+              disabled={!canDecide}
               onClick={() => void decide("approved")}
               className="h-12 rounded-full bg-[#191B19] text-[15px] font-medium text-[#FBFAF7] transition-colors hover:bg-black active:scale-[0.98] disabled:opacity-50"
             >
