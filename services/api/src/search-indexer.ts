@@ -1,3 +1,6 @@
+import { Sha256 } from "@aws-crypto/sha256-js";
+import { defaultProvider } from "@aws-sdk/credential-provider-node";
+import { SignatureV4 } from "@smithy/signature-v4";
 import { createDataApiDb } from "./db/rls.js";
 import { createAwsKmsVault } from "./security/kms-vault.js";
 import { PgPapaStore, type PapaStore, type SearchOutboxRecord } from "./store/repository.js";
@@ -42,6 +45,56 @@ export function sanitizeSearchDocument(rec: SearchOutboxRecord): Record<string, 
     safe[k] = v;
   }
   return safe;
+}
+
+/**
+ * SigV4-signed OpenSearch Serverless (`aoss`) HTTP sink for upsert and delete propagation.
+ */
+export function createOpenSearchSink(endpoint: string, region: string): SearchIndexSink {
+  const baseUrl = new URL(endpoint);
+  const signer = new SignatureV4({
+    credentials: defaultProvider(),
+    region,
+    service: "aoss",
+    sha256: Sha256,
+  });
+
+  async function signedRequest(method: "PUT" | "DELETE", path: string, body?: string) {
+    const req = {
+      method,
+      protocol: baseUrl.protocol,
+      hostname: baseUrl.hostname,
+      port: baseUrl.port ? Number(baseUrl.port) : undefined,
+      path,
+      headers: {
+        host: baseUrl.host,
+        ...(body ? { "content-type": "application/json" } : {}),
+      },
+      body,
+    };
+    const signed = await signer.sign(req);
+    const res = await fetch(`${baseUrl.origin}${path}`, {
+      method,
+      headers: signed.headers as Record<string, string>,
+      body,
+    });
+    if (!res.ok && !(method === "DELETE" && res.status === 404)) {
+      throw new Error(`OpenSearch ${method} ${path} failed with HTTP ${res.status}`);
+    }
+  }
+
+  return {
+    async upsertDocument(index, docId, body) {
+      await signedRequest(
+        "PUT",
+        `/${encodeURIComponent(index)}/_doc/${encodeURIComponent(docId)}`,
+        JSON.stringify(body),
+      );
+    },
+    async deleteDocument(index, docId) {
+      await signedRequest("DELETE", `/${encodeURIComponent(index)}/_doc/${encodeURIComponent(docId)}`);
+    },
+  };
 }
 
 /**
@@ -108,11 +161,10 @@ export async function handler(event: {
     createDataApiDb({ resourceArn: dbClusterArn, secretArn: dbSecretArn, database: dbName, region }),
     createAwsKmsVault({ keyArn: byokKmsKeyArn, region }),
   );
-  // OpenSearch Serverless NextGen endpoint is wired when enabled in the stack;
-  // until enabled, drain outbox cleanly so PostgreSQL remains authoritative with zero backlog.
+  const openSearchEndpoint = process.env.OPENSEARCH_ENDPOINT;
   const deps: SearchIndexerDeps = {
     store,
-    sink: createNoopSink(),
+    sink: openSearchEndpoint ? createOpenSearchSink(openSearchEndpoint, region) : createNoopSink(),
     indexName: process.env.OPENSEARCH_INDEX ?? "papa-workspace-v1",
   };
 

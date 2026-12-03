@@ -52,6 +52,7 @@ export interface AppConfig {
   store?: PapaStore;
   parallelClient?: ParallelClient;
   enqueueRender?: (msg: { orgId: string; jobId: string; creativeId: string }) => Promise<void>;
+  enqueueSearchIndex?: (orgId: string) => Promise<void>;
   invokePixels?: (payload: Record<string, unknown>) => Promise<Record<string, unknown>>;
   exportStorage?: ExportStorage;
 }
@@ -246,6 +247,9 @@ export function createApp(config: AppConfig) {
     const parsed = CreateBrandInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     const brand = await store!.createBrand(member.orgId, user.sub, parsed.data);
+    if (config.enqueueSearchIndex) {
+      await config.enqueueSearchIndex(member.orgId).catch(() => {});
+    }
     return c.json({ brand }, 201);
   });
 
@@ -268,6 +272,9 @@ export function createApp(config: AppConfig) {
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     const product = await store!.createProduct(member.orgId, user.sub, parsed.data);
     if (!product) return c.json({ error: "brand_not_found" }, 404);
+    if (config.enqueueSearchIndex) {
+      await config.enqueueSearchIndex(member.orgId).catch(() => {});
+    }
     return c.json({ product }, 201);
   });
 
@@ -291,6 +298,9 @@ export function createApp(config: AppConfig) {
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     const fact = await store!.addFact(member.orgId, user.sub, parsed.data);
     if (!fact) return c.json({ error: "not_found" }, 404);
+    if (config.enqueueSearchIndex) {
+      await config.enqueueSearchIndex(member.orgId).catch(() => {});
+    }
     return c.json({ fact }, 201);
   });
 
@@ -680,6 +690,9 @@ export function createApp(config: AppConfig) {
       aspectRatio,
       status,
     });
+    if (status === "verified" && config.enqueueSearchIndex) {
+      await config.enqueueSearchIndex(member.orgId).catch(() => {});
+    }
     return c.json({ reference: updated });
   });
 
@@ -694,6 +707,9 @@ export function createApp(config: AppConfig) {
     if (!res.deleted) return c.json({ error: "reference_not_found" }, 404);
     if (config.exportStorage && res.mediaKey) {
       await config.exportStorage.deleteMediaKeys([res.mediaKey]).catch(() => {});
+    }
+    if (config.enqueueSearchIndex) {
+      await config.enqueueSearchIndex(member.orgId).catch(() => {});
     }
     return c.json({ ok: true, deletedId: refId });
   });
@@ -728,6 +744,9 @@ export function createApp(config: AppConfig) {
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
     const out = await store!.reconcileSearchOutbox(member.orgId, user.sub);
+    if (config.enqueueSearchIndex) {
+      await config.enqueueSearchIndex(member.orgId).catch(() => {});
+    }
     return c.json({ ok: true, ...out });
   });
 
