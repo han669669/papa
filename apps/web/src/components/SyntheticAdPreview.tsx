@@ -13,8 +13,8 @@ interface SyntheticAdPreviewProps {
 
 function matchSilhouette(text: string): "coldbrew" | "matcha" | "serum" | "sachet" | null {
   const lower = text.toLowerCase();
-  if (lower.includes("matcha") || lower.includes("tea")) return "matcha";
   if (lower.includes("serum") || lower.includes("skin")) return "serum";
+  if (lower.includes("matcha") || lower.includes("tea")) return "matcha";
   if (lower.includes("latte") || lower.includes("oat") || lower.includes("electrolyte") || lower.includes("sachet")) {
     return "sachet";
   }

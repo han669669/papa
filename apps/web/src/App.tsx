@@ -1322,7 +1322,7 @@ export function App() {
   const brandFacts = selectedBrand ? facts.filter((f) => f.brandId === selectedBrand.id) : [];
   const brandVisualRefs = selectedBrand ? visualRefs.filter((r) => r.brandId === selectedBrand.id) : [];
   const hasVerifiedPackshot = brandVisualRefs.some(
-    (r) => r.status === "verified" && (r.kind === "product_lock" || r.kind === "packaging"),
+    (r) => r.status === "verified" && r.kind === "product_lock",
   );
   const brandCreatives = creatives.filter(
     (item) => !selectedBrand || !item.brandId || item.brandId === selectedBrand.id,
