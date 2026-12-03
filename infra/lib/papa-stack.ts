@@ -580,9 +580,9 @@ function handler(event) {
       taskTimeout: sfn.Timeout.duration(Duration.minutes(2)),
     });
     // A worker that throws has already marked the job failed, so a retry would find nothing to do and
-    // report success. Retry only when the worker gave no answer, and let a thrown error fail the run.
+    // report success. Retry only when the worker did not start or gave no answer, and let a thrown error fail the run.
     invokeRenderStep.addRetry({
-      errors: [sfn.Errors.TIMEOUT, "Lambda.Unknown"],
+      errors: [sfn.Errors.TIMEOUT, "Lambda.Unknown", "Lambda.TooManyRequestsException"],
       maxAttempts: 2,
       interval: Duration.seconds(120),
       backoffRate: 1.5,
