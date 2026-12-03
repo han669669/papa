@@ -16,11 +16,12 @@ const dbName = process.env.DB_NAME ?? "papa";
 const byokKmsKeyArn = process.env.BYOK_KMS_KEY_ARN;
 const renderStateMachineArn = process.env.RENDER_STATE_MACHINE_ARN;
 const renderQueueUrl = process.env.RENDER_QUEUE_URL;
+const searchIndexQueueUrl = process.env.SEARCH_INDEX_QUEUE_URL;
 const mediaBucketName = process.env.MEDIA_BUCKET;
 const pixelFunctionName = process.env.PIXEL_FUNCTION_NAME;
 
 const sfn = renderStateMachineArn ? new SFNClient({ region }) : undefined;
-const sqs = renderQueueUrl ? new SQSClient({ region }) : undefined;
+const sqs = renderQueueUrl || searchIndexQueueUrl ? new SQSClient({ region }) : undefined;
 const s3 = mediaBucketName ? new S3Client({ region }) : undefined;
 const lambdaClient = pixelFunctionName ? new LambdaClient({ region }) : undefined;
 
@@ -60,6 +61,17 @@ const app = createApp({
             );
           }
         : undefined,
+  enqueueSearchIndex:
+    sqs && searchIndexQueueUrl
+      ? async (orgId) => {
+          await sqs.send(
+            new SendMessageCommand({
+              QueueUrl: searchIndexQueueUrl,
+              MessageBody: JSON.stringify({ orgId }),
+            }),
+          );
+        }
+      : undefined,
   invokePixels:
     lambdaClient && pixelFunctionName
       ? async (payload) => {
@@ -103,8 +115,6 @@ const app = createApp({
                 Bucket: mediaBucketName,
                 Key: key,
                 ContentType: contentType,
-                ServerSideEncryption: "aws:kms",
-                SSEKMSKeyId: byokKmsKeyArn,
               }),
               { expiresIn: expiresInSeconds },
             );

@@ -296,6 +296,7 @@ export function App() {
   ]);
   const [refLabel, setRefLabel] = useState("");
   const [refKind, setRefKind] = useState<"product_lock" | "packaging" | "logo">("product_lock");
+  const [refProductId, setRefProductId] = useState("");
   const [refFile, setRefFile] = useState<File | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchHits, setSearchHits] = useState<
@@ -777,7 +778,9 @@ export function App() {
     const label = refLabel.trim();
     const targetBrandId = activeBrandId || brands[0]?.id;
     if (label.length < 2 || !targetBrandId) return;
-    const targetProductId = products.find((p) => p.brandId === targetBrandId)?.id;
+    const brandProductsList = products.filter((p) => p.brandId === targetBrandId);
+    const targetProductId =
+      brandProductsList.find((p) => p.id === refProductId)?.id ?? brandProductsList[0]?.id;
     const contentType: "image/png" | "image/jpeg" | "image/webp" =
       refFile?.type === "image/jpeg"
         ? "image/jpeg"
@@ -1866,7 +1869,7 @@ export function App() {
                       </div>
 
                       <form onSubmit={(e) => void handleAddVisualRef(e)} className="grid gap-2.5 sm:grid-cols-12">
-                        <div className="sm:col-span-5">
+                        <div className="sm:col-span-3">
                           <Input
                             value={refLabel}
                             onChange={(e) => setRefLabel(e.target.value)}
@@ -1875,6 +1878,22 @@ export function App() {
                           />
                         </div>
                         <div className="sm:col-span-3">
+                          <select
+                            value={refProductId}
+                            onChange={(e) => setRefProductId(e.target.value)}
+                            aria-label="Target product for visual reference"
+                            className="h-9 w-full rounded-lg border border-input bg-card px-2.5 text-[13px]"
+                          >
+                            {products
+                              .filter((p) => p.brandId === activeBrandId)
+                              .map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.name}
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+                        <div className="sm:col-span-2">
                           <select
                             value={refKind}
                             onChange={(e) =>

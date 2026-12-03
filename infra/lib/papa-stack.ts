@@ -66,6 +66,14 @@ export class PapaStack extends Stack {
             },
           ]
         : undefined,
+      cors: [
+        {
+          allowedMethods: [s3.HttpMethods.PUT, s3.HttpMethods.GET, s3.HttpMethods.HEAD],
+          allowedOrigins: ["*"],
+          allowedHeaders: ["content-type", "x-amz-server-side-encryption", "x-amz-server-side-encryption-aws-kms-key-id"],
+          maxAge: 3000,
+        },
+      ],
       removalPolicy,
       autoDeleteObjects: !isProd,
     });
@@ -497,8 +505,8 @@ function handler(event) {
     });
     invokeRenderStep.addRetry({
       maxAttempts: 2,
-      interval: Duration.seconds(5),
-      backoffRate: 2,
+      interval: Duration.seconds(120),
+      backoffRate: 1.5,
     });
     const renderFailedState = new sfn.Fail(this, "RenderJobFailed", {
       cause: "Creative render execution failed after retries.",
@@ -565,6 +573,8 @@ function handler(event) {
     grantDataApi(searchIndexer);
     dataKey.grantEncryptDecrypt(searchIndexer);
     searchIndexer.addEventSource(new lambdaEvents.SqsEventSource(searchIndexQueue, { batchSize: 5 }));
+    apiFunction.addEnvironment("SEARCH_INDEX_QUEUE_URL", searchIndexQueue.queueUrl);
+    searchIndexQueue.grantSendMessages(apiFunction);
 
     new events.Rule(this, "SearchOutboxReconcileSchedule", {
       schedule: events.Schedule.rate(Duration.hours(1)),
