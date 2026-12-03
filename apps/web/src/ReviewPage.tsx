@@ -39,7 +39,10 @@ const STATE_LABEL: Record<string, string> = {
 
 export function ReviewPage({ token }: { token: string }) {
   const [apiUrl] = useState(() => readLiveAuthConfig()?.apiUrl ?? null);
-  const [view, setView] = useState<ReviewView | null>(apiUrl ? null : DEMO_VIEW);
+  const [view, setView] = useState<ReviewView | null>(
+    // A demo link has no server, so the link itself says if it is view-only.
+    apiUrl ? null : { ...DEMO_VIEW, canApprove: !token.startsWith("papa_sh_demo_view_") },
+  );
   const [missing, setMissing] = useState(false);
   const [index, setIndex] = useState(0);
   const [asking, setAsking] = useState(false);

@@ -1083,7 +1083,7 @@ export function App() {
       label,
       status: "active",
       viewOnly: shareViewOnly,
-      reviewPath: `${window.location.origin}/r/papa_sh_demo_${Math.random().toString(36).slice(2, 12)}`,
+      reviewPath: `${window.location.origin}/r/papa_sh_demo_${shareViewOnly ? "view_" : ""}${Math.random().toString(36).slice(2, 12)}`,
     };
     setShares((prev) => [item, ...prev]);
     setShareLabel("");
