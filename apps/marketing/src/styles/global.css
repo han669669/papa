@@ -71,6 +71,7 @@
     color: #6B6D66;
   }
   .btn {
+    text-box: trim-both cap alphabetic;
     display: inline-flex;
     height: 40px;
     align-items: center;

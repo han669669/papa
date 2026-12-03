@@ -17,50 +17,11 @@ export function getStaticPaths() {
   const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "https://app.heypapa.pro";
   const pages: PageDef[] = [
     {
-      slug: "product",
-      title: "How it works | Papa.",
-      eyebrow: "Product",
-      headline: "One workflow. Brand to final file.",
-      lead: "Build brand context, develop creative directions, produce static ads, and review every detail. The same steps for every brand.",
-      description: "How Papa. takes a brand from setup to production-ready 4:5 static ads for paid social.",
-      ctaLabel: "Try the demo",
-      ctaHref: workspaceUrl,
-      sections: [
-        {
-          heading: "1. Build brand context",
-          body: [
-            "Add the product, one clear photo of the pack, your logo, and the facts you can prove.",
-            "You do this once. Every ad after that starts from it.",
-          ],
-        },
-        {
-          heading: "2. Develop creative directions",
-          body: [
-            "Image only: your product in a scene with your real logo. No words.",
-            "Image with headline: the same, with your approved headline placed word for word.",
-            "You get 2, 6, or 10 drafts. Pick the best and get it full size.",
-          ],
-        },
-        {
-          heading: "3. Produce and check",
-          body: [
-            "Papa. checks every draft: the pack shape, the logo, and that the words are easy to read. A draft that fails never reaches your client.",
-          ],
-        },
-        {
-          heading: "4. Review and approve",
-          body: [
-            "Send your client one link. They approve or ask for changes. No account needed.",
-          ],
-        },
-      ],
-    },
-    {
       slug: "agencies",
       title: "For agencies | Papa.",
       eyebrow: "Agencies",
       headline: "Every client wants more ads. Your team is the same size.",
-      lead: "Every client brand gets the same dependable workflow, from brand context to final file. Your designers stop fixing AI mistakes by hand.",
+      lead: "Every client brand gets the same dependable workflow, from brand context to final file. Your designers stop fixing AI mistakes by hand. For brands in food, drink, beauty, and wellness.",
       description: "How agencies run static ad production for many brands in Papa.",
       ctaLabel: "See agency plans",
       ctaHref: "/pricing",
@@ -90,15 +51,15 @@ export function getStaticPaths() {
       title: "For in-house teams | Papa.",
       eyebrow: "In-house",
       headline: "New ads every week. Always on brand.",
-      lead: "Save your product photo, logo, and facts once. Every new ad starts from them.",
+      lead: "Save your product photo, logo, and facts once. Every new ad starts from them. For brands in food, drink, beauty, and wellness.",
       description: "How in-house growth and creative teams use Papa. for weekly static ads.",
       ctaLabel: "See plans",
       ctaHref: "/pricing",
       sections: [
         {
-          heading: "The pack stays true",
+          heading: "Your product stays true",
           body: [
-            "Most AI image tools redraw your pack a little differently each time. Papa. starts every ad from your real product photo.",
+            "Most AI image tools redraw your packaging a little differently each time. Papa. starts every ad from your real product photo.",
           ],
         },
         {
@@ -125,7 +86,7 @@ export function getStaticPaths() {
             "Set up brands and products. Add the facts you can prove. Save visual references.",
             "Run web research. Write briefs and make the images, image only or with your headline.",
             "Record checks, approve drafts, and make the full-size finals.",
-            "Download the pack of approved finals.",
+            "Download all approved finals at once.",
             "Make and revoke client review links. Search everything in your workspace.",
             "One step stays in the app for now: uploading your product photo and logo. Your provider keys stay in the app on purpose, so no AI can see them.",
           ],
@@ -188,7 +149,7 @@ export function getStaticPaths() {
         {
           heading: "Why Papa.",
           body: [
-            "AI image tools kept changing our clients' packs and making up label text. We built Papa. so an ad starts from the real product photo, uses your exact words, and gets a clear yes before it ships.",
+            "AI image tools kept changing our clients' packaging and making up label text. We built Papa. so an ad starts from the real product photo, uses your exact words, and gets a clear yes before it ships.",
             "We did not want another AI marketing brain. We wanted a production workflow we could trust every week.",
           ],
         },
@@ -243,6 +204,13 @@ export function getStaticPaths() {
           heading: "3. What we don't promise",
           body: [
             "Papa. helps you keep facts straight and catch visual mistakes. It does not promise that an ad platform will accept your ad, that the ad follows the law, or that it will perform. The final legal check is yours.",
+          ],
+        },
+        {
+          heading: "4. Other brands on our site",
+          body: [
+            "Our site shows other companies' brand names, logos, and products only as examples of what Papa. is made for. Unless we say so, they are not our customers, they do not endorse Papa., and the sample ads are not their work. Their trademarks belong to them.",
+            "Own one of these brands and want it removed? Email support@heypapa.pro. We take it down within five Singapore business days.",
           ],
         },
       ],
@@ -332,7 +300,7 @@ export function getStaticPaths() {
           heading: "Hosting",
           body: [
             "Amazon Web Services (Sydney): runs the app and stores your data, files, and sign-in.",
-            "Stripe: takes payments, once paid plans open.",
+            "Stripe: will take payments when paid plans open.",
           ],
         },
         {
@@ -391,7 +359,7 @@ export function getStaticPaths() {
       title: "Status | Papa.",
       eyebrow: "Status",
       headline: "Service status",
-      lead: "Papa. is in early testing. We update this page by hand.",
+      lead: "Papa. is in early testing.",
       description: "Papa. service status.",
       sections: [
         {
