@@ -38,6 +38,6 @@ Production needs the owner's approval each time. It is not deployed from a workf
 
 - `PapaDevStack` and `PapaProdStack` hold the alarms: API server errors, function errors and throttles, dead-letter queues, and image jobs that failed, were stopped or passed their 5-minute limit. Each alarm emails the address in the Parameter Store value `/papa/alarm-email`, which CloudFormation reads at deploy time.
 - `PapaGithubDeployStack` holds the monthly cost budget. It emails at 80% and 100% of the amount, and when the forecast passes 100%. It also holds `/papa/alarm-email`. Deploy it by hand, before the stage stacks. The first deploy needs `--parameters AlarmEmailAddress=<address>`; a later deploy keeps the stored address. The address is never in the repository or in a GitHub log.
-- The database keeps automatic backups with point-in-time restore: 1 day on a11-dev, 35 days on production. The AWS Free account plan refuses more than 1 day, so a longer period on a11-dev needs a paid account plan.
-- The AWS account is on the Free account plan. AWS closes a Free plan account when its credits are used up or its end date passes (21 May 2027), whichever is first. Upgrade to a paid plan in Billing and Cost Management before then, and before real customers use Papa.
+- The database keeps automatic backups with point-in-time restore: 1 day on a11-dev, 35 days on production. The 1-day limit on a11-dev came from the Free account plan. The paid plan allows more; a change needs the owner's yes.
+- The AWS account is on a paid plan since 04-12-2026. AWS credits pay the bill first. When the credits are used up, AWS charges the card. The account no longer closes when the credits end.
 - A new alarm address must confirm the subscription email from AWS.
