@@ -1980,6 +1980,7 @@ export function App() {
                   <p className="text-[13px] font-medium text-foreground">
                     Ready to make ads?
                   </p>
+                  <div className="flex items-center gap-2">
                   <Badge
                     variant="solid"
                     size="compact"
@@ -1993,25 +1994,47 @@ export function App() {
                       ? "Ready"
                       : "Not yet"}
                   </Badge>
+                  {brandProducts.length > 0 && hasVerifiedPackshot && (
+                    <Button
+                      variant="primary"
+                      size="compact"
+                      trailingIcon={ArrowRight}
+                      onClick={() => {
+                        setTab("studio");
+                        setShowNewDraft(true);
+                      }}
+                    >
+                      Start a brief
+                    </Button>
+                  )}
+                  </div>
                 </div>
-                <div className="mt-3 grid gap-2 sm:grid-cols-4 text-[12px]">
-                  {[
-                    ["Brand added", Boolean(selectedBrand)],
-                    ["A product", brandProducts.length > 0],
-                    ["A product photo", hasVerifiedPackshot],
-                    ["A sourced fact (optional)", brandFacts.some((f) => f.verified)],
-                  ].map(([label, ok]) => (
-                    <div
-                      key={String(label)}
-                      className="flex items-center gap-2 rounded-xl bg-card px-3 py-2"
+                <div className="mt-3 grid gap-2 sm:grid-cols-3 text-[12px]">
+                  {(
+                    [
+                      ["A product", brandProducts.length > 0, "truth"],
+                      ["A product photo", hasVerifiedPackshot, "visuals"],
+                      ["A sourced fact (optional)", brandFacts.some((f) => f.verified), "truth"],
+                    ] as const
+                  ).map(([label, ok, sub]) => (
+                    <button
+                      key={label}
+                      type="button"
+                      onClick={() => {
+                        setBrandSubTab(sub);
+                        document.getElementById("brand-detail")?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+                      }}
+                      className="flex min-h-11 items-center gap-2 rounded-xl bg-card px-3 py-2 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F7A7E]"
                     >
                       <CheckCircle2
+                        aria-hidden="true"
                         className={`h-3.5 w-3.5 shrink-0 ${ok ? "text-[#16794B]" : "text-muted-foreground/40"}`}
                       />
                       <span className={ok ? "font-medium text-foreground" : "text-muted-foreground"}>
                         {label}
                       </span>
-                    </div>
+                      <span className="sr-only">{ok ? "Done" : "To do"}</span>
+                    </button>
                   ))}
                 </div>
               </div>
@@ -2071,7 +2094,7 @@ export function App() {
               </div>
 
               {/* Active brand detail with Radix Tabs + overflow-safe wrapping */}
-              <div className="min-w-0 lg:col-span-8 space-y-6">
+              <div id="brand-detail" className="min-w-0 scroll-mt-24 lg:col-span-8 space-y-6">
                 {!selectedBrand ? (
                   <div className="rounded-[20px] bg-secondary p-16 text-center text-[13px] text-muted-foreground">
                     Add a brand to get started.
