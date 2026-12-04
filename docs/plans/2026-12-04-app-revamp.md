@@ -77,4 +77,5 @@ Branch: `feat/app-next-step`. Owner pre-approved the plan and merges when CI, De
 - [x] Settings: state-aware header; Connected AI shows 3 steps and the connector address (`${apiUrl}/mcp`) with Copy. Brands: a sourced fact is optional for "Ready" (render does not need one).
 - [ ] HOLD: do not merge #36 or rerun the deploy until the main session says #35 (SES identity) is on main.
 - [x] Client review page: after a decision it opens the next undecided ad; shows "All N decided" when done.
-- [ ] Next round: Brand screen layout (setup steps first, simpler photo upload).
+- [x] Brands: setup items are buttons that open the right tab; "Start a brief" appears when ready.
+- [ ] Later: simpler photo upload form; scripted task timings vs baseline.
