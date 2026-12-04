@@ -18,6 +18,10 @@ One repository variable is necessary (Settings, Secrets and variables, Actions, 
 
 After a deploy, run the live test: `PAPA_E2E_STACK=PapaDevStack npm run test:e2e:live`.
 
+## Mail
+
+Papa. sends mail from `heypapa.pro` through Amazon SES. `PapaDnsStack` holds the SES identity and its DKIM, mail-from and DMARC records. `cdk deploy PapaDevStack` also deploys `PapaDnsStack`, so the deploy from `main` removes anything in the DNS stack that `main` does not have. Merge a DNS stack change before you rely on it.
+
 ## Database changes
 
 The deploy does not change the database. Apply a new file in `services/api/src/db/migrations/` to the stage as the database owner before the code that needs it merges. Each file is additive and safe to run again.
