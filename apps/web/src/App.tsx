@@ -36,6 +36,7 @@ import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SyntheticAdPreview } from "@/components/SyntheticAdPreview";
+import { Logo } from "@/components/Logo";
 import {
   clearStoredAccessToken,
   completeCognitoPkceCallback,
@@ -1459,11 +1460,9 @@ export function App() {
                 e.preventDefault();
                 setTab("studio");
               }}
-              className="inline-flex shrink-0 items-center gap-2 text-[18px] font-medium tracking-[-0.04em]"
+              className="inline-flex h-11 shrink-0 items-center"
             >
-              <span>
-                Papa<span className="text-[#1F7A7E]">.</span>
-              </span>
+              <Logo className="h-5 w-auto" dot="#85CED1" />
             </a>
 
             {brands.length > 0 && (

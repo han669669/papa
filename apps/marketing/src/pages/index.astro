@@ -1,4 +1,5 @@
 ---
+import Logo from "../components/Logo.astro";
 import BaseLayout from "../layouts/BaseLayout.astro";
 import AdCard from "../components/AdCard.astro";
 import WorkflowSteps from "../components/WorkflowSteps.astro";
@@ -236,7 +237,8 @@ const brandCount = new Set(samples.map((s) => s.brand)).size;
               ))}
             </div>
             <div>
-              <p class="text-[14px] text-[#85CED1]">Papa.</p>
+              <Logo class="block h-4 w-auto text-[#FBFAF7]" dot="#85CED1" />
+              <span class="sr-only">Papa.</span>
               <p class="mt-2 text-[28px] font-medium leading-[1.1] tracking-[-0.03em] sm:text-[34px]">Static ads. For food, drink, beauty, and wellness.</p>
             </div>
           </div>
@@ -244,11 +246,7 @@ const brandCount = new Set(samples.map((s) => s.brand)).size;
       </section>
 
       <section class="pb-28 pt-4 text-center sm:pb-36">
-        <svg class="mx-auto h-16 w-16 text-[#191B19]" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-          <rect x="12" y="8" width="12" height="48" fill="currentColor" />
-          <path d="M29 8H37.5C46.6127 8 54 15.3873 54 24.5C54 33.6127 46.6127 41 37.5 41H29V29.5H37C40.0376 29.5 42.5 27.2614 42.5 24.5C42.5 21.7386 40.0376 19.5 37 19.5H29V8Z" fill="currentColor" />
-          <circle cx="46.5" cy="49.5" r="6.5" fill="#85CED1" />
-        </svg>
+        <Logo class="mx-auto block h-11 w-auto text-[#191B19]" />
         <h2 class="display mt-8">See it with your own product.</h2>
         <a href="/pricing" class="btn btn-ink mt-7">Get started</a>
       </section>

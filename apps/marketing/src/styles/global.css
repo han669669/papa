@@ -135,12 +135,6 @@
     background: #191B19;
     color: #FBFAF7;
   }
-  .wordmark-xl {
-    font-size: 38cqw;
-    line-height: 1;
-    letter-spacing: -0.06em;
-    padding-bottom: 0.1em;
-  }
   .ulink {
     text-decoration: underline;
     text-decoration-color: rgba(25, 27, 25, 0.3);
