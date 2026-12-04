@@ -20,6 +20,8 @@ export const orgMemberships = pgTable(
     email: text("email").notNull(),
     role: text("role").notNull().default("member"),
     status: text("status").notNull().default("active"),
+    /** Set when the person is removed or leaves. An invite made before this time cannot bring them back. */
+    removedAt: timestamp("removed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [uniqueIndex("uq_org_memberships_org_user").on(t.orgId, t.userSub)],

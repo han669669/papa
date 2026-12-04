@@ -566,6 +566,7 @@ export function createApp(config: AppConfig) {
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     if (!canManageRole(member.role, parsed.data.role)) return c.json({ error: "forbidden" }, 403);
     const created = await store!.createInvite(member.orgId, user.sub, parsed.data);
+    if (created === "forbidden") return c.json({ error: "forbidden" }, 403);
     // The token is shown once. Only its hash is stored.
     return c.json({ invite: created.invite, token: created.rawToken, invitePath: `/invite/${created.rawToken}` }, 201);
   });
@@ -582,6 +583,7 @@ export function createApp(config: AppConfig) {
     if (!canManageRole(member.role, pending.role)) return c.json({ error: "forbidden" }, 403);
     const invite = await store!.revokeInvite(member.orgId, user.sub, inviteId);
     if (!invite) return c.json({ error: "not_found" }, 404);
+    if (invite === "forbidden") return c.json({ error: "forbidden" }, 403);
     return c.json({ invite });
   });
 

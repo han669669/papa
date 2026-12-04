@@ -1095,14 +1095,23 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(await store.removeMember(org.id, "user-member", "user-admin")).toBe("forbidden");
     expect(await store.setMemberRole(org.id, "user-admin", "user-member", "owner")).toBe("forbidden");
     expect(await store.removeMember(org.id, "user-gone", "user-member")).toBe("forbidden");
+    expect(await store.createInvite(org.id, "user-member", { email: "y@example.test", role: "member" })).toBe("forbidden");
+    expect(await store.createInvite(org.id, "user-admin", { email: "y@example.test", role: "owner" })).toBe("forbidden");
+    const ownerInvite = await invite("owner-token", "z@example.test", "admin");
+    expect(await store.revokeInvite(org.id, "user-admin", ownerInvite.body.invite!.id)).toBe("forbidden");
 
     // A removed person cannot come back with an older open link.
     people["again-token"] = { sub: "user-again", email: "again@example.test" };
     const firstLink = await invite("owner-token", "again@example.test", "member");
     const spareLink = await invite("owner-token", "again@example.test", "admin");
+    const otherAddressLink = await invite("owner-token", "again-other@example.test", "owner");
     expect((await accept("again-token", firstLink.body.token!)).status).toBe(200);
     expect((await call("DELETE", `${base}/members/user-again`, "owner-token")).status).toBe(200);
     expect((await accept("again-token", spareLink.body.token!)).status).toBe(404);
+    // The same person under another address: an invite made before the removal still cannot bring them back.
+    people["again-token"] = { sub: "user-again", email: "again-other@example.test" };
+    expect((await accept("again-token", otherAddressLink.body.token!)).status).toBe(404);
+    people["again-token"] = { sub: "user-again", email: "again@example.test" };
     // A new invite, made after the removal, lets them in again.
     const freshLink = await invite("owner-token", "again@example.test", "member");
     expect((await accept("again-token", freshLink.body.token!)).status).toBe(200);

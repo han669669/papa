@@ -47,4 +47,7 @@ $$;
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON org_invites TO papa_app;
 
+-- When a person is removed or leaves. An invite made before this time cannot bring them back.
+ALTER TABLE org_memberships ADD COLUMN IF NOT EXISTS removed_at timestamptz;
+
 COMMIT;

@@ -467,8 +467,9 @@ export interface PapaStore {
   setMemberRole(orgId: string, actorSub: string, targetSub: string, role: AssignableRole): Promise<MemberChange>;
   removeMember(orgId: string, actorSub: string, targetSub: string): Promise<MemberChange>;
   listInvites(orgId: string): Promise<InviteRecord[]>;
-  createInvite(orgId: string, actorSub: string, input: CreateInviteInput): Promise<{ invite: InviteRecord; rawToken: string }>;
-  revokeInvite(orgId: string, actorSub: string, inviteId: string): Promise<InviteRecord | null>;
+  /** The store reads the actor's role again at the write. "forbidden" means the role no longer allows it. */
+  createInvite(orgId: string, actorSub: string, input: CreateInviteInput): Promise<{ invite: InviteRecord; rawToken: string } | "forbidden">;
+  revokeInvite(orgId: string, actorSub: string, inviteId: string): Promise<InviteRecord | "forbidden" | null>;
   /** The token is the credential, and it works once, only for the invited email. */
   acceptInvite(rawToken: string, userSub: string, verifiedEmail: string): Promise<InviteAcceptance>;
 
@@ -539,6 +540,8 @@ export interface PapaStore {
 export class MemoryPapaStore implements PapaStore {
   private orgs = new Map<string, Omit<OrgRecord, "role">>();
   private memberships: MembershipRecord[] = [];
+  /** Per removed person: the invites that existed at the removal. None of them can bring the person back. */
+  private barredInvites = new Map<string, Set<string>>();
   private invitesList: Array<InviteRecord & { tokenHash: string }> = [];
   private brands: BrandRecord[] = [];
   private products: ProductRecord[] = [];
@@ -1034,6 +1037,7 @@ export class MemoryPapaStore implements PapaStore {
     if (!this.mayChange(orgId, actorSub, target)) return "forbidden";
     if (this.isLastOwner(orgId, target)) return "last_owner";
     target.status = "removed";
+    this.barredInvites.set(`${orgId}:${targetSub}`, new Set(this.invitesList.filter((i) => i.orgId === orgId).map((i) => i.id)));
     // An open invite for this person would let them back in with no new decision.
     for (const i of this.invitesList) {
       if (i.orgId === orgId && i.email === target.email.toLowerCase() && i.status === "pending") i.status = "revoked";
@@ -1053,7 +1057,13 @@ export class MemoryPapaStore implements PapaStore {
       .map((i) => this.publicInvite(i));
   }
 
-  async createInvite(orgId: string, actorSub: string, input: CreateInviteInput): Promise<{ invite: InviteRecord; rawToken: string }> {
+  private activeRole(orgId: string, userSub: string): OrgRole | undefined {
+    return this.memberships.find((m) => m.orgId === orgId && m.userSub === userSub && m.status === "active")?.role;
+  }
+
+  async createInvite(orgId: string, actorSub: string, input: CreateInviteInput): Promise<{ invite: InviteRecord; rawToken: string } | "forbidden"> {
+    const actorRole = this.activeRole(orgId, actorSub);
+    if (!actorRole || !canManageRole(actorRole, input.role)) return "forbidden";
     const rawToken = generateInviteToken();
     const now = Date.now();
     const invite: InviteRecord = {
@@ -1070,9 +1080,11 @@ export class MemoryPapaStore implements PapaStore {
     return { invite, rawToken };
   }
 
-  async revokeInvite(orgId: string, actorSub: string, inviteId: string): Promise<InviteRecord | null> {
+  async revokeInvite(orgId: string, actorSub: string, inviteId: string): Promise<InviteRecord | "forbidden" | null> {
     const invite = this.invitesList.find((i) => i.orgId === orgId && i.id === inviteId && i.status === "pending");
     if (!invite) return null;
+    const actorRole = this.activeRole(orgId, actorSub);
+    if (!actorRole || !canManageRole(actorRole, invite.role)) return "forbidden";
     invite.status = "revoked";
     this.logAudit(orgId, "invite.revoke", "invite", invite.id, "ok", { actorSub });
     return this.publicInvite(invite);
@@ -1087,6 +1099,7 @@ export class MemoryPapaStore implements PapaStore {
     if (invite.email !== verifiedEmail.trim().toLowerCase()) return "email_mismatch";
     const existing = this.memberships.find((m) => m.orgId === invite.orgId && m.userSub === userSub);
     if (existing?.status === "active") return "already_member";
+    if (this.barredInvites.get(`${invite.orgId}:${userSub}`)?.has(invite.id)) return null;
     invite.status = "accepted";
     if (existing) Object.assign(existing, { status: "active", role: invite.role, email: invite.email });
     else this.memberships.push({ orgId: invite.orgId, userSub, email: invite.email, role: invite.role, status: "active" });
@@ -2451,7 +2464,11 @@ export class PgPapaStore implements PapaStore {
             (!change.role || canManageRole(actor.role as OrgRole, change.role))));
       if (!allowed) return "forbidden";
       if (!keepsOwner && target.role === "owner" && owners.length === 1) return "last_owner";
-      const [row] = await tx.update(orgMemberships).set(change).where(eq(orgMemberships.id, target.id)).returning();
+      const [row] = await tx
+        .update(orgMemberships)
+        .set(change.status === "removed" ? { ...change, removedAt: new Date() } : change)
+        .where(eq(orgMemberships.id, target.id))
+        .returning();
       if (!row) return null;
       if (change.status === "removed") {
         // An open invite for this person would let them back in with no new decision.
@@ -2503,8 +2520,20 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async createInvite(orgId: string, actorSub: string, input: CreateInviteInput): Promise<{ invite: InviteRecord; rawToken: string }> {
+  /** Locks the actor's membership row, so the role cannot change before this transaction ends. */
+  private async lockedActorRole(tx: Parameters<Parameters<PapaDb["transaction"]>[0]>[0], orgId: string, actorSub: string): Promise<OrgRole | undefined> {
+    const [actor] = await tx
+      .select({ role: orgMemberships.role })
+      .from(orgMemberships)
+      .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.userSub, actorSub), eq(orgMemberships.status, "active")))
+      .for("share");
+    return actor?.role as OrgRole | undefined;
+  }
+
+  async createInvite(orgId: string, actorSub: string, input: CreateInviteInput): Promise<{ invite: InviteRecord; rawToken: string } | "forbidden"> {
     return withTenantTx(this.db, orgId, async (tx) => {
+      const actorRole = await this.lockedActorRole(tx, orgId, actorSub);
+      if (!actorRole || !canManageRole(actorRole, input.role)) return "forbidden";
       const rawToken = generateInviteToken();
       const [row] = await tx
         .insert(orgInvites)
@@ -2530,13 +2559,17 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async revokeInvite(orgId: string, actorSub: string, inviteId: string): Promise<InviteRecord | null> {
+  async revokeInvite(orgId: string, actorSub: string, inviteId: string): Promise<InviteRecord | "forbidden" | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
-      const [row] = await tx
-        .update(orgInvites)
-        .set({ status: "revoked" })
+      const actorRole = await this.lockedActorRole(tx, orgId, actorSub);
+      const [pending] = await tx
+        .select()
+        .from(orgInvites)
         .where(and(eq(orgInvites.orgId, orgId), eq(orgInvites.id, inviteId), eq(orgInvites.status, "pending")))
-        .returning();
+        .for("update");
+      if (!pending) return null;
+      if (!actorRole || !canManageRole(actorRole, pending.role as OrgRole)) return "forbidden";
+      const [row] = await tx.update(orgInvites).set({ status: "revoked" }).where(eq(orgInvites.id, pending.id)).returning();
       if (!row) return null;
       await tx.insert(auditEvents).values({
         orgId,
@@ -2565,6 +2598,9 @@ export class PgPapaStore implements PapaStore {
         .where(and(eq(orgMemberships.orgId, invite.orgId), eq(orgMemberships.userSub, userSub)))
         .for("update");
       if (existing?.status === "active") return "already_member";
+      // A removed person returns only by an invite made after the removal. The email match on removal
+      // can miss an invite (a first Owner's record may hold no real address), so the time decides.
+      if (existing?.removedAt && invite.createdAt.getTime() <= existing.removedAt.getTime()) return null;
       // The check and the write are one statement, so the link works once even when two requests race.
       const [used] = await tx
         .update(orgInvites)
@@ -2575,7 +2611,7 @@ export class PgPapaStore implements PapaStore {
       if (existing) {
         await tx
           .update(orgMemberships)
-          .set({ status: "active", role: invite.role, email: invite.email })
+          .set({ status: "active", role: invite.role, email: invite.email, removedAt: null })
           .where(eq(orgMemberships.id, existing.id));
       } else {
         await tx
