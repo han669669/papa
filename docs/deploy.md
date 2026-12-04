@@ -20,7 +20,10 @@ After a deploy, run the live test: `PAPA_E2E_STACK=PapaDevStack npm run test:e2e
 
 ## Mail
 
-Papa. sends mail from `heypapa.pro` through Amazon SES. `PapaDnsStack` holds the SES identity and its DKIM, mail-from and DMARC records. `cdk deploy PapaDevStack` also deploys `PapaDnsStack`, so the deploy from `main` removes anything in the DNS stack that `main` does not have. Merge a DNS stack change before you rely on it.
+- **Sending:** Papa. sends mail from `han@heypapa.pro` through Amazon SES. `PapaDnsStack` holds the SES identity, its DKIM records and the mail-from subdomain `mail.heypapa.pro`.
+- **Receiving:** the owner's one mailbox, `han@heypapa.pro`, is at Purelymail. `PapaDnsStack` holds the records Purelymail asks for (MX, SPF, 3 DKIM, DMARC, ownership, autoconfig, autodiscover). The ownership value is in `infra/cdk.json`; it is a public DNS record, not a secret.
+- **DMARC** is Purelymail's record, with policy "reject". SES mail passes it because SES signs with the domain's own DKIM keys.
+- `cdk deploy PapaDevStack` also deploys `PapaDnsStack`, so the deploy from `main` removes anything in the DNS stack that `main` does not have. Merge a DNS stack change before you rely on it.
 
 ## Database changes
 
