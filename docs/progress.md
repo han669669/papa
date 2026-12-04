@@ -14,6 +14,7 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 - Briefs with "Image only" and "Image with headline", drafts, finals, checks on the picture, approval.
 - The real product photo goes to the image model. The headline and the logo are placed by code.
 - Research through Parallel. Images through fal.ai.
+- People: invite by link for one email, roles Owner, Admin and Member, one Owner always stays.
 - Client review links: approve, ask for changes, or view only. A decision names the picture version seen.
 - Downloads: PNG, JPEG, and a ZIP of approved finals.
 - MCP server: tools for the workspace, briefs, images, research and downloads.
@@ -26,7 +27,7 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 
 | Item | State |
 |---|---|
-| Members, invites by link, roles (Owner, Admin, Member) | Store and API written. Tests, the Members screen and the invite page are next. Needs migration `0006_org_invites.sql` on a11-dev before merge. |
+| Members, invites by link, roles (Owner, Admin, Member) | In review. Migration `0006_org_invites.sql` is applied on a11-dev. People are managed in the browser only; MCP has no tool for it yet. |
 
 ## Next, in this order
 
@@ -57,6 +58,7 @@ Buying media. Publishing to ad accounts. Claims invented by Papa. A generic imag
 
 - The deploy does not change the database. Apply a new file in `services/api/src/db/migrations/` to the stage as the database owner before the code that needs it merges (`docs/deploy.md`).
 - a11-dev keeps 1 day of database backups (free plan limit). Production is set to 35 days.
+- The AWS account runs 10 Lambda requests at a time. A page that sends more than 10 reads at once gets a 503 on the extra ones.
 - Run CDK synth and deploy one after the other. Both write to `infra/cdk.out`.
 - A second session does the marketing site copy and design. Read its merged pull requests before you change `apps/marketing`.
 - The owner approves spend, production deploys and anything sent to another person. He does not write code.
