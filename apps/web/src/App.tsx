@@ -44,7 +44,10 @@ import {
   hasInviteToken,
   type MemberRole,
   PapaApiClient,
-  takeInviteToken,
+  readInviteToken,
+  forgetInviteToken,
+  rememberOrgId,
+  readOrgId,
   readLiveAuthConfig,
   startCognitoPkceLogin,
 } from "./lib/api-client.js";
@@ -428,18 +431,23 @@ export function App() {
         if (!token) return;
         const api = new PapaApiClient(liveConfig.apiUrl, token);
         let joinedOrgId: string | undefined;
-        const inviteToken = takeInviteToken();
+        const inviteToken = readInviteToken();
         if (inviteToken) {
           try {
             joinedOrgId = (await api.acceptInvite(inviteToken)).orgId;
+            forgetInviteToken();
+            rememberOrgId(joinedOrgId);
           } catch (err) {
+            // The server gave its answer, so the link is spent. An expired sign-in or a lost connection keeps it for the next try.
+            if (err instanceof ApiRequestError && err.status !== 401 && err.status < 500) forgetInviteToken();
             if (!isStale()) setAuthStatusNote(memberNote(err, "The invite could not be used. Open the link again."));
           }
           if (isStale()) return;
         }
         const { orgs } = await api.listOrgs();
         if (isStale()) return;
-        let firstOrgId = orgs.find((o) => o.id === joinedOrgId)?.id ?? orgs[0]?.id;
+        const wantedOrgId = joinedOrgId ?? readOrgId();
+        let firstOrgId = orgs.find((o) => o.id === wantedOrgId)?.id ?? orgs[0]?.id;
         if (!firstOrgId) {
           const created = await api.createOrg(
             "My Studio",
@@ -663,6 +671,10 @@ export function App() {
     setByok([]);
     setGrants([]);
     setAudits([]);
+    setMembers([]);
+    setInvites([]);
+    setYourRole("member");
+    setInviteEmail("");
     setParallelKeyInput("");
     setFalKeyInput("");
     setBatchTitle("");

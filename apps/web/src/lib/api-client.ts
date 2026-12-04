@@ -141,10 +141,20 @@ export function rememberInviteToken(token: string): void {
 export function hasInviteToken(): boolean {
   return sessionStorage.getItem(INVITE_KEY) !== null;
 }
-export function takeInviteToken(): string | null {
-  const token = sessionStorage.getItem(INVITE_KEY);
+export function readInviteToken(): string | null {
+  return sessionStorage.getItem(INVITE_KEY);
+}
+export function forgetInviteToken(): void {
   sessionStorage.removeItem(INVITE_KEY);
-  return token;
+}
+
+/** The workspace this browser opened last. A person in two workspaces comes back to the same one after a reload. */
+const ORG_KEY = "papa_active_org";
+export function rememberOrgId(orgId: string): void {
+  localStorage.setItem(ORG_KEY, orgId);
+}
+export function readOrgId(): string | null {
+  return localStorage.getItem(ORG_KEY);
 }
 
 export class PapaApiClient {
