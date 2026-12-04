@@ -25,6 +25,21 @@ export const orgMemberships = pgTable(
   (t) => [uniqueIndex("uq_org_memberships_org_user").on(t.orgId, t.userSub)],
 );
 
+export const orgInvites = pgTable("org_invites", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  orgId: uuid("org_id")
+    .notNull()
+    .references(() => organisations.id, { onDelete: "cascade" }),
+  email: text("email").notNull(),
+  role: text("role").notNull().default("member"),
+  tokenHash: text("token_hash").notNull().unique(),
+  status: text("status").notNull().default("pending"),
+  invitedBy: text("invited_by").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  acceptedAt: timestamp("accepted_at", { withTimezone: true }),
+});
+
 export const brands = pgTable("brands", {
   id: uuid("id").defaultRandom().primaryKey(),
   orgId: uuid("org_id")
