@@ -704,13 +704,9 @@ function handler(event) {
       "A search-index message failed all its retries and is in the dead-letter queue.",
       searchIndexDlq.metricApproximateNumberOfMessagesVisible({ period: Duration.minutes(5), statistic: "Maximum" }),
     );
-    alarm(
-      "RenderQueueAgeAlarm",
-      "The oldest image job has waited 15 minutes or more.",
-      renderQueue.metricApproximateAgeOfOldestMessage({ period: Duration.minutes(5), statistic: "Maximum" }),
-      900,
-    );
-    // Step Functions counts a run that passed its deadline or was stopped apart from a failed run.
+    // A deployed stage runs image jobs through the state machine, not the queue, so a queue-age alarm would
+    // never fire. The 5-minute limit of a run ends a slow job, and Step Functions counts that run, and a stopped
+    // run, apart from a failed run.
     alarm(
       "RenderStateMachineFailedAlarm",
       "An image job state machine run failed, timed out or was stopped.",
