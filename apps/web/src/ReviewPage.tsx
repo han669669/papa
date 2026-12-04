@@ -126,7 +126,9 @@ export function ReviewPage({ token }: { token: string }) {
     setAsking(false);
     setNote("");
     setMessage(null);
-    if (index < ads.length - 1) goTo(index + 1);
+    const order = [...ads.slice(index + 1), ...ads.slice(0, index)];
+    const nextOpen = order.find((item) => item.id !== ad.id && !STATE_LABEL[item.approvalState]);
+    if (nextOpen) goTo(ads.indexOf(nextOpen));
   }
 
   const shell = "flex min-h-dvh flex-col bg-[#FBFAF7] text-[#191B19]";
@@ -230,6 +232,11 @@ export function ReviewPage({ token }: { token: string }) {
       <div className="sticky bottom-0 mx-auto mt-auto w-full max-w-[560px] bg-[#FBFAF7] px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-4">
         {message && (
           <p role="alert" className="mb-3 text-[14px] text-[#B45309]">{message}</p>
+        )}
+        {!message && view.canApprove !== false && done === ads.length && (
+          <p role="status" className="mb-3 text-center text-[14px] text-[#1F7A7E]">
+            All {ads.length} decided. Thank you, the team can see your answers now.
+          </p>
         )}
         {view.canApprove === false ? (
           <p className="py-3 text-center text-[14px] text-[#6B6D66]">This link is for viewing only.</p>

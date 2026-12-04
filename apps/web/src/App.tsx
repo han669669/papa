@@ -9,6 +9,7 @@ import {
   type Treatment,
 } from "@papa/domain";
 import {
+  ArrowRight,
   Check,
   CheckCircle2,
   Copy,
@@ -68,6 +69,7 @@ interface ExportItem {
 
 interface CreativeItem {
   id: string;
+  batchId?: string;
   brandId?: string;
   productName?: string;
   directionIndex?: number;
@@ -490,6 +492,7 @@ export function App() {
           setCreatives(
             creativeRes.value.creatives.map((c) => ({
               id: c.id,
+              batchId: c.batchId,
               brandId: brandByBatch.get(c.batchId),
               title: titleByBatch.get(c.batchId) ?? c.batchId,
               treatment: c.treatment,
@@ -759,6 +762,7 @@ export function App() {
       setCreatives(
         creativeRes.creatives.map((c) => ({
           id: c.id,
+          batchId: c.batchId,
           brandId: brandByBatch.get(c.batchId),
           title: titleByBatch.get(c.batchId) ?? c.batchId,
           treatment: c.treatment,
@@ -799,14 +803,14 @@ export function App() {
     }
   }
 
-  async function handleSetApproval(id: string, approvalState: ApprovalState) {
+  async function handleSetApproval(id: string, approvalState: ApprovalState): Promise<boolean> {
     const sid = authSessionRef.current;
     if (liveConfig && accessToken && activeOrgId) {
-      if (approvalState === "pending") return;
+      if (approvalState === "pending") return false;
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         const res = await api.setApproval(activeOrgId, id, approvalState, shownMediaKeysRef.current[id]);
-        if (authSessionRef.current !== sid) return;
+        if (authSessionRef.current !== sid) return false;
         setCreatives((prev) =>
           prev.map((c) =>
             c.id === id
@@ -821,7 +825,7 @@ export function App() {
           ),
         );
         pushAudit(approvalState === "approved" ? "creative.approved" : "creative.changes_requested", draftTitle(id));
-        return;
+        return authSessionRef.current === sid;
       } catch (err) {
         if (authSessionRef.current === sid) {
           if (err instanceof ApiRequestError && err.status === 409) {
@@ -831,11 +835,12 @@ export function App() {
             setAuthStatusNote("Couldn't save your decision. Try again.");
           }
         }
-        return;
+        return false;
       }
     }
     setCreatives((prev) => prev.map((c) => (c.id === id ? { ...c, approvalState } : c)));
     pushAudit(approvalState === "approved" ? "creative.approved" : "creative.changes_requested", draftTitle(id));
+    return true;
   }
 
   async function handlePromoteFinal(item: CreativeItem) {
@@ -1439,6 +1444,75 @@ export function App() {
   const finalsReadyCount = brandCreatives.filter(
     (c) => c.stage === "final" && c.approvalState === "approved",
   ).length;
+  // The API allows one final per brief, so a draft whose brief already has a final counts as promoted.
+  const hasFinal = (c: CreativeItem) =>
+    c.stage === "draft" &&
+    (Boolean(c.promoted) || (Boolean(c.batchId) && creatives.some((f) => f.stage === "final" && f.batchId === c.batchId)));
+  const readyForFinal = brandCreatives.filter((c) => c.stage === "draft" && !hasFinal(c) && canPromoteToFinal(c));
+  const firstShareableFinal = brandCreatives.find((c) => c.stage === "final" && c.approvalState === "approved");
+  const hasActiveShare = shares.some((sh) => sh.status === "active");
+  const openBrand = (sub: "truth" | "visuals" | "search") => {
+    setTab("brands");
+    setBrandSubTab(sub);
+  };
+  const setupSteps = [
+    { label: "Add a product", done: brandProducts.length > 0, go: () => openBrand("truth") },
+    { label: "Add a product photo", done: hasVerifiedPackshot, go: () => openBrand("visuals") },
+    { label: "Add a fact with its source", done: brandFacts.some((f) => f.verified), optional: true, go: () => openBrand("truth") },
+    ...(isLiveConnected
+      ? [{ label: "Add your fal.ai key", done: byok.some((k) => k.provider === "fal"), go: () => setTab("settings") }]
+      : []),
+  ];
+  const nextSetupStep = setupSteps.find((st) => !st.done && !("optional" in st));
+  const firstToReview = brandCreatives.find(isNeedsDecision);
+  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  const nextStep: { title: string; body: string; action: string; go: () => void } = !selectedBrand
+    ? { title: "Add your first brand", body: "Everything in Papa. starts from a brand and its products.", action: "Add a brand", go: () => openBrand("truth") }
+    : nextSetupStep
+      ? {
+          title: `Finish setting up ${selectedBrand.name}`,
+          body: `${setupSteps.filter((st) => st.done).length} of ${setupSteps.length} done. Next: ${nextSetupStep.label.toLowerCase()}.`,
+          action: nextSetupStep.label,
+          go: nextSetupStep.go,
+        }
+      : firstToReview
+        ? {
+            title: `${plural(pendingDecisionCount, "draft needs", "drafts need")} your review`,
+            body: "Approve each one, or ask for changes. The next draft opens by itself.",
+            action: "Start review",
+            go: () => void handleOpenLightbox(firstToReview.id),
+          }
+        : readyForFinal[0]
+          ? {
+              title: `${plural(readyForFinal.length, "approved draft is", "approved drafts are")} ready to make full size`,
+              body: "A final is the 1536 × 1920 file you hand over.",
+              action: "Make the final",
+              go: () => void handleOpenLightbox(readyForFinal[0]!.id),
+            }
+          : finalsReadyCount > 0 && !hasActiveShare
+            ? {
+                title: `Send ${plural(finalsReadyCount, "final", "finals")} to your client`,
+                body: "Make a review link. Your client approves without signing in.",
+                action: "Make a review link",
+                go: () => {
+                  if (firstShareableFinal?.batchId) setSelectedBatchId(firstShareableFinal.batchId);
+                  setTab("shares");
+                },
+              }
+            : {
+                title: "Start a new brief",
+                body: creatives.length > 0 ? "All caught up. Pick a product and a kind of ad." : "Pick a product and a kind of ad. Drafts appear here.",
+                action: "New brief",
+                go: () => setShowNewDraft(true),
+              };
+
+  async function decide(id: string, approvalState: ApprovalState) {
+    const saved = await handleSetApproval(id, approvalState);
+    if (!saved) return;
+    const next = brandCreatives.find((c) => c.id !== id && isNeedsDecision(c));
+    if (next) void handleOpenLightbox(next.id);
+    else setLightboxCreativeId(null);
+  }
 
   return (
     <div className="min-h-screen bg-[#0B0C0B] text-foreground flex flex-col">
@@ -1493,7 +1567,7 @@ export function App() {
               [
                 ["studio", "Studio"],
                 ["brands", "Brands"],
-                ["shares", "Shares"],
+                ["shares", "Share"],
                 ["settings", "Settings"],
               ] as const
             ).map(([id, label]) => {
@@ -1573,101 +1647,108 @@ export function App() {
         {/* STUDIO TAB */}
         {tab === "studio" && (
           <section aria-label="Creative Studio" className="space-y-6">
-            {/* Overview-first Urgent Status Bar + One Primary Action */}
-            <div className="flex flex-col gap-6 pb-4 sm:flex-row sm:items-end sm:justify-between">
+            {/* Next step: the one thing to do now */}
+            <div className="flex flex-col gap-6 pb-2 lg:flex-row lg:items-end lg:justify-between">
               <div className="min-w-0 space-y-2">
                 <p className="text-[14px] text-muted-foreground">
-                  {selectedBrand ? selectedBrand.name : "Studio"}
+                  {selectedBrand ? `${selectedBrand.name} · Next step` : "Next step"}
                 </p>
-                <h1 className="text-[28px] font-medium leading-[1.05] tracking-[-0.04em] text-foreground sm:text-[40px]">
-                  {pendingDecisionCount > 0
-                    ? `${pendingDecisionCount} ${pendingDecisionCount === 1 ? "draft needs" : "drafts need"} you`
-                    : finalsReadyCount > 0
-                      ? `${finalsReadyCount} ${finalsReadyCount === 1 ? "final is" : "finals are"} ready to share`
-                      : "Start a new brief"}
+                <h1 dir="auto" className="break-words text-[28px] font-medium leading-[1.05] tracking-[-0.04em] text-foreground sm:text-[40px]">
+                  {nextStep.title}
                 </h1>
-                <p className="text-[17px] text-muted-foreground">
-                  {pendingDecisionCount > 0
-                    ? "Open a draft. Check it. Approve or ask for changes."
-                    : creatives.length > 0
-                      ? "All caught up. Share finals or start a new brief."
-                      : "Pick a product and a style. Drafts appear here."}
-                </p>
+                <p className="text-[17px] text-muted-foreground">{nextStep.body}</p>
               </div>
-
               <div className="flex shrink-0 flex-wrap items-center gap-2">
                 {isLiveConnected && (
-                  <Button
-                    variant="secondary"
-                    size="default"
-                    leadingIcon={RefreshCw}
-                    onClick={() => void refreshLiveCreatives()}
-                  >
+                  <Button variant="ghost" size="default" leadingIcon={RefreshCw} onClick={() => void refreshLiveCreatives()}>
                     Refresh
                   </Button>
                 )}
-                <Button
-                  variant="primary"
-                  size="default"
-                  leadingIcon={Plus}
-                  onClick={() => setShowNewDraft(true)}
-                >
-                  New brief
+                {nextStep.action !== "New brief" && !nextSetupStep && (
+                  <Button variant="secondary" size="default" leadingIcon={Plus} onClick={() => setShowNewDraft(true)}>
+                    New brief
+                  </Button>
+                )}
+                <Button variant="primary" size="default" trailingIcon={ArrowRight} onClick={nextStep.go}>
+                  {nextStep.action}
                 </Button>
               </div>
             </div>
 
-            {/* Filter strip */}
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex max-w-full items-center overflow-x-auto rounded-full bg-secondary p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                {(
-                  [
-                    ["all", `All (${creatives.length})`],
-                    ["ready", `To review (${pendingDecisionCount})`],
-                    [
-                      "approved",
-                      `Approved (${creatives.filter((c) => c.approvalState === "approved").length})`,
-                    ],
-                    ["finals", `Finals (${finalsReadyCount})`],
-                  ] as const
-                ).map(([id, label]) => (
+            {selectedBrand && nextSetupStep && (
+              <ol aria-label="Setup" className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                {setupSteps.map((st, i) => {
+                  const isNext = st === nextSetupStep;
+                  return (
+                    <li key={st.label}>
+                      <button
+                        type="button"
+                        onClick={st.go}
+                        className={`flex min-h-14 w-full items-center gap-3 rounded-2xl px-4 text-left text-[14px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F7A7E] ${
+                          isNext ? "bg-foreground text-background" : "bg-secondary text-foreground hover:bg-accent"
+                        }`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`centred-label flex size-6 shrink-0 items-center justify-center rounded-full text-[12px] font-medium ${
+                            st.done ? "bg-[#1F7A7E] text-white" : isNext ? "bg-background text-foreground" : "bg-card text-muted-foreground"
+                          }`}
+                        >
+                          {st.done ? <Check className="size-3.5" /> : i + 1}
+                        </span>
+                        <span className="min-w-0 flex-1">{st.label}</span>
+                        <span className="sr-only">{st.done ? "Done" : isNext ? "Next" : "To do"}</span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ol>
+            )}
+
+            {/* Stages: overview first, then filter */}
+            {brandCreatives.length > 0 && <div role="group" aria-label="Show ads by stage" className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {(
+                [
+                  ["all", "All ads", brandCreatives.length],
+                  ["ready", "To review", pendingDecisionCount],
+                  ["approved", "Approved", brandCreatives.filter((c) => c.approvalState === "approved").length],
+                  ["finals", "Finals", brandCreatives.filter((c) => c.stage === "final").length],
+                ] as const
+              ).map(([id, label, count]) => {
+                const on = studioFilter === id;
+                return (
                   <button
                     key={id}
                     type="button"
                     onClick={() => setStudioFilter(id)}
-                    aria-pressed={studioFilter === id}
-                    className={`inline-flex h-8 shrink-0 items-center rounded-full px-3.5 text-[13px] transition-colors ${
-                      studioFilter === id
-                        ? "bg-card text-foreground shadow-[0_1px_2px_rgba(25,27,25,0.08)]"
-                        : "text-muted-foreground hover:text-foreground"
+                    aria-pressed={on}
+                    className={`flex min-h-[72px] flex-col justify-between rounded-2xl px-4 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F7A7E] ${
+                      on ? "bg-card shadow-[0_0_0_1.5px_#191B19]" : "bg-secondary hover:bg-accent"
                     }`}
                   >
-                    {label}
+                    <span className="text-[13px] text-muted-foreground">{label}</span>
+                    <span className="text-[24px] font-medium leading-none tracking-[-0.03em] tabular-nums text-foreground">{count}</span>
                   </button>
-                ))}
-              </div>
-              <p className="text-[12px] text-muted-foreground">4:5</p>
-            </div>
+                );
+              })}
+            </div>}
 
             {/* 4:5 Creative Contact Sheet (Max 2 elements per card footer: title + 1 status badge) */}
             {filteredCreatives.length === 0 ? (
               <div className="rounded-[20px] bg-secondary px-6 py-24 text-center">
                 <p className="text-[15px] font-medium text-foreground">
-                  {creatives.length === 0 ? "No drafts yet" : "Nothing here"}
+                  {brandCreatives.length === 0 ? "No ads yet" : "No ads at this stage"}
                 </p>
                 <p className="mt-1 text-[13px] text-muted-foreground">
-                  {creatives.length === 0 ? "Start a brief to make your first drafts." : "Try another filter."}
+                  {brandCreatives.length === 0 ? (nextSetupStep ? "Finish the setup above, then start a brief." : "Start a brief to make your first drafts.") : "Pick another stage above."}
                 </p>
-                <div className="mt-5 flex justify-center">
-                  <Button
-                    variant="primary"
-                    size="default"
-                    leadingIcon={Plus}
-                    onClick={() => setShowNewDraft(true)}
-                  >
-                    New brief
-                  </Button>
-                </div>
+                {!nextSetupStep && brandCreatives.length > 0 && (
+                  <div className="mt-5 flex justify-center">
+                    <Button variant="secondary" size="default" onClick={() => setStudioFilter("all")}>
+                      Show all ads
+                    </Button>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
@@ -1754,6 +1835,26 @@ export function App() {
               </div>
             )}
 
+            {/* Audit Trail */}
+            {audits.length > 0 && <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-3">
+              <h2 className="text-[17px] font-medium tracking-[-0.01em]">Recent activity</h2>
+              <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card text-[12px]">
+                {audits.slice(0, 5).map((ev) => (
+                  <div key={ev.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
+                      <span className="font-medium text-foreground">
+                        {ev.via ? (ev.outcome === "approved" ? "Client approved" : "Client asked for changes") : activityLabel(ev.action)}
+                      </span>
+                      <span dir="auto" className="break-words [overflow-wrap:anywhere] text-muted-foreground first-letter:uppercase">
+                        {auditTargetName(ev)}
+                        {ev.via ? `, on the link "${ev.via}"` : ""}
+                      </span>
+                    </div>
+                    <span className="shrink-0 text-[11px] text-muted-foreground">{ev.at}</span>
+                  </div>
+                ))}
+              </div>
+            </div>}
             {/* Quick Create Brief Modal (Radix Dialog) */}
             <Dialog open={showNewDraft} onOpenChange={setShowNewDraft}>
               <DialogContent className="max-h-[90dvh] max-w-lg overflow-y-auto bg-card p-6">
@@ -1887,42 +1988,61 @@ export function App() {
                   <p className="text-[13px] font-medium text-foreground">
                     Ready to make ads?
                   </p>
+                  <div className="flex items-center gap-2">
                   <Badge
                     variant="solid"
                     size="compact"
                     color={
-                      brandProducts.length > 0 &&
-                      brandFacts.some((f) => f.verified) &&
-                      hasVerifiedPackshot
+                      brandProducts.length > 0 && hasVerifiedPackshot
                         ? "green"
                         : "amber"
                     }
                   >
-                    {brandProducts.length > 0 &&
-                    brandFacts.some((f) => f.verified) &&
-                    hasVerifiedPackshot
+                    {brandProducts.length > 0 && hasVerifiedPackshot
                       ? "Ready"
                       : "Not yet"}
                   </Badge>
+                  {brandProducts.length > 0 && hasVerifiedPackshot && (
+                    <Button
+                      variant="primary"
+                      size="compact"
+                      trailingIcon={ArrowRight}
+                      onClick={() => {
+                        setTab("studio");
+                        setShowNewDraft(true);
+                      }}
+                    >
+                      Start a brief
+                    </Button>
+                  )}
+                  </div>
                 </div>
-                <div className="mt-3 grid gap-2 sm:grid-cols-4 text-[12px]">
-                  {[
-                    ["Brand added", Boolean(selectedBrand)],
-                    ["A product", brandProducts.length > 0],
-                    ["A product photo", hasVerifiedPackshot],
-                    ["A verified fact", brandFacts.some((f) => f.verified)],
-                  ].map(([label, ok]) => (
-                    <div
-                      key={String(label)}
-                      className="flex items-center gap-2 rounded-xl bg-card px-3 py-2"
+                <div className="mt-3 grid gap-2 sm:grid-cols-3 text-[12px]">
+                  {(
+                    [
+                      ["A product", brandProducts.length > 0, "truth"],
+                      ["A product photo", hasVerifiedPackshot, "visuals"],
+                      ["A sourced fact (optional)", brandFacts.some((f) => f.verified), "truth"],
+                    ] as const
+                  ).map(([label, ok, sub]) => (
+                    <button
+                      key={label}
+                      type="button"
+                      onClick={() => {
+                        setBrandSubTab(sub);
+                        document.getElementById("brand-detail")?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+                      }}
+                      className="flex min-h-11 items-center gap-2 rounded-xl bg-card px-3 py-2 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F7A7E]"
                     >
                       <CheckCircle2
+                        aria-hidden="true"
                         className={`h-3.5 w-3.5 shrink-0 ${ok ? "text-[#16794B]" : "text-muted-foreground/40"}`}
                       />
                       <span className={ok ? "font-medium text-foreground" : "text-muted-foreground"}>
                         {label}
                       </span>
-                    </div>
+                      <span className="sr-only">{ok ? "Done" : "To do"}</span>
+                    </button>
                   ))}
                 </div>
               </div>
@@ -1982,7 +2102,7 @@ export function App() {
               </div>
 
               {/* Active brand detail with Radix Tabs + overflow-safe wrapping */}
-              <div className="min-w-0 lg:col-span-8 space-y-6">
+              <div id="brand-detail" className="min-w-0 scroll-mt-24 lg:col-span-8 space-y-6">
                 {!selectedBrand ? (
                   <div className="rounded-[20px] bg-secondary p-16 text-center text-[13px] text-muted-foreground">
                     Add a brand to get started.
@@ -2303,12 +2423,19 @@ export function App() {
           <section aria-label="Client Shares and Exports" className="space-y-6">
             <div>
               <p className="text-[14px] text-muted-foreground">
-                Shares
+                Share
               </p>
               <div className="mt-1 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-                <h1 className="text-[28px] font-medium leading-[1.05] tracking-[-0.04em] sm:text-[40px]">
-                  Send work to clients
-                </h1>
+                <div className="min-w-0 space-y-2">
+                  <h1 className="text-[28px] font-medium leading-[1.05] tracking-[-0.04em] sm:text-[40px]">
+                    {brandCreatives.some((c) => c.approvalState === "approved") ? "Send work to your client" : "Nothing approved to send yet"}
+                  </h1>
+                  <p className="text-[17px] text-muted-foreground">
+                    {brandCreatives.some((c) => c.approvalState === "approved")
+                      ? "1. Name a link. 2. Copy it. 3. Send it. Your client approves without signing in."
+                      : "Approve drafts in Studio first. They appear on the review link."}
+                  </p>
+                </div>
                 {batches.length > 0 && (
                   <div className="flex items-center gap-2">
                     <Label htmlFor="share-batch-select" className="text-[12px] text-muted-foreground">
@@ -2437,7 +2564,7 @@ export function App() {
                     leadingIcon={Download}
                     onClick={() => void handleCreateExport("batch_pack")}
                   >
-                    Export brief
+                    Download approved ads
                   </Button>
                   <Button
                     variant="secondary"
@@ -2445,7 +2572,7 @@ export function App() {
                     leadingIcon={Download}
                     onClick={() => void handleCreateExport("org_snapshot")}
                   >
-                    Export workspace
+                    Download all workspace data
                   </Button>
                 </div>
 
@@ -2496,8 +2623,21 @@ export function App() {
                 Settings
               </p>
               <h1 className="mt-1 text-[28px] font-medium leading-[1.05] tracking-[-0.04em] sm:text-[40px]">
-                Keys and connected AI
+                {isLiveConnected && !byok.some((k) => k.provider === "fal")
+                  ? "Add your fal.ai key"
+                  : !grants.some((g) => g.status === "active")
+                    ? "Connect your AI"
+                    : "Keys and connected AI"}
               </h1>
+              <p className="mt-2 text-[17px] text-muted-foreground">
+                {isLiveConnected && !byok.some((k) => k.provider === "fal")
+                  ? "Papa. needs it to make images. You pay fal.ai directly."
+                  : !grants.some((g) => g.status === "active")
+                    ? "Do the work from your AI: Claude, ChatGPT, Gemini, Grok Bot or Devin."
+                    : isLiveConnected
+                      ? "Everything is set up. Disconnect an AI any time."
+                      : "This is the demo. Sign in to add your keys and connect your AI."}
+              </p>
             </div>
 
             <div className="grid gap-6 lg:grid-cols-2">
@@ -2512,7 +2652,7 @@ export function App() {
 
                 <div className="space-y-3">
                   <div className="space-y-1.5">
-                    <Label htmlFor="fal-key">fal.ai API key</Label>
+                    <Label htmlFor="fal-key">fal.ai key · needed to make images</Label>
                     <div className="flex min-w-0 gap-2">
                       <Input
                         id="fal-key"
@@ -2539,7 +2679,7 @@ export function App() {
                   </div>
 
                   <div className="space-y-1.5">
-                    <Label htmlFor="parallel-key">Parallel API key</Label>
+                    <Label htmlFor="parallel-key">Parallel key · optional, for web research</Label>
                     <div className="flex min-w-0 gap-2">
                       <Input
                         id="parallel-key"
@@ -2601,12 +2741,30 @@ export function App() {
                 <div>
                   <h2 className="text-[17px] font-medium tracking-[-0.01em]">Connected AI</h2>
                   <p className="text-[13px] text-muted-foreground">
-                    Let Claude, ChatGPT, Grok Bot, or Devin work in Papa. for you. Disconnect any time.
+                    Let Claude, ChatGPT, Gemini, Grok Bot or Devin work in Papa. for you. Disconnect any time.
                   </p>
                 </div>
 
+                <ol className="space-y-2 text-[13px] text-foreground">
+                  <li className="flex gap-2.5"><span aria-hidden="true" className="centred-label flex size-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-medium">1</span><span>Paste your AI app's client link below and choose its access.</span></li>
+                  <li className="flex gap-2.5"><span aria-hidden="true" className="centred-label flex size-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-medium">2</span><span>In your AI app, add Papa. as a custom connector with this address.</span></li>
+                  <li className="flex gap-2.5"><span aria-hidden="true" className="centred-label flex size-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-medium">3</span><span>Sign in to Papa. when your AI app asks.</span></li>
+                </ol>
+                {liveConfig ? (
+                  <div className="flex min-w-0 items-center gap-2 rounded-xl bg-card px-3 py-2">
+                    <code className="min-w-0 flex-1 truncate text-[12px] text-foreground" title={`${liveConfig.apiUrl}/mcp`}>
+                      {`${liveConfig.apiUrl}/mcp`}
+                    </code>
+                    <Button variant="ghost" size="compact" leadingIcon={Copy} onClick={() => handleCopy("mcp-url", `${liveConfig.apiUrl}/mcp`)}>
+                      {copiedId === "mcp-url" ? "Copied" : "Copy"}
+                    </Button>
+                  </div>
+                ) : (
+                  <p className="rounded-xl bg-card px-3 py-2 text-[12px] text-muted-foreground">Sign in to see your connector address.</p>
+                )}
+
                 <form onSubmit={(e) => void handleAddGrant(e)} className="space-y-2.5">
-                  <Label htmlFor="grant-url">Link from your AI app</Label>
+                  <Label htmlFor="grant-url">Your AI app's client link</Label>
                   <Input
                     id="grant-url"
                     value={grantUrl}
@@ -2671,26 +2829,6 @@ export function App() {
               </div>
             </div>
 
-            {/* Audit Trail */}
-            <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-3">
-              <h2 className="text-[17px] font-medium tracking-[-0.01em]">Activity</h2>
-              <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card text-[12px]">
-                {audits.slice(0, 12).map((ev) => (
-                  <div key={ev.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
-                    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
-                      <span className="font-medium text-foreground">
-                        {ev.via ? (ev.outcome === "approved" ? "Client approved" : "Client asked for changes") : activityLabel(ev.action)}
-                      </span>
-                      <span dir="auto" className="break-words [overflow-wrap:anywhere] text-muted-foreground first-letter:uppercase">
-                        {auditTargetName(ev)}
-                        {ev.via ? `, on the link "${ev.via}"` : ""}
-                      </span>
-                    </div>
-                    <span className="shrink-0 text-[11px] text-muted-foreground">{ev.at}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
           </section>
         )}
       </main>
@@ -2793,112 +2931,137 @@ export function App() {
                     </Banner>
                   )}
 
-                  <div className="grid grid-cols-2 gap-3 rounded-2xl bg-secondary p-3.5 text-[12px]">
-                    <div>
-                      <p className="text-muted-foreground">Image</p>
-                      <p className="mt-0.5 font-medium first-letter:uppercase">
-                        {lightboxCreative.productionState.replace(/_/g, " ")}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-muted-foreground">Checks</p>
-                      <p className="mt-0.5 font-medium first-letter:uppercase">
-                        {lightboxCreative.qaStatus === "pass" ? "Passed" : lightboxCreative.qaStatus === "fail" ? "Failed" : "Not run"}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-muted-foreground">Approval</p>
-                      <p className="mt-0.5 font-medium">
-                        {lightboxCreative.approvalState === "approved" ? "Approved" : lightboxCreative.approvalState === "changes_requested" ? "Changes asked" : "To review"}
-                      </p>
-                      {lightboxCreative.approvalState === "changes_requested" && lightboxCreative.approvalNote && (
-                        <p dir="auto" className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">
-                          {lightboxCreative.approvalNote}
-                        </p>
-                      )}
-                    </div>
-                    <div>
-                      <p className="text-muted-foreground">Text contrast</p>
-                      <p className="mt-0.5 font-mono font-medium">
-                        {lightboxCreative.apcaLc
-                          ? `${lightboxCreative.apcaLc >= 40 ? "Clear" : "Too low"} (${Math.round(lightboxCreative.apcaLc)})`
-                          : "Not measured"}
-                      </p>
-                    </div>
-                  </div>
+                  {(() => {
+                    const c = lightboxCreative;
+                    const making = c.productionState === "queued" || c.productionState === "generating" || c.productionState === "pixel_processing" || c.productionState === "qa";
+                    const imageLabel = c.productionState === "review_ready" || c.productionState === "completed" ? "Ready" : making ? "Being made" : c.productionState === "failed" ? "Failed. Make it again." : "Not made yet";
+                    const rows: Array<[string, string, boolean | null]> = [
+                      ["Image", imageLabel, c.productionState === "review_ready" || c.productionState === "completed" ? true : c.productionState === "failed" ? false : null],
+                      ["Checks", c.qaStatus === "pass" ? "Passed" : c.qaStatus === "fail" ? "Failed" : "Not run yet", c.qaStatus === "pass" ? true : c.qaStatus === "fail" ? false : null],
+                      ["Text is easy to read", c.apcaLc ? `${c.apcaLc >= 40 ? "Yes" : "No"} (contrast ${Math.round(c.apcaLc)})` : "Not measured", c.apcaLc ? c.apcaLc >= 40 : null],
+                      ["Decision", c.approvalState === "approved" ? "Approved" : c.approvalState === "changes_requested" ? "Changes asked" : "Waiting for you", c.approvalState === "approved" ? true : c.approvalState === "changes_requested" ? false : null],
+                    ];
+                    return (
+                      <ul className="divide-y divide-border overflow-hidden rounded-2xl bg-secondary text-[13px]">
+                        {rows.map(([label, value, ok]) => (
+                          <li key={label} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                            <span className="text-muted-foreground">{label}</span>
+                            <span className="inline-flex items-center gap-1.5 text-right font-medium text-foreground">
+                              {ok === true && <Check aria-hidden="true" className="size-3.5 shrink-0 text-[#1F7A7E]" />}
+                              {value}
+                            </span>
+                          </li>
+                        ))}
+                        {c.approvalState === "changes_requested" && c.approvalNote && (
+                          <li dir="auto" className="whitespace-pre-wrap break-words px-3.5 py-2.5 text-muted-foreground">
+                            {c.approvalNote}
+                          </li>
+                        )}
+                      </ul>
+                    );
+                  })()}
                 </div>
 
                 <div className="space-y-2.5 border-t border-border pt-4">
-                  {isLiveConnected &&
-                    lightboxCreative.productionState !== "queued" &&
-                    lightboxCreative.productionState !== "generating" && (
+                  {(() => {
+                    const c = lightboxCreative;
+                    const hasImage = !isLiveConnected || (Boolean(mediaUrls[c.id]) && !brokenMedia[c.id]);
+                    const making = c.productionState === "queued" || c.productionState === "generating";
+                    const canFinal = c.stage === "draft" && !hasFinal(c) && canPromoteToFinal(c);
+                    const remake = isLiveConnected && !making && (
                       <Button
-                        variant="primary"
+                        variant={hasImage ? "ghost" : "primary"}
                         size="default"
                         className="w-full"
-                        onClick={() => void handleQueueLiveRender(lightboxCreative.id)}
+                        onClick={() => void handleQueueLiveRender(c.id)}
                       >
-                        {mediaUrls[lightboxCreative.id] ? "Make again" : "Make image"}
+                        {hasImage ? "Make the image again" : "Make image"}
                       </Button>
-                    )}
+                    );
+                    if (isLiveConnected && !hasImage) {
+                      return (
+                        <>
+                          <p className="text-[13px] text-muted-foreground">
+                            {making ? "The image is being made. It appears here when it is ready." : "Make the image first. Then you can approve it."}
+                          </p>
+                          {remake}
+                        </>
+                      );
+                    }
+                    if ((c.stage === "final" && c.approvalState === "approved") || hasFinal(c)) {
+                      return (
+                        <>
+                          <p className="text-[13px] text-muted-foreground">
+                            {c.stage === "final" ? "This is a final. Send it to your client, or download it in Share." : "The final of this draft is made. Find it under Finals."}
+                          </p>
+                          <Button variant="primary" size="default" className="w-full" trailingIcon={ArrowRight} onClick={() => {
+                              if (c.stage === "draft") {
+                                setStudioFilter("finals");
+                              } else {
+                                if (c.batchId) setSelectedBatchId(c.batchId);
+                                setTab("shares");
+                              }
+                              setLightboxCreativeId(null);
+                            }}>
+                            {c.stage === "draft" ? "Show finals" : "Go to Share"}
+                          </Button>
+                          {c.stage === "final" && (
+                            <>
+                              <Button variant="ghost" size="default" className="w-full" onClick={() => void decide(c.id, "changes_requested")}>
+                                Ask for changes instead
+                              </Button>
+                              {remake}
+                            </>
+                          )}
+                        </>
+                      );
+                    }
+                    if (c.approvalState === "approved" && c.stage === "draft") {
+                      return (
+                        <>
+                          {!canFinal && (
+                            <p className="text-[13px] text-muted-foreground">
+                              {c.qaStatus === "fail" ? "It failed a check, so it cannot become a final. Make the image again, or ask for changes." : "It can become a final once its checks have passed."}
+                            </p>
+                          )}
+                          <Button variant="primary" size="default" className="w-full" disabled={!canFinal} onClick={() => void handlePromoteFinal(c)}>
+                            Make final (1536 × 1920)
+                          </Button>
+                          <Button variant="ghost" size="default" className="w-full" onClick={() => void decide(c.id, "changes_requested")}>
+                            Ask for changes instead
+                          </Button>
+                          {remake}
+                        </>
+                      );
+                    }
+                    return (
+                      <>
+                        {c.qaStatus === "fail" && (
+                          <p className="text-[13px] text-muted-foreground">It failed a check. Look closely before you approve.</p>
+                        )}
+                        <div className="grid grid-cols-2 gap-2">
+                          <Button variant="primary" size="default" leadingIcon={CheckCircle2} onClick={() => void decide(c.id, "approved")}>
+                            Approve
+                          </Button>
+                          <Button variant="secondary" size="default" onClick={() => void decide(c.id, "changes_requested")}>
+                            Ask for changes
+                          </Button>
+                        </div>
+                        {remake}
+                      </>
+                    );
+                  })()}
 
                   {!isLiveConnected && (
-                    <div className="grid grid-cols-2 gap-2">
-                      <Button
-                        variant="secondary"
-                        size="default"
-                        onClick={() => handleRunQa(lightboxCreative.id, true)}
-                      >
-                        Mark as passed (demo)
-                      </Button>
-                      <Button
-                        variant="secondary"
-                        size="default"
-                        onClick={() => handleRunQa(lightboxCreative.id, false)}
-                      >
-                        Mark as failed (demo)
-                      </Button>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-[12px] text-muted-foreground">
+                      <span>Demo:</span>
+                      <button type="button" className="min-h-11 underline-offset-2 hover:text-foreground hover:underline" onClick={() => handleRunQa(lightboxCreative.id, true)}>
+                        pass the checks
+                      </button>
+                      <button type="button" className="min-h-11 underline-offset-2 hover:text-foreground hover:underline" onClick={() => handleRunQa(lightboxCreative.id, false)}>
+                        fail the checks
+                      </button>
                     </div>
-                  )}
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <Button
-                      variant="primary"
-                      size="default"
-                      leadingIcon={CheckCircle2}
-                      disabled={
-                        isLiveConnected &&
-                        (!mediaUrls[lightboxCreative.id] || Boolean(brokenMedia[lightboxCreative.id]))
-                      }
-                      onClick={() => void handleSetApproval(lightboxCreative.id, "approved")}
-                    >
-                      Approve
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      size="default"
-                      onClick={() =>
-                        void handleSetApproval(lightboxCreative.id, "changes_requested")
-                      }
-                    >
-                      Ask for changes
-                    </Button>
-                  </div>
-
-                  {lightboxCreative.stage === "draft" && (
-                    <Button
-                      variant="primary"
-                      size="default"
-                      className="w-full"
-                      disabled={
-                        !canPromoteToFinal(lightboxCreative) || Boolean(lightboxCreative.promoted)
-                      }
-                      onClick={() => void handlePromoteFinal(lightboxCreative)}
-                    >
-                      {lightboxCreative.promoted
-                        ? "Final made"
-                        : "Make final (1536 × 1920)"}
-                    </Button>
                   )}
                 </div>
               </div>
