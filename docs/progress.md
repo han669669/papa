@@ -6,7 +6,7 @@ Last update: 04-12-2026.
 
 ## The goal now
 
-The owner will use Papa. himself first, then decide if it is worth a public launch. Work that changes his own use comes first. Work that only a public launch needs waits.
+The owner will use Papa. himself first, then decide on a public launch. He wants every item below built (owner, 04-12-2026). Build them one pull request at a time, in the order given.
 
 ## Done and live on a11-dev
 
@@ -28,23 +28,21 @@ The owner will use Papa. himself first, then decide if it is worth a public laun
 |---|---|
 | Members, invites by link, roles (Owner, Admin, Member) | Store and API written. Tests, the Members screen and the invite page are next. Needs migration `0006_org_invites.sql` on a11-dev before merge. |
 
-## Next (changes the owner's own use)
+## Next, in this order
 
-1. MCP tools to upload the product photo and the logo.
-2. Campaigns, structured change requests and a refinement round.
+1. Invite emails through Amazon SES. The owner approved it and the SES production access form to AWS (04-12-2026). Until it is live, an invite is a link the inviter copies.
+2. MCP tools to upload the product photo and the logo.
+3. Campaigns, structured change requests and a refinement round.
+4. MCP: report a refused tool call as an `isError` tool result on every tool.
+5. Automatic MCP client registration, proven per client.
+6. Audit gaps: required MFA for Owner and Admin, 60-second signed links, fuller Activity, deletion and recovery, several finals per brief, export with uploads.
+7. Client reviewer as a signed-in role. Access to chosen brands only for a Member. Ownership transfer as its own flow.
+8. Narrow the CDK bootstrap and the deploy role before a production stage exists.
+9. Security and code-quality review of the whole codebase.
 
-## Later (only a public launch needs these)
+Not yet proven: a restore from backup, and a real alarm from a real fault.
 
-- Invite emails through Amazon SES. The owner approved it (04-12-2026). It needs the SES production access form sent to AWS. Until then an invite is a link the inviter copies.
-- MCP: report a refused tool call as an `isError` tool result on every tool.
-- Automatic MCP client registration, proven per client.
-- Required MFA for Owner and Admin. 60-second signed links. Fuller Activity. Deletion and recovery. Several finals per brief. Export with uploads.
-- Client reviewer as a signed-in role. Access to chosen brands only for a Member. Ownership transfer as its own flow.
-- Narrow the CDK bootstrap and the deploy role before a production stage exists.
-- Security and code-quality review of the whole codebase.
-- A restore from backup, and a real alarm from a real fault, are not yet proven.
-
-## Parked until the owner decides
+## Waits for the owner
 
 - Stripe billing, plans and brand limits. Needs the owner's Stripe account.
 - The spend cap and usage ledger. Follows billing.
