@@ -352,7 +352,10 @@ export function App() {
       ? "You have an invite. Sign in or sign up with the invited email address to join."
       : null,
   );
-  const [members, setMembers] = useState<Array<{ userSub: string; email: string; role: MemberRole; isYou: boolean }>>([]);
+  const [members, setMembers] = useState<Array<{ userSub: string; email: string; role: MemberRole; isYou: boolean }>>(() =>
+    // The demo has no server, so it shows one person: you, as the Owner.
+    liveConfig ? [] : [{ userSub: "demo-owner", email: "demo@users.invalid", role: "owner", isYou: true }],
+  );
   const [invites, setInvites] = useState<Array<{ id: string; email: string; role: MemberRole; link?: string }>>([]);
   const [yourRole, setYourRole] = useState<string>("owner");
   const [inviteEmail, setInviteEmail] = useState("");
@@ -2824,7 +2827,7 @@ export function App() {
                     aria-label="Email address to invite"
                     value={inviteEmail}
                     onChange={(e) => setInviteEmail(e.target.value)}
-                    placeholder="name@company.com"
+                    placeholder="Their work email"
                     autoComplete="off"
                     required
                     className="min-w-0 flex-1"

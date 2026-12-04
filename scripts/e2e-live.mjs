@@ -47,6 +47,8 @@ const COGNITO = outputs.CognitoDomainUrl;
 
 const email = `e2e-${Date.now()}@example.com`;
 const password = `E2e-${randomBytes(12).toString("base64url")}9aA`;
+const guest = { email: `e2e-guest-${Date.now()}@example.com`, password: `E2e-${randomBytes(12).toString("base64url")}9aA` };
+let guestMade = false;
 let extClientId;
 let webToken;
 let extToken;
@@ -83,16 +85,16 @@ const rest = (token, path, init = {}) =>
     headers: { "content-type": "application/json", authorization: `Bearer ${token}`, ...(init.headers ?? {}) },
   });
 
-async function fillHostedUi(page) {
+async function fillHostedUi(page, as = { email, password }) {
   const user = page.locator('input[name="username"]:visible').first();
   await user.waitFor({ timeout: 30000 });
-  await user.fill(email);
+  await user.fill(as.email);
   const pass = page.locator('input[name="password"]:visible').first();
   if (!(await pass.isVisible().catch(() => false))) {
     await page.locator('button[type="submit"]:visible, input[type="submit"]:visible').first().click();
     await pass.waitFor({ timeout: 30000 });
   }
-  await pass.fill(password);
+  await pass.fill(as.password);
   await page.locator('button[type="submit"]:visible, input[type="submit"]:visible').first().click();
 }
 
@@ -609,6 +611,74 @@ try {
     });
   }
 
+  if (orgId) {
+    await step("people: an invited person joins by link, a Member cannot invite, and one Owner stays", async () => {
+      const call = async (token, path, method = "GET", body) => {
+        const res = await rest(token, path, { method, ...(body ? { body: JSON.stringify(body) } : {}) });
+        return { status: res.status, json: await res.json().catch(() => ({})) };
+      };
+      const base = `/v1/orgs/${orgId}`;
+      aws("cognito-idp", "admin-create-user", "--user-pool-id", POOL, "--username", guest.email, "--message-action", "SUPPRESS",
+        "--user-attributes", `Name=email,Value=${guest.email}`, "Name=email_verified,Value=true");
+      guestMade = true;
+      execFileSync("aws", ["cognito-idp", "admin-set-user-password", "--user-pool-id", POOL, "--username", guest.email,
+        "--password", guest.password, "--permanent", "--region", REGION]);
+
+      const invite = await call(webToken, `${base}/invites`, "POST", { email: guest.email, role: "member" });
+      expect(invite.status === 201 && /^\/invite\/papa_inv_/.test(invite.json.invitePath ?? ""), `invite -> ${invite.status}`);
+      const listed = JSON.stringify((await call(webToken, `${base}/members`)).json);
+      expect(listed.includes(guest.email) && !listed.includes(invite.json.token), "the list hides the invite or shows its token");
+      // The sign-in service says who the person is. The owner has another email, so the link refuses them.
+      const wrong = await call(webToken, "/v1/invites/accept", "POST", { token: invite.json.token });
+      expect(wrong.status === 403 && wrong.json.error === "email_mismatch", `invite used by another email -> ${wrong.status} ${wrong.json.error}`);
+      expect((await call(webToken, `${base}/members/${jwtClaims(webToken).sub}`, "DELETE")).status === 409, "the last Owner could leave");
+
+      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+      const guestPage = await ctx.newPage();
+      await guestPage.goto(`${WEB}${invite.json.invitePath}`, { waitUntil: "networkidle" });
+      await guestPage.getByText("You have an invite.", { exact: false }).first().waitFor({ timeout: 20000 });
+      expect(!guestPage.url().includes("papa_inv_"), "the invite token stays in the address bar");
+      await guestPage.getByRole("button", { name: "Sign in", exact: true }).click();
+      await guestPage.waitForURL((u) => u.hostname.endsWith("amazoncognito.com"), { timeout: 30000 });
+      await fillHostedUi(guestPage, guest);
+      await guestPage.waitForURL((u) => u.origin === new URL(WEB).origin && !u.pathname.startsWith("/auth/callback"), { timeout: 45000 });
+      await guestPage.getByText("Live", { exact: true }).first().waitFor({ timeout: 30000 });
+
+      let people = [];
+      for (let i = 0; i < 15 && people.length < 2; i += 1) {
+        if (i) await new Promise((r) => setTimeout(r, 1000));
+        people = (await call(webToken, `${base}/members`)).json.members ?? [];
+      }
+      const joined = people.find((m) => m.email === guest.email);
+      expect(joined?.role === "member", `the invited person is not a Member: ${JSON.stringify(people).slice(0, 200)}`);
+      expect((await call(webToken, "/v1/invites/accept", "POST", { token: invite.json.token })).status === 404, "the invite link worked twice");
+
+      const stored = await guestPage.evaluate(() => {
+        const out = [];
+        for (const st of [sessionStorage, localStorage]) for (let i = 0; i < st.length; i += 1) out.push(st.getItem(st.key(i)) ?? "");
+        return out;
+      });
+      const guestToken = stored.flatMap((v) => v.match(/eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+/g) ?? []).find((t) => jwtClaims(t).token_use === "access");
+      expect(guestToken, "no access token for the invited person");
+      const guestOrgs = (await call(guestToken, "/v1/orgs")).json.orgs ?? [];
+      expect(guestOrgs.length === 1 && guestOrgs[0].id === orgId, `the invited person has ${guestOrgs.length} workspaces`);
+      expect((await call(guestToken, `${base}/brands`)).status === 200, "a Member cannot read brands");
+      expect((await call(guestToken, `${base}/invites`, "POST", { email: "x@example.com", role: "member" })).status === 403, "a Member could invite");
+      expect((await call(guestToken, `${base}/members/${jwtClaims(webToken).sub}`, "DELETE")).status === 403, "a Member could remove the Owner");
+
+      await guestPage.getByRole("button", { name: "Settings", exact: true }).first().click();
+      await guestPage.getByRole("heading", { name: "People", exact: true }).waitFor({ timeout: 15000 });
+      await guestPage.getByRole("button", { name: "Leave", exact: true }).waitFor({ timeout: 15000 });
+      expect((await guestPage.getByRole("button", { name: "Make invite link" }).count()) === 0, "a Member sees the invite form");
+      expect(await guestPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "Settings scrolls sideways at 390px");
+      await guestPage.screenshot({ path: "e2e-live-people.png", fullPage: true });
+      await ctx.close();
+
+      expect((await call(webToken, `${base}/members/${joined.userSub}`, "DELETE")).status === 200, "the Owner could not remove the Member");
+      expect((await call(guestToken, `${base}/brands`)).status === 403, "a removed person still reads the workspace");
+    });
+  }
+
   await step("web: sign out returns to demo mode", async () => {
     await page.bringToFront();
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
@@ -629,6 +699,7 @@ try {
     for (const args of [
       extClientId && ["cognito-idp", "delete-user-pool-client", "--user-pool-id", POOL, "--client-id", extClientId],
       ["cognito-idp", "admin-delete-user", "--user-pool-id", POOL, "--username", email],
+      guestMade && ["cognito-idp", "admin-delete-user", "--user-pool-id", POOL, "--username", guest.email],
     ]) {
       if (!args) continue;
       try {
