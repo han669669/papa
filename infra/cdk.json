@@ -9,6 +9,7 @@
       "_ebe930586b2592a5e911b6c18298223d.app": "_0813f0e07d790edf6dd686a1ea5b147a.wzccmgtwzk.acm-validations.aws.",
       "_d075c83f7f9be54815fb1eb321dc8fdc.www": "_ba9567788e6f5eeea59b33dd6d58f831.wzccmgtwzk.acm-validations.aws."
     },
-    "domainStage": "dev"
+    "domainStage": "dev",
+    "mailboxOwnershipProof": "purelymail_ownership_proof=7e3e787c3989b4f0827099515ecac02c2d5410c6a6546b189198738849f3b40fb6b2335cbed6395363fcd6fea1f1f860c8a1448175d9544f8b4edccfd899677e"
   }
 }

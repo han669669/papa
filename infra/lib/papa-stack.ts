@@ -382,6 +382,11 @@ function handler(event) {
           },
         ],
       },
+      // A private bucket answers 403 for a file that does not exist. Show the site's own page with a real 404.
+      errorResponses: [
+        { httpStatus: 403, responseHttpStatus: 404, responsePagePath: "/404.html", ttl: Duration.seconds(60) },
+        { httpStatus: 404, responseHttpStatus: 404, responsePagePath: "/404.html", ttl: Duration.seconds(60) },
+      ],
     });
 
     const webOriginUrl = `https://${webDistribution.distributionDomainName}`;

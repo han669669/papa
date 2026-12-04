@@ -1,6 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <rect width="64" height="64" rx="14" fill="#111211" />
-  <rect x="16" y="12" width="10" height="40" fill="#F5F3EE" />
-  <path d="M30 12H37C44.732 12 51 18.268 51 26C51 33.732 44.732 40 37 40H30V30.5H36.5C39.2614 30.5 41.5 28.4853 41.5 26C41.5 23.5147 39.2614 21.5 36.5 21.5H30V12Z" fill="#F5F3EE" />
-  <circle cx="44.5" cy="46.5" r="5.5" fill="#85CED1" />
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300"><rect width="300" height="300" rx="60" fill="#0B0C0B"/><g transform="translate(61.55 28.20) scale(0.9667)" fill="#FBFAF7"><path d="M0 0H38A31 31 0 0 1 38 62H23V100H0ZM23 23V39H38A8 8 0 0 0 38 23ZM74 64a36 36 0 1 1 72 0a36 36 0 1 1 -72 0ZM97 64a13 13 0 1 0 26 0a13 13 0 1 0 -26 0ZM123 28H146V100H123Z"/><g transform="translate(0 124)"><path d="M0 64a36 36 0 1 1 72 0a36 36 0 1 1 -72 0ZM23 64a13 13 0 1 0 26 0a13 13 0 1 0 -26 0ZM0 28H23V128H0ZM77 64a36 36 0 1 1 72 0a36 36 0 1 1 -72 0ZM100 64a13 13 0 1 0 26 0a13 13 0 1 0 -26 0ZM126 28H149V100H126Z"/><circle cx="170" cy="87" r="13" fill="#85CED1"/></g></g></svg>

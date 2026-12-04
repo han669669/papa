@@ -27,6 +27,7 @@ Read `docs/progress.md` next: what is done, in work, next and parked. Update it 
 1. Work on a branch (`feat/`, `fix/`, `docs/`, `chore/`, `ci/`). Never push directly to `main`.
 2. Run `npm run check` before pushing.
 3. All AWS infrastructure lives in `infra/` via AWS CDK. Do not create production resources manually in the console.
+   - Never run `cdk deploy` against `a11-dev` from a branch or your own machine. Only the Deploy a11-dev workflow deploys, from `main`. The next deploy from `main` deletes anything that `main` does not have (this deleted the mail records on 04-12-2026). Merge a stack change first, then let the workflow deploy it (owner, 05-12-2026).
 4. Keep `a11-wild` and `a11-adgen` untouched. To read a11-wild showcase assets, use the active `a11-wild` MCP server, never the legacy `a11-adgen` one.
 5. No Parallel or fal spend without the owner's yes. The live E2E (`npm run test:e2e:live`) is exempt (owner, 04-12-2026).
 6. Merge your own pull request, without asking, when CI, Devin Review (0 open findings on the newest commit) and the live test (`npm run test:e2e:live` on `a11-dev`) are clean. Never claim a merge or a deploy you have not seen confirmed by a tool.

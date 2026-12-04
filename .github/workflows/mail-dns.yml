@@ -1,0 +1,58 @@
+name: Mail DNS check
+
+# Checks each day that heypapa.pro still has the records that mail needs.
+# A deploy can delete them (04-12-2026), and nothing else would notice. Opens an issue when one is missing.
+on:
+  schedule:
+    - cron: "17 23 * * *" # 07:17 Singapore time
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the mail records on two public resolvers
+        id: dns
+        run: |
+          set -u
+          missing=""
+          need() { # name type expected-text
+            for resolver in 1.1.1.1 8.8.8.8; do
+              if ! dig +short +time=5 +tries=2 "$2" "$1" "@$resolver" | grep -qiF -- "$3"; then
+                missing="$missing\n- \`$1\` $2 should contain \`$3\` (resolver $resolver)"
+              fi
+            done
+          }
+          need heypapa.pro MX mailserver.purelymail.com
+          need heypapa.pro TXT "v=spf1 include:_spf.purelymail.com"
+          need heypapa.pro TXT purelymail_ownership_proof=
+          need purelymail1._domainkey.heypapa.pro CNAME key1.dkimroot.purelymail.com
+          need purelymail2._domainkey.heypapa.pro CNAME key2.dkimroot.purelymail.com
+          need purelymail3._domainkey.heypapa.pro CNAME key3.dkimroot.purelymail.com
+          need _dmarc.heypapa.pro CNAME dmarcroot.purelymail.com
+          need mail.heypapa.pro MX amazonses.com
+          need mail.heypapa.pro TXT "v=spf1 include:amazonses.com"
+          if [ -n "$missing" ]; then
+            printf 'Missing mail records:%b\n' "$missing"
+            { echo "missing<<EOF"; printf '%b\n' "$missing"; echo "EOF"; } >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          echo "All mail records are present."
+
+      - name: Open an issue
+        if: failure() && steps.dns.outputs.missing != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MISSING: ${{ steps.dns.outputs.missing }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Mail DNS records are missing for heypapa.pro"
+          open="$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" --jq "[.[] | select(.title == \"$title\")] | length")"
+          if [ "$open" != "0" ]; then echo "An open issue already exists."; exit 0; fi
+          body="$(printf 'The daily check found missing records. Mail to han@heypapa.pro may not arrive.\n%s\n\nFix: the records belong in `infra/lib/dns-stack.ts`. Check that `main` has them, then let Deploy a11-dev run. See `docs/deploy.md` (Mail).\n\nRun: %s' "$MISSING" "$RUN_URL")"
+          gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$title" -f body="$body" --jq .html_url
