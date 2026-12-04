@@ -76,26 +76,30 @@ export async function processRenderMessage(
   const claimed = await deps.store.claimRenderJob(msg.orgId, msg.jobId);
   if (!claimed) return;
 
-  const record = await deps.store.getCreativeWithBatch(msg.orgId, msg.creativeId);
-  if (!record) return;
-
-  const falKey = await deps.store.getDecryptedByokKey(msg.orgId, "fal");
-  if (!falKey) {
-    await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, "Missing fal.ai BYOK API key.");
-    return;
-  }
-
-  // The scene model must work from the real product. No photograph, no render.
-  const productLockRef = await deps.store.getProductLockReference(msg.orgId, record.batch.productId);
-  if (!productLockRef?.mediaKey) {
-    await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, "Add and verify a product photo first.");
-    return;
-  }
-
   const rawKey = `obj/${randomUUID()}.png`;
   const finishedKey = `obj/${randomUUID()}.png`;
   const finalKey = `obj/${randomUUID()}.png`;
+  // Every step after the claim is inside this block. An error outside it would leave the job "running".
   try {
+    const record = await deps.store.getCreativeWithBatch(msg.orgId, msg.creativeId);
+    if (!record) {
+      await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, "The ad was removed before its image was made.");
+      return;
+    }
+
+    const falKey = await deps.store.getDecryptedByokKey(msg.orgId, "fal");
+    if (!falKey) {
+      await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, "Missing fal.ai BYOK API key.");
+      return;
+    }
+
+    // The scene model must work from the real product. No photograph, no render.
+    const productLockRef = await deps.store.getProductLockReference(msg.orgId, record.batch.productId);
+    if (!productLockRef?.mediaKey) {
+      await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, "Add and verify a product photo first.");
+      return;
+    }
+
     const isHeadline = record.creative.treatment === "headline";
     if (isHeadline) {
       // Ask before the paid call: a headline the font cannot draw or fit would waste the scene.

@@ -927,6 +927,40 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(postCreatives[0]?.qaStatus).toBe("fail");
     expect(postCreatives[0]?.qaDefects.map((d) => d.code)).toContain("PRODUCT_LOCK_MISMATCH");
 
+    // A read that throws after the claim must fail the job, not leave it "running".
+    const brokenJob = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id)) as RenderJobRecord;
+    const brokenStore = Object.create(store) as typeof store;
+    brokenStore.getProductLockReference = async () => {
+      throw new Error("database unavailable");
+    };
+    await expect(
+      processRenderMessage(
+        {
+          store: brokenStore,
+          falClient: {
+            async renderFourByFive() {
+              throw new Error("the paid call must not run");
+            },
+          },
+          async uploadMedia() {},
+          async readMedia() {
+            return { bytes: new Uint8Array(), contentType: "image/png" };
+          },
+          async fetchImageBytes() {
+            return { bytes: new Uint8Array(), contentType: "image/png" };
+          },
+          async invokePixels() {
+            return {};
+          },
+        },
+        { orgId: orgA.id, jobId: brokenJob.id, creativeId: createdBatch.draft.id },
+        { rethrowOnError: true },
+      ),
+    ).rejects.toThrow("database unavailable");
+    expect((await store.listCreatives(orgA.id, createdBatch.batch.id))[0]?.productionState).toBe("failed");
+    // A second delivery finds nothing to claim, so the job is settled.
+    expect(await store.claimRenderJob(orgA.id, brokenJob.id)).toBe(false);
+
     // Deletion propagates to S3 and search_outbox delete
     const delRefRes = await app.request(
       `https://api.example.test/v1/orgs/${orgA.id}/brands/${brandA.id}/references/${reference.id}`,
