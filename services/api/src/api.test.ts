@@ -998,6 +998,146 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(sqlText).toContain("GRANT SELECT, INSERT, UPDATE, DELETE ON visual_references, search_outbox TO papa_app;");
   });
 
+  // Ways this can fail, written before the code: a link used by another email; a link used twice; a link used after it
+  // ends or is switched off; an Admin who makes an Owner or removes one; a Member who invites; a person of another
+  // workspace who lists, invites or removes; the last Owner who leaves or is demoted; a removed person who still gets in, or who comes back with an older open link; a role that changes between the check and the write;
+  // a token or its hash returned by a list; an unverified email accepted.
+  it("invites by link for one email, enforces roles, and keeps one Owner", async () => {
+    const vault = createTestEnvelopeVault();
+    const store = new MemoryPapaStore(vault);
+    const people: Record<string, { sub: string; email: string | null }> = {
+      "owner-token": { sub: "user-owner", email: "owner@example.test" },
+      "admin-token": { sub: "user-admin", email: "admin@example.test" },
+      "member-token": { sub: "user-member", email: "member@example.test" },
+      "stranger-token": { sub: "user-stranger", email: "stranger@example.test" },
+      "unverified-token": { sub: "user-unverified", email: null },
+    };
+    const app = createApp({
+      stage: "test",
+      region: "ap-southeast-2",
+      store,
+      verifyToken: async (token) => (people[token] ? { sub: people[token].sub, scope: "papa/org" } : null),
+      resolveVerifiedEmail: async (token) => people[token]?.email ?? null,
+    });
+    const call = (method: string, path: string, token: string, body?: unknown) =>
+      app.request(`https://api.example.test${path}`, {
+        method,
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+
+    const orgRes = await call("POST", "/v1/orgs", "owner-token", { name: "Team Studio", slug: "team-studio" });
+    const { org } = (await orgRes.json()) as { org: { id: string } };
+    const base = `/v1/orgs/${org.id}`;
+    const invite = async (token: string, email: string, role: string) => {
+      const res = await call("POST", `${base}/invites`, token, { email, role });
+      return { status: res.status, body: (await res.json()) as { token?: string; invite?: { id: string } } };
+    };
+
+    // The owner's email comes from the sign-in service, not from a made-up address.
+    const first = (await (await call("GET", `${base}/members`, "owner-token")).json()) as {
+      members: Array<{ email: string; role: string; isYou: boolean }>;
+    };
+    expect(first.members).toEqual([expect.objectContaining({ email: "owner@example.test", role: "owner", isYou: true })]);
+
+    // A stranger can do nothing in this workspace.
+    expect((await call("GET", `${base}/members`, "stranger-token")).status).toBe(403);
+    expect((await invite("stranger-token", "x@example.test", "member")).status).toBe(403);
+    expect((await call("DELETE", `${base}/members/user-owner`, "stranger-token")).status).toBe(403);
+
+    // The invite is for one email. The address is stored in lower case.
+    const adminInvite = await invite("owner-token", "Admin@Example.test", "admin");
+    expect(adminInvite.status).toBe(201);
+    expect(adminInvite.body.token).toMatch(/^papa_inv_/);
+    const listed = await (await call("GET", `${base}/members`, "owner-token")).text();
+    expect(listed).toContain("admin@example.test");
+    expect(listed).not.toContain(adminInvite.body.token!);
+    expect(listed).not.toContain("tokenHash");
+
+    const accept = (token: string, inviteToken: string) => call("POST", "/v1/invites/accept", token, { token: inviteToken });
+    const wrongPerson = await accept("stranger-token", adminInvite.body.token!);
+    expect(wrongPerson.status).toBe(403);
+    expect(((await wrongPerson.json()) as { error: string }).error).toBe("email_mismatch");
+    expect((await accept("unverified-token", adminInvite.body.token!)).status).toBe(403);
+    expect((await accept("admin-token", "papa_inv_" + "a".repeat(32))).status).toBe(404);
+    expect((await accept("admin-token", adminInvite.body.token!)).status).toBe(200);
+    // The link works once.
+    expect((await accept("admin-token", adminInvite.body.token!)).status).toBe(404);
+
+    // An Admin invites a Member, and cannot invite or make an Admin or an Owner.
+    expect((await invite("admin-token", "x@example.test", "owner")).status).toBe(403);
+    expect((await invite("admin-token", "x@example.test", "admin")).status).toBe(403);
+    const memberInvite = await invite("admin-token", "member@example.test", "member");
+    expect(memberInvite.status).toBe(201);
+    expect((await accept("member-token", memberInvite.body.token!)).status).toBe(200);
+    expect((await call("PATCH", `${base}/members/user-member`, "admin-token", { role: "admin" })).status).toBe(403);
+    expect((await call("PATCH", `${base}/members/user-owner`, "admin-token", { role: "member" })).status).toBe(403);
+    expect((await call("DELETE", `${base}/members/user-owner`, "admin-token")).status).toBe(403);
+
+    // A Member sees the list, without open invites, and cannot invite or change a person.
+    const pending = await invite("owner-token", "later@example.test", "member");
+    const memberView = (await (await call("GET", `${base}/members`, "member-token")).json()) as {
+      members: unknown[];
+      invites: unknown[];
+    };
+    expect(memberView.members).toHaveLength(3);
+    expect(memberView.invites).toEqual([]);
+    expect((await invite("member-token", "x@example.test", "member")).status).toBe(403);
+    expect((await call("DELETE", `${base}/members/user-admin`, "member-token")).status).toBe(403);
+    expect((await call("DELETE", `${base}/invites/${pending.body.invite!.id}`, "member-token")).status).toBe(403);
+
+    // A switched-off link no longer works.
+    people["later-token"] = { sub: "user-later", email: "later@example.test" };
+    expect((await call("DELETE", `${base}/invites/${pending.body.invite!.id}`, "admin-token")).status).toBe(200);
+    expect((await accept("later-token", pending.body.token!)).status).toBe(404);
+
+    // The store reads the roles again at the moment of the change. A check made earlier in the request cannot go stale.
+    expect(await store.removeMember(org.id, "user-member", "user-admin")).toBe("forbidden");
+    expect(await store.setMemberRole(org.id, "user-admin", "user-member", "owner")).toBe("forbidden");
+    expect(await store.removeMember(org.id, "user-gone", "user-member")).toBe("forbidden");
+    expect(await store.createInvite(org.id, "user-member", { email: "y@example.test", role: "member" })).toBe("forbidden");
+    expect(await store.createInvite(org.id, "user-admin", { email: "y@example.test", role: "owner" })).toBe("forbidden");
+    const ownerInvite = await invite("owner-token", "z@example.test", "admin");
+    expect(await store.revokeInvite(org.id, "user-admin", ownerInvite.body.invite!.id)).toBe("forbidden");
+
+    // A removed person cannot come back with an older open link.
+    people["again-token"] = { sub: "user-again", email: "again@example.test" };
+    const firstLink = await invite("owner-token", "again@example.test", "member");
+    const spareLink = await invite("owner-token", "again@example.test", "admin");
+    const otherAddressLink = await invite("owner-token", "again-other@example.test", "owner");
+    expect((await accept("again-token", firstLink.body.token!)).status).toBe(200);
+    expect((await call("DELETE", `${base}/members/user-again`, "owner-token")).status).toBe(200);
+    expect((await accept("again-token", spareLink.body.token!)).status).toBe(404);
+    // The same person under another address: an invite made before the removal still cannot bring them back.
+    people["again-token"] = { sub: "user-again", email: "again-other@example.test" };
+    expect((await accept("again-token", otherAddressLink.body.token!)).status).toBe(404);
+    people["again-token"] = { sub: "user-again", email: "again@example.test" };
+    // A new invite, made after the removal, lets them in again.
+    const freshLink = await invite("owner-token", "again@example.test", "member");
+    expect((await accept("again-token", freshLink.body.token!)).status).toBe(200);
+    expect((await call("DELETE", `${base}/members/user-again`, "again-token")).status).toBe(200);
+
+    // The workspace keeps one Owner.
+    expect((await call("DELETE", `${base}/members/user-owner`, "owner-token")).status).toBe(409);
+    expect((await call("PATCH", `${base}/members/user-owner`, "owner-token", { role: "admin" })).status).toBe(409);
+    expect((await call("PATCH", `${base}/members/user-admin`, "owner-token", { role: "owner" })).status).toBe(200);
+    expect((await call("PATCH", `${base}/members/user-owner`, "owner-token", { role: "admin" })).status).toBe(200);
+
+    // A removed person is out at once. A person may leave.
+    expect((await call("DELETE", `${base}/members/user-member`, "owner-token")).status).toBe(200);
+    expect((await call("GET", `${base}/members`, "member-token")).status).toBe(403);
+    expect((await call("GET", `${base}/brands`, "member-token")).status).toBe(403);
+    expect((await call("DELETE", `${base}/members/user-owner`, "owner-token")).status).toBe(200);
+    expect((await call("GET", `${base}/members`, "owner-token")).status).toBe(403);
+
+    const audit = (await store.listAuditEvents(org.id)).map((e) => e.action);
+    expect(audit).toEqual(expect.arrayContaining(["invite.create", "invite.accept", "invite.revoke", "member.role", "member.remove"]));
+
+    const migration = readFileSync(path.join(__dirname, "db/migrations/0006_org_invites.sql"), "utf8");
+    expect(migration).toContain("ALTER TABLE org_invites FORCE ROW LEVEL SECURITY");
+    expect(migration).toContain("WITH CHECK (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid)");
+  });
+
   it("keeps approved copy out of the scene prompt without cutting other words", () => {
     expect(buildScenePrompt("GOLDEN hour. GO", true, ["GO"])).toMatch(/^GOLDEN hour\./);
     expect(buildScenePrompt("Bottle on slate. Steeped 18 hours. Soft light", true, ["Steeped 18 hours."])).not.toContain(

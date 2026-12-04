@@ -59,6 +59,12 @@ export function clearStoredAccessToken(): void {
   }
 }
 
+/** Ends the sign-in service's own session too. Without this, "Sign in" would return the same account with no prompt. */
+export function endCognitoSession(config: LiveAuthConfig): void {
+  const params = new URLSearchParams({ client_id: config.clientId, logout_uri: `${window.location.origin}/` });
+  window.location.assign(`${config.cognitoDomain}/logout?${params.toString()}`);
+}
+
 export async function startCognitoPkceLogin(config: LiveAuthConfig): Promise<void> {
   const verifier = generateRandomUrlSafe(32);
   const state = generateRandomUrlSafe(16);
@@ -129,6 +135,32 @@ export class ApiRequestError extends Error {
   ) {
     super(`API request failed (${status})`);
   }
+}
+
+export type MemberRole = "owner" | "admin" | "member";
+
+/** An invite link is /invite/<token>. The token waits here through sign-in, in this tab only. */
+const INVITE_KEY = "papa_invite_token";
+export function rememberInviteToken(token: string): void {
+  sessionStorage.setItem(INVITE_KEY, token);
+}
+export function hasInviteToken(): boolean {
+  return sessionStorage.getItem(INVITE_KEY) !== null;
+}
+export function readInviteToken(): string | null {
+  return sessionStorage.getItem(INVITE_KEY);
+}
+export function forgetInviteToken(): void {
+  sessionStorage.removeItem(INVITE_KEY);
+}
+
+/** The workspace this browser opened last. A person in two workspaces comes back to the same one after a reload. */
+const ORG_KEY = "papa_active_org";
+export function rememberOrgId(orgId: string): void {
+  localStorage.setItem(ORG_KEY, orgId);
+}
+export function readOrgId(): string | null {
+  return localStorage.getItem(ORG_KEY);
 }
 
 export class PapaApiClient {
@@ -454,6 +486,43 @@ export class PapaApiClient {
       }>;
       engine: string;
     }>(`/v1/orgs/${orgId}/search?${qs.toString()}`);
+  }
+
+  listMembers(orgId: string) {
+    return this.request<{
+      members: Array<{ userSub: string; email: string; role: MemberRole; isYou: boolean }>;
+      invites: Array<{ id: string; email: string; role: MemberRole; expiresAt: string }>;
+      yourRole: MemberRole | "client_reviewer";
+    }>(`/v1/orgs/${orgId}/members`);
+  }
+
+  createInvite(orgId: string, email: string, role: MemberRole) {
+    return this.request<{
+      invite: { id: string; email: string; role: MemberRole; expiresAt: string };
+      invitePath: string;
+    }>(`/v1/orgs/${orgId}/invites`, { method: "POST", body: JSON.stringify({ email, role }) });
+  }
+
+  revokeInvite(orgId: string, inviteId: string) {
+    return this.request<{ invite: { id: string } }>(`/v1/orgs/${orgId}/invites/${inviteId}`, { method: "DELETE" });
+  }
+
+  setMemberRole(orgId: string, userSub: string, role: MemberRole) {
+    return this.request<{ member: { userSub: string; role: MemberRole } }>(
+      `/v1/orgs/${orgId}/members/${encodeURIComponent(userSub)}`,
+      { method: "PATCH", body: JSON.stringify({ role }) },
+    );
+  }
+
+  removeMember(orgId: string, userSub: string) {
+    return this.request<{ ok: true }>(`/v1/orgs/${orgId}/members/${encodeURIComponent(userSub)}`, { method: "DELETE" });
+  }
+
+  acceptInvite(token: string) {
+    return this.request<{ orgId: string; role: MemberRole }>("/v1/invites/accept", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    });
   }
 
   listShares(orgId: string) {

@@ -4,7 +4,10 @@ import { Hono } from "hono";
 import {
   AddBrandFactInputSchema,
   canEditWorkspaceEntities,
+  canManageRole,
   canManageSecretsAndGrants,
+  CreateInviteInputSchema,
+  SetMemberRoleInputSchema,
   CreateAgentGrantInputSchema,
   CreateBatchInputSchema,
   CreateBrandInputSchema,
@@ -51,6 +54,10 @@ export interface AppConfig {
   cognitoUserPoolId?: string;
   webClientId?: string;
   verifyToken?: TokenVerifier;
+  /** Base address of the sign-in service. Used to read the verified email of the person who accepts an invite. */
+  cognitoDomainUrl?: string;
+  /** Returns the verified email of the token holder, lower case, or null. */
+  resolveVerifiedEmail?: (accessToken: string) => Promise<string | null>;
   authorizeOrgGrant?: OrgGrantAuthorizer;
   store?: PapaStore;
   parallelClient?: ParallelClient;
@@ -77,6 +84,27 @@ function buildVerifier(config: AppConfig): TokenVerifier {
       if (!scope.split(" ").includes("papa/org")) return null;
       const clientId = typeof payload.client_id === "string" ? payload.client_id : undefined;
       return { sub: payload.sub, scope, clientId };
+    } catch {
+      return null;
+    }
+  };
+}
+
+/** An access token carries no email. The sign-in service is the only authority on which email the person has proved. */
+function buildEmailResolver(config: AppConfig): (accessToken: string) => Promise<string | null> {
+  if (config.resolveVerifiedEmail) return config.resolveVerifiedEmail;
+  const base = config.cognitoDomainUrl;
+  if (!base) return async () => null;
+  return async (accessToken) => {
+    try {
+      const res = await fetch(`${base}/oauth2/userInfo`, {
+        headers: { authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) return null;
+      const info = (await res.json()) as { email?: unknown; email_verified?: unknown };
+      const verified = info.email_verified === true || info.email_verified === "true";
+      return verified && typeof info.email === "string" ? info.email.trim().toLowerCase() : null;
     } catch {
       return null;
     }
@@ -111,6 +139,7 @@ export function createApp(config: AppConfig) {
   const app = new Hono();
   const verifyToken = buildVerifier(config);
   const authorizeOrgGrant = buildGrantAuthorizer(config);
+  const resolveVerifiedEmail = buildEmailResolver(config);
   const store = config.store;
   /** The pixel service is the authority on what the font can draw and fit. Used by REST and MCP before a brief is saved. */
   const copyIsPlaceable = async (headline: string, subline?: string | null): Promise<boolean> => {
@@ -239,7 +268,9 @@ export function createApp(config: AppConfig) {
     const parsed = CreateOrgInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     try {
-      const org = await store.createOrg(user.sub, user.email ?? `${user.sub}@users.invalid`, parsed.data);
+      const ownerEmail =
+        user.email ?? (await resolveVerifiedEmail(extractBearerToken(c.req.header("authorization")) ?? "")) ?? `${user.sub}@users.invalid`;
+      const org = await store.createOrg(user.sub, ownerEmail, parsed.data);
       return c.json({ org }, 201);
     } catch (err: unknown) {
       const pgCode =
@@ -503,6 +534,119 @@ export function createApp(config: AppConfig) {
     if (!UUID_RE.test(creativeId)) return c.json({ error: "invalid_request", message: "creativeId must be a valid UUID." }, 400);
     const result = await queueRender(production!, member.orgId, user.sub, creativeId);
     return result.ok ? c.json({ job: result.job }, 202) : c.json(failure(result), result.status);
+  });
+
+  // --- Members and invites ---
+
+  const USER_SUB_RE = /^[\w.:-]{1,128}$/;
+  const INVITE_TOKEN_RE = /^papa_inv_[A-Za-z0-9_-]{32}$/;
+  const lastOwner = { error: "last_owner", message: "A workspace needs one Owner. Make another person an Owner first." };
+
+  app.get("/v1/orgs/:orgId/members", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member) return c.json({ error: "forbidden" }, 403);
+    const members = (await store!.listMembers(member.orgId)).map((m) => ({
+      userSub: m.userSub,
+      email: m.email,
+      role: m.role,
+      isYou: m.userSub === user.sub,
+    }));
+    const invites = canManageSecretsAndGrants(member.role) ? await store!.listInvites(member.orgId) : [];
+    return c.json({ members, invites, yourRole: member.role });
+  });
+
+  app.post("/v1/orgs/:orgId/invites", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
+    const parsed = CreateInviteInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    if (!canManageRole(member.role, parsed.data.role)) return c.json({ error: "forbidden" }, 403);
+    const created = await store!.createInvite(member.orgId, user.sub, parsed.data);
+    if (created === "forbidden") return c.json({ error: "forbidden" }, 403);
+    // The token is shown once. Only its hash is stored.
+    return c.json({ invite: created.invite, token: created.rawToken, invitePath: `/invite/${created.rawToken}` }, 201);
+  });
+
+  app.delete("/v1/orgs/:orgId/invites/:inviteId", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
+    const inviteId = c.req.param("inviteId");
+    if (!UUID_RE.test(inviteId)) return c.json({ error: "not_found" }, 404);
+    const pending = (await store!.listInvites(member.orgId)).find((i) => i.id === inviteId);
+    if (!pending) return c.json({ error: "not_found" }, 404);
+    if (!canManageRole(member.role, pending.role)) return c.json({ error: "forbidden" }, 403);
+    const invite = await store!.revokeInvite(member.orgId, user.sub, inviteId);
+    if (!invite) return c.json({ error: "not_found" }, 404);
+    if (invite === "forbidden") return c.json({ error: "forbidden" }, 403);
+    return c.json({ invite });
+  });
+
+  app.patch("/v1/orgs/:orgId/members/:userSub", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
+    const targetSub = c.req.param("userSub");
+    if (!USER_SUB_RE.test(targetSub)) return c.json({ error: "not_found" }, 404);
+    const parsed = SetMemberRoleInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const target = await store!.getMembership(member.orgId, targetSub);
+    if (!target) return c.json({ error: "not_found" }, 404);
+    // The actor must outrank both the role the person has and the role they would get.
+    if (!canManageRole(member.role, target.role) || !canManageRole(member.role, parsed.data.role)) {
+      return c.json({ error: "forbidden" }, 403);
+    }
+    const changed = await store!.setMemberRole(member.orgId, user.sub, targetSub, parsed.data.role);
+    if (changed === "last_owner") return c.json(lastOwner, 409);
+    if (changed === "forbidden") return c.json({ error: "forbidden" }, 403);
+    if (!changed) return c.json({ error: "not_found" }, 404);
+    return c.json({ member: { userSub: changed.userSub, email: changed.email, role: changed.role } });
+  });
+
+  app.delete("/v1/orgs/:orgId/members/:userSub", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member) return c.json({ error: "forbidden" }, 403);
+    const targetSub = c.req.param("userSub");
+    if (!USER_SUB_RE.test(targetSub)) return c.json({ error: "not_found" }, 404);
+    // Any member may leave. Removing another person needs a role above theirs.
+    if (targetSub !== user.sub) {
+      const target = await store!.getMembership(member.orgId, targetSub);
+      if (!target) return c.json({ error: "not_found" }, 404);
+      if (!canManageRole(member.role, target.role)) return c.json({ error: "forbidden" }, 403);
+    }
+    const removed = await store!.removeMember(member.orgId, user.sub, targetSub);
+    if (removed === "last_owner") return c.json(lastOwner, 409);
+    if (removed === "forbidden") return c.json({ error: "forbidden" }, 403);
+    if (!removed) return c.json({ error: "not_found" }, 404);
+    return c.json({ ok: true });
+  });
+
+  app.post("/v1/invites/accept", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    if (!store) return c.json({ error: "service_unavailable" }, 503);
+    const body = (await c.req.json().catch(() => null)) as { token?: unknown } | null;
+    const token = typeof body?.token === "string" ? body.token : "";
+    if (!INVITE_TOKEN_RE.test(token)) return c.json({ error: "not_found" }, 404);
+    const email = await resolveVerifiedEmail(extractBearerToken(c.req.header("authorization")) ?? "");
+    if (!email) {
+      return c.json({ error: "email_unverified", message: "Confirm your email address, then open the invite again." }, 403);
+    }
+    const result = await store.acceptInvite(token, user.sub, email);
+    if (result === null) return c.json({ error: "not_found", message: "This invite has ended or was used." }, 404);
+    if (result === "email_mismatch") {
+      return c.json({ error: "email_mismatch", message: "This invite is for another email address. Sign in with that address." }, 403);
+    }
+    if (result === "already_member") return c.json({ error: "already_member", message: "You are in this workspace already." }, 409);
+    return c.json({ orgId: result.orgId, role: result.role });
   });
 
   app.get("/v1/orgs/:orgId/shares", async (c) => {

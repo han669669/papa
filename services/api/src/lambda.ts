@@ -41,6 +41,7 @@ const app = createApp({
   cognitoIssuer: process.env.COGNITO_ISSUER,
   cognitoUserPoolId: process.env.COGNITO_USER_POOL_ID,
   webClientId: process.env.COGNITO_WEB_CLIENT_ID,
+  cognitoDomainUrl: process.env.COGNITO_DOMAIN_URL,
   store,
   enqueueRender:
     sfn && renderStateMachineArn

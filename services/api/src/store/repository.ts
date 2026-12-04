@@ -12,6 +12,8 @@ import {
   type CreateExportInput,
   type CreateOrgInput,
   type CreateProductInput,
+  type AssignableRole,
+  type CreateInviteInput,
   type CreateShareLinkInput,
   type CreateVisualReferenceInput,
   type CreativeStage,
@@ -28,6 +30,7 @@ import {
   type Treatment,
   type VisualReferenceKind,
   type VisualReferenceStatus,
+  canManageRole,
 } from "@papa/domain";
 import { withTenantTx, type PapaDb } from "../db/rls.js";
 import {
@@ -44,6 +47,7 @@ import {
   orgMemberships,
   providerCredentials,
   searchOutbox,
+  orgInvites,
   shareLinks,
   visualReferences,
 } from "../db/schema.js";
@@ -66,6 +70,21 @@ export interface MembershipRecord {
   role: OrgRole;
   status: string;
 }
+
+export interface InviteRecord {
+  id: string;
+  orgId: string;
+  email: string;
+  role: AssignableRole;
+  status: string;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export type MemberChange = MembershipRecord | "last_owner" | "forbidden" | null;
+export type InviteAcceptance = { orgId: string; role: AssignableRole } | "email_mismatch" | "already_member" | null;
+
+const INVITE_TTL_MS = 7 * 24 * 3600_000;
 
 export interface BrandRecord {
   id: string;
@@ -363,6 +382,10 @@ function hashShareToken(rawToken: string): string {
   return createHash("sha256").update(rawToken, "utf8").digest("hex");
 }
 
+function generateInviteToken(): string {
+  return `papa_inv_${randomBytes(24).toString("base64url")}`;
+}
+
 function generateShareToken(): string {
   return `papa_sh_${randomBytes(24).toString("base64url")}`;
 }
@@ -439,6 +462,17 @@ export interface PapaStore {
   ): Promise<void>;
   failRenderJob(orgId: string, jobId: string, creativeId: string, reason: string): Promise<void>;
 
+  listMembers(orgId: string): Promise<MembershipRecord[]>;
+  /** Refuses with "last_owner" when the change would leave the workspace with no Owner. */
+  setMemberRole(orgId: string, actorSub: string, targetSub: string, role: AssignableRole): Promise<MemberChange>;
+  removeMember(orgId: string, actorSub: string, targetSub: string): Promise<MemberChange>;
+  listInvites(orgId: string): Promise<InviteRecord[]>;
+  /** The store reads the actor's role again at the write. "forbidden" means the role no longer allows it. */
+  createInvite(orgId: string, actorSub: string, input: CreateInviteInput): Promise<{ invite: InviteRecord; rawToken: string } | "forbidden">;
+  revokeInvite(orgId: string, actorSub: string, inviteId: string): Promise<InviteRecord | "forbidden" | null>;
+  /** The token is the credential, and it works once, only for the invited email. */
+  acceptInvite(rawToken: string, userSub: string, verifiedEmail: string): Promise<InviteAcceptance>;
+
   listShareLinks(orgId: string, batchId?: string): Promise<ShareLinkRecord[]>;
   createShareLink(
     orgId: string,
@@ -506,6 +540,9 @@ export interface PapaStore {
 export class MemoryPapaStore implements PapaStore {
   private orgs = new Map<string, Omit<OrgRecord, "role">>();
   private memberships: MembershipRecord[] = [];
+  /** Per removed person: the invites that existed at the removal. None of them can bring the person back. */
+  private barredInvites = new Map<string, Set<string>>();
+  private invitesList: Array<InviteRecord & { tokenHash: string }> = [];
   private brands: BrandRecord[] = [];
   private products: ProductRecord[] = [];
   private facts: BrandFactRecord[] = [];
@@ -964,6 +1001,112 @@ export class MemoryPapaStore implements PapaStore {
     this.logAudit(orgId, "creative.render_failed", "creative", creativeId, "failed", { jobId, reason });
   }
 
+  async listMembers(orgId: string): Promise<MembershipRecord[]> {
+    return this.memberships.filter((m) => m.orgId === orgId && m.status === "active").map((m) => ({ ...m }));
+  }
+
+  private isLastOwner(orgId: string, target: MembershipRecord): boolean {
+    return (
+      target.role === "owner" &&
+      this.memberships.filter((m) => m.orgId === orgId && m.status === "active" && m.role === "owner").length === 1
+    );
+  }
+
+  /** The roles are read again at the moment of the change, so a check made earlier in the request cannot go stale. */
+  private mayChange(orgId: string, actorSub: string, target: MembershipRecord, newRole?: AssignableRole): boolean {
+    const actor = this.memberships.find((m) => m.orgId === orgId && m.userSub === actorSub && m.status === "active");
+    if (!actor) return false;
+    if (actorSub === target.userSub && !newRole) return true;
+    return canManageRole(actor.role, target.role) && (!newRole || canManageRole(actor.role, newRole));
+  }
+
+  async setMemberRole(orgId: string, actorSub: string, targetSub: string, role: AssignableRole): Promise<MemberChange> {
+    const target = this.memberships.find((m) => m.orgId === orgId && m.userSub === targetSub && m.status === "active");
+    if (!target) return null;
+    if (!this.mayChange(orgId, actorSub, target, role)) return "forbidden";
+    if (role !== "owner" && this.isLastOwner(orgId, target)) return "last_owner";
+    const from = target.role;
+    target.role = role;
+    this.logAudit(orgId, "member.role", "member", targetSub, "ok", { actorSub, from, to: role });
+    return { ...target };
+  }
+
+  async removeMember(orgId: string, actorSub: string, targetSub: string): Promise<MemberChange> {
+    const target = this.memberships.find((m) => m.orgId === orgId && m.userSub === targetSub && m.status === "active");
+    if (!target) return null;
+    if (!this.mayChange(orgId, actorSub, target)) return "forbidden";
+    if (this.isLastOwner(orgId, target)) return "last_owner";
+    target.status = "removed";
+    this.barredInvites.set(`${orgId}:${targetSub}`, new Set(this.invitesList.filter((i) => i.orgId === orgId).map((i) => i.id)));
+    // An open invite for this person would let them back in with no new decision.
+    for (const i of this.invitesList) {
+      if (i.orgId === orgId && i.email === target.email.toLowerCase() && i.status === "pending") i.status = "revoked";
+    }
+    this.logAudit(orgId, "member.remove", "member", targetSub, "ok", { actorSub, role: target.role });
+    return { ...target };
+  }
+
+  /** The token hash never leaves the store. */
+  private publicInvite(i: InviteRecord): InviteRecord {
+    return { id: i.id, orgId: i.orgId, email: i.email, role: i.role, status: i.status, expiresAt: i.expiresAt, createdAt: i.createdAt };
+  }
+
+  async listInvites(orgId: string): Promise<InviteRecord[]> {
+    return this.invitesList
+      .filter((i) => i.orgId === orgId && i.status === "pending" && new Date(i.expiresAt).getTime() > Date.now())
+      .map((i) => this.publicInvite(i));
+  }
+
+  private activeRole(orgId: string, userSub: string): OrgRole | undefined {
+    return this.memberships.find((m) => m.orgId === orgId && m.userSub === userSub && m.status === "active")?.role;
+  }
+
+  async createInvite(orgId: string, actorSub: string, input: CreateInviteInput): Promise<{ invite: InviteRecord; rawToken: string } | "forbidden"> {
+    const actorRole = this.activeRole(orgId, actorSub);
+    if (!actorRole || !canManageRole(actorRole, input.role)) return "forbidden";
+    const rawToken = generateInviteToken();
+    const now = Date.now();
+    const invite: InviteRecord = {
+      id: randomUUID(),
+      orgId,
+      email: input.email,
+      role: input.role,
+      status: "pending",
+      expiresAt: new Date(now + INVITE_TTL_MS).toISOString(),
+      createdAt: new Date(now).toISOString(),
+    };
+    this.invitesList.unshift({ ...invite, tokenHash: hashShareToken(rawToken) });
+    this.logAudit(orgId, "invite.create", "invite", invite.id, "ok", { actorSub, role: input.role });
+    return { invite, rawToken };
+  }
+
+  async revokeInvite(orgId: string, actorSub: string, inviteId: string): Promise<InviteRecord | "forbidden" | null> {
+    const invite = this.invitesList.find((i) => i.orgId === orgId && i.id === inviteId && i.status === "pending");
+    if (!invite) return null;
+    const actorRole = this.activeRole(orgId, actorSub);
+    if (!actorRole || !canManageRole(actorRole, invite.role)) return "forbidden";
+    invite.status = "revoked";
+    this.logAudit(orgId, "invite.revoke", "invite", invite.id, "ok", { actorSub });
+    return this.publicInvite(invite);
+  }
+
+  async acceptInvite(rawToken: string, userSub: string, verifiedEmail: string): Promise<InviteAcceptance> {
+    const hash = hashShareToken(rawToken);
+    const invite = this.invitesList.find(
+      (i) => i.tokenHash === hash && i.status === "pending" && new Date(i.expiresAt).getTime() > Date.now(),
+    );
+    if (!invite) return null;
+    if (invite.email !== verifiedEmail.trim().toLowerCase()) return "email_mismatch";
+    const existing = this.memberships.find((m) => m.orgId === invite.orgId && m.userSub === userSub);
+    if (existing?.status === "active") return "already_member";
+    if (this.barredInvites.get(`${invite.orgId}:${userSub}`)?.has(invite.id)) return null;
+    invite.status = "accepted";
+    if (existing) Object.assign(existing, { status: "active", role: invite.role, email: invite.email });
+    else this.memberships.push({ orgId: invite.orgId, userSub, email: invite.email, role: invite.role, status: "active" });
+    this.logAudit(invite.orgId, "invite.accept", "member", userSub, "ok", { inviteId: invite.id, role: invite.role });
+    return { orgId: invite.orgId, role: invite.role };
+  }
+
   async listShareLinks(orgId: string, batchId?: string): Promise<ShareLinkRecord[]> {
     return this.sharesList
       .filter((s) => s.orgId === orgId && (!batchId || s.batchId === batchId))
@@ -1175,6 +1318,7 @@ export class MemoryPapaStore implements PapaStore {
     this.batches = this.batches.filter((b) => b.orgId !== orgId);
     this.creativesList = this.creativesList.filter((c) => c.orgId !== orgId);
     this.sharesList = this.sharesList.filter((s) => s.orgId !== orgId);
+    this.invitesList = this.invitesList.filter((i) => i.orgId !== orgId);
     this.exportsList = this.exportsList.filter((e) => e.orgId !== orgId);
     this.visualRefs = this.visualRefs.filter((r) => r.orgId !== orgId);
     this.outbox = this.outbox.filter((o) => o.orgId !== orgId);
@@ -2268,6 +2412,221 @@ export class PgPapaStore implements PapaStore {
         outcome: "failed",
         metadata: { jobId, reason },
       });
+    });
+  }
+
+  async listMembers(orgId: string): Promise<MembershipRecord[]> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const rows = await tx
+        .select()
+        .from(orgMemberships)
+        .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.status, "active")))
+        .orderBy(orgMemberships.createdAt);
+      return rows.map((r) => ({ orgId: r.orgId, userSub: r.userSub, email: r.email, role: r.role as OrgRole, status: r.status }));
+    });
+  }
+
+  /** Changes one active member inside one transaction. The Owner rows are locked, so two changes cannot both remove the last Owner. */
+  private async changeMember(
+    orgId: string,
+    actorSub: string,
+    targetSub: string,
+    keepsOwner: boolean,
+    change: { role?: AssignableRole; status?: string },
+    audit: (target: { role: string }) => { action: string; metadata: Record<string, unknown> },
+  ): Promise<MemberChange> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const owners = await tx
+        .select({ userSub: orgMemberships.userSub })
+        .from(orgMemberships)
+        .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.status, "active"), eq(orgMemberships.role, "owner")))
+        .for("update");
+      const locked = await tx
+        .select()
+        .from(orgMemberships)
+        .where(
+          and(
+            eq(orgMemberships.orgId, orgId),
+            inArray(orgMemberships.userSub, [actorSub, targetSub]),
+            eq(orgMemberships.status, "active"),
+          ),
+        )
+        .for("update");
+      const target = locked.find((m) => m.userSub === targetSub);
+      const actor = locked.find((m) => m.userSub === actorSub);
+      if (!target) return null;
+      // Both rows are locked and read again here, so a role that changed after the request's first check cannot slip through.
+      const leaves = actorSub === targetSub && change.status === "removed";
+      const allowed =
+        actor !== undefined &&
+        (leaves ||
+          (canManageRole(actor.role as OrgRole, target.role as OrgRole) &&
+            (!change.role || canManageRole(actor.role as OrgRole, change.role))));
+      if (!allowed) return "forbidden";
+      if (!keepsOwner && target.role === "owner" && owners.length === 1) return "last_owner";
+      const [row] = await tx
+        .update(orgMemberships)
+        .set(change.status === "removed" ? { ...change, removedAt: new Date() } : change)
+        .where(eq(orgMemberships.id, target.id))
+        .returning();
+      if (!row) return null;
+      if (change.status === "removed") {
+        // An open invite for this person would let them back in with no new decision.
+        await tx
+          .update(orgInvites)
+          .set({ status: "revoked" })
+          .where(and(eq(orgInvites.orgId, orgId), eq(orgInvites.email, target.email.toLowerCase()), eq(orgInvites.status, "pending")));
+      }
+      const { action, metadata } = audit(target);
+      await tx.insert(auditEvents).values({ orgId, action, targetType: "member", targetId: targetSub, outcome: "ok", metadata });
+      return { orgId: row.orgId, userSub: row.userSub, email: row.email, role: row.role as OrgRole, status: row.status };
+    });
+  }
+
+  async setMemberRole(orgId: string, actorSub: string, targetSub: string, role: AssignableRole): Promise<MemberChange> {
+    return this.changeMember(orgId, actorSub, targetSub, role === "owner", { role }, (target) => ({
+      action: "member.role",
+      metadata: { actorSub, from: target.role, to: role },
+    }));
+  }
+
+  async removeMember(orgId: string, actorSub: string, targetSub: string): Promise<MemberChange> {
+    return this.changeMember(orgId, actorSub, targetSub, false, { status: "removed" }, (target) => ({
+      action: "member.remove",
+      metadata: { actorSub, role: target.role },
+    }));
+  }
+
+  private inviteRecord(r: typeof orgInvites.$inferSelect): InviteRecord {
+    return {
+      id: r.id,
+      orgId: r.orgId,
+      email: r.email,
+      role: r.role as AssignableRole,
+      status: r.status,
+      expiresAt: r.expiresAt.toISOString(),
+      createdAt: r.createdAt.toISOString(),
+    };
+  }
+
+  async listInvites(orgId: string): Promise<InviteRecord[]> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const rows = await tx
+        .select()
+        .from(orgInvites)
+        .where(and(eq(orgInvites.orgId, orgId), eq(orgInvites.status, "pending"), sql`${orgInvites.expiresAt} > now()`))
+        .orderBy(desc(orgInvites.createdAt));
+      return rows.map((r) => this.inviteRecord(r));
+    });
+  }
+
+  /** Locks the actor's membership row, so the role cannot change before this transaction ends. */
+  private async lockedActorRole(tx: Parameters<Parameters<PapaDb["transaction"]>[0]>[0], orgId: string, actorSub: string): Promise<OrgRole | undefined> {
+    const [actor] = await tx
+      .select({ role: orgMemberships.role })
+      .from(orgMemberships)
+      .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.userSub, actorSub), eq(orgMemberships.status, "active")))
+      .for("share");
+    return actor?.role as OrgRole | undefined;
+  }
+
+  async createInvite(orgId: string, actorSub: string, input: CreateInviteInput): Promise<{ invite: InviteRecord; rawToken: string } | "forbidden"> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const actorRole = await this.lockedActorRole(tx, orgId, actorSub);
+      if (!actorRole || !canManageRole(actorRole, input.role)) return "forbidden";
+      const rawToken = generateInviteToken();
+      const [row] = await tx
+        .insert(orgInvites)
+        .values({
+          orgId,
+          email: input.email,
+          role: input.role,
+          tokenHash: hashShareToken(rawToken),
+          invitedBy: actorSub,
+          expiresAt: new Date(Date.now() + INVITE_TTL_MS),
+        })
+        .returning();
+      if (!row) throw new Error("Failed to insert invite.");
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "invite.create",
+        targetType: "invite",
+        targetId: row.id,
+        outcome: "ok",
+        metadata: { actorSub, role: input.role },
+      });
+      return { invite: this.inviteRecord(row), rawToken };
+    });
+  }
+
+  async revokeInvite(orgId: string, actorSub: string, inviteId: string): Promise<InviteRecord | "forbidden" | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const actorRole = await this.lockedActorRole(tx, orgId, actorSub);
+      const [pending] = await tx
+        .select()
+        .from(orgInvites)
+        .where(and(eq(orgInvites.orgId, orgId), eq(orgInvites.id, inviteId), eq(orgInvites.status, "pending")))
+        .for("update");
+      if (!pending) return null;
+      if (!actorRole || !canManageRole(actorRole, pending.role as OrgRole)) return "forbidden";
+      const [row] = await tx.update(orgInvites).set({ status: "revoked" }).where(eq(orgInvites.id, pending.id)).returning();
+      if (!row) return null;
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "invite.revoke",
+        targetType: "invite",
+        targetId: row.id,
+        outcome: "ok",
+        metadata: { actorSub },
+      });
+      return this.inviteRecord(row);
+    });
+  }
+
+  async acceptInvite(rawToken: string, userSub: string, verifiedEmail: string): Promise<InviteAcceptance> {
+    const tokenHash = hashShareToken(rawToken);
+    return this.db.transaction(async (tx) => {
+      // The token lets this transaction see one pending invite. It gives no other reach.
+      await tx.execute(sql`SELECT set_config('app.invite_token_hash', ${tokenHash}, true)`);
+      const [invite] = await tx.select().from(orgInvites).where(eq(orgInvites.tokenHash, tokenHash)).limit(1);
+      if (!invite || invite.status !== "pending" || invite.expiresAt.getTime() <= Date.now()) return null;
+      if (invite.email !== verifiedEmail.trim().toLowerCase()) return "email_mismatch";
+      await tx.execute(sql`SELECT set_config('app.org_id', ${invite.orgId}, true)`);
+      const [existing] = await tx
+        .select()
+        .from(orgMemberships)
+        .where(and(eq(orgMemberships.orgId, invite.orgId), eq(orgMemberships.userSub, userSub)))
+        .for("update");
+      if (existing?.status === "active") return "already_member";
+      // A removed person returns only by an invite made after the removal. The email match on removal
+      // can miss an invite (a first Owner's record may hold no real address), so the time decides.
+      if (existing?.removedAt && invite.createdAt.getTime() <= existing.removedAt.getTime()) return null;
+      // The check and the write are one statement, so the link works once even when two requests race.
+      const [used] = await tx
+        .update(orgInvites)
+        .set({ status: "accepted", acceptedAt: new Date() })
+        .where(and(eq(orgInvites.id, invite.id), eq(orgInvites.status, "pending"), sql`${orgInvites.expiresAt} > now()`))
+        .returning({ id: orgInvites.id });
+      if (!used) return null;
+      if (existing) {
+        await tx
+          .update(orgMemberships)
+          .set({ status: "active", role: invite.role, email: invite.email, removedAt: null })
+          .where(eq(orgMemberships.id, existing.id));
+      } else {
+        await tx
+          .insert(orgMemberships)
+          .values({ orgId: invite.orgId, userSub, email: invite.email, role: invite.role, status: "active" });
+      }
+      await tx.insert(auditEvents).values({
+        orgId: invite.orgId,
+        action: "invite.accept",
+        targetType: "member",
+        targetId: userSub,
+        outcome: "ok",
+        metadata: { inviteId: invite.id, role: invite.role },
+      });
+      return { orgId: invite.orgId, role: invite.role as AssignableRole };
     });
   }
 

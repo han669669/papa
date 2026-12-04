@@ -2,6 +2,8 @@
 
 Operating rules for AI agents working on `han669669/papa` (Papa.). Plain words, short sentences, British spelling.
 
+Read `docs/progress.md` next: what is done, in work, next and parked. Update it in the same pull request as your change.
+
 ## 1. Product boundaries
 
 - **Papa.** (`heypapa.pro`) is a public self-serve B2B SaaS creative-production workspace for static 4:5 paid-social ads, operated by a11 Studio & han (Singapore).
