@@ -27,11 +27,18 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 
 | Item | State |
 |---|---|
-| Members, invites by link, roles (Owner, Admin, Member) | In review. Migration `0006_org_invites.sql` is applied on a11-dev. People are managed in the browser only; MCP has no tool for it yet. |
+| Members, invites by link, roles (Owner, Admin, Member) | In review. Migration `0006_org_invites.sql` is applied on a11-dev, with its `removed_at` column on `org_memberships`. People are managed in the browser only; MCP has no tool for it yet. |
+| Mail for `heypapa.pro` | The DNS records are deployed and in review, not yet on `main`. Do not deploy from `main` until that pull request merges: the deploy would remove the records. Amazon SES is verified and has production access (AWS, 04-12-2026). The owner's one mailbox is at Purelymail, and its DNS check passes. |
+
+### Resume here (04-12-2026)
+
+1. Members pull request: fixes for the second review round are pushed and deployed to a11-dev. Still to do: read the result of a new `npm run test:e2e:live` run (sign-out now ends the sign-in service's session; this is not proven live), record a verdict for each review finding, then merge when CI, review and the live test are clean.
+2. Mail DNS pull request: review found nothing. Confirm CI on the newest commit, merge, then tell the branding session that `main` is safe to deploy.
+3. Then build the invite email (item 1 below). One test mail from SES to the owner's mailbox was accepted by SES; the owner has not yet confirmed that it arrived.
 
 ## Next, in this order
 
-1. Invite emails through Amazon SES. The owner approved it and the SES production access form to AWS (04-12-2026). Until it is live, an invite is a link the inviter copies.
+1. Invite emails through Amazon SES, sent from `han@heypapa.pro`. AWS granted production access (04-12-2026). Build: send on invite create, `ses:SendEmail` for the API Lambda on this identity only, a limit on invites per workspace, and an alarm on bounces and complaints (both promised to AWS in the request). Until it is live, an invite is a link the inviter copies.
 2. MCP tools to upload the product photo and the logo.
 3. Campaigns, structured change requests and a refinement round.
 4. MCP: report a refused tool call as an `isError` tool result on every tool.
