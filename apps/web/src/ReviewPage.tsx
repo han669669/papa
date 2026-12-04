@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { readLiveAuthConfig } from "./lib/api-client.js";
+import { Logo } from "@/components/Logo";
 
 type Decision = "approved" | "changes_requested";
 
@@ -130,8 +131,9 @@ export function ReviewPage({ token }: { token: string }) {
 
   const shell = "flex min-h-dvh flex-col bg-[#FBFAF7] text-[#191B19]";
   const wordmark = (
-    <p className="text-[18px] font-medium tracking-[-0.04em]">
-      Papa<span className="text-[#1F7A7E]">.</span>
+    <p>
+      <Logo className="h-5 w-auto" />
+      <span className="sr-only">Papa.</span>
     </p>
   );
 

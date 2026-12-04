@@ -1,4 +1,5 @@
 ---
+import Logo from "../components/Logo.astro";
 import "../styles/global.css";
 
 interface Props {
@@ -66,6 +67,14 @@ const footerGroups = [
     <meta name="description" content={description} />
     <meta name="theme-color" content={darkHero ? "#0B0C0B" : "#FBFAF7"} />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta property="og:site_name" content="Papa." />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:image" content="https://heypapa.pro/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
     <!-- The menu button needs JavaScript. Without it the button is removed; the footer lists every page. -->
     <noscript><style>[data-menu] { display: none; }</style></noscript>
   </head>
@@ -77,8 +86,8 @@ const footerGroups = [
     <div class:list={["flex flex-1 flex-col", darkHero ? "bg-[#0B0C0B]" : "bg-[#FBFAF7]"]}>
       <header class:list={["relative z-40", darkHero ? "text-[#FBFAF7]" : "text-[#191B19]"]}>
         <div class="mx-auto flex h-[72px] max-w-[1320px] items-center justify-between gap-4 px-5 sm:px-10">
-          <a href="/" aria-label="Papa. home" class="inline-flex h-11 items-center text-[20px] font-semibold tracking-[-0.04em]">
-            <span>Papa<span class:list={[darkHero ? "text-[#85CED1]" : "text-[#1F7A7E]"]}>.</span></span>
+          <a href="/" aria-label="Papa. home" class="inline-flex h-11 items-center">
+            <Logo class="h-[22px] w-auto" dot={darkHero ? "#85CED1" : "#1F7A7E"} />
           </a>
 
           <nav
@@ -173,11 +182,7 @@ const footerGroups = [
       <div class="mx-auto max-w-[1320px] px-5 pb-8 pt-20 sm:px-10">
         <div class="grid gap-12 lg:grid-cols-12">
           <div class="flex items-start gap-4 lg:col-span-5">
-            <svg class="h-11 w-11 shrink-0 text-[#FBFAF7]" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-              <rect x="12" y="8" width="12" height="48" fill="currentColor" />
-              <path d="M29 8H37.5C46.6127 8 54 15.3873 54 24.5C54 33.6127 46.6127 41 37.5 41H29V29.5H37C40.0376 29.5 42.5 27.2614 42.5 24.5C42.5 21.7386 40.0376 19.5 37 19.5H29V8Z" fill="currentColor" />
-              <circle cx="46.5" cy="49.5" r="6.5" fill="#85CED1" />
-            </svg>
+            <Logo stacked class="h-11 w-auto shrink-0 text-[#FBFAF7]" dot="#85CED1" />
             <div>
               <p class="max-w-[19rem] text-[19px] leading-snug tracking-[-0.02em] text-[#FBFAF7]">
                 Creative production for paid social.
@@ -204,7 +209,7 @@ const footerGroups = [
         </div>
 
         <div aria-hidden="true" class="mt-20 border-t border-white/[0.07] pt-[3cqw] [container-type:inline-size]">
-          <p class="wordmark-xl wordmark-fade select-none whitespace-nowrap text-center font-semibold text-[#FBFAF7]">Papa<span class="ml-[0.05em] inline-block h-[0.17em] w-[0.17em] rounded-full bg-[#85CED1]"></span></p>
+          <Logo class="wordmark-fade mx-auto block w-[84%] pb-[3cqw] text-[#FBFAF7]" dot="#85CED1" />
         </div>
 
         <p class="mt-8 border-t border-white/[0.07] pt-6 text-[13px] text-[#D7D2C9]/55"><span class="block max-w-[44rem]">Every ad on this site is a sample made by a11 Studio, the team behind Papa. They are not our clients. Want yours removed? Email <a class="underline decoration-white/30 underline-offset-4 hover:decoration-white" href="mailto:han@heypapa.pro">han@heypapa.pro</a>.</span></p>
