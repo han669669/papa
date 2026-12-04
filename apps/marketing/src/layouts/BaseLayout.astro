@@ -68,6 +68,8 @@ const footerGroups = [
     <meta name="theme-color" content={darkHero ? "#0B0C0B" : "#FBFAF7"} />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content={new URL(Astro.url.pathname, "https://heypapa.pro").href} />
     <meta property="og:site_name" content="Papa." />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
