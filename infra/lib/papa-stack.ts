@@ -178,8 +178,8 @@ export class PapaStack extends Stack {
         ]),
       });
       writerCleanup.node.addDependency(expressCluster);
-      // Backups on a11-dev: 1 day of point-in-time restore. The AWS Free account plan refuses a longer
-      // period ("exceeds the maximum available to free tier customers"), so 7 days needs a paid account plan.
+      // Backups on a11-dev: 1 day of point-in-time restore. The AWS Free account plan refused a longer
+      // period. The account is on a paid plan since 04-12-2026, so a longer period is possible with the owner's yes.
 
       const devDbSecret = new secretsmanager.Secret(this, "DevAppDbSecret", {
         description: "RDS Data API credentials for Papa a11-dev papa_app (NOBYPASSRLS) role",

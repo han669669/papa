@@ -8,6 +8,7 @@ Operating rules for AI agents working on `han669669/papa` (Papa.). Plain words, 
 - **No Papa.-managed LLM reasoning.** External MCP agents supply optional intelligence; the Papa. web app handles deterministic self-serve production.
 - **Launch treatments:** `WILD` and `HEADLINE` only. Concept Lab is deferred.
 - **AWS Region:** `ap-southeast-2` (Sydney) only, inside AWS project `a11 Startup`.
+- **AWS account plan:** paid since 04-12-2026 (owner). AWS credits still pay the bill first. The Free plan limits (for example the 1-day backup cap) no longer apply. Ask the owner before a change that adds a fixed monthly cost.
 - **Environments:** `a11-dev` (auto-deploy after CI passes on `main`, see `docs/deploy.md`) and `a11-prod` (manual, owner approval each time). Never deploy `a11-prod` without explicit owner approval.
 
 ## 2. Hard security and hygiene rules
