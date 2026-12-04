@@ -653,6 +653,21 @@ try {
       expect(joined?.role === "member", `the invited person is not a Member: ${JSON.stringify(people).slice(0, 200)}`);
       expect((await call(webToken, "/v1/invites/accept", "POST", { token: invite.json.token })).status === 404, "the invite link worked twice");
 
+      // The browser sends a role change as PATCH, so the gateway must allow it from the workspace's address.
+      const preflight = await fetch(`${API}${base}/members/${joined.userSub}`, {
+        method: "OPTIONS",
+        headers: { origin: new URL(WEB).origin, "access-control-request-method": "PATCH", "access-control-request-headers": "authorization,content-type" },
+      });
+      expect(/PATCH/i.test(preflight.headers.get("access-control-allow-methods") ?? ""), "the gateway refuses PATCH from the browser");
+      const up = await call(webToken, `${base}/members/${joined.userSub}`, "PATCH", { role: "admin" });
+      expect(up.status === 200 && up.json.member?.role === "admin", `Member to Admin -> ${up.status}`);
+      const down = await call(webToken, `${base}/members/${joined.userSub}`, "PATCH", { role: "member" });
+      expect(down.status === 200 && down.json.member?.role === "member", `Admin to Member -> ${down.status}`);
+      const spare = await call(webToken, `${base}/invites`, "POST", { email: guest.email, role: "admin" });
+      const other = await call(webToken, `${base}/invites`, "POST", { email: `other-${guest.email}`, role: "member" });
+      expect(spare.status === 201 && other.status === 201, `more invites -> ${spare.status} ${other.status}`);
+      expect((await call(webToken, `${base}/invites/${other.json.invite.id}`, "DELETE")).status === 200, "an invite could not be switched off");
+
       const stored = await guestPage.evaluate(() => {
         const out = [];
         for (const st of [sessionStorage, localStorage]) for (let i = 0; i < st.length; i += 1) out.push(st.getItem(st.key(i)) ?? "");
@@ -676,6 +691,13 @@ try {
 
       expect((await call(webToken, `${base}/members/${joined.userSub}`, "DELETE")).status === 200, "the Owner could not remove the Member");
       expect((await call(guestToken, `${base}/brands`)).status === 403, "a removed person still reads the workspace");
+      // An older open link does not bring a removed person back. A new invite does.
+      expect((await call(guestToken, "/v1/invites/accept", "POST", { token: spare.json.token })).status === 404, "an older link brought a removed person back");
+      const again = await call(webToken, `${base}/invites`, "POST", { email: guest.email, role: "member" });
+      expect((await call(guestToken, "/v1/invites/accept", "POST", { token: again.json.token })).status === 200, "a new invite did not bring the person back");
+      expect((await call(guestToken, `${base}/brands`)).status === 200, "the person who came back cannot read brands");
+      expect((await call(guestToken, `${base}/members/${joined.userSub}`, "DELETE")).status === 200, "a Member could not leave");
+      expect((await call(guestToken, `${base}/brands`)).status === 403, "a person who left still reads the workspace");
     });
   }
 
