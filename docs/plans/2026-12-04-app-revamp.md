@@ -73,4 +73,7 @@ Branch: `feat/app-next-step`. Owner pre-approved the plan and merges when CI, De
 - [x] Screenshots at 320/390/768/1024/1440, no sideways scroll (scripted: review, final and empty-brand flows pass at all 5 widths).
 - [ ] Scripted task timings vs baseline; blind reviewer check.
 - [ ] PR, CI, Devin Review, merge, deploy check.
-- [ ] Next rounds: Brand screen (setup steps first, simpler photo upload), Settings "Connected AI" (copy the MCP address), review page.
+- [x] #32 logo live on heypapa.pro (published by hand by the main session, 04-12-2026). app.heypapa.pro gets it on the next deploy.
+- [x] Settings: state-aware header; Connected AI shows 3 steps and the connector address (`${apiUrl}/mcp`) with Copy. Brands: a sourced fact is optional for "Ready" (render does not need one).
+- [ ] HOLD: do not merge #36 or rerun the deploy until the main session says #35 (SES identity) is on main.
+- [ ] Next rounds: Brand screen layout (setup steps first, simpler photo upload), client review page.

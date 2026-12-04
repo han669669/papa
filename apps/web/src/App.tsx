@@ -1984,16 +1984,12 @@ export function App() {
                     variant="solid"
                     size="compact"
                     color={
-                      brandProducts.length > 0 &&
-                      brandFacts.some((f) => f.verified) &&
-                      hasVerifiedPackshot
+                      brandProducts.length > 0 && hasVerifiedPackshot
                         ? "green"
                         : "amber"
                     }
                   >
-                    {brandProducts.length > 0 &&
-                    brandFacts.some((f) => f.verified) &&
-                    hasVerifiedPackshot
+                    {brandProducts.length > 0 && hasVerifiedPackshot
                       ? "Ready"
                       : "Not yet"}
                   </Badge>
@@ -2003,7 +1999,7 @@ export function App() {
                     ["Brand added", Boolean(selectedBrand)],
                     ["A product", brandProducts.length > 0],
                     ["A product photo", hasVerifiedPackshot],
-                    ["A verified fact", brandFacts.some((f) => f.verified)],
+                    ["A sourced fact (optional)", brandFacts.some((f) => f.verified)],
                   ].map(([label, ok]) => (
                     <div
                       key={String(label)}
@@ -2596,8 +2592,21 @@ export function App() {
                 Settings
               </p>
               <h1 className="mt-1 text-[28px] font-medium leading-[1.05] tracking-[-0.04em] sm:text-[40px]">
-                Keys and connected AI
+                {isLiveConnected && !byok.some((k) => k.provider === "fal")
+                  ? "Add your fal.ai key"
+                  : !grants.some((g) => g.status === "active")
+                    ? "Connect your AI"
+                    : "Keys and connected AI"}
               </h1>
+              <p className="mt-2 text-[17px] text-muted-foreground">
+                {isLiveConnected && !byok.some((k) => k.provider === "fal")
+                  ? "Papa. needs it to make images. You pay fal.ai directly."
+                  : !grants.some((g) => g.status === "active")
+                    ? "Do the work from your AI: Claude, ChatGPT, Gemini, Grok Bot or Devin."
+                    : isLiveConnected
+                      ? "Everything is set up. Disconnect an AI any time."
+                      : "This is the demo. Sign in to add your keys and connect your AI."}
+              </p>
             </div>
 
             <div className="grid gap-6 lg:grid-cols-2">
@@ -2701,12 +2710,30 @@ export function App() {
                 <div>
                   <h2 className="text-[17px] font-medium tracking-[-0.01em]">Connected AI</h2>
                   <p className="text-[13px] text-muted-foreground">
-                    Let Claude, ChatGPT, Grok Bot, or Devin work in Papa. for you. Disconnect any time.
+                    Let Claude, ChatGPT, Gemini, Grok Bot or Devin work in Papa. for you. Disconnect any time.
                   </p>
                 </div>
 
+                <ol className="space-y-2 text-[13px] text-foreground">
+                  <li className="flex gap-2.5"><span aria-hidden="true" className="centred-label flex size-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-medium">1</span><span>Paste your AI app's client link below and choose its access.</span></li>
+                  <li className="flex gap-2.5"><span aria-hidden="true" className="centred-label flex size-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-medium">2</span><span>In your AI app, add Papa. as a custom connector with this address.</span></li>
+                  <li className="flex gap-2.5"><span aria-hidden="true" className="centred-label flex size-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-medium">3</span><span>Sign in to Papa. when your AI app asks.</span></li>
+                </ol>
+                {liveConfig ? (
+                  <div className="flex min-w-0 items-center gap-2 rounded-xl bg-card px-3 py-2">
+                    <code className="min-w-0 flex-1 truncate text-[12px] text-foreground" title={`${liveConfig.apiUrl}/mcp`}>
+                      {`${liveConfig.apiUrl}/mcp`}
+                    </code>
+                    <Button variant="ghost" size="compact" leadingIcon={Copy} onClick={() => handleCopy("mcp-url", `${liveConfig.apiUrl}/mcp`)}>
+                      {copiedId === "mcp-url" ? "Copied" : "Copy"}
+                    </Button>
+                  </div>
+                ) : (
+                  <p className="rounded-xl bg-card px-3 py-2 text-[12px] text-muted-foreground">Sign in to see your connector address.</p>
+                )}
+
                 <form onSubmit={(e) => void handleAddGrant(e)} className="space-y-2.5">
-                  <Label htmlFor="grant-url">Link from your AI app</Label>
+                  <Label htmlFor="grant-url">Your AI app's client link</Label>
                   <Input
                     id="grant-url"
                     value={grantUrl}
