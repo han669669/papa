@@ -69,6 +69,7 @@ interface ExportItem {
 
 interface CreativeItem {
   id: string;
+  batchId?: string;
   brandId?: string;
   productName?: string;
   directionIndex?: number;
@@ -491,6 +492,7 @@ export function App() {
           setCreatives(
             creativeRes.value.creatives.map((c) => ({
               id: c.id,
+              batchId: c.batchId,
               brandId: brandByBatch.get(c.batchId),
               title: titleByBatch.get(c.batchId) ?? c.batchId,
               treatment: c.treatment,
@@ -760,6 +762,7 @@ export function App() {
       setCreatives(
         creativeRes.creatives.map((c) => ({
           id: c.id,
+          batchId: c.batchId,
           brandId: brandByBatch.get(c.batchId),
           title: titleByBatch.get(c.batchId) ?? c.batchId,
           treatment: c.treatment,
@@ -1450,12 +1453,12 @@ export function App() {
   const setupSteps = [
     { label: "Add a product", done: brandProducts.length > 0, go: () => openBrand("truth") },
     { label: "Add a product photo", done: hasVerifiedPackshot, go: () => openBrand("visuals") },
-    { label: "Add a fact with its source", done: brandFacts.some((f) => f.verified), go: () => openBrand("truth") },
+    { label: "Add a fact with its source", done: brandFacts.some((f) => f.verified), optional: true, go: () => openBrand("truth") },
     ...(isLiveConnected
       ? [{ label: "Add your fal.ai key", done: byok.some((k) => k.provider === "fal"), go: () => setTab("settings") }]
       : []),
   ];
-  const nextSetupStep = setupSteps.find((st) => !st.done);
+  const nextSetupStep = setupSteps.find((st) => !st.done && !("optional" in st));
   const firstToReview = brandCreatives.find(isNeedsDecision);
   const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
   const nextStep: { title: string; body: string; action: string; go: () => void } = !selectedBrand
@@ -2927,19 +2930,27 @@ export function App() {
                         </>
                       );
                     }
-                    if (c.stage === "final" || c.promoted) {
+                    if ((c.stage === "final" && c.approvalState === "approved") || c.promoted) {
                       return (
                         <>
                           <p className="text-[13px] text-muted-foreground">
                             {c.stage === "final" ? "This is a final. Send it to your client, or download it in Share." : "The final of this draft is made. Find it under Finals."}
                           </p>
-                          <Button variant="primary" size="default" className="w-full" trailingIcon={ArrowRight} onClick={() => { setLightboxCreativeId(null); setTab("shares"); }}>
-                            Go to Share
+                          <Button variant="primary" size="default" className="w-full" trailingIcon={ArrowRight} onClick={() => {
+                              if (c.promoted) {
+                                setStudioFilter("finals");
+                              } else {
+                                if (c.batchId) setSelectedBatchId(c.batchId);
+                                setTab("shares");
+                              }
+                              setLightboxCreativeId(null);
+                            }}>
+                            {c.promoted ? "Show finals" : "Go to Share"}
                           </Button>
                         </>
                       );
                     }
-                    if (c.approvalState === "approved") {
+                    if (c.approvalState === "approved" && c.stage === "draft") {
                       return (
                         <>
                           {!canFinal && (
