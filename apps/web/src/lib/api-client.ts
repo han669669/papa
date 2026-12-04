@@ -131,6 +131,22 @@ export class ApiRequestError extends Error {
   }
 }
 
+export type MemberRole = "owner" | "admin" | "member";
+
+/** An invite link is /invite/<token>. The token waits here through sign-in, in this tab only. */
+const INVITE_KEY = "papa_invite_token";
+export function rememberInviteToken(token: string): void {
+  sessionStorage.setItem(INVITE_KEY, token);
+}
+export function hasInviteToken(): boolean {
+  return sessionStorage.getItem(INVITE_KEY) !== null;
+}
+export function takeInviteToken(): string | null {
+  const token = sessionStorage.getItem(INVITE_KEY);
+  sessionStorage.removeItem(INVITE_KEY);
+  return token;
+}
+
 export class PapaApiClient {
   constructor(
     private readonly baseUrl: string,
@@ -454,6 +470,43 @@ export class PapaApiClient {
       }>;
       engine: string;
     }>(`/v1/orgs/${orgId}/search?${qs.toString()}`);
+  }
+
+  listMembers(orgId: string) {
+    return this.request<{
+      members: Array<{ userSub: string; email: string; role: MemberRole; isYou: boolean }>;
+      invites: Array<{ id: string; email: string; role: MemberRole; expiresAt: string }>;
+      yourRole: MemberRole | "client_reviewer";
+    }>(`/v1/orgs/${orgId}/members`);
+  }
+
+  createInvite(orgId: string, email: string, role: MemberRole) {
+    return this.request<{
+      invite: { id: string; email: string; role: MemberRole; expiresAt: string };
+      invitePath: string;
+    }>(`/v1/orgs/${orgId}/invites`, { method: "POST", body: JSON.stringify({ email, role }) });
+  }
+
+  revokeInvite(orgId: string, inviteId: string) {
+    return this.request<{ invite: { id: string } }>(`/v1/orgs/${orgId}/invites/${inviteId}`, { method: "DELETE" });
+  }
+
+  setMemberRole(orgId: string, userSub: string, role: MemberRole) {
+    return this.request<{ member: { userSub: string; role: MemberRole } }>(
+      `/v1/orgs/${orgId}/members/${encodeURIComponent(userSub)}`,
+      { method: "PATCH", body: JSON.stringify({ role }) },
+    );
+  }
+
+  removeMember(orgId: string, userSub: string) {
+    return this.request<{ ok: true }>(`/v1/orgs/${orgId}/members/${encodeURIComponent(userSub)}`, { method: "DELETE" });
+  }
+
+  acceptInvite(token: string) {
+    return this.request<{ orgId: string; role: MemberRole }>("/v1/invites/accept", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    });
   }
 
   listShares(orgId: string) {

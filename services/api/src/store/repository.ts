@@ -1027,10 +1027,15 @@ export class MemoryPapaStore implements PapaStore {
     return { ...target };
   }
 
+  /** The token hash never leaves the store. */
+  private publicInvite(i: InviteRecord): InviteRecord {
+    return { id: i.id, orgId: i.orgId, email: i.email, role: i.role, status: i.status, expiresAt: i.expiresAt, createdAt: i.createdAt };
+  }
+
   async listInvites(orgId: string): Promise<InviteRecord[]> {
     return this.invitesList
       .filter((i) => i.orgId === orgId && i.status === "pending" && new Date(i.expiresAt).getTime() > Date.now())
-      .map(({ tokenHash: _tokenHash, ...invite }) => invite);
+      .map((i) => this.publicInvite(i));
   }
 
   async createInvite(orgId: string, actorSub: string, input: CreateInviteInput): Promise<{ invite: InviteRecord; rawToken: string }> {
@@ -1055,8 +1060,7 @@ export class MemoryPapaStore implements PapaStore {
     if (!invite) return null;
     invite.status = "revoked";
     this.logAudit(orgId, "invite.revoke", "invite", invite.id, "ok", { actorSub });
-    const { tokenHash: _tokenHash, ...rest } = invite;
-    return rest;
+    return this.publicInvite(invite);
   }
 
   async acceptInvite(rawToken: string, userSub: string, verifiedEmail: string): Promise<InviteAcceptance> {

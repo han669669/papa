@@ -41,7 +41,10 @@ import {
   completeCognitoPkceCallback,
   getStoredAccessToken,
   ApiRequestError,
+  hasInviteToken,
+  type MemberRole,
   PapaApiClient,
+  takeInviteToken,
   readLiveAuthConfig,
   startCognitoPkceLogin,
 } from "./lib/api-client.js";
@@ -132,6 +135,25 @@ interface AuditItem {
   at: string;
 }
 
+const ROLE_LABELS: Record<MemberRole, string> = { owner: "Owner", admin: "Admin", member: "Member" };
+
+/** An Admin manages Members only. Only an Owner manages Admins and Owners. The server enforces the same rule. */
+function canManage(yours: string, theirs: MemberRole): boolean {
+  return yours === "owner" || (yours === "admin" && theirs === "member");
+}
+
+/** Says why a change to people or invites was refused, from the API's error code. */
+function memberNote(err: unknown, fallback: string): string {
+  const code = err instanceof ApiRequestError ? err.code : undefined;
+  if (code === "last_owner") return "A workspace needs one Owner. Make another person an Owner first.";
+  if (code === "email_mismatch") return "This invite is for another email address. Sign in with that address.";
+  if (code === "email_unverified") return "Confirm your email address, then open the invite again.";
+  if (code === "already_member") return "You are in this workspace already.";
+  if (code === "not_found") return "This invite has ended or was used. Ask for a new one.";
+  if (code === "forbidden") return "Your role cannot do this.";
+  return fallback;
+}
+
 /** Says what stops an image from being made, from the API's error code. */
 function renderBlockerNote(err: unknown): string {
   const code = err instanceof ApiRequestError ? err.code : undefined;
@@ -167,6 +189,11 @@ const ACTIVITY_LABELS: Record<string, string> = {
   "creative.approval": "Decision saved",
   "creative.promote_final": "Full-size ad made",
   "visual_reference.create": "Photo added",
+  "invite.create": "Person invited",
+  "invite.revoke": "Invite switched off",
+  "invite.accept": "Person joined",
+  "member.role": "Role changed",
+  "member.remove": "Person removed",
   "share.create": "Review link made",
   "share.revoke": "Review link switched off",
   "export.create": "Export made",
@@ -320,7 +347,16 @@ export function App() {
   const [liveConfig] = useState(() => readLiveAuthConfig());
   const [accessToken, setAccessToken] = useState<string | null>(() => getStoredAccessToken());
   const [activeOrgId, setActiveOrgId] = useState<string | null>(null);
-  const [authStatusNote, setAuthStatusNote] = useState<string | null>(null);
+  const [authStatusNote, setAuthStatusNote] = useState<string | null>(() =>
+    liveConfig && !getStoredAccessToken() && hasInviteToken()
+      ? "You have an invite. Sign in or sign up with the invited email address to join."
+      : null,
+  );
+  const [members, setMembers] = useState<Array<{ userSub: string; email: string; role: MemberRole; isYou: boolean }>>([]);
+  const [invites, setInvites] = useState<Array<{ id: string; email: string; role: MemberRole; link?: string }>>([]);
+  const [yourRole, setYourRole] = useState<string>("owner");
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteRole, setInviteRole] = useState<MemberRole>("member");
   const authSessionRef = useRef(0);
   const queuingRenderIdsRef = useRef<Set<string>>(new Set());
 
@@ -388,9 +424,19 @@ export function App() {
         setAccessToken(token);
         if (!token) return;
         const api = new PapaApiClient(liveConfig.apiUrl, token);
+        let joinedOrgId: string | undefined;
+        const inviteToken = takeInviteToken();
+        if (inviteToken) {
+          try {
+            joinedOrgId = (await api.acceptInvite(inviteToken)).orgId;
+          } catch (err) {
+            if (!isStale()) setAuthStatusNote(memberNote(err, "The invite could not be used. Open the link again."));
+          }
+          if (isStale()) return;
+        }
         const { orgs } = await api.listOrgs();
         if (isStale()) return;
-        let firstOrgId = orgs[0]?.id;
+        let firstOrgId = orgs.find((o) => o.id === joinedOrgId)?.id ?? orgs[0]?.id;
         if (!firstOrgId) {
           const created = await api.createOrg(
             "My Studio",
@@ -400,6 +446,15 @@ export function App() {
         }
         if (isStale()) return;
         setActiveOrgId(firstOrgId);
+        void api
+          .listMembers(firstOrgId)
+          .then((res) => {
+            if (isStale()) return;
+            setMembers(res.members);
+            setInvites(res.invites);
+            setYourRole(res.yourRole);
+          })
+          .catch(() => undefined);
         const [
           brandRes,
           prodRes,
@@ -1386,6 +1441,87 @@ export function App() {
         return next;
       });
     }
+  }
+
+  async function handleInvite(e: FormEvent) {
+    e.preventDefault();
+    const email = inviteEmail.trim().toLowerCase();
+    if (!email) return;
+    if (liveConfig) {
+      if (!accessToken || !activeOrgId) {
+        setAuthStatusNote("Sign in to invite a person.");
+        return;
+      }
+      const sid = authSessionRef.current;
+      try {
+        const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
+        const res = await api.createInvite(activeOrgId, email, inviteRole);
+        if (authSessionRef.current !== sid) return;
+        const link = `${window.location.origin}${res.invitePath}`;
+        setInvites((prev) => [{ id: res.invite.id, email: res.invite.email, role: res.invite.role, link }, ...prev]);
+      } catch (err) {
+        if (authSessionRef.current === sid) setAuthStatusNote(memberNote(err, "Couldn't make the invite. Try again."));
+        return;
+      }
+    } else {
+      setInvites((prev) => [
+        { id: `inv-${Date.now()}`, email, role: inviteRole, link: `${window.location.origin}/invite/demo` },
+        ...prev,
+      ]);
+    }
+    pushAudit("invite.create", email);
+    setInviteEmail("");
+  }
+
+  async function handleRevokeInvite(id: string) {
+    const sid = authSessionRef.current;
+    if (liveConfig && accessToken && activeOrgId) {
+      try {
+        await new PapaApiClient(liveConfig.apiUrl, accessToken).revokeInvite(activeOrgId, id);
+        if (authSessionRef.current !== sid) return;
+      } catch (err) {
+        if (authSessionRef.current === sid) setAuthStatusNote(memberNote(err, "Couldn't switch the invite off. Try again."));
+        return;
+      }
+    }
+    setInvites((prev) => prev.filter((i) => i.id !== id));
+    pushAudit("invite.revoke", "Invite");
+  }
+
+  async function handleSetRole(userSub: string, role: MemberRole) {
+    const sid = authSessionRef.current;
+    if (liveConfig && accessToken && activeOrgId) {
+      try {
+        await new PapaApiClient(liveConfig.apiUrl, accessToken).setMemberRole(activeOrgId, userSub, role);
+        if (authSessionRef.current !== sid) return;
+      } catch (err) {
+        if (authSessionRef.current === sid) setAuthStatusNote(memberNote(err, "Couldn't change the role. Try again."));
+        return;
+      }
+    }
+    setMembers((prev) => prev.map((m) => (m.userSub === userSub ? { ...m, role } : m)));
+    if (members.find((m) => m.userSub === userSub)?.isYou) setYourRole(role);
+    pushAudit("member.role", ROLE_LABELS[role]);
+  }
+
+  async function handleRemoveMember(userSub: string, isYou: boolean) {
+    const sid = authSessionRef.current;
+    if (liveConfig && accessToken && activeOrgId) {
+      try {
+        await new PapaApiClient(liveConfig.apiUrl, accessToken).removeMember(activeOrgId, userSub);
+        if (authSessionRef.current !== sid) return;
+      } catch (err) {
+        if (authSessionRef.current === sid) setAuthStatusNote(memberNote(err, "Couldn't remove the person. Try again."));
+        return;
+      }
+      // After you leave, nothing in this workspace is yours to see. Load again from the start.
+      if (isYou) {
+        window.location.assign("/");
+        return;
+      }
+    }
+    setMembers((prev) => prev.filter((m) => m.userSub !== userSub));
+    pushAudit("member.remove", "Person");
   }
 
   function handleCopy(id: string, value: string) {
@@ -2497,7 +2633,7 @@ export function App() {
                 Settings
               </p>
               <h1 className="mt-1 text-[28px] font-medium leading-[1.05] tracking-[-0.04em] sm:text-[40px]">
-                Keys and connected AI
+                People, keys and connected AI
               </h1>
             </div>
 
@@ -2669,6 +2805,115 @@ export function App() {
                     </div>
                   ))}
                 </div>
+              </div>
+            </div>
+
+            {/* People */}
+            <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-5">
+              <div>
+                <h2 className="text-[17px] font-medium tracking-[-0.01em]">People</h2>
+                <p className="text-[13px] text-muted-foreground">
+                  No fee per person. An invite link works once, for that email address only, for 7 days.
+                </p>
+              </div>
+
+              {canManage(yourRole, "member") && (
+                <form onSubmit={(e) => void handleInvite(e)} className="flex min-w-0 flex-col gap-2 sm:flex-row">
+                  <Input
+                    type="email"
+                    aria-label="Email address to invite"
+                    value={inviteEmail}
+                    onChange={(e) => setInviteEmail(e.target.value)}
+                    placeholder="name@company.com"
+                    autoComplete="off"
+                    required
+                    className="min-w-0 flex-1"
+                  />
+                  <select
+                    aria-label="Role"
+                    value={inviteRole}
+                    onChange={(e) => setInviteRole(e.target.value as MemberRole)}
+                    className="h-11 shrink-0 rounded-full border border-border bg-card px-4 text-[14px]"
+                  >
+                    {(["member", "admin", "owner"] as const)
+                      .filter((r) => canManage(yourRole, r))
+                      .map((r) => (
+                        <option key={r} value={r}>
+                          {ROLE_LABELS[r]}
+                        </option>
+                      ))}
+                  </select>
+                  <Button type="submit" variant="primary" size="default" leadingIcon={Link2}>
+                    Make invite link
+                  </Button>
+                </form>
+              )}
+
+              <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card">
+                {members.map((m) => (
+                  <div key={m.userSub} className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 p-3.5">
+                    <p className="min-w-0 flex-1 truncate text-[13px] font-medium">
+                      {m.email.endsWith("@users.invalid") ? "Workspace owner" : m.email}
+                      {m.isYou && <span className="font-normal text-muted-foreground"> (you)</span>}
+                    </p>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {canManage(yourRole, m.role) ? (
+                        <select
+                          aria-label={`Role of ${m.email}`}
+                          value={m.role}
+                          onChange={(e) => void handleSetRole(m.userSub, e.target.value as MemberRole)}
+                          className="h-9 rounded-full border border-border bg-card px-3 text-[13px]"
+                        >
+                          {(["member", "admin", "owner"] as const)
+                            .filter((r) => canManage(yourRole, r))
+                            .map((r) => (
+                              <option key={r} value={r}>
+                                {ROLE_LABELS[r]}
+                              </option>
+                            ))}
+                        </select>
+                      ) : (
+                        <span className="px-1 text-[13px] text-muted-foreground">{ROLE_LABELS[m.role]}</span>
+                      )}
+                      {(m.isYou || canManage(yourRole, m.role)) && (
+                        <Button
+                          variant="destructive"
+                          size="compact"
+                          onClick={() => void handleRemoveMember(m.userSub, m.isYou)}
+                        >
+                          {m.isYou ? "Leave" : "Remove"}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+                {invites.map((i) => (
+                  <div key={i.id} className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 p-3.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <p className="max-w-full truncate text-[13px] font-medium">{i.email}</p>
+                        <Badge variant="dot" size="compact" color="gray">
+                          Invited as {ROLE_LABELS[i.role]}
+                        </Badge>
+                      </div>
+                      <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                        {i.link ? "Copy the link now and send it. It is not shown again." : "Link sent by you. Not shown again."}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {i.link && (
+                        <Button variant="secondary" size="compact" onClick={() => handleCopy(i.id, i.link!)}>
+                          {copiedId === i.id ? "Copied" : "Copy link"}
+                        </Button>
+                      )}
+                      {canManage(yourRole, i.role) && (
+                        <Button variant="destructive" size="compact" onClick={() => void handleRevokeInvite(i.id)}>
+                          Switch off
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
 
