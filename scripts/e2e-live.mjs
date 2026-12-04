@@ -100,7 +100,9 @@ const browser = await chromium.launch();
 const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 const page = await context.newPage();
 const consoleErrors = [];
-page.on("console", (m) => m.type() === "error" && consoleErrors.push(m.text().slice(0, 200)));
+// The Cognito hosted sign-in page has no favicon. That 404 is on Amazon's page, not ours.
+const cognitoFavicon = (m) => /\.amazoncognito\.com\/favicon\.ico$/.test(m.location()?.url ?? "");
+page.on("console", (m) => m.type() === "error" && !cognitoFavicon(m) && consoleErrors.push(m.text().slice(0, 200)));
 page.on("response", (r) => r.status() >= 500 && consoleErrors.push(`${r.status()} ${r.request().method()} ${new URL(r.url()).pathname}`));
 
 try {
