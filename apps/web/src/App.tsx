@@ -1836,7 +1836,7 @@ export function App() {
             )}
 
             {/* Audit Trail */}
-            <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-3">
+            {audits.length > 0 && <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-3">
               <h2 className="text-[17px] font-medium tracking-[-0.01em]">Recent activity</h2>
               <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card text-[12px]">
                 {audits.slice(0, 5).map((ev) => (
@@ -1854,7 +1854,7 @@ export function App() {
                   </div>
                 ))}
               </div>
-            </div>
+            </div>}
             {/* Quick Create Brief Modal (Radix Dialog) */}
             <Dialog open={showNewDraft} onOpenChange={setShowNewDraft}>
               <DialogContent className="max-h-[90dvh] max-w-lg overflow-y-auto bg-card p-6">
@@ -3055,10 +3055,10 @@ export function App() {
                   {!isLiveConnected && (
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-[12px] text-muted-foreground">
                       <span>Demo:</span>
-                      <button type="button" className="min-h-8 underline-offset-2 hover:text-foreground hover:underline" onClick={() => handleRunQa(lightboxCreative.id, true)}>
+                      <button type="button" className="min-h-11 underline-offset-2 hover:text-foreground hover:underline" onClick={() => handleRunQa(lightboxCreative.id, true)}>
                         pass the checks
                       </button>
-                      <button type="button" className="min-h-8 underline-offset-2 hover:text-foreground hover:underline" onClick={() => handleRunQa(lightboxCreative.id, false)}>
+                      <button type="button" className="min-h-11 underline-offset-2 hover:text-foreground hover:underline" onClick={() => handleRunQa(lightboxCreative.id, false)}>
                         fail the checks
                       </button>
                     </div>

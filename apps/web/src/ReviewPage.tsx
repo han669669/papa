@@ -233,7 +233,7 @@ export function ReviewPage({ token }: { token: string }) {
         {message && (
           <p role="alert" className="mb-3 text-[14px] text-[#B45309]">{message}</p>
         )}
-        {!message && done === ads.length && (
+        {!message && view.canApprove !== false && done === ads.length && (
           <p role="status" className="mb-3 text-center text-[14px] text-[#1F7A7E]">
             All {ads.length} decided. Thank you, the team can see your answers now.
           </p>
