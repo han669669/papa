@@ -59,6 +59,12 @@ export function clearStoredAccessToken(): void {
   }
 }
 
+/** Ends the sign-in service's own session too. Without this, "Sign in" would return the same account with no prompt. */
+export function endCognitoSession(config: LiveAuthConfig): void {
+  const params = new URLSearchParams({ client_id: config.clientId, logout_uri: `${window.location.origin}/` });
+  window.location.assign(`${config.cognitoDomain}/logout?${params.toString()}`);
+}
+
 export async function startCognitoPkceLogin(config: LiveAuthConfig): Promise<void> {
   const verifier = generateRandomUrlSafe(32);
   const state = generateRandomUrlSafe(16);

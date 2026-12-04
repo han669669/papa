@@ -50,6 +50,7 @@ import {
   readOrgId,
   readLiveAuthConfig,
   startCognitoPkceLogin,
+  endCognitoSession,
 } from "./lib/api-client.js";
 
 type TabId = "studio" | "brands" | "shares" | "settings";
@@ -599,9 +600,8 @@ export function App() {
             })),
           );
         }
-        if (grantRes.status === "fulfilled") {
-          setGrants(grantRes.value.grants);
-        }
+        // A Member may not see connections. An empty list, not the sample one.
+        setGrants(grantRes.status === "fulfilled" ? grantRes.value.grants : []);
         if (auditRes.status === "fulfilled") {
           setAudits(
             auditRes.value.events.map((ev) => ({
@@ -691,6 +691,7 @@ export function App() {
     setLightboxCreativeId(null);
     setMediaUrls({});
     setAuthStatusNote(null);
+    if (liveConfig) endCognitoSession(liveConfig);
   }
 
   async function handleCreateCreative(e: FormEvent) {
