@@ -2855,7 +2855,7 @@ export function App() {
               <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card">
                 {members.map((m) => (
                   <div key={m.userSub} className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 p-3.5">
-                    <p className="min-w-0 flex-1 truncate text-[13px] font-medium">
+                    <p className="min-w-0 flex-1 basis-full truncate text-[13px] font-medium sm:basis-0">
                       {m.email.endsWith("@users.invalid") ? "Workspace owner" : m.email}
                       {m.isYou && <span className="font-normal text-muted-foreground"> (you)</span>}
                     </p>
@@ -2892,14 +2892,14 @@ export function App() {
                 ))}
                 {invites.map((i) => (
                   <div key={i.id} className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 p-3.5">
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-0 flex-1 basis-full sm:basis-0">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                         <p className="max-w-full truncate text-[13px] font-medium">{i.email}</p>
                         <Badge variant="dot" size="compact" color="gray">
                           Invited as {ROLE_LABELS[i.role]}
                         </Badge>
                       </div>
-                      <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                      <p className="mt-0.5 text-[11px] text-muted-foreground">
                         {i.link ? "Copy the link now and send it. It is not shown again." : "Link sent by you. Not shown again."}
                       </p>
                     </div>
