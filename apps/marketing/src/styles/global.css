@@ -73,7 +73,7 @@
   }
   .btn {
     display: inline-flex;
-    height: 40px;
+    height: 44px;
     align-items: center;
     justify-content: center;
     gap: 8px;
@@ -173,9 +173,6 @@
 /* Touch: no grey flash, no double-tap zoom delay, and a clear pressed state. Hover styles stay for a mouse. */
 a, button, summary { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
 .btn:active { transform: scale(0.98); }
-@media (pointer: coarse) {
-  .btn { min-height: 44px; }
-}
 :focus-visible { outline: 2px solid #1F7A7E; outline-offset: 3px; border-radius: 6px; }
 .bg-\[\#0B0C0B\] :focus-visible, footer :focus-visible, .tile-dark :focus-visible { outline-color: #85CED1; }
 ::selection { background: #85CED1; color: #0B0C0B; }
