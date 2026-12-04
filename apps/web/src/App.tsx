@@ -449,15 +449,6 @@ export function App() {
         }
         if (isStale()) return;
         setActiveOrgId(firstOrgId);
-        void api
-          .listMembers(firstOrgId)
-          .then((res) => {
-            if (isStale()) return;
-            setMembers(res.members);
-            setInvites(res.invites);
-            setYourRole(res.yourRole);
-          })
-          .catch(() => undefined);
         const [
           brandRes,
           prodRes,
@@ -480,6 +471,16 @@ export function App() {
           api.listAuditEvents(firstOrgId),
         ]);
         if (isStale()) return;
+        // People load after the first batch, not with it. The stage runs 10 requests at a time, and one more is refused.
+        void api
+          .listMembers(firstOrgId)
+          .then((res) => {
+            if (isStale()) return;
+            setMembers(res.members);
+            setInvites(res.invites);
+            setYourRole(res.yourRole);
+          })
+          .catch(() => undefined);
         if (brandRes.status === "fulfilled") {
           setBrands(brandRes.value.brands);
           if (brandRes.value.brands.length > 0) {
