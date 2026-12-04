@@ -602,6 +602,7 @@ export function createApp(config: AppConfig) {
     }
     const changed = await store!.setMemberRole(member.orgId, user.sub, targetSub, parsed.data.role);
     if (changed === "last_owner") return c.json(lastOwner, 409);
+    if (changed === "forbidden") return c.json({ error: "forbidden" }, 403);
     if (!changed) return c.json({ error: "not_found" }, 404);
     return c.json({ member: { userSub: changed.userSub, email: changed.email, role: changed.role } });
   });
@@ -621,6 +622,7 @@ export function createApp(config: AppConfig) {
     }
     const removed = await store!.removeMember(member.orgId, user.sub, targetSub);
     if (removed === "last_owner") return c.json(lastOwner, 409);
+    if (removed === "forbidden") return c.json({ error: "forbidden" }, 403);
     if (!removed) return c.json({ error: "not_found" }, 404);
     return c.json({ ok: true });
   });

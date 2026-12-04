@@ -30,6 +30,7 @@ import {
   type Treatment,
   type VisualReferenceKind,
   type VisualReferenceStatus,
+  canManageRole,
 } from "@papa/domain";
 import { withTenantTx, type PapaDb } from "../db/rls.js";
 import {
@@ -80,7 +81,7 @@ export interface InviteRecord {
   createdAt: string;
 }
 
-export type MemberChange = MembershipRecord | "last_owner" | null;
+export type MemberChange = MembershipRecord | "last_owner" | "forbidden" | null;
 export type InviteAcceptance = { orgId: string; role: AssignableRole } | "email_mismatch" | "already_member" | null;
 
 const INVITE_TTL_MS = 7 * 24 * 3600_000;
@@ -1008,9 +1009,18 @@ export class MemoryPapaStore implements PapaStore {
     );
   }
 
+  /** The roles are read again at the moment of the change, so a check made earlier in the request cannot go stale. */
+  private mayChange(orgId: string, actorSub: string, target: MembershipRecord, newRole?: AssignableRole): boolean {
+    const actor = this.memberships.find((m) => m.orgId === orgId && m.userSub === actorSub && m.status === "active");
+    if (!actor) return false;
+    if (actorSub === target.userSub && !newRole) return true;
+    return canManageRole(actor.role, target.role) && (!newRole || canManageRole(actor.role, newRole));
+  }
+
   async setMemberRole(orgId: string, actorSub: string, targetSub: string, role: AssignableRole): Promise<MemberChange> {
     const target = this.memberships.find((m) => m.orgId === orgId && m.userSub === targetSub && m.status === "active");
     if (!target) return null;
+    if (!this.mayChange(orgId, actorSub, target, role)) return "forbidden";
     if (role !== "owner" && this.isLastOwner(orgId, target)) return "last_owner";
     const from = target.role;
     target.role = role;
@@ -1021,8 +1031,13 @@ export class MemoryPapaStore implements PapaStore {
   async removeMember(orgId: string, actorSub: string, targetSub: string): Promise<MemberChange> {
     const target = this.memberships.find((m) => m.orgId === orgId && m.userSub === targetSub && m.status === "active");
     if (!target) return null;
+    if (!this.mayChange(orgId, actorSub, target)) return "forbidden";
     if (this.isLastOwner(orgId, target)) return "last_owner";
     target.status = "removed";
+    // An open invite for this person would let them back in with no new decision.
+    for (const i of this.invitesList) {
+      if (i.orgId === orgId && i.email === target.email.toLowerCase() && i.status === "pending") i.status = "revoked";
+    }
     this.logAudit(orgId, "member.remove", "member", targetSub, "ok", { actorSub, role: target.role });
     return { ...target };
   }
@@ -2401,6 +2416,7 @@ export class PgPapaStore implements PapaStore {
   /** Changes one active member inside one transaction. The Owner rows are locked, so two changes cannot both remove the last Owner. */
   private async changeMember(
     orgId: string,
+    actorSub: string,
     targetSub: string,
     keepsOwner: boolean,
     change: { role?: AssignableRole; status?: string },
@@ -2412,15 +2428,38 @@ export class PgPapaStore implements PapaStore {
         .from(orgMemberships)
         .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.status, "active"), eq(orgMemberships.role, "owner")))
         .for("update");
-      const [target] = await tx
+      const locked = await tx
         .select()
         .from(orgMemberships)
-        .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.userSub, targetSub), eq(orgMemberships.status, "active")))
+        .where(
+          and(
+            eq(orgMemberships.orgId, orgId),
+            inArray(orgMemberships.userSub, [actorSub, targetSub]),
+            eq(orgMemberships.status, "active"),
+          ),
+        )
         .for("update");
+      const target = locked.find((m) => m.userSub === targetSub);
+      const actor = locked.find((m) => m.userSub === actorSub);
       if (!target) return null;
+      // Both rows are locked and read again here, so a role that changed after the request's first check cannot slip through.
+      const leaves = actorSub === targetSub && change.status === "removed";
+      const allowed =
+        actor !== undefined &&
+        (leaves ||
+          (canManageRole(actor.role as OrgRole, target.role as OrgRole) &&
+            (!change.role || canManageRole(actor.role as OrgRole, change.role))));
+      if (!allowed) return "forbidden";
       if (!keepsOwner && target.role === "owner" && owners.length === 1) return "last_owner";
       const [row] = await tx.update(orgMemberships).set(change).where(eq(orgMemberships.id, target.id)).returning();
       if (!row) return null;
+      if (change.status === "removed") {
+        // An open invite for this person would let them back in with no new decision.
+        await tx
+          .update(orgInvites)
+          .set({ status: "revoked" })
+          .where(and(eq(orgInvites.orgId, orgId), eq(orgInvites.email, target.email.toLowerCase()), eq(orgInvites.status, "pending")));
+      }
       const { action, metadata } = audit(target);
       await tx.insert(auditEvents).values({ orgId, action, targetType: "member", targetId: targetSub, outcome: "ok", metadata });
       return { orgId: row.orgId, userSub: row.userSub, email: row.email, role: row.role as OrgRole, status: row.status };
@@ -2428,14 +2467,14 @@ export class PgPapaStore implements PapaStore {
   }
 
   async setMemberRole(orgId: string, actorSub: string, targetSub: string, role: AssignableRole): Promise<MemberChange> {
-    return this.changeMember(orgId, targetSub, role === "owner", { role }, (target) => ({
+    return this.changeMember(orgId, actorSub, targetSub, role === "owner", { role }, (target) => ({
       action: "member.role",
       metadata: { actorSub, from: target.role, to: role },
     }));
   }
 
   async removeMember(orgId: string, actorSub: string, targetSub: string): Promise<MemberChange> {
-    return this.changeMember(orgId, targetSub, false, { status: "removed" }, (target) => ({
+    return this.changeMember(orgId, actorSub, targetSub, false, { status: "removed" }, (target) => ({
       action: "member.remove",
       metadata: { actorSub, role: target.role },
     }));

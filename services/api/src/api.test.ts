@@ -1000,7 +1000,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
 
   // Ways this can fail, written before the code: a link used by another email; a link used twice; a link used after it
   // ends or is switched off; an Admin who makes an Owner or removes one; a Member who invites; a person of another
-  // workspace who lists, invites or removes; the last Owner who leaves or is demoted; a removed person who still gets in;
+  // workspace who lists, invites or removes; the last Owner who leaves or is demoted; a removed person who still gets in, or who comes back with an older open link; a role that changes between the check and the write;
   // a token or its hash returned by a list; an unverified email accepted.
   it("invites by link for one email, enforces roles, and keeps one Owner", async () => {
     const vault = createTestEnvelopeVault();
@@ -1090,6 +1090,23 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     people["later-token"] = { sub: "user-later", email: "later@example.test" };
     expect((await call("DELETE", `${base}/invites/${pending.body.invite!.id}`, "admin-token")).status).toBe(200);
     expect((await accept("later-token", pending.body.token!)).status).toBe(404);
+
+    // The store reads the roles again at the moment of the change. A check made earlier in the request cannot go stale.
+    expect(await store.removeMember(org.id, "user-member", "user-admin")).toBe("forbidden");
+    expect(await store.setMemberRole(org.id, "user-admin", "user-member", "owner")).toBe("forbidden");
+    expect(await store.removeMember(org.id, "user-gone", "user-member")).toBe("forbidden");
+
+    // A removed person cannot come back with an older open link.
+    people["again-token"] = { sub: "user-again", email: "again@example.test" };
+    const firstLink = await invite("owner-token", "again@example.test", "member");
+    const spareLink = await invite("owner-token", "again@example.test", "admin");
+    expect((await accept("again-token", firstLink.body.token!)).status).toBe(200);
+    expect((await call("DELETE", `${base}/members/user-again`, "owner-token")).status).toBe(200);
+    expect((await accept("again-token", spareLink.body.token!)).status).toBe(404);
+    // A new invite, made after the removal, lets them in again.
+    const freshLink = await invite("owner-token", "again@example.test", "member");
+    expect((await accept("again-token", freshLink.body.token!)).status).toBe(200);
+    expect((await call("DELETE", `${base}/members/user-again`, "again-token")).status).toBe(200);
 
     // The workspace keeps one Owner.
     expect((await call("DELETE", `${base}/members/user-owner`, "owner-token")).status).toBe(409);
