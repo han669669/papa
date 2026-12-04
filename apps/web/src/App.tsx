@@ -1444,7 +1444,12 @@ export function App() {
   const finalsReadyCount = brandCreatives.filter(
     (c) => c.stage === "final" && c.approvalState === "approved",
   ).length;
-  const readyForFinal = brandCreatives.filter((c) => c.stage === "draft" && !c.promoted && canPromoteToFinal(c));
+  // The API allows one final per brief, so a draft whose brief already has a final counts as promoted.
+  const hasFinal = (c: CreativeItem) =>
+    c.stage === "draft" &&
+    (Boolean(c.promoted) || (Boolean(c.batchId) && creatives.some((f) => f.stage === "final" && f.batchId === c.batchId)));
+  const readyForFinal = brandCreatives.filter((c) => c.stage === "draft" && !hasFinal(c) && canPromoteToFinal(c));
+  const firstShareableFinal = brandCreatives.find((c) => c.stage === "final" && c.approvalState === "approved");
   const hasActiveShare = shares.some((sh) => sh.status === "active");
   const openBrand = (sub: "truth" | "visuals" | "search") => {
     setTab("brands");
@@ -1489,7 +1494,10 @@ export function App() {
                 title: `Send ${plural(finalsReadyCount, "final", "finals")} to your client`,
                 body: "Make a review link. Your client approves without signing in.",
                 action: "Make a review link",
-                go: () => setTab("shares"),
+                go: () => {
+                  if (firstShareableFinal?.batchId) setSelectedBatchId(firstShareableFinal.batchId);
+                  setTab("shares");
+                },
               }
             : {
                 title: "Start a new brief",
@@ -2959,7 +2967,7 @@ export function App() {
                     const c = lightboxCreative;
                     const hasImage = !isLiveConnected || (Boolean(mediaUrls[c.id]) && !brokenMedia[c.id]);
                     const making = c.productionState === "queued" || c.productionState === "generating";
-                    const canFinal = c.stage === "draft" && !c.promoted && canPromoteToFinal(c);
+                    const canFinal = c.stage === "draft" && !hasFinal(c) && canPromoteToFinal(c);
                     const remake = isLiveConnected && !making && (
                       <Button
                         variant={hasImage ? "ghost" : "primary"}
@@ -2980,14 +2988,14 @@ export function App() {
                         </>
                       );
                     }
-                    if ((c.stage === "final" && c.approvalState === "approved") || c.promoted) {
+                    if ((c.stage === "final" && c.approvalState === "approved") || hasFinal(c)) {
                       return (
                         <>
                           <p className="text-[13px] text-muted-foreground">
                             {c.stage === "final" ? "This is a final. Send it to your client, or download it in Share." : "The final of this draft is made. Find it under Finals."}
                           </p>
                           <Button variant="primary" size="default" className="w-full" trailingIcon={ArrowRight} onClick={() => {
-                              if (c.promoted) {
+                              if (c.stage === "draft") {
                                 setStudioFilter("finals");
                               } else {
                                 if (c.batchId) setSelectedBatchId(c.batchId);
@@ -2995,8 +3003,16 @@ export function App() {
                               }
                               setLightboxCreativeId(null);
                             }}>
-                            {c.promoted ? "Show finals" : "Go to Share"}
+                            {c.stage === "draft" ? "Show finals" : "Go to Share"}
                           </Button>
+                          {c.stage === "final" && (
+                            <>
+                              <Button variant="ghost" size="default" className="w-full" onClick={() => void decide(c.id, "changes_requested")}>
+                                Ask for changes instead
+                              </Button>
+                              {remake}
+                            </>
+                          )}
                         </>
                       );
                     }
