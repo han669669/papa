@@ -76,4 +76,5 @@ Branch: `feat/app-next-step`. Owner pre-approved the plan and merges when CI, De
 - [x] #32 logo live on heypapa.pro (published by hand by the main session, 04-12-2026). app.heypapa.pro gets it on the next deploy.
 - [x] Settings: state-aware header; Connected AI shows 3 steps and the connector address (`${apiUrl}/mcp`) with Copy. Brands: a sourced fact is optional for "Ready" (render does not need one).
 - [ ] HOLD: do not merge #36 or rerun the deploy until the main session says #35 (SES identity) is on main.
-- [ ] Next rounds: Brand screen layout (setup steps first, simpler photo upload), client review page.
+- [x] Client review page: after a decision it opens the next undecided ad; shows "All N decided" when done.
+- [ ] Next round: Brand screen layout (setup steps first, simpler photo upload).
