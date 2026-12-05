@@ -6,6 +6,10 @@ export type OrgRole = z.infer<typeof OrgRoleSchema>;
 export const TreatmentSchema = z.enum(["wild", "headline"]);
 export type Treatment = z.infer<typeof TreatmentSchema>;
 
+/** One backdrop, light and camera for the scene (house recipe, a11-adgen creative-playbook §7.2). */
+export const LookSchema = z.enum(["warm_studio", "colour_block", "real_surface", "phone_photo", "top_down"]);
+export type Look = z.infer<typeof LookSchema>;
+
 export const ProductionStateSchema = z.enum([
   "validated",
   "reserved",
@@ -130,6 +134,7 @@ export const CreateBatchInputSchema = z
     headline: placeableCopy(120).optional(),
     subline: placeableCopy(200).optional(),
     prompt: z.string().trim().min(10).max(2000),
+    look: LookSchema.optional(),
     verifiedFactIds: z.array(z.string().uuid()).default([]),
   })
   .superRefine((val, ctx) => {

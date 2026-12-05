@@ -4,6 +4,7 @@ import {
   OUTPUT_TARGETS,
   type ApprovalState,
   type ProductionState,
+  type Look,
   type ProviderName,
   type QaStatus,
   type Treatment,
@@ -145,6 +146,13 @@ function renderBlockerNote(err: unknown): string {
 
 /** Customer-facing names. The stored values stay `wild` and `headline`. */
 const TREATMENT_LABEL: Record<"wild" | "headline", string> = { wild: "Image only", headline: "Image with headline" };
+const LOOK_OPTIONS: Array<[Look, string]> = [
+  ["warm_studio", "Warm studio"],
+  ["colour_block", "Colour block"],
+  ["real_surface", "Real surface"],
+  ["phone_photo", "Phone photo"],
+  ["top_down", "Top down"],
+];
 
 function slugify(input: string): string {
   return input
@@ -252,6 +260,7 @@ export function App() {
   const pendingMediaKeysRef = useRef<Record<string, { url: string; mediaKey: string }>>({});
   const [showNewDraft, setShowNewDraft] = useState(false);
   const [batchPreset, setBatchPreset] = useState<"focused" | "standard" | "expanded">("standard");
+  const [batchLook, setBatchLook] = useState<Look>("warm_studio");
   const [isOffline, setIsOffline] = useState<boolean>(
     typeof navigator !== "undefined" ? !navigator.onLine : false,
   );
@@ -647,10 +656,12 @@ export function App() {
           treatment: batchTreatment,
           title,
           ...(batchTreatment === "headline" ? { headline: title } : {}),
+          look: batchLook,
+          // The scene in plain words. The server's house recipe adds the product, the look and the fixed rules.
           prompt:
             batchTreatment === "headline"
-              ? "4:5 editorial product photography of the product in a real setting that suits it"
-              : `4:5 editorial product photography for ${title}`,
+              ? "The product stands alone as the hero, closed and new"
+              : `One bold idea for ${title}, with the product as the hero`,
         });
         if (authSessionRef.current !== sid) return;
         let productionState = res.draft.productionState;
@@ -1903,6 +1914,24 @@ export function App() {
                         <option value="headline">Image with headline</option>
                       </select>
                     </div>
+
+                    {isLiveConnected && (
+                      <div className="space-y-1.5">
+                        <Label htmlFor="batch-look">Look</Label>
+                        <select
+                          id="batch-look"
+                          value={batchLook}
+                          onChange={(e) => setBatchLook(e.target.value as Look)}
+                          className="flex h-9 w-full rounded-[10px] border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          {LOOK_OPTIONS.map(([value, label]) => (
+                            <option key={value} value={value}>
+                              {label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
 
                     {!isLiveConnected && (
                       <div className="space-y-1.5">

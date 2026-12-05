@@ -6,7 +6,8 @@ import { describe, expect, it } from "vitest";
 import { canPromoteToFinal, OUTPUT_TARGETS } from "@papa/domain";
 import { createApp } from "./app.js";
 import { withTenantTx, type PapaDb } from "./db/rls.js";
-import { buildScenePrompt, processRenderMessage } from "./render-worker.js";
+import { processRenderMessage } from "./render-worker.js";
+import { stripCopy, sceneKey } from "./recipe/house.js";
 import { buildSearchDocId, processSearchOutboxForOrg, sanitizeSearchDocument } from "./search-indexer.js";
 import { createTestEnvelopeVault, maskKeyHint } from "./security/kms-vault.js";
 import { MemoryPapaStore, type RenderJobRecord } from "./store/repository.js";
@@ -580,7 +581,10 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
           // The model gets the real product photo and never the ad copy.
           expect(req.productImage.startsWith("data:image/png;base64,")).toBe(true);
           expect(req.prompt).not.toContain("Freshly roasted.");
-          expect(req.prompt).toContain("Do not add, change or invent any text");
+          // The house recipe: the product name, the brief's scene and the fixed rules.
+          expect(req.prompt).toContain("Image 1 is the exact product: Espresso");
+          expect(req.prompt).toContain("warm stoneware espresso cup on linen table");
+          expect(req.prompt).toContain("No words, letters or numbers anywhere in the picture");
           return { imageUrl: "https://cdn.example.test/draft.png", width: 1024, height: 1280, stage: req.stage };
         },
       },
@@ -605,7 +609,9 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     await processRenderMessage(workerDeps, enqueued[0]!);
     expect(composeInputs[0]?.headline).toBe("Freshly roasted.");
     expect(falCalls).toBe(1);
-    expect(uploadedKeys).toHaveLength(1);
+    // The image, and the raw scene that the final starts from.
+    expect(uploadedKeys).toHaveLength(2);
+    expect(uploadedKeys[1]).toBe(sceneKey(draft.id));
     expect(pixelActions).toEqual(["check_copy", "verify_s3_4x5", "photo_finish_s3", "compose_s3", "check_product_lock_s3"]);
     const updatedCreatives = await store.listCreatives(org.id, batch.id);
     expect(updatedCreatives[0]?.mediaKey).toMatch(/^obj\/[a-f0-9-]+\.png$/);
@@ -999,8 +1005,8 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
   });
 
   it("keeps approved copy out of the scene prompt without cutting other words", () => {
-    expect(buildScenePrompt("GOLDEN hour. GO", true, ["GO"])).toMatch(/^GOLDEN hour\./);
-    expect(buildScenePrompt("Bottle on slate. Steeped 18 hours. Soft light", true, ["Steeped 18 hours."])).not.toContain(
+    expect(stripCopy("GOLDEN hour. GO", ["GO"])).toMatch(/^GOLDEN hour\./);
+    expect(stripCopy("Bottle on slate. Steeped 18 hours. Soft light", ["Steeped 18 hours."])).not.toContain(
       "Steeped",
     );
     const parsed = CreateBatchInputSchema.parse({
