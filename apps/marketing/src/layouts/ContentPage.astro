@@ -27,7 +27,7 @@ const { title, eyebrow, headline, lead, description, sections, ctaLabel, ctaHref
       <h1 class="display mt-4">{headline}</h1>
       <p class="lede mx-auto mt-5 max-w-[34rem]">{lead}</p>
       {ctaLabel && ctaHref && (
-        <a href={ctaHref} class="btn btn-ink mt-7">{ctaLabel}</a>
+        <a href={ctaHref} class="btn btn-ink mt-7"><span class="centred-label">{ctaLabel}</span></a>
       )}
     </header>
 

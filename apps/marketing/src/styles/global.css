@@ -82,14 +82,19 @@
     font-size: 15px;
     font-weight: 500;
     white-space: nowrap;
+    line-height: 1;
     transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease, transform 160ms ease;
   }
-  /* Centres the words inside any fixed-height flex box (button, pill, tag):
-     capital letters sit in the middle. 0.08em is measured for Plus Jakarta Sans
-     (05-12-2026); the old 0.21em put words 1 to 2px high. Browsers round text to
-     whole pixels, so expect up to 1px either way.
-     Use .btn or .centred-label. Never centre label text by hand. */
-  .btn, .centred-label { line-height: 1; padding-bottom: 0.08em; }
+  /* Centres the words in a button, pill or tag. Put the words in their own
+     <span class="centred-label"> inside a flex box that centres its items.
+     text-box trims the span to the capital letters and the baseline, so the
+     capitals sit in the middle on every device. A browser without text-box
+     uses the 0.08em lift instead, measured for Plus Jakarta Sans (05-12-2026).
+     The app uses the same rule. Never centre label text by hand. */
+  .centred-label { line-height: 1; padding-bottom: 0.08em; }
+  @supports (text-box: trim-both cap alphabetic) {
+    .centred-label { padding-bottom: 0; text-box: trim-both cap alphabetic; }
+  }
   .btn:active { transform: scale(0.98); }
   .btn-ink { background: #191B19; color: #FBFAF7; }
   .btn-ink:hover { background: #2B2E2B; }

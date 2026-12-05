@@ -82,7 +82,7 @@ const footerGroups = [
   </head>
   <body class="min-h-screen flex flex-col antialiased selection:bg-[#191B19] selection:text-[#FBFAF7]">
     <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 btn btn-chalk">
-      Skip to content
+      <span class="centred-label">Skip to content</span>
     </a>
 
     <div class:list={["flex flex-1 flex-col", darkHero ? "bg-[#0B0C0B]" : "bg-[#FBFAF7]"]}>
@@ -106,13 +106,13 @@ const footerGroups = [
                   href={item.href}
                   aria-current={active ? "page" : undefined}
                   class:list={[
-                    "inline-flex h-8 items-center whitespace-nowrap centred-label rounded-full px-3.5 text-[14px] transition-colors",
+                    "inline-flex h-8 items-center whitespace-nowrap rounded-full px-3.5 text-[14px] transition-colors",
                     darkHero
                       ? active ? "bg-white/10 text-[#FBFAF7]" : "text-[#FBFAF7]/55 hover:text-[#FBFAF7]"
                       : active ? "bg-white text-[#191B19] shadow-[0_1px_2px_rgba(25,27,25,0.08)]" : "text-[#6B6D66] hover:text-[#191B19]",
                   ]}
                 >
-                  {item.label}
+                  <span class="centred-label">{item.label}</span>
                 </a>
               );
             })}
@@ -122,15 +122,15 @@ const footerGroups = [
             <a
               href={workspaceUrl}
               class:list={[
-                "hidden h-11 items-center centred-label px-3 text-[14px] transition-colors sm:inline-flex xl:h-9",
+                "hidden h-11 items-center px-3 text-[14px] transition-colors sm:inline-flex xl:h-9",
                 darkHero ? "text-[#FBFAF7]/60 hover:text-[#FBFAF7]" : "text-[#6B6D66] hover:text-[#191B19]",
               ]}
             >
-              Sign in
+              <span class="centred-label">Sign in</span>
             </a>
             {/* Owner's style choice (04-12-2026): 36px on wide desktop (xl:!h-9). Do not raise it to 44px. */}
             <a href="/pricing" class:list={["btn !h-11 !px-4 !text-[15px] xl:!h-9 xl:!px-3.5 xl:!text-[14px]", darkHero ? "btn-chalk" : "btn-ink"]}>
-              Get started
+              <span class="centred-label">Get started</span>
             </a>
 
             <div class="xl:hidden" data-menu>
@@ -163,13 +163,13 @@ const footerGroups = [
                   <a
                     href={item.href}
                     aria-current={pathname === item.href ? "page" : undefined}
-                    class="flex min-h-12 items-center centred-label rounded-2xl px-4 text-[17px] hover:bg-current/5 active:bg-current/10 aria-[current=page]:font-medium"
+                    class="flex min-h-12 items-center rounded-2xl px-4 text-[17px] hover:bg-current/5 active:bg-current/10 aria-[current=page]:font-medium"
                   >
-                    {item.label}
+                    <span class="centred-label">{item.label}</span>
                   </a>
                 ))}
                 <div class="mx-4 my-1.5 border-t border-current/10"></div>
-                <a href={workspaceUrl} class="flex min-h-12 items-center centred-label rounded-2xl px-4 text-[17px] hover:bg-current/5 active:bg-current/10">Sign in</a>
+                <a href={workspaceUrl} class="flex min-h-12 items-center rounded-2xl px-4 text-[17px] hover:bg-current/5 active:bg-current/10"><span class="centred-label">Sign in</span></a>
               </div>
             </div>
           </div>
