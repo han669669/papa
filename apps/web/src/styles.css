@@ -196,10 +196,8 @@ a, button, select, summary, label, [role="tab"] {
      Never centre label text by hand. */
   .centred-label { line-height: 1; padding-bottom: 0.13em; }
   .centred-label.centred-figure { padding-bottom: 0.08em; }
-  .centred-label.centred-x { padding-bottom: 0.28em; }
   @supports (text-box: trim-both cap alphabetic) {
     .centred-label { padding-bottom: 0.05em; text-box: trim-both cap alphabetic; }
     .centred-label.centred-figure { padding-bottom: 0; }
-    .centred-label.centred-x { padding-bottom: 0.2em; }
   }
 }
