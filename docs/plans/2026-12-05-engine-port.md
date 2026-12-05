@@ -1,6 +1,6 @@
 # Engine port: a11-adgen into Papa engine v1 and v2
 
-Status: Phase 1 merged (the picture tools, PR 56). Phase 2 in progress: the house recipe prompts and looks (PR 57), the a11-adgen finish and headline setting in the pixel steps (PR 60), then the brand font. Owner approved the plan on 05-12-2026. This file is the contract for the port.
+Status: Phase 1 merged (the picture tools, PR 56). Phase 2 in progress: the house recipe prompts and looks (PR 57), the a11-adgen finish and headline setting in the pixel steps (PR 60), the brand font (PR 61). Phase 3 in progress: `rules_get` with the house rules, role briefs and flow steps, and the `rulesVersion` gate (`services/api/src/mcp/house-rules.ts`). The measure tools for an AI (lock, pack, cap) come after it. Owner approved the plan on 05-12-2026. This file is the contract for the port.
 
 ## 1. Goal and decisions
 

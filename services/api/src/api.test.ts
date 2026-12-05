@@ -216,6 +216,26 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     });
     expect(await mcpFont.text()).toContain("Bebas Neue");
 
+    // The house rules gate: a creative tool refuses a call until the client has read the current rules.
+    const callTool = async (name: string, args: Record<string, unknown>) =>
+      (await (
+        await app.request("https://api.example.test/mcp", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: "Bearer owner-token", "x-papa-org-id": org.id },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 6, method: "tools/call", params: { name, arguments: args } }),
+        })
+      ).json()) as { result?: { content: Array<{ text: string }> }; error?: { message: string } };
+    const ungated = await callTool("batch_create", { brandId: brand.id, productId: brand.id, treatment: "wild", title: "No rules", prompt: "A bottle" });
+    expect(ungated.error?.message).toMatch(/needs rulesVersion/);
+    const rules = JSON.parse((await callTool("rules_get", { role: "critic" })).result!.content[0]!.text) as { rulesVersion: string; rules: string };
+    expect(rules.rules).toContain("## Role: critic");
+    const stale = await callTool("creative_render", { creativeId: brand.id, rulesVersion: "00000000" });
+    expect(stale.error?.message).toMatch(/changed since you read them/);
+    // With the current version the call reaches the tool itself (here: no such product).
+    const gated = await callTool("batch_create", { brandId: brand.id, productId: brand.id, treatment: "wild", title: "Rules read", prompt: "A bottle", rulesVersion: rules.rulesVersion });
+    expect(gated.error?.message ?? "").not.toMatch(/rulesVersion/);
+    expect((await callTool("rules_get", { role: "boss" })).error?.message).toMatch(/role must be one of/);
+
     const mcpByok = await app.request("https://api.example.test/mcp", {
       method: "POST",
       headers: { "content-type": "application/json", authorization: "Bearer owner-token", "x-papa-org-id": org.id },
