@@ -88,20 +88,20 @@
   /* Centres the words in a button, pill or tag. Put the words in their own
      <span class="centred-label"> inside a flex box that centres its items.
      text-box trims the span to the capital letters and the baseline. The
-     0.1em bottom padding then lifts the words by 0.05em, halfway between the
-     centre of the capitals and the centre of the small letters, so labels in
-     small letters do not look low (owner's pick, 05-12-2026). A browser without
-     text-box gets the same result from the 0.18em padding, measured for Plus
-     Jakarta Sans. A label of digits only adds centred-figure: digits are as
-     tall as capitals, so they stay exactly centred. A label with few tall
-     letters, such as "Approve", may add centred-x: it centres the small
-     letters fully (a 0.1em lift; owner's pick, 05-12-2026). The app uses the same rule.
-     Never centre label text by hand. */
-  .centred-label { line-height: 1; padding-bottom: 0.18em; }
+     0.05em bottom padding makes the span 12px tall at 15px (capitals 11.25px),
+     so the button centres it on a whole pixel and every browser rounds the
+     words to the same place: 16px above the capitals, 17px below the baseline
+     in a 44px button, the closest to even at 1x (owner, 05-12-2026). A browser
+     without text-box gets the same result from the 0.13em padding. A label of
+     digits only adds centred-figure and stays exactly centred. A label with few
+     tall letters, such as "Approve", may add centred-x: it centres the small
+     letters fully (owner's pick). The app uses the same rule. Never centre
+     label text by hand. */
+  .centred-label { line-height: 1; padding-bottom: 0.13em; }
   .centred-label.centred-figure { padding-bottom: 0.08em; }
   .centred-label.centred-x { padding-bottom: 0.28em; }
   @supports (text-box: trim-both cap alphabetic) {
-    .centred-label { padding-bottom: 0.1em; text-box: trim-both cap alphabetic; }
+    .centred-label { padding-bottom: 0.05em; text-box: trim-both cap alphabetic; }
     .centred-label.centred-figure { padding-bottom: 0; }
     .centred-label.centred-x { padding-bottom: 0.2em; }
   }
