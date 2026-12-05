@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
-import type { QaDefect } from "@papa/domain";
-import { deriveQaStatus } from "@papa/domain";
+import { deriveQaStatus, QaDefectSchema, type QaDefect } from "@papa/domain";
 import { createDataApiDb } from "./db/rls.js";
 import { createFalClient, type FalClient } from "./providers/fal.js";
 import { createAwsKmsVault } from "./security/kms-vault.js";
@@ -147,19 +146,14 @@ export async function processRenderMessage(
       ...(logoRef?.mediaKey ? { logo_key: logoRef.mediaKey } : {}),
     });
 
-    const defects: QaDefect[] = [];
-    if (isHeadline) {
-      if (composed.copy_exact !== true) {
-        defects.push({ code: "COPY_MISMATCH", severity: "critical", message: "The text on the ad does not match your words." });
-      }
-      const lc = typeof composed.apca_lc === "number" ? composed.apca_lc : 0;
-      if (lc < 40) {
-        defects.push({
-          code: "APCA_LOW_CONTRAST",
-          severity: "critical",
-          message: `Headline APCA contrast Lc ${lc.toFixed(1)} is below the required 40.0 minimum.`,
-        });
-      }
+    // The pixel step (tools/headline.py) refuses words it cannot set cleanly: low contrast, a hard edge through them,
+    // no fit. Each refusal comes back as a defect. A critical one blocks the final.
+    const defects: QaDefect[] = (Array.isArray(composed.defects) ? composed.defects : []).flatMap((d) => {
+      const parsed = QaDefectSchema.safeParse(d);
+      return parsed.success ? [parsed.data] : [];
+    });
+    if (isHeadline && composed.copy_exact !== true && !defects.some((d) => d.severity === "critical")) {
+      defects.push({ code: "COPY_MISMATCH", severity: "critical", message: "The text on the ad does not match your words." });
     }
     if (!logoRef) {
       defects.push({ code: "LOGO_MISSING", severity: "warning", message: "No verified logo is saved for this brand, so none was placed." });
