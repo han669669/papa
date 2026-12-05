@@ -219,8 +219,10 @@ try {
     })}`;
     // A real outside client listens on a loopback address for the redirect.
     let callback;
+    // Keep only the first redirect with a state: the browser then asks the same server for /favicon.ico.
     const server = createServer((req, res) => {
-      callback = new URL(req.url, EXT_REDIRECT);
+      const hit = new URL(req.url, EXT_REDIRECT);
+      if (!callback && hit.searchParams.has("state")) callback = hit;
       res.end("ok");
     }).listen(8976, "127.0.0.1");
     const extPage = await context.newPage();
