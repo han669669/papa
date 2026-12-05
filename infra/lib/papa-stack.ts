@@ -181,9 +181,30 @@ export class PapaStack extends Stack {
         ]),
       });
       writerCleanup.node.addDependency(expressCluster);
+      // The "Database" resource was made before these fields were read, so its stored answer does not hold them.
+      // A read-only lookup gives them fresh on each deploy.
+      const clusterLookup = new cr.AwsCustomResource(this, "DatabaseLookup", {
+        onUpdate: {
+          service: "RDS",
+          action: "describeDBClusters",
+          parameters: { DBClusterIdentifier: clusterId },
+          physicalResourceId: cr.PhysicalResourceId.of(`${clusterId}-lookup`),
+          outputPaths: ["DBClusters.0.Endpoint", "DBClusters.0.DbClusterResourceId"],
+        },
+        installLatestAwsSdk: false,
+        policy: cr.AwsCustomResourcePolicy.fromStatements([
+          new iam.PolicyStatement({
+            actions: ["rds:DescribeDBClusters"],
+            resources: [
+              this.formatArn({ service: "rds", resource: "cluster", resourceName: clusterId, arnFormat: ArnFormat.COLON_RESOURCE_NAME }),
+            ],
+          }),
+        ]),
+      });
+      clusterLookup.node.addDependency(expressCluster);
       devDb = {
-        endpoint: expressCluster.getResponseField("DBCluster.Endpoint"),
-        resourceId: expressCluster.getResponseField("DBCluster.DbClusterResourceId"),
+        endpoint: clusterLookup.getResponseField("DBClusters.0.Endpoint"),
+        resourceId: clusterLookup.getResponseField("DBClusters.0.DbClusterResourceId"),
       };
       // Backups on a11-dev: 1 day of point-in-time restore. The AWS Free account plan refused a longer
       // period. The account is on a paid plan since 04-12-2026, so a longer period is possible with the owner's yes.
