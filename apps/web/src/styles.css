@@ -190,8 +190,8 @@ a, button, select, summary, label, [role="tab"] {
 }
 
 @layer components {
-  /* Centres the words inside any fixed-height flex box (button, badge, tag)
-     in every browser: caps sit just above the middle, lowercase on it.
-     The same rule as the marketing site. Never centre label text by hand. */
-  .centred-label { line-height: 1; padding-bottom: 0.21em; }
+  /* Centres the words inside any fixed-height flex box (button, badge, tag):
+     capital letters sit in the middle. The same rule and value as the marketing
+     site (see its global.css). Never centre label text by hand. */
+  .centred-label { line-height: 1; padding-bottom: 0.08em; }
 }
