@@ -1,6 +1,6 @@
 # Engine port: a11-adgen into Papa engine v1 and v2
 
-Status: Phase 0 (the map). Owner approved the plan on 05-12-2026. This file is the contract for the port.
+Status: Phase 1 merged (the picture tools, PR 56). Phase 2 in progress: the house recipe prompts and looks (`services/api/src/recipe/house.ts`), then the pixel steps. Owner approved the plan on 05-12-2026. This file is the contract for the port.
 
 ## 1. Goal and decisions
 
