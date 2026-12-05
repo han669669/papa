@@ -69,7 +69,7 @@ const SECTIONS: readonly Section[] = [
     roles: ["writer", "critic", "main"],
     rules: [
       "The option B test. Pick an idea only when all four answers are yes. One idea: the picture and the headline make one point together; cover the headline and the picture still carries half of it; cover the picture and the headline still means something. The buyer's truth: the buyer sees their own behaviour or feeling in it, in words they would use, not a product claim. Calm: one focal product, and every prop and line earns its place. Real: the real product photo, the real logo set in code, and food that matches the brand's own photos.",
-      "Start from one picture device that the product's truth calls for: an object from outside the category, or the product itself made into that object (a zested lemon for over-exfoliated skin, butter on toast for a thick serum). For food, the food itself is the device (a cake from above as a pie chart: \"The only pie chart I like.\").",
+      "Start from one picture device that the product's truth calls for: an object from outside the category, or the product itself made into that object (a zested lemon for over-exfoliated skin, butter on toast for a thick serum). For food, the food itself is the device (a layered cake seen from above and cut as a pie chart).",
       "Point test: the headline names or points at something you can see, or the picture finishes the line.",
       "Local truth: a behaviour that buyers in the brand's market really have. Never name or hint at race, ethnicity or religion, and never a negative association (unlucky, rude, stereotyped).",
       "Real-world truth: every food and pack exists and is handled as in real life (a pouch folds once; a food keeps the shapes it really has). A concept that needs an impossible shape fails at the concept stage, before any render.",
@@ -85,7 +85,7 @@ const SECTIONS: readonly Section[] = [
     roles: ["writer", "critic", "main"],
     rules: [
       "Headline: up to 6 words most of the time, never more than 8. Subline: up to 8 words. Both together: up to 14. The shorter of two equal lines wins. Every HEADLINE ad has a subline: ads without one felt incomplete.",
-      "Voice: the buyer's own plain words, conversational, full words and full stops. A direct question the product answers (\"Why pick just one flavour?\"), a first-person line (\"The only pie chart I like.\"), or a short punch (\"Too slow.\", \"Last one already?\").",
+      "Voice: the buyer's own plain words, conversational, full words and full stops. A direct question the product answers (\"Why choose one?\"), a first-person line (\"My desk drawer's best secret.\"), or a short punch (\"Gone by Tuesday.\").",
       "Do not write clever abstract turns, fragment lists (\"Ten people. Ten slices. Ten dollars.\"), an argument against a rival that the picture cannot show, hype words (unlock, elevate, game-changer), invented urgency, a 'you' diagnosis question, or an exclamation mark without a reason. Generic slogans and average headlines fail.",
       "Only facts from the brand's facts (brand_facts_list), each with its source. No health claim. Price maths must be true and useful.",
       "No dated reference: an old year or an old award sounds outdated. A founding year is fine when it is the idea.",

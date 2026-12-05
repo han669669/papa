@@ -4,9 +4,9 @@ import { CHECK_CODES, houseRules, RULE_ROLES, RULES_VERSION, rulesGate } from ".
 describe("house rules", () => {
   const all = houseRules().rules;
 
-  it("names no client, person or private source (Papa is a public repository)", () => {
-    // Brands and places in the a11-adgen evidence that must not come across, and the owner's own name.
-    for (const word of ["IRVINS", "Zaccha", "B/SKIN", "PopoMama", "Dr. Ora", "Intact", "Oatside", "Allies", "Moom", "Fiddle", "Han", "a11", "Singapore", "kopitiam"]) {
+  it("names no brand, person or batch from the a11-adgen evidence (the rules hold for every workspace)", () => {
+    // Sample-ad brands, places and approved lines in the a11-adgen evidence, and the owner's own name.
+    for (const word of ["IRVINS", "Zaccha", "B/SKIN", "PopoMama", "Dr. Ora", "Intact", "Oatside", "Allies", "Moom", "Fiddle", "Han", "a11", "Singapore", "kopitiam", "pie chart I like", "Too slow", "Last one already"]) {
       expect(new RegExp(`\\b${word.replace(/[./]/g, "\\$&")}\\b`).test(all), word).toBe(false);
     }
   });
