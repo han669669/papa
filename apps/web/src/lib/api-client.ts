@@ -174,7 +174,16 @@ export class PapaApiClient {
   }
 
   listBrands(orgId: string) {
-    return this.request<{ brands: Array<{ id: string; name: string; slug: string }> }>(`/v1/orgs/${orgId}/brands`);
+    return this.request<{ brands: Array<{ id: string; name: string; slug: string; fontFamily?: string | null }> }>(
+      `/v1/orgs/${orgId}/brands`,
+    );
+  }
+
+  updateBrandFont(orgId: string, brandId: string, fontFamily: string | null) {
+    return this.request<{ brand: { id: string; name: string; slug: string; fontFamily: string | null } }>(
+      `/v1/orgs/${orgId}/brands/${brandId}`,
+      { method: "PATCH", body: JSON.stringify({ fontFamily }) },
+    );
   }
 
   createBrand(orgId: string, name: string, slug: string) {

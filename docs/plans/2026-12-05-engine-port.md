@@ -1,6 +1,6 @@
 # Engine port: a11-adgen into Papa engine v1 and v2
 
-Status: Phase 1 merged (the picture tools, PR 56). Phase 2 in progress: the house recipe prompts and looks (`services/api/src/recipe/house.ts`), then the pixel steps. Owner approved the plan on 05-12-2026. This file is the contract for the port.
+Status: Phase 1 merged (the picture tools, PR 56). Phase 2 in progress: the house recipe prompts and looks (PR 57), the a11-adgen finish and headline setting in the pixel steps (PR 60), then the brand font. Owner approved the plan on 05-12-2026. This file is the contract for the port.
 
 ## 1. Goal and decisions
 
@@ -117,5 +117,6 @@ Each phase is its own PR or set of PRs. Nothing deploys to `a11-prod` without th
 
 - The house bar was written for Singapore snack and wellness brands. Most of it is general; the Singapore-only lines stay as examples, not rules.
 - Some steps need a person's eye (draft pick, copy approval). In Papa the customer does them; the app shows the house checks beside each draft.
-- Google Fonts at render time needs network from the Lambda, or a font cache. Phase 1 decides.
+- Google Fonts at render time: decided in Phase 2. The pixel function fetches the brand font by name from Google Fonts only (no VPC, so it has network) and keeps it in `/tmp` while warm. If the font cannot be loaded, the words are set in the house font with a `BRAND_FONT_NOT_USED` warning.
+- `headline.py` has no minimum text size by default: long copy still fits as small text. The copy length limits (creative-playbook §8) go into Phase 3; `--min-head` is the tool's own guard.
 - Papa is public, so the house rules are readable by anyone. a11-adgen is already public, so this adds no new exposure.

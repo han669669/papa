@@ -9,6 +9,7 @@ import {
   type CreateAgentGrantInput,
   type CreateBatchInput,
   type CreateBrandInput,
+  type UpdateBrandInput,
   type CreateExportInput,
   type CreateOrgInput,
   type CreateProductInput,
@@ -73,6 +74,8 @@ export interface BrandRecord {
   orgId: string;
   name: string;
   slug: string;
+  /** A Google Fonts family for the words on the ads; null uses the house font. */
+  fontFamily: string | null;
   status: string;
   createdAt: string;
 }
@@ -383,6 +386,7 @@ export interface PapaStore {
 
   listBrands(orgId: string): Promise<BrandRecord[]>;
   createBrand(orgId: string, actorSub: string, input: CreateBrandInput): Promise<BrandRecord>;
+  updateBrand(orgId: string, actorSub: string, brandId: string, input: UpdateBrandInput): Promise<BrandRecord | null>;
 
   listProducts(orgId: string, brandId?: string): Promise<ProductRecord[]>;
   createProduct(orgId: string, actorSub: string, input: CreateProductInput): Promise<ProductRecord | null>;
@@ -583,12 +587,21 @@ export class MemoryPapaStore implements PapaStore {
       orgId,
       name: input.name,
       slug: input.slug,
+      fontFamily: input.fontFamily ?? null,
       status: "active",
       createdAt: new Date().toISOString(),
     };
     this.brands.push(rec);
     this.enqueueOutbox(orgId, "brand", rec.id, "upsert", brandSearchPayload(rec));
     this.logAudit(orgId, "brand.create", "brand", rec.id, "ok", { actorSub, slug: rec.slug });
+    return rec;
+  }
+
+  async updateBrand(orgId: string, actorSub: string, brandId: string, input: UpdateBrandInput): Promise<BrandRecord | null> {
+    const rec = this.brands.find((b) => b.orgId === orgId && b.id === brandId);
+    if (!rec) return null;
+    rec.fontFamily = input.fontFamily;
+    this.logAudit(orgId, "brand.update", "brand", rec.id, "ok", { actorSub, fontFamily: rec.fontFamily });
     return rec;
   }
 
@@ -1449,7 +1462,10 @@ export class PgPapaStore implements PapaStore {
 
   async createBrand(orgId: string, actorSub: string, input: CreateBrandInput): Promise<BrandRecord> {
     return withTenantTx(this.db, orgId, async (tx) => {
-      const [row] = await tx.insert(brands).values({ orgId, name: input.name, slug: input.slug }).returning();
+      const [row] = await tx
+        .insert(brands)
+        .values({ orgId, name: input.name, slug: input.slug, fontFamily: input.fontFamily ?? null })
+        .returning();
       await tx.insert(searchOutbox).values({
         orgId,
         entityType: "brand",
@@ -1466,6 +1482,26 @@ export class PgPapaStore implements PapaStore {
         metadata: { actorSub, slug: row!.slug },
       });
       return { ...row!, createdAt: row!.createdAt.toISOString() };
+    });
+  }
+
+  async updateBrand(orgId: string, actorSub: string, brandId: string, input: UpdateBrandInput): Promise<BrandRecord | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const [row] = await tx
+        .update(brands)
+        .set({ fontFamily: input.fontFamily })
+        .where(and(eq(brands.orgId, orgId), eq(brands.id, brandId)))
+        .returning();
+      if (!row) return null;
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "brand.update",
+        targetType: "brand",
+        targetId: row.id,
+        outcome: "ok",
+        metadata: { actorSub, fontFamily: row.fontFamily },
+      });
+      return { ...row, createdAt: row.createdAt.toISOString() };
     });
   }
 
