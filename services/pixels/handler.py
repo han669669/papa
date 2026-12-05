@@ -396,7 +396,7 @@ def brand_fonts(family: str | None, headline: str, subline: str | None) -> tuple
                 return path if _file_draws(path, text) else None
         return None
 
-    head = first(HEAD_WEIGHTS, headline)
+    head = first(HEAD_WEIGHTS, headline + headline.upper())  # the house style sets the headline in capitals
     sub = first(SUB_WEIGHTS, subline) if head and subline else head
     if head and sub:
         return head, sub, None
