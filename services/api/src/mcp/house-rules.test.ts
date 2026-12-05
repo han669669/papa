@@ -1,0 +1,44 @@
+import { describe, expect, it } from "vitest";
+import { CHECK_CODES, houseRules, RULE_ROLES, RULES_VERSION, rulesGate } from "./house-rules.js";
+
+describe("house rules", () => {
+  const all = houseRules().rules;
+
+  it("names no client, person or private source (Papa is a public repository)", () => {
+    // Brands and places in the a11-adgen evidence that must not come across, and the owner's own name.
+    for (const word of ["IRVINS", "Zaccha", "B/SKIN", "PopoMama", "Dr. Ora", "Intact", "Oatside", "Allies", "Moom", "Fiddle", "Han", "a11", "Singapore", "kopitiam"]) {
+      expect(new RegExp(`\\b${word.replace(/[./]/g, "\\$&")}\\b`).test(all), word).toBe(false);
+    }
+  });
+
+  it("gives each role its brief, its sections and the defect list; main and all get the flow", () => {
+    for (const role of RULE_ROLES) {
+      const { rules, rulesVersion } = houseRules(role);
+      expect(rulesVersion).toBe(RULES_VERSION);
+      for (const [code] of CHECK_CODES) expect(rules).toContain(`- ${code}: `);
+      expect(rules).toContain("## PR. Product truth");
+    }
+    expect(houseRules("writer").rules).toContain("## Role: writer");
+    expect(houseRules("writer").rules).toContain("## CP. Copy");
+    expect(houseRules("writer").rules).not.toContain("## RE. Renders");
+    expect(houseRules("critic").rules).not.toContain("## RE. Renders");
+    expect(houseRules("art-director").rules).not.toContain("## CP. Copy");
+    expect(houseRules("main").rules).toContain("## Flow: HEADLINE");
+    expect(all).toContain("## Flow: WILD");
+  });
+
+  it("names only tools the Papa MCP server has", () => {
+    const named = new Set(all.match(/\b[a-z]+_[a-z_]+\b/g));
+    const tools = ["rules_get", "brands_list", "brand_update", "products_list", "brand_facts_list", "brand_fact_add", "batch_create", "creatives_list", "creative_record_qa", "creative_set_approval", "creative_promote_final", "creative_render", "creative_media_url", "export_create", "research_search", "share_link_create", "visual_references_list", "visual_reference_create"];
+    const values = ["warm_studio", "colour_block", "real_surface", "phone_photo", "top_down", "review_ready"];
+    for (const n of named) expect([...tools, ...values].includes(n), n).toBe(true);
+  });
+
+  it("gates the creative tools on the current rulesVersion only", () => {
+    expect(rulesGate("brands_list", {})).toBeNull();
+    expect(rulesGate("batch_create", { rulesVersion: RULES_VERSION })).toBeNull();
+    expect(rulesGate("batch_create", {})).toMatch(/needs rulesVersion/);
+    expect(rulesGate("creative_render", { rulesVersion: "00000000" })).toMatch(/changed since you read them/);
+    expect(rulesGate("creative_record_qa", { rulesVersion: "" })).toMatch(/needs rulesVersion/);
+  });
+});
