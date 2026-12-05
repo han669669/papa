@@ -194,8 +194,12 @@ a, button, select, summary, label, [role="tab"] {
      <span className="centred-label"> inside a flex box that centres its items.
      The same rule as the marketing site (see its global.css for why).
      Never centre label text by hand. */
-  .centred-label { line-height: 1; padding-bottom: 0.08em; }
+  .centred-label { line-height: 1; padding-bottom: 0.18em; }
+  .centred-label.centred-figure { padding-bottom: 0.08em; }
+  .centred-label.centred-x { padding-bottom: 0.28em; }
   @supports (text-box: trim-both cap alphabetic) {
-    .centred-label { padding-bottom: 0; text-box: trim-both cap alphabetic; }
+    .centred-label { padding-bottom: 0.1em; text-box: trim-both cap alphabetic; }
+    .centred-label.centred-figure { padding-bottom: 0; }
+    .centred-label.centred-x { padding-bottom: 0.2em; }
   }
 }
