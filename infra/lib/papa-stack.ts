@@ -32,6 +32,7 @@ import * as sqs from "aws-cdk-lib/aws-sqs";
 import * as sfn from "aws-cdk-lib/aws-stepfunctions";
 import * as sfnTasks from "aws-cdk-lib/aws-stepfunctions-tasks";
 import * as cr from "aws-cdk-lib/custom-resources";
+import * as triggers from "aws-cdk-lib/triggers";
 import type { Construct } from "constructs";
 import { ALARM_EMAIL_PARAMETER } from "./github-deploy-stack.js";
 
@@ -105,6 +106,8 @@ export class PapaStack extends Stack {
     let dbClusterArn: string;
     let dbSecretArn: string;
     let grantDataApi: (grantee: iam.IGrantable) => void;
+    // a11-dev only: the express cluster's address and resource id, for the migration runner's IAM sign-in.
+    let devDb: { endpoint: string; resourceId: string } | undefined;
 
     if (!isProd) {
       // CloudFormation's AWS::RDS::DBCluster handler returns RDS 500 with WithExpressConfiguration in ap-southeast-2,
@@ -178,6 +181,10 @@ export class PapaStack extends Stack {
         ]),
       });
       writerCleanup.node.addDependency(expressCluster);
+      devDb = {
+        endpoint: expressCluster.getResponseField("DBCluster.Endpoint"),
+        resourceId: expressCluster.getResponseField("DBCluster.DbClusterResourceId"),
+      };
       // Backups on a11-dev: 1 day of point-in-time restore. The AWS Free account plan refused a longer
       // period. The account is on a paid plan since 04-12-2026, so a longer period is possible with the owner's yes.
 
@@ -657,6 +664,64 @@ function handler(event) {
     grantDataApi(searchIndexer);
     dataKey.grantEncryptDecrypt(searchIndexer);
     searchIndexer.addEventSource(new lambdaEvents.SqsEventSource(searchIndexQueue, { batchSize: 5 }));
+
+    // Database migrations on a11-dev (docs/deploy.md). The express cluster takes IAM sign-in only, so the owner
+    // cannot use the Data API. This function signs in as the owner with an IAM token and applies each new file in
+    // services/api/src/db/migrations once. The trigger runs it whenever its bundle changes (a new file changes it),
+    // before the functions that read the database are updated. A failed migration fails the deploy, which rolls back.
+    // Production stays manual, with the owner's approval.
+    if (devDb) {
+      const migrationsDir = path.join(REPO_ROOT, "services/api/src/db/migrations");
+      const migrateFunction = new lambdaNode.NodejsFunction(this, "MigrateFunction", {
+        entry: path.join(REPO_ROOT, "services/api/src/migrate.ts"),
+        depsLockFilePath: path.join(REPO_ROOT, "package-lock.json"),
+        runtime: lambda.Runtime.NODEJS_26_X,
+        architecture: lambda.Architecture.ARM_64,
+        memorySize: 256,
+        timeout: Duration.minutes(3),
+        logGroup: new logs.LogGroup(this, "MigrateLogGroup", { retention: logRetention, removalPolicy }),
+        environment: {
+          DB_HOST: devDb.endpoint,
+          DB_NAME: "papa",
+          DB_OWNER_USER: "postgres",
+          // Node on Lambda trusts the Amazon RDS certificates only from this bundle.
+          NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
+        },
+        bundling: {
+          format: lambdaNode.OutputFormat.ESM,
+          target: "node22",
+          mainFields: ["module", "main"],
+          sourceMap: true,
+          // pg loads its optional native driver by name. Papa uses the plain JavaScript client.
+          externalModules: ["pg-native"],
+          banner: "import { createRequire } from 'module'; const require = createRequire(import.meta.url);",
+          commandHooks: {
+            beforeBundling: () => [],
+            beforeInstall: () => [],
+            afterBundling: (_inputDir: string, outputDir: string) => [`cp -r "${migrationsDir}" "${outputDir}/migrations"`],
+          },
+        },
+      });
+      migrateFunction.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ["rds-db:connect"],
+          resources: [
+            this.formatArn({
+              service: "rds-db",
+              resource: "dbuser",
+              resourceName: `${devDb.resourceId}/postgres`,
+              arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+            }),
+          ],
+        }),
+      );
+      new triggers.Trigger(this, "MigrateTrigger", {
+        handler: migrateFunction,
+        executeOnHandlerChange: true,
+        executeBefore: [apiFunction, renderWorker, searchIndexer],
+        timeout: Duration.minutes(3),
+      });
+    }
 
     // CloudFormation puts no stack tag on a distribution. The deploy role may clear only caches with this tag.
     for (const distribution of [webDistribution, marketingDistribution]) {
