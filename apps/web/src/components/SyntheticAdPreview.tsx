@@ -76,7 +76,7 @@ export function SyntheticAdPreview({
   const showCopy = treatment === "headline";
 
   return (
-    <div className={`relative h-full w-full overflow-hidden bg-[#1B1C1A] ${light ? "text-white" : "text-[#191B19]"}`}>
+    <div className={`relative h-full w-full overflow-hidden ${light ? "text-white" : "text-[#191B19]"}`}>
       <img
         src={`/samples/${sample}-800.webp`}
         srcSet={`/samples/${sample}-480.webp 480w, /samples/${sample}-800.webp 800w`}

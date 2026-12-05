@@ -1,5 +1,8 @@
 ---
-/** A sample ad. The words and the logo are part of the image. */
+/**
+ * A sample ad. The words and the logo are part of the image.
+ * The image sets the box height and nothing sits behind it, so no dark edge shows at the corners or the bottom (Safari).
+ */
 import { sample, type SampleImage } from "../data/samples";
 
 interface Props {
@@ -12,7 +15,7 @@ const { image, alt, eager = false, class: cls } = Astro.props;
 const { width, height } = sample(image);
 ---
 
-<figure style={`aspect-ratio:${width}/${height}`} class:list={["relative overflow-hidden rounded-[14px] bg-[#1B1C1A]", cls]}>
+<figure class:list={["overflow-hidden rounded-[14px]", cls]}>
   <img
     src={`/samples/${image}-800.webp`}
     srcset={`/samples/${image}-480.webp 480w, /samples/${image}-800.webp 800w`}
@@ -22,6 +25,6 @@ const { width, height } = sample(image);
     alt={alt}
     loading={eager ? "eager" : "lazy"}
     decoding="async"
-    class="absolute inset-0 h-full w-full object-cover"
+    class="block h-auto w-full"
   />
 </figure>
