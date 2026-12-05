@@ -1,4 +1,4 @@
-import type { ApprovalState, ProductionState, QaStatus, Treatment } from "@papa/domain";
+import type { ApprovalState, Look, ProductionState, QaStatus, Treatment } from "@papa/domain";
 
 /**
  * Browser OAuth 2.1 Authorization Code + PKCE (S256) client and typed REST client for Papa.
@@ -244,6 +244,7 @@ export class PapaApiClient {
       title: string;
       headline?: string;
       prompt: string;
+      look?: Look;
     },
   ) {
     return this.request<{

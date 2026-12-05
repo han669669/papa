@@ -155,7 +155,12 @@ const MCP_TOOLS = [
         title: { type: "string" },
         headline: { type: "string" },
         subline: { type: "string" },
-        prompt: { type: "string" },
+        prompt: { type: "string", description: "The scene (headline) or the concept (wild) in plain words. The house recipe adds the product, the look and the fixed rules." },
+        look: {
+          type: "string",
+          enum: ["warm_studio", "colour_block", "real_surface", "phone_photo", "top_down"],
+          description: "Backdrop, light and camera. Default warm_studio. Use a different look for each ad of a set.",
+        },
         verifiedFactIds: { type: "array", items: { type: "string" } },
       },
       required: ["brandId", "productId", "treatment", "title", "prompt"],

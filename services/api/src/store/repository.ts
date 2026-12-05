@@ -17,6 +17,7 @@ import {
   type CreativeStage,
   type OrgRole,
   type ProductionState,
+  type Look,
   type ProviderName,
   type QaDefect,
   type QaStatus,
@@ -138,6 +139,7 @@ export interface CreativeBatchRecord {
   headline: string | null;
   subline: string | null;
   prompt: string;
+  look: Look | null;
   verifiedFactIds: string[];
   productionState: ProductionState;
   createdAt: string;
@@ -757,6 +759,7 @@ export class MemoryPapaStore implements PapaStore {
       headline: input.headline ?? null,
       subline: input.subline ?? null,
       prompt: input.prompt,
+      look: input.look ?? null,
       verifiedFactIds: input.verifiedFactIds,
       productionState: "review_ready",
       createdAt: now,
@@ -1771,6 +1774,7 @@ export class PgPapaStore implements PapaStore {
       return rows.map((r) => ({
         ...r,
         treatment: r.treatment as Treatment,
+        look: r.look as Look | null,
         productionState: r.productionState as ProductionState,
         createdAt: r.createdAt.toISOString(),
       }));
@@ -1824,6 +1828,7 @@ export class PgPapaStore implements PapaStore {
           headline: input.headline ?? null,
           subline: input.subline ?? null,
           prompt: input.prompt,
+          look: input.look ?? null,
           verifiedFactIds: input.verifiedFactIds,
           productionState: "review_ready",
         })
@@ -1860,6 +1865,7 @@ export class PgPapaStore implements PapaStore {
         batch: {
           ...batchRow,
           treatment: batchRow.treatment as Treatment,
+          look: batchRow.look as Look | null,
           productionState: batchRow.productionState as ProductionState,
           createdAt: batchRow.createdAt.toISOString(),
         },
@@ -2141,6 +2147,7 @@ export class PgPapaStore implements PapaStore {
         batch: {
           ...b,
           treatment: b.treatment as Treatment,
+          look: b.look as Look | null,
           productionState: b.productionState as ProductionState,
           createdAt: b.createdAt.toISOString(),
         },
