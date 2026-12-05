@@ -1,7 +1,8 @@
 """Deterministic Python 3.13 pixel Lambda for Papa.
 
 Security invariants:
-- No database credentials, no provider API keys, no outbound internet calls (the tools get only the bundled font).
+- No database credentials, no provider API keys. The one outbound call: the brand's font, by name, from Google Fonts
+  (fonts.googleapis.com for its CSS, then the font file from fonts.gstatic.com only; tools/headline.py google_font).
 - Opaque S3 object keys only (strict regex, zero path traversal).
 - Hard bounds on pixel count and byte size before image decoding.
 """
@@ -15,6 +16,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 import unicodedata
 import zipfile
 from typing import Any
@@ -325,6 +327,12 @@ LOGO_TOP = 0.045
 LOGO_MAX_WIDTH = 0.25
 LOGO_MAX_HEIGHT = 0.07
 INKS = ("191B19", "FBFAF7")
+# The brand font (creative-playbook 7.5). Kept between calls while the function stays warm.
+FONT_CACHE = os.path.join(tempfile.gettempdir(), "papa-fonts")
+FAMILY_RE = re.compile(r"^[A-Za-z0-9]+(?: [A-Za-z0-9]+)*$")
+HEAD_WEIGHTS = (800, 700, 900, 600, 500, 400)  # a heavy headline, else the nearest weight the family has (a display font may have only 400)
+SUB_WEIGHTS = (600, 500, 700, 400, 800)
+FONT_FETCH_SECONDS = 20  # the function has 60 s; a slow font host must not use them all
 
 
 def _run_tool(main: Any, argv: list[str]) -> tuple[bool, str]:
@@ -363,12 +371,50 @@ def _defect(code: str, severity: str, message: str) -> dict[str, str]:
     return {"code": code, "severity": severity, "message": message[:300]}
 
 
+def _file_draws(path: str, text: str) -> bool:
+    try:
+        return _font_draws(ImageFont.truetype(path, 48), text)
+    except OSError:
+        return False
+
+
+def brand_fonts(family: str | None, headline: str, subline: str | None) -> tuple[str, str, dict[str, str] | None]:
+    """The headline and subline font files: the brand's Google font, or the house font and a warning that says why."""
+    if not family:
+        return FONT_PATH, FONT_PATH, _defect("BRAND_FONT_MISSING", "warning", "No brand font is saved, so the words are set in the house font.")
+    if not isinstance(family, str) or len(family) > 60 or not FAMILY_RE.match(family):
+        raise Refused("Invalid font_family.")
+    start = time.monotonic()
+
+    def first(weights: tuple[int, ...], text: str) -> str | None:
+        for w in weights:
+            if time.monotonic() - start > FONT_FETCH_SECONDS:
+                return None
+            path = headline_tool.google_font(family, w, FONT_CACHE)
+            if path:
+                # One weight lacks a letter: the others will too. Stop here.
+                return path if _file_draws(path, text) else None
+        return None
+
+    head = first(HEAD_WEIGHTS, headline)
+    sub = first(SUB_WEIGHTS, subline) if head and subline else head
+    if head and sub:
+        return head, sub, None
+    return FONT_PATH, FONT_PATH, _defect(
+        "BRAND_FONT_NOT_USED",
+        "warning",
+        f"The font {family} could not be loaded from Google Fonts, or it has no letter for a character in your words, "
+        "so the words are set in the house font. Check the name as Google Fonts shows it.",
+    )
+
+
 def house_compose(
     src_path: str,
     dst_path: str,
     headline: str | None = None,
     subline: str | None = None,
     logo_path: str | None = None,
+    font_family: str | None = None,
 ) -> dict[str, Any]:
     """Sets the logo and the approved words with tools/headline.py. Its refusals become QA defects, never a silent pass."""
     width, height = verify_four_by_five(src_path)
@@ -383,8 +429,11 @@ def house_compose(
         logo_args = ["--logo", png, "--logo-width", str(_logo_png(logo_path, png, width, height)), "--logo-top", str(LOGO_TOP)]
 
     if headline:
-        base = ["--in", src_path, "--out", dst_path, "--font", FONT_PATH, "--cache", os.path.join(td, "fonts"),
-                "--headline", headline, "--area", HOUSE_AREA, "--wght", "800", "--sub-wght", "600",
+        head_font, sub_font, font_note = brand_fonts(font_family, headline, subline)
+        if font_note:
+            result["defects"].append(font_note)
+        base = ["--in", src_path, "--out", dst_path, "--font", head_font, "--sub-font", sub_font,
+                "--cache", os.path.join(td, "fonts"), "--headline", headline, "--area", HOUSE_AREA, "--wght", "800", "--sub-wght", "600",
                 "--case", "upper", "--leading", "1.0", "--align", "center"]
         if subline:
             base += ["--subline", subline]
@@ -643,7 +692,7 @@ def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any
                     logo_path = os.path.join(td, "logo.img")
                     _safe_s3_download(s3, bucket, logo_key, logo_path)
                 dst = os.path.join(td, "dst.png")
-                res = house_compose(src, dst, event.get("headline"), event.get("subline"), logo_path)
+                res = house_compose(src, dst, event.get("headline"), event.get("subline"), logo_path, event.get("font_family"))
                 s3.upload_file(dst, bucket, out_key, ExtraArgs={"ContentType": "image/png"})
                 return {**res, "key": key, "output_key": out_key}
 

@@ -32,6 +32,7 @@ export const brands = pgTable("brands", {
     .references(() => organisations.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
   slug: text("slug").notNull(),
+  fontFamily: text("font_family"),
   status: text("status").notNull().default("active"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });

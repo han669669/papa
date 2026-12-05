@@ -204,6 +204,18 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const { brand } = JSON.parse(brandRpc.result.content[0]!.text) as { brand: { id: string } };
     expect(brand.id).toBeTruthy();
 
+    const mcpFont = await app.request("https://api.example.test/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer owner-token", "x-papa-org-id": org.id },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: { name: "brand_update", arguments: { brandId: brand.id, fontFamily: "Bebas Neue" } },
+      }),
+    });
+    expect(await mcpFont.text()).toContain("Bebas Neue");
+
     const mcpByok = await app.request("https://api.example.test/mcp", {
       method: "POST",
       headers: { "content-type": "application/json", authorization: "Bearer owner-token", "x-papa-org-id": org.id },
@@ -504,6 +516,19 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       })
     ).json()) as { brand: { id: string } };
 
+    // The brand font: a Google Fonts name only (it goes into a font URL in the pixel step).
+    const patchFont = (brandId: string, fontFamily: unknown) =>
+      app.request(`https://api.example.test/v1/orgs/${org.id}/brands/${brandId}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+        body: JSON.stringify({ fontFamily }),
+      });
+    expect((await patchFont(brand.id, "DM Sans&text=x")).status).toBe(400);
+    expect((await patchFont("00000000-0000-4000-8000-000000000000", "DM Sans")).status).toBe(404);
+    const fontRes = await patchFont(brand.id, "DM Sans");
+    expect(fontRes.status).toBe(200);
+    expect(((await fontRes.json()) as { brand: { fontFamily: string } }).brand.fontFamily).toBe("DM Sans");
+
     const { product } = (await (
       await app.request(`https://api.example.test/v1/orgs/${org.id}/products`, {
         method: "POST",
@@ -608,6 +633,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     // Redelivery of the same message is a no-op.
     await processRenderMessage(workerDeps, enqueued[0]!);
     expect(composeInputs[0]?.headline).toBe("Freshly roasted.");
+    expect(composeInputs[0]?.font_family).toBe("DM Sans");
     expect(falCalls).toBe(1);
     // The image, and the raw scene that the final starts from.
     expect(uploadedKeys).toHaveLength(2);

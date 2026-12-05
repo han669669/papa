@@ -72,7 +72,8 @@ class TestPixelsHandler(unittest.TestCase):
             self.assertTrue(res["copy_exact"])
             self.assertTrue(res["logo_placed"])
             self.assertEqual(res["ink"], "191B19")
-            self.assertEqual(res["defects"], [])
+            # No brand font saved: the house font, with a warning (never a silent swap).
+            self.assertEqual([d["code"] for d in res["defects"]], ["BRAND_FONT_MISSING"])
             with Image.open(dst) as out:
                 arr = np.asarray(out.convert("RGB"))
                 self.assertEqual(out.size, (1024, 1280))
@@ -90,8 +91,8 @@ class TestPixelsHandler(unittest.TestCase):
             Image.fromarray(arr).save(src)
             res = handler.house_compose(src, dst, "Lunch, sorted.", None, None)
             self.assertFalse(res["copy_exact"])
-            self.assertEqual([d["code"] for d in res["defects"]], ["COPY_ON_EDGE"])
-            self.assertEqual(res["defects"][0]["severity"], "critical")
+            self.assertEqual([d["code"] for d in res["defects"]], ["BRAND_FONT_MISSING", "COPY_ON_EDGE"])
+            self.assertEqual(res["defects"][1]["severity"], "critical")
 
             # Image only: the logo alone. A busy top refuses the logo with a warning, and the ad keeps its scene.
             Image.new("RGB", (1024, 1280), (240, 236, 228)).save(src)
@@ -103,6 +104,39 @@ class TestPixelsHandler(unittest.TestCase):
             self.assertEqual([d["code"] for d in res["defects"]], ["LOGO_NOT_PLACED"])
             with self.assertRaises(handler.Refused):
                 handler.house_compose(src, dst, "x" * 201, None, None)
+
+    def test_brand_font_is_fetched_by_name_or_the_house_font_is_used_with_a_warning(self) -> None:
+        calls: list[tuple[str, int]] = []
+        real = handler.headline_tool.google_font
+        try:
+            # Google Fonts has the family at 700, not 800: the nearest heavy weight is used for the headline.
+            def google_font(family: str, wght: int, cache: str) -> str | None:
+                calls.append((family, wght))
+                return handler.FONT_PATH if wght != 800 else None
+
+            handler.headline_tool.google_font = google_font
+            head, sub, note = handler.brand_fonts("DM Sans", "Lunch, sorted.", "Oats and dates.")
+            self.assertEqual((head, sub, note), (handler.FONT_PATH, handler.FONT_PATH, None))
+            self.assertEqual(calls, [("DM Sans", 800), ("DM Sans", 700), ("DM Sans", 600)])
+
+            # Not on Google Fonts (or no network): the house font and a warning, and the words are still set.
+            handler.headline_tool.google_font = lambda family, wght, cache: None
+            head, _, note = handler.brand_fonts("Not A Real Font", "Lunch, sorted.", None)
+            self.assertEqual(head, handler.FONT_PATH)
+            self.assertEqual((note["code"], note["severity"]), ("BRAND_FONT_NOT_USED", "warning"))
+            with tempfile.TemporaryDirectory() as td:
+                src, dst = os.path.join(td, "src.png"), os.path.join(td, "dst.png")
+                Image.new("RGB", (1024, 1280), (240, 236, 228)).save(src)
+                res = handler.house_compose(src, dst, "Lunch, sorted.", None, None, "Not A Real Font")
+                self.assertTrue(res["copy_exact"])
+                self.assertEqual([d["code"] for d in res["defects"]], ["BRAND_FONT_NOT_USED"])
+
+            # The name goes into a font URL: anything but letters, digits and single spaces is refused.
+            for bad in ("DM Sans&text=x", "../etc", "a" * 61, "DM  Sans"):
+                with self.assertRaises(handler.Refused):
+                    handler.brand_fonts(bad, "Lunch.", None)
+        finally:
+            handler.headline_tool.google_font = real
 
     def test_health_action(self) -> None:
         res = handler.lambda_handler({"action": "health"})

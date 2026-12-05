@@ -4,6 +4,7 @@ import {
   canManageSecretsAndGrants,
   CreateBatchInputSchema,
   CreateBrandInputSchema,
+  UpdateBrandInputSchema,
   CreateExportInputSchema,
   CreateProductInputSchema,
   CreateShareLinkInputSchema,
@@ -72,8 +73,23 @@ const MCP_TOOLS = [
     description: "Create a brand inside the active organisation.",
     inputSchema: {
       type: "object",
-      properties: { name: { type: "string" }, slug: { type: "string" } },
+      properties: {
+        name: { type: "string" },
+        slug: { type: "string" },
+        fontFamily: { type: "string", description: "The brand's font, a Google Fonts family name such as DM Sans." },
+      },
       required: ["name", "slug"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "brand_update",
+    description:
+      "Set the brand's font for the words on its ads: a Google Fonts family name as Google Fonts shows it, such as DM Sans. Read the font from the brand's own site. null clears it, and the ads use the house font.",
+    inputSchema: {
+      type: "object",
+      properties: { brandId: { type: "string" }, fontFamily: { type: ["string", "null"] } },
+      required: ["brandId", "fontFamily"],
       additionalProperties: false,
     },
   },
@@ -480,6 +496,16 @@ export async function handleMcpMessage(
       const parsed = CreateBrandInputSchema.safeParse(args);
       if (!parsed.success) return rpcError(id, -32602, parsed.error.issues[0]?.message ?? "Invalid arguments.");
       return textResult(id, { brand: await ctx.store.createBrand(ctx.orgId, ctx.actorSub, parsed.data) });
+    }
+    if (name === "brand_update") {
+      if (isReadOnly) return rpcError(id, -32001, "Agent grant is read-only.");
+      const brandId = typeof args.brandId === "string" ? args.brandId : "";
+      if (!UUID_RE.test(brandId)) return rpcError(id, -32602, "brandId must be a valid UUID.");
+      const parsed = UpdateBrandInputSchema.safeParse({ fontFamily: args.fontFamily });
+      if (!parsed.success) return rpcError(id, -32602, parsed.error.issues[0]?.message ?? "Invalid arguments.");
+      const brand = await ctx.store.updateBrand(ctx.orgId, ctx.actorSub, brandId, parsed.data);
+      if (!brand) return rpcError(id, -32602, "Brand not found.");
+      return textResult(id, { brand });
     }
     if (name === "products_list") {
       const brandId = typeof args.brandId === "string" ? args.brandId : undefined;

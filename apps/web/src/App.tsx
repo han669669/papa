@@ -95,6 +95,8 @@ interface BrandItem {
   id: string;
   name: string;
   slug: string;
+  /** A Google Fonts family for the words on the ads. None: the house font. */
+  fontFamily?: string | null;
 }
 
 interface ProductItem {
@@ -364,6 +366,7 @@ export function App() {
     },
   ]);
   const [refLabel, setRefLabel] = useState("");
+  const [fontDraft, setFontDraft] = useState("");
   const [refKind, setRefKind] = useState<"product_lock" | "packaging" | "logo">("product_lock");
   const [refProductId, setRefProductId] = useState("");
   const [refFile, setRefFile] = useState<File | null>(null);
@@ -911,6 +914,36 @@ export function App() {
       ...prev.map((c) => (c.id === item.id ? { ...c, promoted: true } : c)),
     ]);
     pushAudit("creative.promote_final", item.title);
+  }
+
+  const activeBrandFont = brands.find((b) => b.id === activeBrandId)?.fontFamily ?? "";
+  useEffect(() => {
+    setFontDraft(activeBrandFont);
+  }, [activeBrandId, activeBrandFont]);
+
+  async function handleSaveFont(e: FormEvent) {
+    e.preventDefault();
+    const name = fontDraft.trim().replace(/\s+/g, " ");
+    const targetBrandId = activeBrandId || brands[0]?.id;
+    if (!targetBrandId) return;
+    if (name && !/^[A-Za-z0-9]+(?: [A-Za-z0-9]+)*$/.test(name)) {
+      setAuthStatusNote("Use the font's name as Google Fonts shows it, e.g. DM Sans.");
+      return;
+    }
+    const fontFamily = name || null;
+    if (liveConfig && accessToken && activeOrgId) {
+      const sid = authSessionRef.current;
+      try {
+        const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
+        await api.updateBrandFont(activeOrgId, targetBrandId, fontFamily);
+        if (authSessionRef.current !== sid) return;
+      } catch {
+        if (authSessionRef.current === sid) setAuthStatusNote("The font was not saved. Try again.");
+        return;
+      }
+    }
+    setBrands((prev) => prev.map((b) => (b.id === targetBrandId ? { ...b, fontFamily } : b)));
+    setAuthStatusNote(fontFamily ? `Font saved: ${fontFamily}.` : "Font cleared. Ads use the house font.");
   }
 
   async function handleAddVisualRef(e: FormEvent) {
@@ -2392,6 +2425,28 @@ export function App() {
                               Upload
                             </Button>
                           </div>
+                        </form>
+                      </div>
+
+                      <div className="mt-4 min-w-0 rounded-[20px] bg-secondary p-5 space-y-4">
+                        <div className="min-w-0">
+                          <h2 className="text-[17px] font-medium tracking-[-0.01em]">Font</h2>
+                          <p className="text-[12px] text-muted-foreground">
+                            The words on your ads use this Google Fonts font. Leave it empty to use ours.
+                          </p>
+                        </div>
+                        <form onSubmit={(e) => void handleSaveFont(e)} className="flex min-w-0 gap-2">
+                          <Input
+                            className="min-w-0 flex-1"
+                            value={fontDraft}
+                            onChange={(e) => setFontDraft(e.target.value)}
+                            placeholder="Font name, e.g. DM Sans"
+                            aria-label="Font name"
+                            maxLength={60}
+                          />
+                          <Button type="submit" variant="secondary" size="default" className="shrink-0">
+                            Save
+                          </Button>
                         </form>
                       </div>
                     </TabsContent>

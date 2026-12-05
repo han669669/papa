@@ -145,11 +145,15 @@ export async function processRenderMessage(
     const logoRef =
       logos.find((ref) => ref.productId === record.batch.productId) ??
       logos.find((ref) => !ref.productId);
+    const fontFamily = isHeadline
+      ? ((await deps.store.listBrands(msg.orgId)).find((b) => b.id === record.batch.brandId)?.fontFamily ?? null)
+      : null;
     const composed = await deps.invokePixels({
       action: "compose_s3",
       key: finishedKey,
       output_key: finalKey,
       ...(isHeadline ? { headline: record.batch.headline, subline: record.batch.subline || undefined } : {}),
+      ...(fontFamily ? { font_family: fontFamily } : {}),
       ...(logoRef?.mediaKey ? { logo_key: logoRef.mediaKey } : {}),
     });
 

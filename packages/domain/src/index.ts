@@ -56,11 +56,26 @@ export const CreateOrgInputSchema = z.object({
 });
 export type CreateOrgInput = z.infer<typeof CreateOrgInputSchema>;
 
+/** A Google Fonts family name, such as "DM Sans". Letters, digits and single spaces only: it goes into a font URL. */
+export const FontFamilySchema = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z0-9]+(?: [A-Za-z0-9]+)*$/, "Use the font's name as Google Fonts shows it, e.g. DM Sans.")
+  .min(2)
+  .max(60);
+
 export const CreateBrandInputSchema = z.object({
   name: z.string().trim().min(2).max(120),
   slug: SlugSchema,
+  fontFamily: FontFamilySchema.optional(),
 });
 export type CreateBrandInput = z.infer<typeof CreateBrandInputSchema>;
+
+/** null clears the font: the ads use the house font again. */
+export const UpdateBrandInputSchema = z.object({
+  fontFamily: FontFamilySchema.nullable(),
+});
+export type UpdateBrandInput = z.infer<typeof UpdateBrandInputSchema>;
 
 export const CreateProductInputSchema = z.object({
   brandId: z.string().uuid(),

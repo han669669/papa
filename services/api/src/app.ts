@@ -22,6 +22,7 @@ import {
   SetApprovalInputSchema,
   ShareDecisionInputSchema,
   StoreByokKeyInputSchema,
+  UpdateBrandInputSchema,
 } from "@papa/domain";
 import { handleMcpMessage } from "./mcp/server.js";
 import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
@@ -273,6 +274,20 @@ export function createApp(config: AppConfig) {
       await config.enqueueSearchIndex(member.orgId).catch(() => {});
     }
     return c.json({ brand }, 201);
+  });
+
+  app.patch("/v1/orgs/:orgId/brands/:brandId", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const brandId = c.req.param("brandId");
+    if (!UUID_RE.test(brandId)) return c.json({ error: "invalid_brand_id" }, 400);
+    const parsed = UpdateBrandInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const brand = await store!.updateBrand(member.orgId, user.sub, brandId, parsed.data);
+    if (!brand) return c.json({ error: "brand_not_found" }, 404);
+    return c.json({ brand });
   });
 
   app.get("/v1/orgs/:orgId/products", async (c) => {
