@@ -224,6 +224,26 @@ const footerGroups = [
       </div>
     </footer>
     <script is:inline>
+      // Moves each button, pill and tag by less than half a pixel onto a whole
+      // screen pixel. Text snaps to whole pixels but a box does not, so a box
+      // that starts on a fraction (from pictures and type above it) shows its
+      // label 1px high or low, and differently per device. On a whole pixel,
+      // .centred-label lands the same way everywhere (owner, 05-12-2026).
+      // Without JavaScript nothing moves.
+      (() => {
+        const snap = () => {
+          const boxes = [...document.querySelectorAll(":is(a, button, span):has(> .centred-label)")]
+            .filter((el) => getComputedStyle(el).position !== "fixed");
+          for (const el of boxes) el.style.translate = "";
+          const dpr = window.devicePixelRatio || 1;
+          const moves = boxes.map((el) => {
+            const y = (el.getBoundingClientRect().top + window.scrollY) * dpr;
+            return (Math.round(y) - y) / dpr;
+          });
+          boxes.forEach((el, i) => { if (Math.abs(moves[i]) > 0.001) el.style.translate = `0 ${moves[i]}px`; });
+        };
+        new ResizeObserver(() => requestAnimationFrame(snap)).observe(document.documentElement);
+      })();
       (() => {
         const root = document.querySelector("[data-menu]");
         if (!root) return;
