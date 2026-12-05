@@ -1690,11 +1690,11 @@ export function App() {
                       >
                         <span
                           aria-hidden="true"
-                          className={`centred-label flex size-6 shrink-0 items-center justify-center rounded-full text-[12px] font-medium ${
+                          className={`flex size-6 shrink-0 items-center justify-center rounded-full text-[12px] font-medium ${
                             st.done ? "bg-[#1F7A7E] text-white" : isNext ? "bg-background text-foreground" : "bg-card text-muted-foreground"
                           }`}
                         >
-                          {st.done ? <Check className="size-3.5" /> : i + 1}
+                          {st.done ? <Check className="size-3.5" /> : <span className="centred-label">{i + 1}</span>}
                         </span>
                         <span className="min-w-0 flex-1">{st.label}</span>
                         <span className="sr-only">{st.done ? "Done" : isNext ? "Next" : "To do"}</span>
@@ -2746,9 +2746,9 @@ export function App() {
                 </div>
 
                 <ol className="space-y-2 text-[13px] text-foreground">
-                  <li className="flex gap-2.5"><span aria-hidden="true" className="centred-label flex size-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-medium">1</span><span>Paste your AI app's client link below and choose its access.</span></li>
-                  <li className="flex gap-2.5"><span aria-hidden="true" className="centred-label flex size-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-medium">2</span><span>In your AI app, add Papa. as a custom connector with this address.</span></li>
-                  <li className="flex gap-2.5"><span aria-hidden="true" className="centred-label flex size-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-medium">3</span><span>Sign in to Papa. when your AI app asks.</span></li>
+                  <li className="flex gap-2.5"><span aria-hidden="true" className="flex size-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-medium"><span className="centred-label">1</span></span><span>Paste your AI app's client link below and choose its access.</span></li>
+                  <li className="flex gap-2.5"><span aria-hidden="true" className="flex size-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-medium"><span className="centred-label">2</span></span><span>In your AI app, add Papa. as a custom connector with this address.</span></li>
+                  <li className="flex gap-2.5"><span aria-hidden="true" className="flex size-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-medium"><span className="centred-label">3</span></span><span>Sign in to Papa. when your AI app asks.</span></li>
                 </ol>
                 {liveConfig ? (
                   <div className="flex min-w-0 items-center gap-2 rounded-xl bg-card px-3 py-2">
