@@ -10,7 +10,13 @@ const { class: cls } = Astro.props;
 
 const tick = `<svg class="h-4 w-4 shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="8" fill="currentColor"/><path d="m4.8 8.2 2.1 2.1 4.3-4.6" stroke="var(--tick, #FBFAF7)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const draftGrid = ["catfiddle-theres-ten", "catfiddle-ten-opinions", "catfiddle-price", "catfiddle-cat-slice", "catfiddle-cat-shadow", "catfiddle-strawberry"] as const satisfies readonly SampleImage[];
-const reviewSet = ["bskin-light-enough", "bskin-glow", "bskin-six-weeks"] as const satisfies readonly SampleImage[];
+const reviewSet = [
+  { image: "bskin-light-enough", approved: true },
+  { image: "bskin-glow", approved: true },
+  { image: "bskin-six-weeks", approved: false },
+] as const satisfies readonly { image: SampleImage; approved: boolean }[];
+// The comment mark for an ad that the client sent back with a note.
+const note = `<svg class="h-4 w-4 shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="8" fill="currentColor"/><circle cx="5" cy="8" r="1" fill="#FBFAF7"/><circle cx="8" cy="8" r="1" fill="#FBFAF7"/><circle cx="11" cy="8" r="1" fill="#FBFAF7"/></svg>`;
 ---
 
 <div class={cls}>
@@ -73,16 +79,19 @@ const reviewSet = ["bskin-light-enough", "bskin-glow", "bskin-six-weeks"] as con
       <h3 class="tile-title">4. Review and approve</h3>
       <p class="tile-sub">Your client approves or asks for changes on one link. No account needed.</p>
       <div class="mt-10 rounded-2xl bg-white p-4 lg:mt-auto">
-        <p class="text-[14px] text-[#6B6D66]">3 ads to review</p>
+        <p class="text-[14px] text-[#6B6D66]">Client review</p>
         <div class="mt-3 grid grid-cols-3 gap-2 text-[6px]">
-          {reviewSet.map((image) => (
-            <AdCard image={image} alt={`Ad for review. ${sample(image).alt}`} class="!rounded-md" />
+          {reviewSet.map(({ image, approved }) => (
+            <div class="relative">
+              <AdCard image={image} alt={`Ad ${approved ? "approved" : "sent back with changes"}. ${sample(image).alt}`} class="!rounded-md" />
+              <span class:list={["absolute bottom-1.5 right-1.5 grid place-items-center rounded-full bg-white p-0.5 shadow-[0_1px_3px_rgba(11,12,11,0.25)]", approved ? "text-[#1F7A7E]" : "text-[#191B19]"]}><Fragment set:html={approved ? tick : note} /></span>
+            </div>
           ))}
         </div>
-        <div class="mt-3 grid grid-cols-2 gap-2 text-[14px] font-medium" aria-hidden="true">
-          <span class="flex h-9 items-center justify-center rounded-[10px] bg-[#191B19] text-[#FBFAF7]"><span class="centred-label">Approve</span></span>
-          <span class="flex h-9 items-center justify-center rounded-[10px] border border-[#DDDAD1]"><span class="centred-label">Ask for changes</span></span>
-        </div>
+        <ul class="mt-3.5 flex flex-wrap gap-x-5 gap-y-1.5 text-[14px]">
+          <li class="inline-flex items-center gap-1.5 whitespace-nowrap text-[#1F7A7E]"><Fragment set:html={tick} /><span class="text-[#191B19]">2 approved</span></li>
+          <li class="inline-flex items-center gap-1.5 whitespace-nowrap text-[#191B19]"><Fragment set:html={note} />1 change asked</li>
+        </ul>
       </div>
     </article>
 
