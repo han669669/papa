@@ -27,15 +27,15 @@ const agents = [
 
 const others = [
   { name: "Superscale", logo: "superscale.webp" },
-  { name: "Parker", logo: "parker.webp" },
+  { name: "Parker", logo: "parker.svg" },
   { name: "Air", logo: "air.webp" },
   { name: "Runway Ads", logo: "runway.webp" },
-  { name: "Runneth", logo: "runneth.webp" },
-  { name: "ElevenCreative", logo: "elevenlabs.webp" },
+  { name: "Runneth", logo: "runneth.svg" },
+  { name: "ElevenCreative", logo: "elevenlabs.svg" },
   { name: "Motion", logo: "motion.webp" },
 ];
 
-const specialist = ["irvins-started-it-all", "oatside-cafe", "bskin-light-enough"] as const satisfies readonly SampleImage[];
+const specialist = ["irvins-started-it-all", "oatside-cafe", "bskin-six-weeks"] as const satisfies readonly SampleImage[];
 
 // Well-known brands shown only to illustrate each product type. None is a Papa. customer. Removed on request.
 // w and h give every logo about the same visual weight in its tile.
@@ -60,7 +60,7 @@ const categories = [
     ],
   },
 ];
-const proofRow = ["oatside-six", "allies-stopped-checking", "irvins-saved-a-bag", "annabella-macarons", "popomama-reset", "durian-gallery", "bskin-glow", "catfiddle-cat-slice", "wongi-snowflake-crisps", "allies-chilli-padi"] as const satisfies readonly SampleImage[];
+const proofRow = ["intact-underwater", "allies-stopped-checking", "nano-armour", "annabella-macarons", "popomama-reset", "durian-gallery", "bskin-glow", "catfiddle-cat-slice", "wongi-snowflake-crisps", "allies-chilli-padi"] as const satisfies readonly SampleImage[];
 const brandCount = new Set(samples.map((s) => s.brand)).size;
 ---
 
