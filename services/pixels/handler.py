@@ -401,7 +401,8 @@ def house_compose(
             if not any("logo" in r for r in reasons):
                 break  # the words failed on their own; dropping the logo cannot help
         # No placement passed: show the scene with no words, and block the final.
-        Image.open(src_path, formats=FORMATS).convert("RGB").save(dst_path, format="PNG")
+        with Image.open(src_path, formats=FORMATS) as scene:
+            scene.convert("RGB").save(dst_path, format="PNG")
         words = next((r for r in reasons if "logo" not in r), reasons[0])
         code = ("COPY_LOW_CONTRAST" if "hard to read" in words else "COPY_ON_EDGE" if "edge runs" in words
                 else "COPY_DOES_NOT_FIT" if "do not fit" in words else "COPY_NOT_PLACED")
@@ -415,7 +416,8 @@ def house_compose(
             result["logo_placed"] = True
             return result
         result["defects"].append(_defect("LOGO_NOT_PLACED", "warning", f"The logo was not placed: {report}"))
-    Image.open(src_path, formats=FORMATS).convert("RGB").save(dst_path, format="PNG")
+    with Image.open(src_path, formats=FORMATS) as scene:
+        scene.convert("RGB").save(dst_path, format="PNG")
     return result
 
 
