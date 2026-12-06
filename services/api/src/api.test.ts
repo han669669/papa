@@ -1099,6 +1099,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(rendered.html).not.toContain("<b>");
     expect(rendered.text).toContain(sent[0]!.link);
     expect(rendered.subject).not.toMatch(/\u202E/);
+    expect(renderInviteMail({ ...sent[0]!, workspaceName: "👩‍💻 Studio" }).subject).toBe("Join 👩‍💻 Studio on Papa.");
     // A long name is cut between characters, never inside one.
     const long = renderInviteMail({ ...sent[0]!, workspaceName: "🍋".repeat(100) });
     expect(long.subject).toBe(`Join ${"🍋".repeat(80)} on Papa.`);

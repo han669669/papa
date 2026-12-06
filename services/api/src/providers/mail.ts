@@ -15,11 +15,11 @@ const escapeHtml = (s: string) =>
 
 /** A workspace name is customer text. It goes into mail as one short line, with no line break or control character. */
 const oneLine = (s: string) =>
-  // Control characters become a space. Format characters (bidi overrides, zero-width marks) are removed:
-  // they could reorder or hide the text around the name.
+  // Control characters become a space. Format characters (bidi overrides, invisible marks) are removed: they could
+  // reorder or hide the text around the name. The two joiners stay, because emoji and some scripts need them.
   Array.from(
     s
-      .replace(/\p{Cf}+/gu, "")
+      .replace(/[^\P{Cf}\u200C\u200D]+/gu, "")
       .replace(/[\p{Cc}\u2028\u2029]+/gu, " ")
       .replace(/\s+/g, " ")
       .trim(),
