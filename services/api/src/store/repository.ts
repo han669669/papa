@@ -556,9 +556,9 @@ function refineRefusal(
   input: RefineCreativeInput,
 ): RefineRefusal | null {
   if (creative.stage !== "draft") return "not_draft";
+  if (renderIsRunning(creative.productionState, creative.updatedAt)) return "busy";
   if (!creative.mediaKey) return "no_image";
   if (creative.refinementRound >= INCLUDED_REFINEMENT_ROUNDS) return "round_used";
-  if (renderIsRunning(creative.productionState, creative.updatedAt)) return "busy";
   if (creative.treatment !== "headline" && (input.headline !== undefined || input.subline !== undefined)) return "no_headline";
   return null;
 }

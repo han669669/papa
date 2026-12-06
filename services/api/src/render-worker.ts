@@ -72,6 +72,10 @@ export async function processRenderMessage(
       return;
     }
 
+    // Read now: the store may hand back the same record after the job completes, with the new image on it.
+    const replacedKey = record.creative.mediaKey;
+    const keptKey = record.creative.previousMediaKey;
+
     const falKey = await deps.store.getDecryptedByokKey(msg.orgId, "fal");
     if (!falKey) {
       await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, "Missing fal.ai BYOK API key.");
@@ -209,9 +213,8 @@ export async function processRenderMessage(
     );
     // A new render replaces the image, so the old object must not stay in storage.
     // The image from before a refinement round is the one exception: it is kept to compare.
-    const previousKey = record.creative.mediaKey;
-    if (deps.deleteMedia && previousKey && previousKey !== finalKey && previousKey !== record.creative.previousMediaKey) {
-      await deps.deleteMedia(previousKey).catch(() => {});
+    if (deps.deleteMedia && replacedKey && replacedKey !== finalKey && replacedKey !== keptKey) {
+      await deps.deleteMedia(replacedKey).catch(() => {});
     }
   } catch (err) {
     if (deps.deleteMedia) {
