@@ -1185,9 +1185,11 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const audit = (await store.listAuditEvents(org.id)).map((e) => e.action);
     expect(audit).toEqual(expect.arrayContaining(["invite.create", "invite.accept", "invite.revoke", "member.role", "member.remove"]));
 
-    const migration = readFileSync(path.join(__dirname, "db/migrations/0006_org_invites.sql"), "utf8");
+    const migration = readFileSync(path.join(__dirname, "db/migrations/0008_org_invites.sql"), "utf8");
     expect(migration).toContain("ALTER TABLE org_invites FORCE ROW LEVEL SECURITY");
     expect(migration).toContain("WITH CHECK (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid)");
+    // The invite token alone gives a read of one row. It gives no write and no delete.
+    expect(migration).toMatch(/CREATE POLICY org_invites_token_read ON org_invites\s+FOR SELECT/);
   });
 
   it("keeps approved copy out of the scene prompt without cutting other words", () => {

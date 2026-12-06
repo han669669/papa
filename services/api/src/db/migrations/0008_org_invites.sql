@@ -1,6 +1,6 @@
 -- Papa. additive migration: invites to a workspace, with FORCE RLS.
 -- Prerequisite: rls-init.sql (creates organisations, org_memberships and the papa_app role) must be applied first.
--- Transactional and idempotent. Never drops existing policies.
+-- Transactional and idempotent. It replaces only its own two policies on org_invites.
 
 BEGIN;
 
@@ -22,28 +22,23 @@ CREATE INDEX IF NOT EXISTS idx_org_invites_org_id ON org_invites (org_id);
 ALTER TABLE org_invites ENABLE ROW LEVEL SECURITY;
 ALTER TABLE org_invites FORCE ROW LEVEL SECURITY;
 
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies
-    WHERE schemaname = current_schema() AND tablename = 'org_invites' AND policyname = 'org_invites_tenant_isolation'
-  ) THEN
-    -- A member of the workspace sees its invites. The holder of a pending, unexpired token sees that one invite,
-    -- so a person who is not yet a member can accept it. Writes always need the workspace setting.
-    CREATE POLICY org_invites_tenant_isolation ON org_invites
-      USING (
-        org_id = NULLIF(current_setting('app.org_id', true), '')::uuid
-        OR (
-          NULLIF(current_setting('app.invite_token_hash', true), '') IS NOT NULL
-          AND token_hash = current_setting('app.invite_token_hash', true)
-          AND status = 'pending'
-          AND expires_at > now()
-        )
-      )
-      WITH CHECK (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid);
-  END IF;
-END
-$$;
+-- A member of the workspace reads and writes its invites.
+DROP POLICY IF EXISTS org_invites_tenant_isolation ON org_invites;
+CREATE POLICY org_invites_tenant_isolation ON org_invites
+  USING (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid)
+  WITH CHECK (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid);
+
+-- The holder of a pending, unexpired token reads that one invite, so a person who is not yet a member
+-- can accept it. Read only: the token alone cannot change or delete the row.
+DROP POLICY IF EXISTS org_invites_token_read ON org_invites;
+CREATE POLICY org_invites_token_read ON org_invites
+  FOR SELECT
+  USING (
+    NULLIF(current_setting('app.invite_token_hash', true), '') IS NOT NULL
+    AND token_hash = current_setting('app.invite_token_hash', true)
+    AND status = 'pending'
+    AND expires_at > now()
+  );
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON org_invites TO papa_app;
 
