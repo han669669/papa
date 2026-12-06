@@ -26,7 +26,7 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 
 | Item | State |
 |---|---|
-| Members, invites by link, roles (Owner, Admin, Member) | In review. Migration `0008_org_invites.sql` runs in the deploy from `main`. People are managed in the browser only; MCP has no tool for it yet. |
+| Members, invites by link, roles (Owner, Admin, Member) | Merged and deployed (PR #63, 06-12-2026), migration `0008_org_invites.sql` applied by the deploy. Live test on that deploy: 22 of 23; the people step failed on a doubled "People" title in a Member's Settings. The pull request that carries this line fixes the title. Run `npm run test:e2e:live` after its deploy, then move this row to the done list. People are managed in the browser only; MCP has no tool for it yet. |
 
 ## Next, in this order
 
