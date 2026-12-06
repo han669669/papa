@@ -60,6 +60,8 @@ Buying media. Publishing to ad accounts. Claims invented by Papa. A generic imag
 - a11-dev keeps 1 day of database backups. Production is set to 35 days.
 - The AWS account runs 1,000 Lambda requests at a time (AWS raised the limit, 06-12-2026).
 - Code review is cubic (cubic.dev). It reviews each pull request by itself. Public repositories have 80,000 lines a month.
+- cubic's free plan does not review a pull request that a bot opens. Devin opens pull requests under the owner's GitHub account (Devin setting "Pull request author: User", owner, 06-12-2026). If a pull request shows a bot as its author, open a new one under the owner's account.
+- If cubic does not start by itself, comment `@cubic-dev-ai review this pull request` on the pull request.
 - Mail: Amazon SES sends from `han@heypapa.pro` with production access. The owner's one mailbox is at Purelymail.
 - Run CDK synth and deploy one after the other. Both write to `infra/cdk.out`.
 - A second session does the marketing site copy and design. Read its merged pull requests before you change `apps/marketing`.

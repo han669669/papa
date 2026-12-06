@@ -31,7 +31,8 @@ Read `docs/progress.md` next: what is done, in work, next and parked. Update it 
    - Never run `cdk deploy` against `a11-dev` from a branch or your own machine. Only the Deploy a11-dev workflow deploys, from `main`. The next deploy from `main` deletes anything that `main` does not have (this deleted the mail records on 04-12-2026). Merge a stack change first, then let the workflow deploy it (owner, 05-12-2026).
 4. Keep `a11-wild` and `a11-adgen` untouched. To read a11-wild showcase assets, use the active `a11-wild` MCP server, never the legacy `a11-adgen` one.
 5. No Parallel or fal spend without the owner's yes. The live E2E (`npm run test:e2e:live`) is exempt (owner, 04-12-2026).
-6. Merge your own pull request, without asking, when CI, the cubic code review (cubic.dev, 0 open findings on the newest commit) and the live test (`npm run test:e2e:live` on `a11-dev`) are clean. Never claim a merge or a deploy you have not seen confirmed by a tool.
+6. Merge your own pull request, without asking, when CI and the cubic code review (cubic.dev, 0 open findings on the newest commit) are clean. After the merge deploys `a11-dev`, run the live test (`npm run test:e2e:live`) and fix a failure at once in a new pull request. Never claim a merge or a deploy you have not seen confirmed by a tool.
+   - cubic reviews only a pull request that a person opens. Open each pull request under the owner's GitHub account, not a bot account. If cubic does not start by itself, comment `@cubic-dev-ai review this pull request`.
 7. Before you push a visible change, check it at 320, 390, 768, 1024 and 1440px wide: no sideways scrolling, no clipped or wrapped labels, no broken images. Measure alignment from screenshots (4x zoom); do not judge it by eye. Agents cannot test Safari or a Mac. After the deploy, ask the owner to check the change in Safari and Brave after a hard reload.
 
 ## 4. Positioning and copy (marketing site)
