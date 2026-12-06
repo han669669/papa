@@ -19,6 +19,7 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 - Invite emails: an invite is emailed from `han@heypapa.pro` through Amazon SES; the link is also shown once to copy. 20 invites a workspace in any 24 hours. Bounced and complaining addresses are suppressed, with alarms at a 5% bounce rate and a 0.25% complaint rate. Proven on 06-12-2026 (PR #65): the live test's invite was sent by the deployed app to the Amazon SES test mailbox (23 of 23 steps, run without the provider keys). Delivery to a real inbox is proven: one test mail in the invite layout went to `han@heypapa.pro`, and the owner confirmed on 06-12-2026 that it arrived in the inbox, not in spam.
 - Uploads from an AI: `visual_reference_create` answers a 5-minute upload address, the AI sends the file with one PUT, then calls `visual_reference_verify`. The check runs on a private copy that the upload address cannot write to, reads the real bytes, and decides an image once. Full live test 42 of 42 on 06-12-2026 (PR #66), with `PAPA_E2E_FAL_KEY` and `PAPA_E2E_PARALLEL_KEY` set; without them only 23 steps run and no image is made.
 - The words of a HEADLINE ad sit above a tall product: the pixel step tries the area from 15% to 42% of the height, then a shorter one that ends at 33%, and refuses the words only if both fail. Proven on 06-12-2026 (PR #69): the full live test passed 42 of 42 three times in a row, with no draft made twice.
+- Campaigns: a campaign groups the briefs for one product in one market (Singapore, Australia, United Kingdom, United States or another). A brief can sit in an active campaign; an archived campaign keeps its briefs and takes no new one. Browser API, MCP tools (`campaign_list`, `campaign_create`, `campaign_update`) and the "New brief" form. The database keeps a campaign and its briefs in one workspace, brand and product. The market is recorded only: no claim rule reads it yet. Proven on 06-12-2026 (PR #70): the full live test passed 43 of 43 with the keys.
 - Downloads: PNG, JPEG, and a ZIP of approved finals.
 - MCP server: tools for the workspace, briefs, images, research and downloads.
 - Sign-in, the custom domain, the marketing site and the workspace.
@@ -30,12 +31,12 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 
 | Item | State |
 |---|---|
-| Campaigns | In review. A campaign groups the briefs for one product in one market (Singapore, Australia, United Kingdom, United States or another). A brief can sit in an active campaign; an archived campaign keeps its briefs and takes no new one. Browser API, MCP tools `campaign_list`, `campaign_create` and `campaign_update`, and the "New brief" form. Database file `0009_campaigns.sql`. Not yet proven live. The market is recorded; no claim rule reads it yet. The live test has 43 steps; the brand and campaign steps cost nothing and now run without the image key too. |
-| Structured change requests and a refinement round | Next, in its own pull request after Campaigns. |
+| Structured change requests | In review. "Ask for changes" takes points: each names one of eight kinds (composition, lighting, colour, product accuracy, typography, headline, brand fit, creative direction) and may carry a note. It works in the workspace, on the client review link and over MCP (`creative_set_approval` with `changes`, `change_requests_list`, `change_request_resolve`). Each point keeps who asked, the image version seen and its state (open, done, dismissed), and is in Activity and in the workspace download. Not proven live until the merge deploys and the live test runs (44 steps). |
+| Refinement round | Next, in its own pull request: one included round per draft. A person or their AI writes the revised scene or words, Papa. makes the image again and keeps the earlier one to compare. |
 
 ## Next, in this order
 
-1. Structured change requests and a refinement round (Campaigns is in review).
+1. A refinement round (structured change requests are in review).
 2. MCP: report a refused tool call as an `isError` tool result on every tool.
 3. Automatic MCP client registration, proven per client.
 4. Audit gaps: required MFA for Owner and Admin, 60-second signed links, fuller Activity, deletion and recovery, several finals per brief, export with uploads.

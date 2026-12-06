@@ -1,4 +1,17 @@
-import type { ApprovalState, CampaignStatus, Look, ProductionState, QaStatus, TargetMarket, Treatment } from "@papa/domain";
+import type { ApprovalState, CampaignStatus, ChangeCategory, ChangePoint, ChangeRequestStatus, Look, ProductionState, QaStatus, TargetMarket, Treatment } from "@papa/domain";
+
+/** One point a person asked to change on one ad. */
+export interface ChangeRequest {
+  id: string;
+  creativeId: string;
+  category: ChangeCategory;
+  note: string | null;
+  status: ChangeRequestStatus;
+  /** "review_link": a client asked, and actor is the name of the link. */
+  source: "workspace" | "review_link";
+  actor: string;
+  createdAt: string;
+}
 
 export interface Campaign {
   id: string;
@@ -365,6 +378,7 @@ export class PapaApiClient {
     creativeId: string,
     approvalState: "approved" | "changes_requested" | "rejected",
     reviewedMediaKey?: string,
+    ask?: { note?: string; changes?: ChangePoint[] },
   ) {
     return this.request<{
       creative: {
@@ -376,7 +390,20 @@ export class PapaApiClient {
       };
     }>(`/v1/orgs/${orgId}/creatives/${creativeId}/approval`, {
       method: "POST",
-      body: JSON.stringify({ approvalState, reviewedMediaKey }),
+      body: JSON.stringify({ approvalState, reviewedMediaKey, ...ask }),
+    });
+  }
+
+  listChangeRequests(orgId: string, creativeId: string) {
+    return this.request<{ changeRequests: ChangeRequest[] }>(
+      `/v1/orgs/${orgId}/change-requests?creativeId=${encodeURIComponent(creativeId)}`,
+    );
+  }
+
+  resolveChangeRequest(orgId: string, changeRequestId: string, status: ChangeRequestStatus) {
+    return this.request<{ changeRequest: ChangeRequest }>(`/v1/orgs/${orgId}/change-requests/${changeRequestId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
     });
   }
 

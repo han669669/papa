@@ -3,6 +3,8 @@ import {
   canPromoteToFinal,
   OUTPUT_TARGETS,
   type ApprovalState,
+  type ChangeCategory,
+  type ChangeRequestStatus,
   type ProductionState,
   type Look,
   type ProviderName,
@@ -39,6 +41,7 @@ import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SyntheticAdPreview } from "@/components/SyntheticAdPreview";
+import { ChangeKindPicker, changeKindLabel, changePoints } from "@/components/ChangeKinds";
 import { Logo } from "@/components/Logo";
 import {
   clearStoredAccessToken,
@@ -47,6 +50,7 @@ import {
   ApiRequestError,
   hasInviteToken,
   type Campaign,
+  type ChangeRequest,
   type MemberRole,
   PapaApiClient,
   readInviteToken,
@@ -221,6 +225,8 @@ const ACTIVITY_LABELS: Record<string, string> = {
   "creative.approved": "Approved",
   "creative.changes_requested": "Changes asked",
   "creative.approval": "Decision saved",
+  "change_request.create": "Change points saved",
+  "change_request.resolve": "Change point marked",
   "creative.promote_final": "Full-size ad made",
   "visual_reference.create": "Photo added",
   "invite.create": "Person invited",
@@ -312,6 +318,11 @@ export function App() {
   const [batchPreset, setBatchPreset] = useState<"focused" | "standard" | "expanded">("standard");
   const [batchLook, setBatchLook] = useState<Look>("warm_studio");
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
+  // The points asked on the ads opened in this visit, and the "ask for changes" form of the open ad.
+  const [changeRequests, setChangeRequests] = useState<ChangeRequest[]>([]);
+  const [askingFor, setAskingFor] = useState<string | null>(null);
+  const [askKinds, setAskKinds] = useState<ChangeCategory[]>([]);
+  const [askNote, setAskNote] = useState("");
   const briefInFlight = useRef(false);
   const campaignAttempt = useRef<{ key: string; id: string } | null>(null);
   // "" is no campaign, NEW_CAMPAIGN makes one with the brief, any other value is a campaign id.
@@ -708,6 +719,12 @@ export function App() {
     ]);
   }
 
+  function closeAsk() {
+    setAskingFor(null);
+    setAskKinds([]);
+    setAskNote("");
+  }
+
   function handleSignOut() {
     authSessionRef.current += 1;
     clearStoredAccessToken();
@@ -735,6 +752,8 @@ export function App() {
     setBatchProductId("");
     setBatches([]);
     setCampaigns([]);
+    setChangeRequests([]);
+    closeAsk();
     campaignAttempt.current = null;
     setBatchCampaign("");
     setCampaignName("");
@@ -994,14 +1013,50 @@ export function App() {
     }
   }
 
-  async function handleSetApproval(id: string, approvalState: ApprovalState): Promise<boolean> {
+  async function loadChangeRequests(creativeId: string) {
+    if (!liveConfig || !accessToken || !activeOrgId) return;
+    const sid = authSessionRef.current;
+    try {
+      const res = await new PapaApiClient(liveConfig.apiUrl, accessToken).listChangeRequests(activeOrgId, creativeId);
+      if (authSessionRef.current !== sid) return;
+      setChangeRequests((prev) => [...res.changeRequests, ...prev.filter((r) => r.creativeId !== creativeId)]);
+    } catch {
+      // The list is extra. The ad still opens without it.
+    }
+  }
+
+  async function handleResolveChange(request: ChangeRequest, status: ChangeRequestStatus) {
+    const sid = authSessionRef.current;
+    if (liveConfig && accessToken && activeOrgId) {
+      try {
+        await new PapaApiClient(liveConfig.apiUrl, accessToken).resolveChangeRequest(activeOrgId, request.id, status);
+      } catch {
+        if (authSessionRef.current === sid) setAuthStatusNote("Couldn't save that. Try again.");
+        return;
+      }
+      if (authSessionRef.current !== sid) return;
+    }
+    setChangeRequests((prev) => prev.map((r) => (r.id === request.id ? { ...r, status } : r)));
+  }
+
+  async function handleSetApproval(
+    id: string,
+    approvalState: ApprovalState,
+    ask?: { kinds: ChangeCategory[]; note: string },
+  ): Promise<boolean> {
+    const note = ask?.note.trim() ?? "";
+    const changes = ask ? changePoints(ask.kinds, note) : [];
     const sid = authSessionRef.current;
     if (liveConfig && accessToken && activeOrgId) {
       if (approvalState === "pending") return false;
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
-        const res = await api.setApproval(activeOrgId, id, approvalState, shownMediaKeysRef.current[id]);
+        const res = await api.setApproval(activeOrgId, id, approvalState, shownMediaKeysRef.current[id], {
+          ...(note ? { note } : {}),
+          ...(changes.length ? { changes } : {}),
+        });
         if (authSessionRef.current !== sid) return false;
+        if (changes.length) void loadChangeRequests(id);
         setCreatives((prev) =>
           prev.map((c) =>
             c.id === id
@@ -1029,7 +1084,21 @@ export function App() {
         return false;
       }
     }
-    setCreatives((prev) => prev.map((c) => (c.id === id ? { ...c, approvalState } : c)));
+    setCreatives((prev) => prev.map((c) => (c.id === id ? { ...c, approvalState, approvalNote: note || null } : c)));
+    const askedAt = new Date().toISOString();
+    setChangeRequests((prev) => [
+      ...changes.map((point, i) => ({
+        id: `cr-${Date.now()}-${i}`,
+        creativeId: id,
+        category: point.category,
+        note: point.note ?? null,
+        status: "open" as const,
+        source: "workspace" as const,
+        actor: "you",
+        createdAt: askedAt,
+      })),
+      ...prev,
+    ]);
     pushAudit(approvalState === "approved" ? "creative.approved" : "creative.changes_requested", draftTitle(id));
     return true;
   }
@@ -1588,7 +1657,9 @@ export function App() {
 
   async function handleOpenLightbox(creativeId: string) {
     setLightboxCreativeId(creativeId);
+    closeAsk();
     if (!liveConfig || !accessToken || !activeOrgId) return;
+    void loadChangeRequests(creativeId);
     const sid = authSessionRef.current;
     try {
       const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
@@ -1822,9 +1893,10 @@ export function App() {
                 go: () => setShowNewDraft(true),
               };
 
-  async function decide(id: string, approvalState: ApprovalState) {
-    const saved = await handleSetApproval(id, approvalState);
+  async function decide(id: string, approvalState: ApprovalState, ask?: { kinds: ChangeCategory[]; note: string }) {
+    const saved = await handleSetApproval(id, approvalState, ask);
     if (!saved) return;
+    closeAsk();
     const next = brandCreatives.find((c) => c.id !== id && isNeedsDecision(c));
     if (next) void handleOpenLightbox(next.id);
     else setLightboxCreativeId(null);
@@ -3477,7 +3549,9 @@ export function App() {
                       ["Text is easy to read", c.apcaLc ? `${c.apcaLc >= 40 ? "Yes" : "No"} (contrast ${Math.round(c.apcaLc)})` : "Not measured", c.apcaLc ? c.apcaLc >= 40 : null],
                       ["Decision", c.approvalState === "approved" ? "Approved" : c.approvalState === "changes_requested" ? "Changes asked" : "Waiting for you", c.approvalState === "approved" ? true : c.approvalState === "changes_requested" ? false : null],
                     ];
+                    const asked = changeRequests.filter((r) => r.creativeId === c.id && r.status !== "dismissed");
                     return (
+                      <>
                       <ul className="divide-y divide-border overflow-hidden rounded-2xl bg-secondary text-[13px]">
                         {rows.map(([label, value, ok]) => (
                           <li key={label} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
@@ -3488,12 +3562,45 @@ export function App() {
                             </span>
                           </li>
                         ))}
-                        {c.approvalState === "changes_requested" && c.approvalNote && (
+                        {c.approvalState === "changes_requested" && c.approvalNote && asked.length === 0 && (
                           <li dir="auto" className="whitespace-pre-wrap break-words px-3.5 py-2.5 text-muted-foreground">
                             {c.approvalNote}
                           </li>
                         )}
                       </ul>
+                      {asked.length > 0 && (
+                        <section aria-label="Changes asked" className="space-y-2">
+                          <h3 className="text-[12px] font-medium text-muted-foreground">Changes asked</h3>
+                          <ul className="divide-y divide-border overflow-hidden rounded-2xl bg-secondary text-[13px]">
+                            {asked.map((r, i) => {
+                              // Kinds sent together share one note. It is shown once, under the first.
+                              const before = asked[i - 1];
+                              const sameAsk = before && before.note === r.note && before.actor === r.actor && before.createdAt === r.createdAt;
+                              return (
+                              <li key={r.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                                <div className={`min-w-0 ${r.status === "open" ? "" : "text-muted-foreground line-through"}`}>
+                                  <p className="font-medium">{changeKindLabel(r.category)}</p>
+                                  {r.note && !sameAsk && (
+                                    <p dir="auto" className="whitespace-pre-wrap break-words text-muted-foreground">{r.note}</p>
+                                  )}
+                                  {r.source === "review_link" && !sameAsk && (
+                                    <p dir="auto" className="break-words text-[12px] text-muted-foreground">Client, {r.actor}</p>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  className="min-h-11 shrink-0 px-1 text-[13px] font-medium text-[#1F7A7E] underline-offset-2 hover:underline"
+                                  onClick={() => void handleResolveChange(r, r.status === "open" ? "done" : "open")}
+                                >
+                                  {r.status === "open" ? "Mark done" : "Open again"}
+                                </button>
+                              </li>
+                              );
+                            })}
+                          </ul>
+                        </section>
+                      )}
+                      </>
                     );
                   })()}
                 </div>
@@ -3514,6 +3621,40 @@ export function App() {
                         {hasImage ? "Make the image again" : "Make image"}
                       </Button>
                     );
+                    if (askingFor === c.id) {
+                      return (
+                        <form
+                          className="space-y-2.5"
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            void decide(c.id, "changes_requested", { kinds: askKinds, note: askNote });
+                          }}
+                        >
+                          <p className="text-[13px] text-muted-foreground">What is it about?</p>
+                          <ChangeKindPicker value={askKinds} onChange={setAskKinds} />
+                          <Label htmlFor="ask-note" className="block pt-1 text-[13px] text-muted-foreground">
+                            What should change?
+                          </Label>
+                          <textarea
+                            id="ask-note"
+                            value={askNote}
+                            onChange={(event) => setAskNote(event.target.value)}
+                            maxLength={500}
+                            rows={3}
+                            required={askKinds.length === 0}
+                            className="block w-full rounded-2xl border border-border bg-background p-3 text-[16px] outline-none focus-visible:border-foreground"
+                          />
+                          <div className="grid grid-cols-2 gap-2">
+                            <Button type="button" variant="secondary" size="default" onClick={closeAsk}>
+                              Back
+                            </Button>
+                            <Button type="submit" variant="primary" size="default">
+                              Send
+                            </Button>
+                          </div>
+                        </form>
+                      );
+                    }
                     if (isLiveConnected && !hasImage) {
                       return (
                         <>
@@ -3543,7 +3684,7 @@ export function App() {
                           </Button>
                           {c.stage === "final" && (
                             <>
-                              <Button variant="ghost" size="default" className="w-full" onClick={() => void decide(c.id, "changes_requested")}>
+                              <Button variant="ghost" size="default" className="w-full" onClick={() => setAskingFor(c.id)}>
                                 Ask for changes instead
                               </Button>
                               {remake}
@@ -3563,7 +3704,7 @@ export function App() {
                           <Button variant="primary" size="default" className="w-full" disabled={!canFinal} onClick={() => void handlePromoteFinal(c)}>
                             Make final (1536 × 1920)
                           </Button>
-                          <Button variant="ghost" size="default" className="w-full" onClick={() => void decide(c.id, "changes_requested")}>
+                          <Button variant="ghost" size="default" className="w-full" onClick={() => setAskingFor(c.id)}>
                             Ask for changes instead
                           </Button>
                           {remake}
@@ -3579,7 +3720,7 @@ export function App() {
                           <Button variant="primary" size="default" leadingIcon={CheckCircle2} onClick={() => void decide(c.id, "approved")}>
                             Approve
                           </Button>
-                          <Button variant="secondary" size="default" onClick={() => void decide(c.id, "changes_requested")}>
+                          <Button variant="secondary" size="default" onClick={() => setAskingFor(c.id)}>
                             Ask for changes
                           </Button>
                         </div>

@@ -546,6 +546,12 @@ try {
       const outside = await decide("00000000-0000-4000-8000-000000000000", { decision: "approved", imageVersion: final.imageVersion });
       expect(outside.status === 404, `client decision outside the shared brief -> ${outside.status}`);
 
+      // The client asks for a change with a kind. It is saved under the link name. The tap below then approves.
+      const clientAsk = await decide(finalId, { decision: "changes_requested", imageVersion: final.imageVersion, changes: [{ category: "brand_fit", note: "E2E: not our tone." }] });
+      expect(clientAsk.status === 200, `client ask for changes -> ${clientAsk.status}`);
+      const fromClient = (await get(`/change-requests?creativeId=${finalId}`)).json.changeRequests?.[0];
+      expect(fromClient?.source === "review_link" && fromClient.actor === "E2E client review" && fromClient.category === "brand_fit", `client change point -> ${JSON.stringify(fromClient).slice(0, 200)}`);
+
       const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
       const page = await phone.newPage();
       const errors = [];
@@ -788,6 +794,27 @@ try {
       expect((await call(guestToken, `${base}/brands`)).status === 403, "a person who left still reads the workspace");
     });
   }
+
+  // Last of the workspace steps, so its extra brief does not change what the steps above see.
+  await step("review: each point of an ask for changes is saved, listed and marked done", async () => {
+    const brief = await post("/batches", { brandId, productId, campaignId, treatment: "wild", title: "E2E change points", prompt: "A bottle on wet black stone" });
+    expect(brief.status === 201, `brief -> ${brief.status}`);
+    const draftId = (await get(`/creatives?batchId=${brief.json.batch.id}`)).json.creatives[0].id;
+    const ask = (body) => post(`/creatives/${draftId}/approval`, body);
+    const points = [{ category: "lighting", note: "E2E: too dark on the label." }, { category: "headline" }];
+    expect((await ask({ approvalState: "approved", changes: points })).status === 400, "an approval took change points");
+    expect((await ask({ approvalState: "changes_requested", changes: [{ category: "price" }] })).status === 400, "an unknown kind was saved");
+    const asked = await ask({ approvalState: "changes_requested", changes: points });
+    expect(asked.status === 200, `ask for changes -> ${asked.status} ${JSON.stringify(asked.json).slice(0, 200)}`);
+    const listed = (await get(`/change-requests?creativeId=${draftId}`)).json.changeRequests;
+    expect(listed?.length === 2 && listed.every((r) => r.status === "open" && r.source === "workspace"), `saved points -> ${JSON.stringify(listed).slice(0, 300)}`);
+    const done = await post(`/change-requests/${listed[0].id}`, { status: "done" }, "PATCH");
+    expect(done.json.changeRequest?.status === "done" && done.json.changeRequest.resolvedAt, `mark done -> ${done.status}`);
+    const byBrief = (await get(`/change-requests?batchId=${brief.json.batch.id}`)).json.changeRequests;
+    expect(byBrief?.filter((r) => r.status === "open").length === 1, "one point is not left open");
+    const trail = (await get("/audit")).json.events.filter((e) => e.action.startsWith("change_request."));
+    expect(trail.length >= 2, "the change points are not in Activity");
+  });
 
   await step("web: sign out returns to demo mode", async () => {
     await page.bringToFront();
