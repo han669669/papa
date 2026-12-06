@@ -46,24 +46,97 @@ class TestPixelsHandler(unittest.TestCase):
             patched_res = handler.check_headline_zone_contrast(patched_path, text_rgb=(25, 27, 25), zone="top")
             self.assertFalse(patched_res["passes_lc40"])
 
-    def test_photo_finish_tames_clipped_highlights_and_keeps_4x5_and_alpha(self) -> None:
+    def test_house_finish_is_the_a11_finish_and_repeatable(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            src = os.path.join(td, "hot.png")
-            dst = os.path.join(td, "finished.png")
-            Image.new("RGB", (1024, 1280), color=(255, 255, 255)).save(src)
-            w, h = handler.apply_photo_finish(src, dst)
-            self.assertEqual((w, h), (1024, 1280))
-            out_arr = np.asarray(Image.open(dst))
-            self.assertLess(int(out_arr.max()), 255)
-            self.assertGreater(int(out_arr.min()), 235)
+            src, one, two = (os.path.join(td, n) for n in ("scene.png", "one.png", "two.png"))
+            rng = np.random.default_rng(1)
+            Image.fromarray(rng.integers(60, 200, (1280, 1024, 3), dtype=np.uint8)).save(src)
+            self.assertEqual(handler.house_finish(src, one), (1024, 1280))
+            handler.house_finish(src, two)
+            with Image.open(one) as a, Image.open(two) as b:
+                self.assertEqual(a.size, (1024, 1280))
+                # The fixed seed gives the same grain each time; the finish changes the picture.
+                self.assertTrue(np.array_equal(np.asarray(a), np.asarray(b)))
+                self.assertFalse(np.array_equal(np.asarray(a.convert("RGB")), np.asarray(Image.open(src).convert("RGB"))))
+            with self.assertRaises(handler.Refused):
+                Image.new("RGB", (1000, 1000)).save(src)
+                handler.house_finish(src, one)
 
-            rgba_src = os.path.join(td, "alpha.png")
-            rgba_dst = os.path.join(td, "alpha_out.png")
-            Image.new("RGBA", (1024, 1280), color=(255, 255, 255, 0)).save(rgba_src)
-            handler.apply_photo_finish(rgba_src, rgba_dst)
-            out_img = Image.open(rgba_dst)
-            self.assertEqual(out_img.mode, "RGBA")
-            self.assertEqual(int(np.asarray(out_img)[0, 0, 3]), 0)
+    def test_house_compose_sets_logo_and_words_or_reports_why_not(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src, dst, logo = (os.path.join(td, n) for n in ("src.png", "dst.png", "logo.jpg"))
+            Image.new("RGB", (1024, 1280), (240, 236, 228)).save(src)
+            # A square JPEG logo: converted to PNG and kept under 7% of the height, so it stays above the words.
+            Image.new("RGB", (300, 300), (200, 30, 30)).save(logo)
+            res = handler.house_compose(src, dst, "Lunch, sorted.", "Oats and dates.", logo)
+            self.assertTrue(res["copy_exact"])
+            self.assertTrue(res["logo_placed"])
+            self.assertEqual(res["ink"], "191B19")
+            # No brand font saved: the house font, with a warning (never a silent swap).
+            self.assertEqual([d["code"] for d in res["defects"]], ["BRAND_FONT_MISSING"])
+            with Image.open(dst) as out:
+                arr = np.asarray(out.convert("RGB"))
+                self.assertEqual(out.size, (1024, 1280))
+                self.assertTrue(np.allclose(arr[int(1280 * 0.08), 512], (200, 30, 30), atol=4))  # the logo, top centre
+                self.assertLess(int(arr[int(1280 * 0.15):int(1280 * 0.42)].min()), 60)  # dark words in the band
+                self.assertEqual(tuple(arr[1200, 512]), (240, 236, 228))  # the scene below is not changed
+
+            # A dark scene takes light words.
+            Image.new("RGB", (1024, 1280), (30, 32, 30)).save(src)
+            self.assertEqual(handler.house_compose(src, dst, "Lunch, sorted.", None, None)["ink"], "FBFAF7")
+
+            # A hard edge through the words is refused: no words, and a critical defect that blocks the final.
+            arr = np.full((1280, 1024, 3), 240, dtype=np.uint8)
+            arr[:, 512:] = 20
+            Image.fromarray(arr).save(src)
+            res = handler.house_compose(src, dst, "Lunch, sorted.", None, None)
+            self.assertFalse(res["copy_exact"])
+            self.assertEqual([d["code"] for d in res["defects"]], ["BRAND_FONT_MISSING", "COPY_ON_EDGE"])
+            self.assertEqual(res["defects"][1]["severity"], "critical")
+
+            # Image only: the logo alone. A busy top refuses the logo with a warning, and the ad keeps its scene.
+            Image.new("RGB", (1024, 1280), (240, 236, 228)).save(src)
+            self.assertTrue(handler.house_compose(src, dst, None, None, logo)["logo_placed"])
+            noisy = np.random.default_rng(2).integers(0, 255, (1280, 1024, 3), dtype=np.uint8)
+            Image.fromarray(noisy).save(src)
+            res = handler.house_compose(src, dst, None, None, logo)
+            self.assertFalse(res["logo_placed"])
+            self.assertEqual([d["code"] for d in res["defects"]], ["LOGO_NOT_PLACED"])
+            with self.assertRaises(handler.Refused):
+                handler.house_compose(src, dst, "x" * 201, None, None)
+
+    def test_brand_font_is_fetched_by_name_or_the_house_font_is_used_with_a_warning(self) -> None:
+        calls: list[tuple[str, int]] = []
+        real = handler.headline_tool.google_font
+        try:
+            # Google Fonts has the family at 700, not 800: the nearest heavy weight is used for the headline.
+            def google_font(family: str, wght: int, cache: str) -> str | None:
+                calls.append((family, wght))
+                return handler.FONT_PATH if wght != 800 else None
+
+            handler.headline_tool.google_font = google_font
+            head, sub, note = handler.brand_fonts("DM Sans", "Lunch, sorted.", "Oats and dates.")
+            self.assertEqual((head, sub, note), (handler.FONT_PATH, handler.FONT_PATH, None))
+            self.assertEqual(calls, [("DM Sans", 800), ("DM Sans", 700), ("DM Sans", 600)])
+
+            # Not on Google Fonts (or no network): the house font and a warning, and the words are still set.
+            handler.headline_tool.google_font = lambda family, wght, cache: None
+            head, _, note = handler.brand_fonts("Not A Real Font", "Lunch, sorted.", None)
+            self.assertEqual(head, handler.FONT_PATH)
+            self.assertEqual((note["code"], note["severity"]), ("BRAND_FONT_NOT_USED", "warning"))
+            with tempfile.TemporaryDirectory() as td:
+                src, dst = os.path.join(td, "src.png"), os.path.join(td, "dst.png")
+                Image.new("RGB", (1024, 1280), (240, 236, 228)).save(src)
+                res = handler.house_compose(src, dst, "Lunch, sorted.", None, None, "Not A Real Font")
+                self.assertTrue(res["copy_exact"])
+                self.assertEqual([d["code"] for d in res["defects"]], ["BRAND_FONT_NOT_USED"])
+
+            # The name goes into a font URL: anything but letters, digits and single spaces is refused.
+            for bad in ("DM Sans&text=x", "../etc", "a" * 61, "DM  Sans"):
+                with self.assertRaises(handler.Refused):
+                    handler.brand_fonts(bad, "Lunch.", None)
+        finally:
+            handler.headline_tool.google_font = real
 
     def test_health_action(self) -> None:
         res = handler.lambda_handler({"action": "health"})

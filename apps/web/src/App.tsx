@@ -4,6 +4,7 @@ import {
   OUTPUT_TARGETS,
   type ApprovalState,
   type ProductionState,
+  type Look,
   type ProviderName,
   type QaStatus,
   type Treatment,
@@ -101,6 +102,8 @@ interface BrandItem {
   id: string;
   name: string;
   slug: string;
+  /** A Google Fonts family for the words on the ads. None: the house font. */
+  fontFamily?: string | null;
 }
 
 interface ProductItem {
@@ -171,6 +174,13 @@ function renderBlockerNote(err: unknown): string {
 
 /** Customer-facing names. The stored values stay `wild` and `headline`. */
 const TREATMENT_LABEL: Record<"wild" | "headline", string> = { wild: "Image only", headline: "Image with headline" };
+const LOOK_OPTIONS: Array<[Look, string]> = [
+  ["warm_studio", "Warm studio"],
+  ["colour_block", "Colour block"],
+  ["real_surface", "Real surface"],
+  ["phone_photo", "Phone photo"],
+  ["top_down", "Top down"],
+];
 
 function slugify(input: string): string {
   return input
@@ -283,6 +293,7 @@ export function App() {
   const pendingMediaKeysRef = useRef<Record<string, { url: string; mediaKey: string }>>({});
   const [showNewDraft, setShowNewDraft] = useState(false);
   const [batchPreset, setBatchPreset] = useState<"focused" | "standard" | "expanded">("standard");
+  const [batchLook, setBatchLook] = useState<Look>("warm_studio");
   const [isOffline, setIsOffline] = useState<boolean>(
     typeof navigator !== "undefined" ? !navigator.onLine : false,
   );
@@ -398,6 +409,7 @@ export function App() {
     },
   ]);
   const [refLabel, setRefLabel] = useState("");
+  const [fontDraft, setFontDraft] = useState("");
   const [refKind, setRefKind] = useState<"product_lock" | "packaging" | "logo">("product_lock");
   const [refProductId, setRefProductId] = useState("");
   const [refFile, setRefFile] = useState<File | null>(null);
@@ -719,10 +731,12 @@ export function App() {
           treatment: batchTreatment,
           title,
           ...(batchTreatment === "headline" ? { headline: title } : {}),
+          look: batchLook,
+          // The scene in plain words. The server's house recipe adds the product, the look and the fixed rules.
           prompt:
             batchTreatment === "headline"
-              ? "4:5 editorial product photography of the product in a real setting that suits it"
-              : `4:5 editorial product photography for ${title}`,
+              ? "The product stands alone as the hero, closed and new"
+              : `One bold idea for ${title}, with the product as the hero`,
         });
         if (authSessionRef.current !== sid) return;
         let productionState = res.draft.productionState;
@@ -972,6 +986,36 @@ export function App() {
       ...prev.map((c) => (c.id === item.id ? { ...c, promoted: true } : c)),
     ]);
     pushAudit("creative.promote_final", item.title);
+  }
+
+  const activeBrandFont = brands.find((b) => b.id === activeBrandId)?.fontFamily ?? "";
+  useEffect(() => {
+    setFontDraft(activeBrandFont);
+  }, [activeBrandId, activeBrandFont]);
+
+  async function handleSaveFont(e: FormEvent) {
+    e.preventDefault();
+    const name = fontDraft.trim().replace(/\s+/g, " ");
+    const targetBrandId = activeBrandId || brands[0]?.id;
+    if (!targetBrandId) return;
+    if (name && !/^[A-Za-z0-9]+(?: [A-Za-z0-9]+)*$/.test(name)) {
+      setAuthStatusNote("Use the font's name as Google Fonts shows it, e.g. DM Sans.");
+      return;
+    }
+    const fontFamily = name || null;
+    if (liveConfig && accessToken && activeOrgId) {
+      const sid = authSessionRef.current;
+      try {
+        const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
+        await api.updateBrandFont(activeOrgId, targetBrandId, fontFamily);
+        if (authSessionRef.current !== sid) return;
+      } catch {
+        if (authSessionRef.current === sid) setAuthStatusNote("The font was not saved. Try again.");
+        return;
+      }
+    }
+    setBrands((prev) => prev.map((b) => (b.id === targetBrandId ? { ...b, fontFamily } : b)));
+    setAuthStatusNote(fontFamily ? `Font saved: ${fontFamily}.` : "Font cleared. Ads use the house font.");
   }
 
   async function handleAddVisualRef(e: FormEvent) {
@@ -1843,11 +1887,11 @@ export function App() {
                       >
                         <span
                           aria-hidden="true"
-                          className={`centred-label flex size-6 shrink-0 items-center justify-center rounded-full text-[12px] font-medium ${
+                          className={`flex size-6 shrink-0 items-center justify-center rounded-full text-[12px] font-medium ${
                             st.done ? "bg-[#1F7A7E] text-white" : isNext ? "bg-background text-foreground" : "bg-card text-muted-foreground"
                           }`}
                         >
-                          {st.done ? <Check className="size-3.5" /> : i + 1}
+                          {st.done ? <Check className="size-3.5" /> : <span className="centred-label centred-figure">{i + 1}</span>}
                         </span>
                         <span className="min-w-0 flex-1">{st.label}</span>
                         <span className="sr-only">{st.done ? "Done" : isNext ? "Next" : "To do"}</span>
@@ -2056,6 +2100,24 @@ export function App() {
                         <option value="headline">Image with headline</option>
                       </select>
                     </div>
+
+                    {isLiveConnected && (
+                      <div className="space-y-1.5">
+                        <Label htmlFor="batch-look">Look</Label>
+                        <select
+                          id="batch-look"
+                          value={batchLook}
+                          onChange={(e) => setBatchLook(e.target.value as Look)}
+                          className="flex h-9 w-full rounded-[10px] border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          {LOOK_OPTIONS.map(([value, label]) => (
+                            <option key={value} value={value}>
+                              {label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
 
                     {!isLiveConnected && (
                       <div className="space-y-1.5">
@@ -2518,6 +2580,28 @@ export function App() {
                           </div>
                         </form>
                       </div>
+
+                      <div className="mt-4 min-w-0 rounded-[20px] bg-secondary p-5 space-y-4">
+                        <div className="min-w-0">
+                          <h2 className="text-[17px] font-medium tracking-[-0.01em]">Font</h2>
+                          <p className="text-[12px] text-muted-foreground">
+                            The words on your ads use this Google Fonts font. Leave it empty to use ours.
+                          </p>
+                        </div>
+                        <form onSubmit={(e) => void handleSaveFont(e)} className="flex min-w-0 gap-2">
+                          <Input
+                            className="min-w-0 flex-1"
+                            value={fontDraft}
+                            onChange={(e) => setFontDraft(e.target.value)}
+                            placeholder="Font name, e.g. DM Sans"
+                            aria-label="Font name"
+                            maxLength={60}
+                          />
+                          <Button type="submit" variant="secondary" size="default" className="shrink-0">
+                            Save
+                          </Button>
+                        </form>
+                      </div>
                     </TabsContent>
 
                     <TabsContent value="search" className="min-w-0">
@@ -2899,9 +2983,9 @@ export function App() {
                 </div>
 
                 <ol className="space-y-2 text-[13px] text-foreground">
-                  <li className="flex gap-2.5"><span aria-hidden="true" className="centred-label flex size-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-medium">1</span><span>Paste your AI app's client link below and choose its access.</span></li>
-                  <li className="flex gap-2.5"><span aria-hidden="true" className="centred-label flex size-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-medium">2</span><span>In your AI app, add Papa. as a custom connector with this address.</span></li>
-                  <li className="flex gap-2.5"><span aria-hidden="true" className="centred-label flex size-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-medium">3</span><span>Sign in to Papa. when your AI app asks.</span></li>
+                  <li className="flex gap-2.5"><span aria-hidden="true" className="flex size-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-medium"><span className="centred-label centred-figure">1</span></span><span>Paste your AI app's client link below and choose its access.</span></li>
+                  <li className="flex gap-2.5"><span aria-hidden="true" className="flex size-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-medium"><span className="centred-label centred-figure">2</span></span><span>In your AI app, add Papa. as a custom connector with this address.</span></li>
+                  <li className="flex gap-2.5"><span aria-hidden="true" className="flex size-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-medium"><span className="centred-label centred-figure">3</span></span><span>Sign in to Papa. when your AI app asks.</span></li>
                 </ol>
                 {liveConfig ? (
                   <div className="flex min-w-0 items-center gap-2 rounded-xl bg-card px-3 py-2">

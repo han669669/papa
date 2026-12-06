@@ -49,6 +49,7 @@ export const brands = pgTable("brands", {
     .references(() => organisations.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
   slug: text("slug").notNull(),
+  fontFamily: text("font_family"),
   status: text("status").notNull().default("active"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
@@ -145,6 +146,7 @@ export const creativeBatches = pgTable("creative_batches", {
   headline: text("headline"),
   subline: text("subline"),
   prompt: text("prompt").notNull(),
+  look: text("look"),
   verifiedFactIds: jsonb("verified_fact_ids").$type<string[]>().notNull().default([]),
   productionState: text("production_state").notNull().default("validated"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),

@@ -6,7 +6,8 @@ import { describe, expect, it } from "vitest";
 import { canPromoteToFinal, OUTPUT_TARGETS } from "@papa/domain";
 import { createApp } from "./app.js";
 import { withTenantTx, type PapaDb } from "./db/rls.js";
-import { buildScenePrompt, processRenderMessage } from "./render-worker.js";
+import { processRenderMessage } from "./render-worker.js";
+import { stripCopy, sceneKey } from "./recipe/house.js";
 import { buildSearchDocId, processSearchOutboxForOrg, sanitizeSearchDocument } from "./search-indexer.js";
 import { createTestEnvelopeVault, maskKeyHint } from "./security/kms-vault.js";
 import { MemoryPapaStore, type RenderJobRecord } from "./store/repository.js";
@@ -202,6 +203,38 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const brandRpc = (await mcpCreateBrand.json()) as { result: { content: Array<{ text: string }> } };
     const { brand } = JSON.parse(brandRpc.result.content[0]!.text) as { brand: { id: string } };
     expect(brand.id).toBeTruthy();
+
+    const mcpFont = await app.request("https://api.example.test/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer owner-token", "x-papa-org-id": org.id },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: { name: "brand_update", arguments: { brandId: brand.id, fontFamily: "Bebas Neue" } },
+      }),
+    });
+    expect(await mcpFont.text()).toContain("Bebas Neue");
+
+    // The house rules gate: a creative tool refuses a call until the client has read the current rules.
+    const callTool = async (name: string, args: Record<string, unknown>) =>
+      (await (
+        await app.request("https://api.example.test/mcp", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: "Bearer owner-token", "x-papa-org-id": org.id },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 6, method: "tools/call", params: { name, arguments: args } }),
+        })
+      ).json()) as { result?: { content: Array<{ text: string }> }; error?: { message: string } };
+    const ungated = await callTool("batch_create", { brandId: brand.id, productId: brand.id, treatment: "wild", title: "No rules", prompt: "A bottle" });
+    expect(ungated.error?.message).toMatch(/needs rulesVersion/);
+    const rules = JSON.parse((await callTool("rules_get", { role: "critic" })).result!.content[0]!.text) as { rulesVersion: string; rules: string };
+    expect(rules.rules).toContain("## Role: critic");
+    const stale = await callTool("creative_render", { creativeId: brand.id, rulesVersion: "00000000" });
+    expect(stale.error?.message).toMatch(/changed since you read them/);
+    // With the current version the call reaches the tool itself (here: no such product).
+    const gated = await callTool("batch_create", { brandId: brand.id, productId: brand.id, treatment: "wild", title: "Rules read", prompt: "A bottle", rulesVersion: rules.rulesVersion });
+    expect(gated.error?.message ?? "").not.toMatch(/rulesVersion/);
+    expect((await callTool("rules_get", { role: "boss" })).error?.message).toMatch(/role must be one of/);
 
     const mcpByok = await app.request("https://api.example.test/mcp", {
       method: "POST",
@@ -503,6 +536,19 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       })
     ).json()) as { brand: { id: string } };
 
+    // The brand font: a Google Fonts name only (it goes into a font URL in the pixel step).
+    const patchFont = (brandId: string, fontFamily: unknown) =>
+      app.request(`https://api.example.test/v1/orgs/${org.id}/brands/${brandId}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+        body: JSON.stringify({ fontFamily }),
+      });
+    expect((await patchFont(brand.id, "DM Sans&text=x")).status).toBe(400);
+    expect((await patchFont("00000000-0000-4000-8000-000000000000", "DM Sans")).status).toBe(404);
+    const fontRes = await patchFont(brand.id, "DM Sans");
+    expect(fontRes.status).toBe(200);
+    expect(((await fontRes.json()) as { brand: { fontFamily: string } }).brand.fontFamily).toBe("DM Sans");
+
     const { product } = (await (
       await app.request(`https://api.example.test/v1/orgs/${org.id}/products`, {
         method: "POST",
@@ -580,7 +626,10 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
           // The model gets the real product photo and never the ad copy.
           expect(req.productImage.startsWith("data:image/png;base64,")).toBe(true);
           expect(req.prompt).not.toContain("Freshly roasted.");
-          expect(req.prompt).toContain("Do not add, change or invent any text");
+          // The house recipe: the product name, the brief's scene and the fixed rules.
+          expect(req.prompt).toContain("Image 1 is the exact product: Espresso");
+          expect(req.prompt).toContain("warm stoneware espresso cup on linen table");
+          expect(req.prompt).toContain("No words, letters or numbers anywhere in the picture");
           return { imageUrl: "https://cdn.example.test/draft.png", width: 1024, height: 1280, stage: req.stage };
         },
       },
@@ -604,8 +653,11 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     // Redelivery of the same message is a no-op.
     await processRenderMessage(workerDeps, enqueued[0]!);
     expect(composeInputs[0]?.headline).toBe("Freshly roasted.");
+    expect(composeInputs[0]?.font_family).toBe("DM Sans");
     expect(falCalls).toBe(1);
-    expect(uploadedKeys).toHaveLength(1);
+    // The image, and the raw scene that the final starts from.
+    expect(uploadedKeys).toHaveLength(2);
+    expect(uploadedKeys[1]).toBe(sceneKey(draft.id));
     expect(pixelActions).toEqual(["check_copy", "verify_s3_4x5", "photo_finish_s3", "compose_s3", "check_product_lock_s3"]);
     const updatedCreatives = await store.listCreatives(org.id, batch.id);
     expect(updatedCreatives[0]?.mediaKey).toMatch(/^obj\/[a-f0-9-]+\.png$/);
@@ -1139,8 +1191,8 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
   });
 
   it("keeps approved copy out of the scene prompt without cutting other words", () => {
-    expect(buildScenePrompt("GOLDEN hour. GO", true, ["GO"])).toMatch(/^GOLDEN hour\./);
-    expect(buildScenePrompt("Bottle on slate. Steeped 18 hours. Soft light", true, ["Steeped 18 hours."])).not.toContain(
+    expect(stripCopy("GOLDEN hour. GO", ["GO"])).toMatch(/^GOLDEN hour\./);
+    expect(stripCopy("Bottle on slate. Steeped 18 hours. Soft light", ["Steeped 18 hours."])).not.toContain(
       "Steeped",
     );
     const parsed = CreateBatchInputSchema.parse({

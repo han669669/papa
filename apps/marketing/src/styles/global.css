@@ -73,7 +73,7 @@
   }
   .btn {
     display: inline-flex;
-    height: 40px;
+    height: 44px;
     align-items: center;
     justify-content: center;
     gap: 8px;
@@ -82,12 +82,25 @@
     font-size: 15px;
     font-weight: 500;
     white-space: nowrap;
+    line-height: 1;
     transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease, transform 160ms ease;
   }
-  /* Centres the words inside any fixed-height flex box (button, pill, tag)
-     in every browser: caps sit just above the middle, lowercase on it.
-     Use .btn or .centred-label. Never centre label text by hand. */
-  .btn, .centred-label { line-height: 1; padding-bottom: 0.21em; }
+  /* Centres the words in a button, pill or tag. Put the words in their own
+     <span class="centred-label"> inside a flex box that centres its items.
+     text-box trims the span to the capital letters and the baseline. The
+     0.05em bottom padding makes the span 12px tall at 15px (capitals 11.25px),
+     so the button centres it on a whole pixel and every browser rounds the
+     words to the same place: 16px above the capitals, 17px below the baseline
+     in a 44px button, the closest to even at 1x (owner, 05-12-2026). A browser
+     without text-box gets the same result from the 0.13em padding. A label of
+     digits only adds centred-figure and stays exactly centred. The app uses
+     the same rule. Never centre label text by hand. */
+  .centred-label { line-height: 1; padding-bottom: 0.13em; }
+  .centred-label.centred-figure { padding-bottom: 0.08em; }
+  @supports (text-box: trim-both cap alphabetic) {
+    .centred-label { padding-bottom: 0.05em; text-box: trim-both cap alphabetic; }
+    .centred-label.centred-figure { padding-bottom: 0; }
+  }
   .btn:active { transform: scale(0.98); }
   .btn-ink { background: #191B19; color: #FBFAF7; }
   .btn-ink:hover { background: #2B2E2B; }
@@ -173,9 +186,6 @@
 /* Touch: no grey flash, no double-tap zoom delay, and a clear pressed state. Hover styles stay for a mouse. */
 a, button, summary { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
 .btn:active { transform: scale(0.98); }
-@media (pointer: coarse) {
-  .btn { min-height: 44px; }
-}
 :focus-visible { outline: 2px solid #1F7A7E; outline-offset: 3px; border-radius: 6px; }
 .bg-\[\#0B0C0B\] :focus-visible, footer :focus-visible, .tile-dark :focus-visible { outline-color: #85CED1; }
 ::selection { background: #85CED1; color: #0B0C0B; }

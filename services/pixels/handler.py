@@ -1,19 +1,22 @@
 """Deterministic Python 3.13 pixel Lambda for Papa.
 
 Security invariants:
-- No database credentials, no provider API keys, no outbound internet calls.
+- No database credentials, no provider API keys. The one outbound call: the brand's font, by name, from Google Fonts
+  (fonts.googleapis.com for its CSS, then the font file from fonts.gstatic.com only; tools/headline.py google_font).
 - Opaque S3 object keys only (strict regex, zero path traversal).
 - Hard bounds on pixel count and byte size before image decoding.
 """
 
 from __future__ import annotations
 
+import contextlib
 import io
 import itertools
 import os
 import re
 import sys
 import tempfile
+import time
 import unicodedata
 import zipfile
 from typing import Any
@@ -145,33 +148,6 @@ def check_headline_zone_contrast(
         "apca_lc": best_min_lc,
         "passes_lc40": best_min_lc >= 40.0,
     }
-
-
-def apply_photo_finish(src_path: str, dst_path: str) -> tuple[int, int]:
-    """Deterministic real-camera pastel-shoulder highlight roll-off (preserves 4:5 geometry and alpha)."""
-    width, height = verify_four_by_five(src_path)
-    with Image.open(src_path, formats=FORMATS) as img:
-        has_alpha = img.mode in ("RGBA", "LA") or "transparency" in img.info
-        if has_alpha:
-            rgba = img.convert("RGBA")
-            rgb_arr = np.asarray(rgba, dtype=np.float32)
-            rgb = rgb_arr[..., :3] / 255.0
-            alpha = rgb_arr[..., 3:4].astype(np.uint8)
-        else:
-            rgb = np.asarray(img.convert("RGB"), dtype=np.float32) / 255.0
-            alpha = None
-
-    # Gentle highlight shoulder above 0.85 to tame clipped synthetic highlights
-    shoulder = 0.85
-    above = rgb > shoulder
-    rgb = np.where(above, shoulder + (1.0 - shoulder) * np.tanh((rgb - shoulder) / (1.0 - shoulder)), rgb)
-    out_rgb = np.clip(np.round(rgb * 255.0), 0, 255).astype(np.uint8)
-    if alpha is not None:
-        out_rgba = np.concatenate([out_rgb, alpha], axis=-1)
-        Image.fromarray(out_rgba, mode="RGBA").save(dst_path, format="PNG", optimize=True)
-    else:
-        Image.fromarray(out_rgb, mode="RGB").save(dst_path, format="PNG", optimize=True)
-    return width, height
 
 
 def verify_reference_image(path: str) -> dict[str, Any]:
@@ -335,6 +311,163 @@ def _font_draws(font: ImageFont.FreeTypeFont, text: str) -> bool:
         if (bytes(mask), mask.size) == blank:
             return False
     return True
+
+
+# The a11-adgen picture tools (tools/, docs/plans/2026-12-05-engine-port.md). They report a refusal with sys.exit(message).
+TOOLS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools")
+if TOOLS_DIR not in sys.path:
+    sys.path.insert(0, TOOLS_DIR)
+import headline as headline_tool  # noqa: E402
+import photo_finish as photo_finish_tool  # noqa: E402
+
+# House layout (creative-playbook 7.6): the logo centred at the top, the words in the plain band under it, in the
+# display style the owner approved (capitals, heavy weight, tight leading, a bold subline).
+HOUSE_AREA = "0.07,0.15,0.93,0.42"
+LOGO_TOP = 0.045
+LOGO_MAX_WIDTH = 0.25
+LOGO_MAX_HEIGHT = 0.07
+INKS = ("191B19", "FBFAF7")
+# The brand font (creative-playbook 7.5). Kept between calls while the function stays warm.
+FONT_CACHE = os.path.join(tempfile.gettempdir(), "papa-fonts")
+FAMILY_RE = re.compile(r"^[A-Za-z0-9]+(?: [A-Za-z0-9]+)*$")
+HEAD_WEIGHTS = (800, 700, 900, 600, 500, 400)  # a heavy headline, else the nearest weight the family has (a display font may have only 400)
+SUB_WEIGHTS = (600, 500, 700, 400, 800)
+FONT_FETCH_SECONDS = 20  # the function has 60 s; a slow font host must not use them all
+
+
+def _run_tool(main: Any, argv: list[str]) -> tuple[bool, str]:
+    """Runs a tool's main(argv). Returns (True, its report) or (False, the reason it refused)."""
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            main(argv)
+    except SystemExit as exc:
+        if exc.code not in (None, 0):
+            return False, str(exc.code)
+    return True, out.getvalue()
+
+
+def house_finish(src_path: str, dst_path: str) -> tuple[int, int]:
+    """The a11-adgen real-camera finish (creative-playbook 7.7), with a fixed grain seed so a re-run gives the same picture."""
+    width, height = verify_four_by_five(src_path)
+    ok, report = _run_tool(photo_finish_tool.main, ["--in", src_path, "--out", dst_path, "--seed", "7"])
+    if not ok:
+        raise Refused(f"The photo finish refused the picture: {report}")
+    return width, height
+
+
+def _logo_png(logo_path: str, dst: str, width: int, height: int) -> float:
+    """The logo as a PNG (the tool reads PNG only). Returns its width as a share of the picture, kept under LOGO_MAX_HEIGHT."""
+    with Image.open(logo_path, formats=FORMATS) as raw:
+        logo = ImageOps.exif_transpose(raw).convert("RGBA")
+    if logo.getbbox():
+        logo = logo.crop(logo.getbbox())
+    logo.save(dst, format="PNG")
+    by_height = LOGO_MAX_HEIGHT * height * logo.width / max(1, logo.height) / width
+    return round(min(LOGO_MAX_WIDTH, by_height), 4)
+
+
+def _defect(code: str, severity: str, message: str) -> dict[str, str]:
+    return {"code": code, "severity": severity, "message": message[:300]}
+
+
+def _file_draws(path: str, text: str) -> bool:
+    try:
+        return _font_draws(ImageFont.truetype(path, 48), text)
+    except OSError:
+        return False
+
+
+def brand_fonts(family: str | None, headline: str, subline: str | None) -> tuple[str, str, dict[str, str] | None]:
+    """The headline and subline font files: the brand's Google font, or the house font and a warning that says why."""
+    if not family:
+        return FONT_PATH, FONT_PATH, _defect("BRAND_FONT_MISSING", "warning", "No brand font is saved, so the words are set in the house font.")
+    if not isinstance(family, str) or len(family) > 60 or not FAMILY_RE.match(family):
+        raise Refused("Invalid font_family.")
+    start = time.monotonic()
+
+    def first(weights: tuple[int, ...], text: str) -> str | None:
+        for w in weights:
+            if time.monotonic() - start > FONT_FETCH_SECONDS:
+                return None
+            path = headline_tool.google_font(family, w, FONT_CACHE)
+            if path:
+                # One weight lacks a letter: the others will too. Stop here.
+                return path if _file_draws(path, text) else None
+        return None
+
+    head = first(HEAD_WEIGHTS, headline + headline.upper())  # the house style sets the headline in capitals
+    sub = first(SUB_WEIGHTS, subline) if head and subline else head
+    if head and sub:
+        return head, sub, None
+    return FONT_PATH, FONT_PATH, _defect(
+        "BRAND_FONT_NOT_USED",
+        "warning",
+        f"The font {family} could not be loaded from Google Fonts, or it has no letter for a character in your words, "
+        "so the words are set in the house font. Check the name as Google Fonts shows it.",
+    )
+
+
+def house_compose(
+    src_path: str,
+    dst_path: str,
+    headline: str | None = None,
+    subline: str | None = None,
+    logo_path: str | None = None,
+    font_family: str | None = None,
+) -> dict[str, Any]:
+    """Sets the logo and the approved words with tools/headline.py. Its refusals become QA defects, never a silent pass."""
+    width, height = verify_four_by_five(src_path)
+    for copy in (headline, subline):
+        if copy is not None and (not copy.strip() or len(copy) > MAX_COPY_CHARS or any(unicodedata.category(ch).startswith("C") for ch in copy)):
+            raise Refused("Copy must be 1 to 200 characters with no control characters.")
+    result: dict[str, Any] = {"ok": True, "width": width, "height": height, "logo_placed": False, "defects": []}
+    td = os.path.dirname(dst_path)
+    logo_args: list[str] = []
+    if logo_path:
+        png = os.path.join(td, "logo.png")
+        logo_args = ["--logo", png, "--logo-width", str(_logo_png(logo_path, png, width, height)), "--logo-top", str(LOGO_TOP)]
+
+    if headline:
+        head_font, sub_font, font_note = brand_fonts(font_family, headline, subline)
+        if font_note:
+            result["defects"].append(font_note)
+        base = ["--in", src_path, "--out", dst_path, "--font", head_font, "--sub-font", sub_font,
+                "--cache", os.path.join(td, "fonts"), "--headline", headline, "--area", HOUSE_AREA, "--wght", "800", "--sub-wght", "600",
+                "--case", "upper", "--leading", "1.0", "--align", "center"]
+        if subline:
+            base += ["--subline", subline]
+        reasons: list[str] = []
+        for with_logo in ([True, False] if logo_args else [False]):
+            for ink in INKS:
+                ok, report = _run_tool(headline_tool.main, base + ["--color", ink] + (logo_args if with_logo else []))
+                if ok:
+                    result.update({"copy_exact": True, "ink": ink, "logo_placed": with_logo, "report": report.strip()[-300:]})
+                    if logo_args and not with_logo:
+                        result["defects"].append(_defect("LOGO_NOT_PLACED", "warning", f"The logo could not sit above the words: {reasons[0]}"))
+                    return result
+                reasons.append(report)
+            if not any("logo" in r for r in reasons):
+                break  # the words failed on their own; dropping the logo cannot help
+        # No placement passed: show the scene with no words, and block the final.
+        with Image.open(src_path, formats=FORMATS) as scene:
+            scene.convert("RGB").save(dst_path, format="PNG")
+        words = next((r for r in reasons if "logo" not in r), reasons[0])
+        code = ("COPY_LOW_CONTRAST" if "hard to read" in words else "COPY_ON_EDGE" if "edge runs" in words
+                else "COPY_DOES_NOT_FIT" if "do not fit" in words else "COPY_NOT_PLACED")
+        result.update({"copy_exact": False})
+        result["defects"].append(_defect(code, "critical", f"The headline could not be set: {words}"))
+        return result
+
+    if logo_args:
+        ok, report = _run_tool(headline_tool.main, ["--in", src_path, "--out", dst_path] + logo_args)
+        if ok:
+            result["logo_placed"] = True
+            return result
+        result["defects"].append(_defect("LOGO_NOT_PLACED", "warning", f"The logo was not placed: {report}"))
+    with Image.open(src_path, formats=FORMATS) as scene:
+        scene.convert("RGB").save(dst_path, format="PNG")
+    return result
 
 
 def check_copy(headline: Any, subline: Any) -> dict[str, Any]:
@@ -559,7 +692,7 @@ def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any
                     logo_path = os.path.join(td, "logo.img")
                     _safe_s3_download(s3, bucket, logo_key, logo_path)
                 dst = os.path.join(td, "dst.png")
-                res = compose_ad(src, dst, event.get("headline"), event.get("subline"), logo_path)
+                res = house_compose(src, dst, event.get("headline"), event.get("subline"), logo_path, event.get("font_family"))
                 s3.upload_file(dst, bucket, out_key, ExtraArgs={"ContentType": "image/png"})
                 return {**res, "key": key, "output_key": out_key}
 
@@ -568,7 +701,7 @@ def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any
                 if not is_opaque_key(out_key):
                     raise Refused("Invalid opaque output_key.")
                 dst = os.path.join(td, "dst.png")
-                width, height = apply_photo_finish(src, dst)
+                width, height = house_finish(src, dst)
                 s3.upload_file(dst, bucket, out_key, ExtraArgs={"ContentType": "image/png"})
                 return {"ok": True, "key": key, "output_key": out_key, "width": width, "height": height}
 

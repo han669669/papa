@@ -124,7 +124,7 @@ export class PapaGithubDeployStack extends Stack {
         budgetType: "COST",
         timeUnit: "MONTHLY",
         budgetLimit: { amount: props.monthlyBudgetUsd, unit: "USD" },
-        // Count use before credits. Free plan credits would hide it, and the account closes when they end.
+        // Count use before credits. Credits would hide it, and the card pays once they end.
         costTypes: { includeCredit: false, includeRefund: false },
       },
       notificationsWithSubscribers: [notify("ACTUAL", 80), notify("ACTUAL", 100), notify("FORECASTED", 100)],

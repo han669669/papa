@@ -221,8 +221,10 @@ try {
     })}`;
     // A real outside client listens on a loopback address for the redirect.
     let callback;
+    // Keep only the first redirect with a state: the browser then asks the same server for /favicon.ico.
     const server = createServer((req, res) => {
-      callback = new URL(req.url, EXT_REDIRECT);
+      const hit = new URL(req.url, EXT_REDIRECT);
+      if (!callback && hit.searchParams.has("state")) callback = hit;
       res.end("ok");
     }).listen(8976, "127.0.0.1");
     const extPage = await context.newPage();
@@ -563,13 +565,16 @@ try {
       const grant = await post("/agent-grants", { clientIdUrl: extClientId, scopeMode: "owner_equivalent" });
       expect(grant.status === 201, `grant -> ${grant.status}`);
       fullGrantId = grant.json.grant.id;
-      const brief = await tool("batch_create", { brandId, productId, treatment: "wild", title: "E2E by MCP", prompt: "A dark glass bottle of cold brew coffee on a sunlit kitchen counter, morning light, product centred.", verifiedFactIds: [factId] });
+      const ungated = await tool("batch_create", { brandId, productId, treatment: "wild", title: "E2E by MCP", prompt: "A bottle." });
+      expect(/rulesVersion/.test(ungated.error ?? ""), "batch_create ran without the house rules");
+      const { rulesVersion } = (await tool("rules_get")).data;
+      const brief = await tool("batch_create", { brandId, productId, treatment: "wild", title: "E2E by MCP", prompt: "A dark glass bottle of cold brew coffee on a sunlit kitchen counter, morning light, product centred.", verifiedFactIds: [factId], rulesVersion });
       const mcpBatchId = brief.data?.batch?.id;
       expect(mcpBatchId, `batch_create -> ${brief.error}`);
       const other = (await tool("creatives_list", { batchId: mcpBatchId })).data.creatives[0];
-      const queued = await tool("creative_render", { creativeId: other.id });
+      const queued = await tool("creative_render", { creativeId: other.id, rulesVersion });
       expect(queued.data?.job?.id, `creative_render -> ${queued.error}`);
-      const twice = await tool("creative_render", { creativeId: other.id });
+      const twice = await tool("creative_render", { creativeId: other.id, rulesVersion });
       expect(twice.error && !twice.data, "a second render of the same image was accepted");
       let made;
       for (let i = 0; i < 60; i += 1) {

@@ -28,7 +28,10 @@ After a deploy, run the live test: `PAPA_E2E_STACK=PapaDevStack npm run test:e2e
 
 ## Database changes
 
-The deploy does not change the database. Apply a new file in `services/api/src/db/migrations/` to the stage as the database owner before the code that needs it merges. Each file is additive and safe to run again.
+- **a11-dev: automatic.** Put a new file in `services/api/src/db/migrations/` (next number, `NNNN_name.sql`, additive, with its own `BEGIN` and `COMMIT`). The deploy from `main` runs the migration function (`MigrateFunction`, a CDK trigger) before it updates the app functions. It signs in as the owner `postgres` with an IAM token and applies each file that the table `schema_migrations` does not list, in name order, once. A failed file fails the deploy, and CloudFormation rolls the stack back. Read the function's log for the file names it applied.
+- **Why a function:** the a11-dev cluster uses Aurora express configuration. It accepts IAM sign-in only, so the owner cannot sign in through the Data API (`PAM authentication failed for user "postgres"`), and the app user `papa_app` cannot change tables. This container cannot reach the cluster directly either.
+- **Baseline:** files up to `0005_share_view_only.sql` were applied by hand before the function existed. Its first run records them without running them.
+- **Production: manual.** Apply a new file as the database owner before the code that needs it merges, with the owner's approval. Each file is additive and safe to run again.
 
 ## Production: manual
 
@@ -38,6 +41,8 @@ Production needs the owner's approval each time. It is not deployed from a workf
 
 - `PapaDevStack` and `PapaProdStack` hold the alarms: API server errors, function errors and throttles, dead-letter queues, and image jobs that failed, were stopped or passed their 5-minute limit. Each alarm emails the address in the Parameter Store value `/papa/alarm-email`, which CloudFormation reads at deploy time.
 - `PapaGithubDeployStack` holds the monthly cost budget. It emails at 80% and 100% of the amount, and when the forecast passes 100%. It also holds `/papa/alarm-email`. Deploy it by hand, before the stage stacks. The first deploy needs `--parameters AlarmEmailAddress=<address>`; a later deploy keeps the stored address. The address is never in the repository or in a GitHub log.
-- The database keeps automatic backups with point-in-time restore: 1 day on a11-dev, 35 days on production. The AWS Free account plan refuses more than 1 day, so a longer period on a11-dev needs a paid account plan.
-- The AWS account is on the Free account plan. AWS closes a Free plan account when its credits are used up or its end date passes (21 May 2027), whichever is first. Upgrade to a paid plan in Billing and Cost Management before then, and before real customers use Papa.
+- The database keeps automatic backups with point-in-time restore: 1 day on a11-dev, 35 days on production. The 1-day limit on a11-dev came from the Free account plan. The paid plan allows more; a change needs the owner's yes.
+- The AWS account is on a paid plan since 04-12-2026. AWS credits pay the bill first. When the credits are used up, AWS charges the card. The account no longer closes when the credits end.
+- The AWS project has a spend limit (owner, 05-12-2026). Keep its "Pause idle resources" and "Pause top cost drivers" controls off: on 05-12-2026 "Pause idle resources" stopped the a11-dev database. A stopped database does not wake on a request. Sign-in and the workspace fail, and the live test fails with `InvalidResourceStateException ... in stopped state`. This is not a code bug. Start it again with `aws rds start-db-cluster --db-cluster-identifier papa-dev-db` (about 5 minutes).
+- "Stop new resource launches" stays on. About 7 days before the limit, AWS blocks new resources, so a deploy that adds a resource can fail late in a month. Check the spend limit first, then ask the owner.
 - A new alarm address must confirm the subscription email from AWS.

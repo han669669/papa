@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
-import type { QaDefect } from "@papa/domain";
-import { deriveQaStatus } from "@papa/domain";
+import { deriveQaStatus, QaDefectSchema, type QaDefect } from "@papa/domain";
 import { createDataApiDb } from "./db/rls.js";
 import { createFalClient, type FalClient } from "./providers/fal.js";
+import { buildDraftPrompt, buildFinalPrompt, sceneKey } from "./recipe/house.js";
 import { createAwsKmsVault } from "./security/kms-vault.js";
 import { PgPapaStore, type PapaStore } from "./store/repository.js";
 
@@ -47,25 +47,10 @@ async function defaultFetchImageBytes(url: string): Promise<{ bytes: Uint8Array;
   }
 }
 
-const SCENE_RULES =
-  " The attached photograph shows the real product. Keep its shape, label, colours and proportions exactly as shown." +
-  " Do not add, change or invent any text, letters, numbers, logos or watermarks anywhere in the image.";
-
-export function buildScenePrompt(prompt: string, isHeadline: boolean, copy: (string | null | undefined)[] = []): string {
-  // Approved copy is placed by code. It must never reach the image model, even when a brief repeats it.
-  // Whole words only: a "GO" headline must not cut "GOLDEN hour".
-  const scene = copy.reduce<string>(
-    (text, words) =>
-      words
-        ? text.replace(
-            new RegExp(`(?<![\\p{L}\\p{N}])${words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "gu"),
-            "",
-          )
-        : text,
-    // Stored copy is NFC. Compare in the same form, or a pasted accent hides the match.
-    prompt.normalize("NFC"),
-  );
-  return `${scene.trim()}${SCENE_RULES}${isHeadline ? " Keep the top third of the frame calm and uncluttered." : ""}`;
+/** The product's name for the prompt. Customer text, so it only names the product and adds no instruction of its own. */
+async function productName(deps: RenderWorkerDeps, orgId: string, brandId: string, productId: string): Promise<string> {
+  const found = (await deps.store.listProducts(orgId, brandId)).find((p) => p.id === productId);
+  return found?.name.replace(/\s+/g, " ").trim() || "the product in the photo";
 }
 
 export async function processRenderMessage(
@@ -118,11 +103,32 @@ export async function processRenderMessage(
         return;
       }
     }
-    const product = await deps.readMedia(productLockRef.mediaKey);
+    // House recipe (a11-adgen creative-playbook §7.1): a draft starts from the product photo; a final starts from
+    // the scene of the draft a person approved, and keeps it. A draft made before scenes were kept has none:
+    // its final starts from the product photo with the draft prompt, as before.
+    const draftPrompt = buildDraftPrompt({
+      treatment: record.creative.treatment,
+      look: record.batch.look,
+      productName: await productName(deps, msg.orgId, record.batch.brandId, record.batch.productId),
+      scene: record.batch.prompt,
+      copy: isHeadline ? [record.batch.headline, record.batch.subline] : [],
+    });
+    let reference = await deps.readMedia(productLockRef.mediaKey);
+    let prompt = draftPrompt;
+    if (record.creative.stage === "final") {
+      const approvedDraft = (await deps.store.listCreatives(msg.orgId, record.batch.id)).find(
+        (c) => c.stage === "draft" && c.approvalState === "approved" && c.mediaKey,
+      );
+      const scene = approvedDraft ? await deps.readMedia(sceneKey(approvedDraft.id)).catch(() => null) : null;
+      if (scene) {
+        reference = scene;
+        prompt = buildFinalPrompt({ treatment: record.creative.treatment, look: record.batch.look });
+      }
+    }
     const rendered = await deps.falClient.renderFourByFive(falKey, {
-      prompt: buildScenePrompt(record.batch.prompt, isHeadline, isHeadline ? [record.batch.headline, record.batch.subline] : []),
+      prompt,
       stage: record.creative.stage,
-      productImage: `data:${product.contentType};base64,${Buffer.from(product.bytes).toString("base64")}`,
+      productImage: `data:${reference.contentType};base64,${Buffer.from(reference.bytes).toString("base64")}`,
     });
     const { bytes, contentType } = await deps.fetchImageBytes(rendered.imageUrl);
     await deps.uploadMedia(rawKey, bytes, contentType);
@@ -139,27 +145,26 @@ export async function processRenderMessage(
     const logoRef =
       logos.find((ref) => ref.productId === record.batch.productId) ??
       logos.find((ref) => !ref.productId);
+    const fontFamily = isHeadline
+      ? ((await deps.store.listBrands(msg.orgId)).find((b) => b.id === record.batch.brandId)?.fontFamily ?? null)
+      : null;
     const composed = await deps.invokePixels({
       action: "compose_s3",
       key: finishedKey,
       output_key: finalKey,
       ...(isHeadline ? { headline: record.batch.headline, subline: record.batch.subline || undefined } : {}),
+      ...(fontFamily ? { font_family: fontFamily } : {}),
       ...(logoRef?.mediaKey ? { logo_key: logoRef.mediaKey } : {}),
     });
 
-    const defects: QaDefect[] = [];
-    if (isHeadline) {
-      if (composed.copy_exact !== true) {
-        defects.push({ code: "COPY_MISMATCH", severity: "critical", message: "The text on the ad does not match your words." });
-      }
-      const lc = typeof composed.apca_lc === "number" ? composed.apca_lc : 0;
-      if (lc < 40) {
-        defects.push({
-          code: "APCA_LOW_CONTRAST",
-          severity: "critical",
-          message: `Headline APCA contrast Lc ${lc.toFixed(1)} is below the required 40.0 minimum.`,
-        });
-      }
+    // The pixel step (tools/headline.py) refuses words it cannot set cleanly: low contrast, a hard edge through them,
+    // no fit. Each refusal comes back as a defect. A critical one blocks the final.
+    const defects: QaDefect[] = (Array.isArray(composed.defects) ? composed.defects : []).flatMap((d) => {
+      const parsed = QaDefectSchema.safeParse(d);
+      return parsed.success ? [parsed.data] : [];
+    });
+    if (isHeadline && composed.copy_exact !== true && !defects.some((d) => d.severity === "critical")) {
+      defects.push({ code: "COPY_MISMATCH", severity: "critical", message: "The text on the ad does not match your words." });
     }
     if (!logoRef) {
       defects.push({ code: "LOGO_MISSING", severity: "warning", message: "No verified logo is saved for this brand, so none was placed." });
@@ -181,6 +186,10 @@ export async function processRenderMessage(
       }
     }
 
+    if (record.creative.stage === "draft") {
+      // The raw scene, before the finish, the words and the logo: the final starts from it.
+      await deps.uploadMedia(sceneKey(record.creative.id), bytes, contentType);
+    }
     if (deps.deleteMedia) {
       await Promise.all([rawKey, finishedKey].map((key) => deps.deleteMedia!(key).catch(() => {})));
     }
