@@ -30,16 +30,17 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 
 | Item | State |
 |---|---|
-| Campaigns, structured change requests and a refinement round | Next to start. |
+| Why a final image sometimes fails its own checks after it renders | In work, before anything else. Run the full live test until it fails, read the defect codes it now prints, fix the cause. |
 
 ## Next, in this order
 
-1. MCP: report a refused tool call as an `isError` tool result on every tool.
-2. Automatic MCP client registration, proven per client.
-3. Audit gaps: required MFA for Owner and Admin, 60-second signed links, fuller Activity, deletion and recovery, several finals per brief, export with uploads.
-4. Client reviewer as a signed-in role. Access to chosen brands only for a Member. Ownership transfer as its own flow.
-5. Narrow the CDK bootstrap and the deploy role before a production stage exists.
-6. Security and code-quality review of the whole codebase.
+1. Campaigns, structured change requests and a refinement round.
+2. MCP: report a refused tool call as an `isError` tool result on every tool.
+3. Automatic MCP client registration, proven per client.
+4. Audit gaps: required MFA for Owner and Admin, 60-second signed links, fuller Activity, deletion and recovery, several finals per brief, export with uploads.
+5. Client reviewer as a signed-in role. Access to chosen brands only for a Member. Ownership transfer as its own flow.
+6. Narrow the CDK bootstrap and the deploy role before a production stage exists.
+7. Security and code-quality review of the whole codebase.
 
 Not yet proven: a restore from backup, and a real alarm from a real fault.
 
