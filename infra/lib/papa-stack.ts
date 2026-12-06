@@ -46,6 +46,9 @@ const REPO_ROOT = path.resolve(__dirname, "../..");
  */
 const MCP_CLIENT_LINKS = [
   "https://claude.ai/oauth/claude-code-client-metadata",
+  "https://claude.ai/oauth/mcp-oauth-client-metadata",
+  "https://vscode.dev/oauth/client-metadata.json",
+  "https://insiders.vscode.dev/oauth/client-metadata.json",
 ];
 
 export interface PapaStackProps extends StackProps {
