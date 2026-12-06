@@ -325,6 +325,9 @@ import photo_finish as photo_finish_tool  # noqa: E402
 # House layout (creative-playbook 7.6): the logo centred at the top, the words in the plain band under it, in the
 # display style the owner approved (capitals, heavy weight, tight leading, a bold subline).
 HOUSE_AREA = "0.07,0.15,0.93,0.42"
+# A real scene often has the top of a tall product inside the lower part of that band. The words then try a
+# shorter band that ends above it, before they are refused.
+HOUSE_AREAS = (HOUSE_AREA, "0.07,0.15,0.93,0.33")
 LOGO_TOP = 0.045
 LOGO_MAX_WIDTH = 0.25
 LOGO_MAX_HEIGHT = 0.07
@@ -435,14 +438,14 @@ def house_compose(
         if font_note:
             result["defects"].append(font_note)
         base = ["--in", src_path, "--out", dst_path, "--font", head_font, "--sub-font", sub_font,
-                "--cache", os.path.join(td, "fonts"), "--headline", headline, "--area", HOUSE_AREA, "--wght", "800", "--sub-wght", "600",
+                "--cache", os.path.join(td, "fonts"), "--headline", headline, "--wght", "800", "--sub-wght", "600",
                 "--case", "upper", "--leading", "1.0", "--align", "center"]
         if subline:
             base += ["--subline", subline]
         reasons: list[str] = []
         for with_logo in ([True, False] if logo_args else [False]):
-            for ink in INKS:
-                ok, report = _run_tool(headline_tool.main, base + ["--color", ink] + (logo_args if with_logo else []))
+            for area, ink in ((area, ink) for area in HOUSE_AREAS for ink in INKS):
+                ok, report = _run_tool(headline_tool.main, base + ["--area", area, "--color", ink] + (logo_args if with_logo else []))
                 if ok:
                     result.update({"copy_exact": True, "ink": ink, "logo_placed": with_logo, "report": report.strip()[-300:]})
                     if logo_args and not with_logo:
