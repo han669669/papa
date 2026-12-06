@@ -115,9 +115,13 @@ export async function verifyReference(
   const { mediaKey: uploadKey, contentType } = existing;
   const sealedKey = `obj/${randomUUID()}${uploadKey.slice(uploadKey.lastIndexOf("."))}`;
   const discard = (keys: string[]) => storage.deleteMediaKeys(keys).catch(() => {});
+  let uploaded: boolean;
   try {
-    await storage.sealUpload(uploadKey, sealedKey);
+    uploaded = await storage.sealUpload(uploadKey, sealedKey);
   } catch {
+    return fail(503, "media_storage_unavailable", "The file could not be read just now; please retry.");
+  }
+  if (!uploaded) {
     return fail(409, "upload_not_found", "No file was found. Send the file to the upload address first, then retry.");
   }
 

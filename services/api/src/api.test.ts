@@ -809,7 +809,9 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
         async presignUpload(key) {
           return `https://s3.example.test/upload/${key}`;
         },
-        async sealUpload() {},
+        async sealUpload() {
+          return true;
+        },
         async deleteMediaKeys(keys) {
           deletedKeys.push(...keys);
         },
@@ -1060,7 +1062,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
   // a token or its hash returned by a list; an unverified email accepted.
   // Ways an upload by an AI can fail: a read-only grant uploads; the check runs with no file sent; the file is not
   // an image, or not of the declared type; the pixel service or the storage is down or absent; the reference is in
-  // another workspace; the upload address is used again after the check; an image is checked twice; a rejected
+  // another workspace; a storage fault is reported as "no file"; the upload address is used again after the check; an image is checked twice; a rejected
   // file stays in storage; a record stays when its upload address could not be made.
   it("lets an AI upload a product photo or a logo over MCP, and verifies the real bytes", async () => {
     const store = new MemoryPapaStore(createTestEnvelopeVault());
@@ -1071,6 +1073,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const objects = new Map<string, Uint8Array>();
     let pixelsDown = false;
     let presignDown = false;
+    let storageDown = false;
     const storage = {
       presignDownload: async (key: string) => `https://media.example.test/get/${key}`,
       presignUpload: async (key: string) => {
@@ -1078,9 +1081,10 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
         return `https://media.example.test/put/${key}`;
       },
       sealUpload: async (from: string, to: string) => {
+        if (storageDown) throw new Error("AccessDenied");
         const bytes = objects.get(from);
-        if (!bytes) throw new Error("NoSuchKey");
-        objects.set(to, bytes);
+        if (bytes) objects.set(to, bytes);
+        return Boolean(bytes);
       },
       deleteMediaKeys: async (keys: string[]) => keys.forEach((k) => objects.delete(k)),
     };
@@ -1118,9 +1122,9 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     // No record is made when the caller may not write, or when no upload address can be given.
     expect((await tool("visual_reference_create", logo, ctx(org.id, "read_only"))).error?.code).toBe(-32001);
     const noStorage = { ...production, exportStorage: undefined } as unknown as ProductionDeps;
-    expect((await tool("visual_reference_create", logo, ctx(org.id, "owner_equivalent", noStorage))).error?.code).toBe(-32603);
+    expect((await tool("visual_reference_create", logo, ctx(org.id, "owner_equivalent", noStorage))).error?.code).toBe(-32002);
     presignDown = true;
-    expect((await tool("visual_reference_create", logo)).error?.code).toBe(-32603);
+    expect((await tool("visual_reference_create", logo)).error?.code).toBe(-32002);
     presignDown = false;
     expect(await count()).toBe(0);
 
@@ -1131,15 +1135,21 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const uploadKey = made.data!.reference.mediaKey;
 
     // The check needs a file, a writer of this workspace, and the pixel service.
-    expect((await tool("visual_reference_verify", { refId })).error?.message).toMatch(/No file was found/);
+    const early = await tool("visual_reference_verify", { refId });
+    expect(early.error?.code).toBe(-32002);
+    expect(early.error?.message).toMatch(/No file was found/);
     put(made.data!.uploadUrl!, PNG);
     expect((await tool("visual_reference_verify", { refId }, ctx(org.id, "read_only"))).error?.code).toBe(-32001);
     expect((await tool("visual_reference_verify", { refId }, ctx(other.id, "owner_equivalent"))).error?.code).toBe(-32602);
     const noPixels = { ...production, invokePixels: undefined } as unknown as ProductionDeps;
-    expect((await tool("visual_reference_verify", { refId }, ctx(org.id, "owner_equivalent", noPixels))).error?.code).toBe(-32603);
+    expect((await tool("visual_reference_verify", { refId }, ctx(org.id, "owner_equivalent", noPixels))).error?.code).toBe(-32002);
     pixelsDown = true;
-    expect((await tool("visual_reference_verify", { refId })).error?.code).toBe(-32603);
+    expect((await tool("visual_reference_verify", { refId })).error?.code).toBe(-32002);
     pixelsDown = false;
+    // A storage fault is not "no file": the caller must retry, not upload again.
+    storageDown = true;
+    expect((await tool("visual_reference_verify", { refId })).error?.message).toMatch(/please retry/);
+    storageDown = false;
     expect((await store.getVisualReference(org.id, refId))?.status).toBe("pending_upload");
     expect([...objects.keys()]).toEqual([uploadKey]);
 

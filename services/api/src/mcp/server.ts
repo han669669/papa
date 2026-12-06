@@ -715,11 +715,7 @@ export async function handleMcpMessage(
       if (!parsed.success) return rpcError(id, -32602, parsed.error.issues[0]?.message ?? "Invalid arguments.");
       if (!ctx.production) return rpcError(id, -32603, "Production is not configured.");
       const made = await createReference(ctx.production, ctx.orgId, ctx.actorSub, parsed.data);
-      if (!made.ok) {
-        return made.status === 404
-          ? rpcError(id, -32602, "Brand or product not found in active organisation.")
-          : rpcError(id, -32603, made.message ?? made.error);
-      }
+      if (!made.ok) return failed(made);
       return textResult(id, { reference: made.reference, uploadUrl: made.uploadUrl, expiresInSeconds: made.expiresInSeconds });
     }
     if (name === "visual_reference_verify") {
@@ -728,10 +724,7 @@ export async function handleMcpMessage(
       if (!UUID_RE.test(refId)) return rpcError(id, -32602, "refId must be a valid UUID.");
       if (!ctx.production) return rpcError(id, -32603, "Production is not configured.");
       const verified = await verifyReference(ctx.production, ctx.orgId, ctx.actorSub, refId);
-      if (!verified.ok) {
-        if (verified.status === 404) return rpcError(id, -32602, "Visual reference not found in active organisation.");
-        return rpcError(id, verified.status === 409 ? -32602 : -32603, verified.message ?? verified.error);
-      }
+      if (!verified.ok) return failed(verified);
       return textResult(id, { reference: verified.reference });
     }
     if (name === "visual_reference_delete") {

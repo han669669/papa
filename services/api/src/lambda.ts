@@ -133,15 +133,21 @@ const app = createApp({
             );
           },
           async sealUpload(fromKey, toKey) {
-            await s3.send(
-              new CopyObjectCommand({
-                Bucket: mediaBucketName,
-                CopySource: `${mediaBucketName}/${fromKey}`,
-                Key: toKey,
-                ServerSideEncryption: "aws:kms",
-                SSEKMSKeyId: byokKmsKeyArn,
-              }),
-            );
+            try {
+              await s3.send(
+                new CopyObjectCommand({
+                  Bucket: mediaBucketName,
+                  CopySource: `${mediaBucketName}/${fromKey}`,
+                  Key: toKey,
+                  ServerSideEncryption: "aws:kms",
+                  SSEKMSKeyId: byokKmsKeyArn,
+                }),
+              );
+              return true;
+            } catch (err) {
+              if (err instanceof Error && err.name === "NoSuchKey") return false;
+              throw err;
+            }
           },
           async deleteMediaKeys(keys) {
             const safeKeys = keys.filter((k) => /^obj\/[a-f0-9-]+\.(png|jpg|jpeg|webp|json|zip)$/.test(k));

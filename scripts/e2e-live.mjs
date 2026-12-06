@@ -595,6 +595,8 @@ try {
       const upload = async (label, body) => {
         const made = await tool("visual_reference_create", { brandId, kind: "logo", label, contentType: "image/png" });
         expect(made.data?.uploadUrl && made.data.reference?.status === "pending_upload", `create -> ${made.error ?? "no upload address"}`);
+        const early = await tool("visual_reference_verify", { refId: made.data.reference.id });
+        expect(/No file was found/.test(early.error ?? ""), `a check with no file sent -> ${early.error ?? "no error"}`);
         const put = await fetch(made.data.uploadUrl, { method: "PUT", headers: { "content-type": "image/png" }, body });
         expect(put.ok, `upload -> ${put.status}`);
         return (await tool("visual_reference_verify", { refId: made.data.reference.id })).data?.reference;
