@@ -17,6 +17,8 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 - Client review links: approve, ask for changes, or view only. A decision names the picture version seen.
 - People: invites by link (one use, one confirmed email address, 7 days), roles Owner, Admin and Member, one Owner always. Live test 23 of 23 on 06-12-2026 (PR #63, PR #64). People are managed in the browser only; MCP has no tool for it yet.
 - Invite emails: an invite is emailed from `han@heypapa.pro` through Amazon SES; the link is also shown once to copy. 20 invites a workspace in any 24 hours. Bounced and complaining addresses are suppressed, with alarms at a 5% bounce rate and a 0.25% complaint rate. Proven on 06-12-2026 (PR #65): the live test's invite was sent by the deployed app to the Amazon SES test mailbox (23 of 23 steps, run without the provider keys). Not yet proven: delivery to a real inbox. One test mail in the invite layout went to `han@heypapa.pro`; the owner's word that it arrived is open.
+- Uploads from an AI: `visual_reference_create` answers a 5-minute upload address, the AI sends the file with one PUT, then calls `visual_reference_verify`. The check runs on a private copy that the upload address cannot write to, reads the real bytes, and decides an image once. Full live test 42 of 42 on 06-12-2026 (PR #66), with `PAPA_E2E_FAL_KEY` and `PAPA_E2E_PARALLEL_KEY` set; without them only 23 steps run and no image is made.
+- Known, open: in 2 of 3 full live runs on 06-12-2026 the final image failed Papa.'s own checks after it rendered (`qaStatus` `fail`), so the review link showed no image and 4 steps failed. The third run passed with no code change. The failing check is not known yet; the live test now prints the defect codes when it happens. Find the cause before more work on renders.
 - Downloads: PNG, JPEG, and a ZIP of approved finals.
 - MCP server: tools for the workspace, briefs, images, research and downloads.
 - Sign-in, the custom domain, the marketing site and the workspace.
@@ -28,7 +30,7 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 
 | Item | State |
 |---|---|
-| MCP tools to upload the product photo and the logo | In review. `visual_reference_create` answers a 5-minute upload address; the AI sends the file with one PUT, then calls the new `visual_reference_verify`. The check runs on a private copy that the upload address cannot write to, reads the real bytes, and decides an image once. A file that is not an image of the declared type is rejected and removed. The web routes and the MCP tools run one shared code path. After the merge deploys: run the full live test, `npm run test:e2e:live` with `PAPA_E2E_FAL_KEY` and `PAPA_E2E_PARALLEL_KEY` set (42 steps; 23 without the keys, and those 23 make no image and upload nothing). |
+| Why a final image sometimes fails its own checks after it renders | In work, before anything else. Run the full live test until it fails, read the defect codes it now prints, fix the cause. |
 
 ## Next, in this order
 
