@@ -18,6 +18,21 @@ import { INVITES_PER_DAY, MemoryPapaStore, type CampaignRecord, type ChangeReque
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+/** Reads a tools/call answer: the data of a good call, or the refusal a tool gave as an `isError` result. */
+function mcpAnswer<T>(body: unknown): { error?: { code: string; message: string }; rpcError?: { code: number; message: string }; data?: T } {
+  const answer = body as {
+    result?: { content: Array<{ text: string }>; isError?: boolean; structuredContent?: { error: string; message: string } };
+    error?: { code: number; message: string };
+  };
+  if (answer.error) return { rpcError: answer.error };
+  if (answer.result?.isError) {
+    const refusal = answer.result.structuredContent!;
+    expect(answer.result.content[0]!.text).toBe(refusal.message);
+    return { error: { code: refusal.error, message: refusal.message } };
+  }
+  return { data: JSON.parse(answer.result!.content[0]!.text) as T };
+}
+
 describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
   it("enforces separate production, QA, and approval gates before final promotion", () => {
     expect(OUTPUT_TARGETS.draft).toEqual({ width: 1024, height: 1280, aspectRatio: "4:5" });
@@ -222,16 +237,16 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
 
     // The house rules gate: a creative tool refuses a call until the client has read the current rules.
     const callTool = async (name: string, args: Record<string, unknown>) =>
-      (await (
+      mcpAnswer<unknown>(await (
         await app.request("https://api.example.test/mcp", {
           method: "POST",
           headers: { "content-type": "application/json", authorization: "Bearer owner-token", "x-papa-org-id": org.id },
           body: JSON.stringify({ jsonrpc: "2.0", id: 6, method: "tools/call", params: { name, arguments: args } }),
         })
-      ).json()) as { result?: { content: Array<{ text: string }> }; error?: { message: string } };
+      ).json());
     const ungated = await callTool("batch_create", { brandId: brand.id, productId: brand.id, treatment: "wild", title: "No rules", prompt: "A bottle" });
     expect(ungated.error?.message).toMatch(/needs rulesVersion/);
-    const rules = JSON.parse((await callTool("rules_get", { role: "critic" })).result!.content[0]!.text) as { rulesVersion: string; rules: string };
+    const rules = (await callTool("rules_get", { role: "critic" })).data as { rulesVersion: string; rules: string };
     expect(rules.rules).toContain("## Role: critic");
     const stale = await callTool("creative_render", { creativeId: brand.id, rulesVersion: "00000000" });
     expect(stale.error?.message).toMatch(/changed since you read them/);
@@ -1113,19 +1128,17 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     type Ref = { id: string; status: string; mediaKey: string; width?: number; height?: number };
     const tool = async (name: string, args: Record<string, unknown>, c = ctx(org.id, "owner_equivalent")) => {
       const res = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, c);
-      const body = res.body as { result?: { content: Array<{ text: string }> }; error?: { code: number; message: string } };
-      const data = body.result ? (JSON.parse(body.result.content[0]!.text) as { reference: Ref; uploadUrl?: string; expiresInSeconds?: number }) : undefined;
-      return { error: body.error, data };
+      return mcpAnswer<{ reference: Ref; uploadUrl?: string; expiresInSeconds?: number }>(res.body);
     };
     const logo = { brandId: brand.id, kind: "logo", label: "Logo, light", contentType: "image/png" };
     const count = async () => (await store.listVisualReferences(org.id, brand.id)).length;
 
     // No record is made when the caller may not write, or when no upload address can be given.
-    expect((await tool("visual_reference_create", logo, ctx(org.id, "read_only"))).error?.code).toBe(-32001);
+    expect((await tool("visual_reference_create", logo, ctx(org.id, "read_only"))).error?.code).toBe("forbidden");
     const noStorage = { ...production, exportStorage: undefined } as unknown as ProductionDeps;
-    expect((await tool("visual_reference_create", logo, ctx(org.id, "owner_equivalent", noStorage))).error?.code).toBe(-32002);
+    expect((await tool("visual_reference_create", logo, ctx(org.id, "owner_equivalent", noStorage))).error?.code).toBe("unavailable");
     presignDown = true;
-    expect((await tool("visual_reference_create", logo)).error?.code).toBe(-32002);
+    expect((await tool("visual_reference_create", logo)).error?.code).toBe("unavailable");
     presignDown = false;
     expect(await count()).toBe(0);
 
@@ -1137,15 +1150,15 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
 
     // The check needs a file, a writer of this workspace, and the pixel service.
     const early = await tool("visual_reference_verify", { refId });
-    expect(early.error?.code).toBe(-32002);
+    expect(early.error?.code).toBe("refused");
     expect(early.error?.message).toMatch(/No file was found/);
     put(made.data!.uploadUrl!, PNG);
-    expect((await tool("visual_reference_verify", { refId }, ctx(org.id, "read_only"))).error?.code).toBe(-32001);
-    expect((await tool("visual_reference_verify", { refId }, ctx(other.id, "owner_equivalent"))).error?.code).toBe(-32602);
+    expect((await tool("visual_reference_verify", { refId }, ctx(org.id, "read_only"))).error?.code).toBe("forbidden");
+    expect((await tool("visual_reference_verify", { refId }, ctx(other.id, "owner_equivalent"))).error?.code).toBe("invalid_arguments");
     const noPixels = { ...production, invokePixels: undefined } as unknown as ProductionDeps;
-    expect((await tool("visual_reference_verify", { refId }, ctx(org.id, "owner_equivalent", noPixels))).error?.code).toBe(-32002);
+    expect((await tool("visual_reference_verify", { refId }, ctx(org.id, "owner_equivalent", noPixels))).error?.code).toBe("unavailable");
     pixelsDown = true;
-    expect((await tool("visual_reference_verify", { refId })).error?.code).toBe(-32002);
+    expect((await tool("visual_reference_verify", { refId })).error?.code).toBe("unavailable");
     pixelsDown = false;
     // A storage fault is not "no file": the caller must retry, not upload again.
     storageDown = true;
@@ -1286,16 +1299,15 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const tool = async (name: string, args: Record<string, unknown>, scopeMode = "owner_equivalent") => {
       const ctx = { orgId: org.id, actorSub: "user-a", grantId: "grant-1", scopeMode, store, production: { store } as unknown as ProductionDeps };
       const res = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, ctx);
-      const answer = res.body as { result?: { content: Array<{ text: string }> }; error?: { code: number; message: string } };
       type Data = { campaign: CampaignRecord; campaigns: CampaignRecord[]; batch: { campaignId: string | null }; rulesVersion: string };
-      return { error: answer.error, data: answer.result ? (JSON.parse(answer.result.content[0]!.text) as Data) : undefined };
+      return mcpAnswer<Data>(res.body);
     };
     const mcpInput = { ...input, name: "From an AI", targetMarket: "GB" };
-    expect((await tool("campaign_create", mcpInput, "read_only")).error?.code).toBe(-32001);
-    expect((await tool("campaign_update", { campaignId: campaign.id, name: "Taken" }, "read_only")).error?.code).toBe(-32001);
-    expect((await tool("campaign_create", { ...mcpInput, productId: otherProduct.id })).error?.code).toBe(-32602);
-    expect((await tool("campaign_update", { campaignId: otherCampaign.id, name: "Taken" })).error?.code).toBe(-32602);
-    expect((await tool("campaign_update", { campaignId: campaign.id })).error?.code).toBe(-32602);
+    expect((await tool("campaign_create", mcpInput, "read_only")).error?.code).toBe("forbidden");
+    expect((await tool("campaign_update", { campaignId: campaign.id, name: "Taken" }, "read_only")).error?.code).toBe("forbidden");
+    expect((await tool("campaign_create", { ...mcpInput, productId: otherProduct.id })).error?.code).toBe("invalid_arguments");
+    expect((await tool("campaign_update", { campaignId: otherCampaign.id, name: "Taken" })).error?.code).toBe("invalid_arguments");
+    expect((await tool("campaign_update", { campaignId: campaign.id })).error?.code).toBe("invalid_arguments");
     const viaMcp = (await tool("campaign_create", mcpInput)).data!.campaign;
     expect(viaMcp).toMatchObject({ name: "From an AI", targetMarket: "GB", status: "active" });
     expect((await tool("campaign_list", {}, "read_only")).data!.campaigns.map((c) => c.id).sort()).toEqual([campaign.id, twiceId, viaMcp.id].sort());
@@ -1424,23 +1436,22 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const tool = async (name: string, args: Record<string, unknown>, scopeMode = "owner_equivalent", orgId = org.id) => {
       const ctx = { orgId, actorSub: "agent-1", grantId: "grant-1", scopeMode, store, production: { store } as unknown as ProductionDeps };
       const res = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, ctx);
-      const answer = res.body as { result?: { content: Array<{ text: string }> }; error?: { code: number; message: string } };
       type Data = { changeRequests: ChangeRequestRecord[]; changeRequest: ChangeRequestRecord };
-      return { error: answer.error, data: answer.result ? (JSON.parse(answer.result.content[0]!.text) as Data) : undefined };
+      return mcpAnswer<Data>(res.body);
     };
-    expect((await tool("change_request_resolve", { changeRequestId: fromClient.id, status: "open" }, "read_only")).error?.code).toBe(-32001);
-    expect((await tool("change_request_resolve", { changeRequestId: fromClient.id, status: "open" }, "owner_equivalent", other.id)).error?.code).toBe(-32602);
-    expect((await tool("change_requests_list", { batchId: "x" })).error?.code).toBe(-32602);
+    expect((await tool("change_request_resolve", { changeRequestId: fromClient.id, status: "open" }, "read_only")).error?.code).toBe("forbidden");
+    expect((await tool("change_request_resolve", { changeRequestId: fromClient.id, status: "open" }, "owner_equivalent", other.id)).error?.code).toBe("invalid_arguments");
+    expect((await tool("change_requests_list", { batchId: "x" })).error?.code).toBe("invalid_arguments");
     expect((await tool("change_requests_list", {}, "read_only", other.id)).data!.changeRequests).toEqual([]);
     const reopened = (await tool("change_request_resolve", { changeRequestId: fromClient.id, status: "open" })).data!.changeRequest;
     expect([reopened.status, reopened.resolvedBy, reopened.resolvedAt]).toEqual(["open", null, null]);
-    expect((await tool("creative_set_approval", { creativeId: draft.id, approvalState: "approved", reviewedMediaKey: `obj/${draft.id}.png`, changes: points })).error?.code).toBe(-32602);
+    expect((await tool("creative_set_approval", { creativeId: draft.id, approvalState: "approved", reviewedMediaKey: `obj/${draft.id}.png`, changes: points })).error?.code).toBe("invalid_arguments");
     expect((await tool("creative_set_approval", { creativeId: draft.id, approvalState: "changes_requested", changes: [{ category: "composition", note: "Bottle sits too low." }] })).error).toBeUndefined();
     const all = (await tool("change_requests_list", { creativeId: draft.id }, "read_only")).data!.changeRequests;
     expect(all.map((r) => r.category).sort()).toEqual(["brand_fit", "composition", "headline", "lighting"]);
     // The AI named no image, so the point names none.
     expect(all.find((r) => r.category === "composition")).toMatchObject({ source: "workspace", actor: "agent-1", mediaKey: null });
-    expect((await tool("creative_set_approval", { creativeId: draft.id, approvalState: "changes_requested", reviewedMediaKey: "obj/old.png", changes: [{ category: "colour" }] })).error?.code).toBe(-32002);
+    expect((await tool("creative_set_approval", { creativeId: draft.id, approvalState: "changes_requested", reviewedMediaKey: "obj/old.png", changes: [{ category: "colour" }] })).error?.code).toBe("refused");
     expect((await store.collectOrgMediaKeys(org.id)).filter((k) => k === `obj/${draft.id}.png`).length).toBe(1);
 
     // 7. Activity, the download, and deletion.
@@ -1666,9 +1677,8 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const tool = async (name: string, args: Record<string, unknown>, scopeMode = "owner_equivalent") => {
       const ctx = { orgId: org.id, actorSub: "agent-1", actorRole: "owner" as const, grantId: "grant-1", scopeMode, store, production: production as unknown as ProductionDeps };
       const res = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, ctx);
-      const answer = res.body as { result?: { content: Array<{ text: string }> }; error?: { code: number; message: string } };
       type Data = { rulesVersion: string; creative: CreativeRecord; mediaKey: string };
-      return { error: answer.error, data: answer.result ? (JSON.parse(answer.result.content[0]!.text) as Data) : undefined };
+      return mcpAnswer<Data>(res.body);
     };
     const { rulesVersion } = (await tool("rules_get", {})).data!;
     const second2 = (await store.createBatch(org.id, "user-a", { ...briefInput, title: "For the AI" })) as CreatedBatch;
@@ -1676,15 +1686,15 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     await renderNext();
     const mcpArgs = { creativeId: second2.draft.id, scene: "The bottle on a cafe counter at noon" };
     expect((await tool("creative_refine", mcpArgs)).error?.message).toMatch(/rules/i);
-    expect((await tool("creative_refine", { ...mcpArgs, rulesVersion }, "read_only")).error?.code).toBe(-32001);
-    expect((await tool("creative_refine", { creativeId: second2.draft.id, rulesVersion })).error?.code).toBe(-32602);
+    expect((await tool("creative_refine", { ...mcpArgs, rulesVersion }, "read_only")).error?.code).toBe("forbidden");
+    expect((await tool("creative_refine", { creativeId: second2.draft.id, rulesVersion })).error?.code).toBe("invalid_arguments");
     const viaMcp = (await tool("creative_refine", { ...mcpArgs, rulesVersion })).data!.creative;
     expect(viaMcp).toMatchObject({ refinementRound: 1, refinedScene: mcpArgs.scene, refinedHeadline: null });
     expect((await tool("creative_refine", { ...mcpArgs, rulesVersion })).error?.message).toMatch(/being made/);
     await renderNext();
     expect((await tool("creative_refine", { ...mcpArgs, rulesVersion })).error?.message).toMatch(/one included round/);
     expect((await tool("creative_media_url", { creativeId: second2.draft.id, version: "previous" })).data!.mediaKey).toBe(viaMcp.previousMediaKey);
-    expect((await tool("creative_media_url", { creativeId: second2.draft.id, version: "first" })).error?.code).toBe(-32602);
+    expect((await tool("creative_media_url", { creativeId: second2.draft.id, version: "first" })).error?.code).toBe("invalid_arguments");
 
     // 9. Activity names what changed, never the words.
     const rounds = (await store.listAuditEvents(org.id, 200)).filter((e) => e.action === "creative.refine");
@@ -1944,4 +1954,71 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     });
     expect(parsed.headline).toBe("Caf\u00e9 2 \u00d7 250 ml");
   });
+  it("answers a refused tool call as an isError tool result, and keeps JSON-RPC errors for the protocol", async () => {
+    // Ways this could fail, written before the code:
+    //  1. a tool still answers a refusal as a JSON-RPC error (any of the tools, read-only or with bad arguments)
+    //  2. a refusal has no reason the model can read, or the text and the structured reason differ
+    //  3. a good answer carries isError
+    //  4. a protocol fault (unknown tool, unknown method, bad request) becomes a tool result
+    //  5. the refusal class is wrong: a read-only grant is not "forbidden", bad arguments are not "invalid_arguments",
+    //     a missing store is not "unavailable", a missing house-rules version is not "invalid_arguments"
+    //  6. a refusal leaks another workspace's data or echoes the arguments
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const org = await store.createOrg("user-a", "a@example.test", { name: "Refusals", slug: "refusals" });
+    const call = async (name: unknown, args: Record<string, unknown> = {}, scopeMode = "owner_equivalent", withStore = true) =>
+      (await handleMcpMessage(
+        { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name, arguments: args } },
+        withStore ? { orgId: org.id, actorSub: "agent-1", actorRole: "owner" as const, grantId: "grant-1", scopeMode, store } : undefined,
+      )).body;
+
+    // 1, 2, 5: every tool, called by a read-only grant with nothing but a secret-looking argument, answers a result or a readable refusal.
+    const secret = "sk-do-not-echo-0123456789";
+    const seen = new Set<string>();
+    const listed = (await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/list" })).body as { result: { tools: Array<{ name: string }> } };
+    expect(listed.result.tools.length).toBeGreaterThan(30);
+    for (const tool of listed.result.tools) {
+      for (const scopeMode of ["read_only", "owner_equivalent"]) {
+        const answer = mcpAnswer<unknown>(await call(tool.name, { note: secret }, scopeMode));
+        expect(answer.rpcError, `${tool.name} (${scopeMode}) answered a JSON-RPC error`).toBeUndefined();
+        if (!answer.error) continue;
+        expect(["forbidden", "invalid_arguments", "refused", "unavailable"]).toContain(answer.error.code);
+        expect(answer.error.message.length).toBeGreaterThan(8);
+        expect(answer.error.message).not.toContain(secret);
+        seen.add(`${scopeMode}:${answer.error.code}`);
+      }
+    }
+    expect([...seen].sort()).toEqual(expect.arrayContaining(["owner_equivalent:invalid_arguments", "read_only:forbidden"]));
+
+    expect(mcpAnswer(await call("brand_create", { name: "Nope" }, "read_only")).error?.code).toBe("forbidden");
+    expect(mcpAnswer(await call("brand_create", {})).error).toMatchObject({ code: "invalid_arguments", message: expect.stringMatching(/^name: /) });
+    expect(mcpAnswer(await call("batch_create", { brandId: org.id })).error).toMatchObject({ code: "invalid_arguments", message: expect.stringMatching(/rulesVersion/) });
+    expect(mcpAnswer(await call("rules_get", { role: "boss" }, "owner_equivalent", false)).error?.code).toBe("invalid_arguments");
+    expect(mcpAnswer(await call("brands_list", {}, "owner_equivalent", false)).error?.code).toBe("unavailable");
+
+    // 3: a good answer has no isError.
+    const good = (await call("brand_create", { name: "Kept", slug: "kept" })) as { result: { isError?: boolean; structuredContent?: unknown } };
+    expect([good.result.isError, good.result.structuredContent]).toEqual([undefined, undefined]);
+
+    // 4: the protocol's own faults stay JSON-RPC errors.
+    expect(mcpAnswer(await call("no_such_tool")).rpcError?.code).toBe(-32602);
+    expect(mcpAnswer(await call(undefined)).rpcError?.code).toBe(-32602);
+    expect(mcpAnswer((await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/destroy" })).body).rpcError?.code).toBe(-32601);
+    expect((await handleMcpMessage({ id: 1, method: "tools/call" })).status).toBe(400);
+
+    // 6: a refusal about another workspace's row says "not found" and nothing of the row.
+    const other = await store.createOrg("user-b", "b@example.test", { name: "Other", slug: "other" });
+    const theirs = await store.createBrand(other.id, "user-b", { name: "Theirs secretly", slug: "theirs" });
+    const crossed = mcpAnswer(await call("product_create", { brandId: theirs.id, name: "Mine", slug: "mine" }));
+    expect(crossed.error?.code).toBe("invalid_arguments");
+    expect(crossed.error?.message).toMatch(/not found/i);
+    expect(crossed.error?.message).not.toMatch(/Theirs/);
+
+    // A rejected value is not repeated, in an enum either; the allowed values are named.
+    const badEnum = mcpAnswer(await call("campaign_create", { brandId: org.id, productId: org.id, name: "Spring", targetMarket: secret }));
+    expect(badEnum.error).toMatchObject({ code: "invalid_arguments", message: expect.stringMatching(/^targetMarket: must be one of: US, GB, AU, SG, other\.$/) });
+
+    // An unknown tool is a protocol fault with no store too.
+    expect(mcpAnswer(await call("no_such_tool", {}, "owner_equivalent", false)).rpcError?.code).toBe(-32602);
+  });
+
 });
