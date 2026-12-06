@@ -373,15 +373,31 @@ try {
       draft = creatives[0];
     });
 
-    await step("make: draft renders to a 4:5 image in private storage", async () => {
-      const render = await post(`/creatives/${draft.id}/render`);
+    // Asks for one render and waits for its image. `before` is the image that the new one must replace.
+    const renderOnce = async (creativeId, before) => {
+      const render = await post(`/creatives/${creativeId}/render`);
       expect(render.status === 202, `render -> ${render.status} ${JSON.stringify(render.json).slice(0, 200)}`);
+      let creative;
       for (let i = 0; i < 60; i += 1) {
         await new Promise((r) => setTimeout(r, 5000));
-        draft = (await get(`/creatives?batchId=${batchId}`)).json.creatives.find((c) => c.id === draft.id);
-        if (draft.mediaKey || /fail/.test(draft.productionState)) break;
+        creative = (await get(`/creatives?batchId=${batchId}`)).json.creatives.find((c) => c.id === creativeId);
+        if ((creative.mediaKey && creative.mediaKey !== before) || /fail/.test(creative.productionState)) break;
       }
-      expect(draft.mediaKey, `no image; state ${draft.productionState}`);
+      return creative.mediaKey !== before ? creative : { ...creative, mediaKey: null };
+    };
+
+    await step("make: draft renders to a 4:5 image in private storage", async () => {
+      // The pixel step refuses to set words over a sharp edge in the scene, and a real scene sometimes has one.
+      // A person then makes the draft again, so the test does the same, three times at most. It must not go on
+      // with a refused draft: the final starts from the same scene and would be refused too.
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        draft = await renderOnce(draft.id, draft.mediaKey);
+        expect(draft.mediaKey, `no image; state ${draft.productionState}`);
+        const refused = (draft.qaDefects ?? []).filter((d) => d.severity === "critical" && /^COPY_/.test(d.code) && d.code !== "COPY_MISMATCH");
+        if (!refused.length) break;
+        console.log(`      draft render ${attempt} of 3: the words were refused (${refused.map((d) => d.code).join(", ")})`);
+        expect(attempt < 3, `three drafts in a row had their words refused: ${refused[0].message.slice(0, 300)}`);
+      }
       const media = await get(`/creatives/${draft.id}/media`);
       expect(media.status === 200, `media -> ${media.status}`);
       const img = await fetch(media.json.url);
@@ -427,16 +443,10 @@ try {
     });
 
     await step("make: the final renders at 1536 x 1920", async () => {
-      const render = await post(`/creatives/${finalId}/render`);
-      expect(render.status === 202, `render -> ${render.status} ${JSON.stringify(render.json).slice(0, 200)}`);
-      let final;
-      for (let i = 0; i < 60; i += 1) {
-        await new Promise((r) => setTimeout(r, 5000));
-        final = (await get(`/creatives?batchId=${batchId}`)).json.creatives.find((c) => c.id === finalId);
-        if (final.mediaKey || /fail/.test(final.productionState)) break;
-      }
+      // The final starts from the draft's scene, so a clean draft is what makes it pass. One render, no retry.
+      const final = await renderOnce(finalId);
       expect(final.mediaKey, `no final image; state ${final.productionState}`);
-      expect(final.qaStatus !== "fail", `the final failed Papa's own checks: ${JSON.stringify(final.qaDefects ?? final.defects ?? null).slice(0, 400)}`);
+      expect(final.qaStatus !== "fail", `the final failed Papa's own checks: ${JSON.stringify(final.qaDefects ?? null).slice(0, 400)}`);
       const media = await get(`/creatives/${finalId}/media`);
       const bytes = Buffer.from(await (await fetch(media.json.url)).arrayBuffer());
       const [w, h] = [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
