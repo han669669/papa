@@ -465,6 +465,11 @@ function changeRequestOf(row: typeof changeRequests.$inferSelect): ChangeRequest
   };
 }
 
+/** True when the points name an image version and the ad now shows another: the person did not see this image. */
+function pointsAreStale(input: SetApprovalInput, mediaKey: string | null): boolean {
+  return pointsOf(input).length > 0 && input.reviewedMediaKey !== undefined && input.reviewedMediaKey !== mediaKey;
+}
+
 /** The points of an "ask for changes". Any other decision carries none. */
 function pointsOf(input: SetApprovalInput): ChangePoint[] {
   return input.approvalState === "changes_requested" ? (input.changes ?? []) : [];
@@ -483,10 +488,12 @@ function campaignOf(row: typeof campaigns.$inferSelect): CampaignRecord {
 /** Saves the points of one "ask for changes" in the transaction of the decision, with one audit entry. */
 async function insertChangeRequests(
   tx: Parameters<Parameters<PapaDb["transaction"]>[0]>[0],
-  creative: { id: string; orgId: string; mediaKey: string | null },
+  creative: { id: string; orgId: string },
   points: ChangePoint[],
   source: ChangeRequestRecord["source"],
   actor: string,
+  // The image version the person named. Null when they named none.
+  seenMediaKey: string | null,
 ): Promise<void> {
   if (points.length === 0) return;
   await tx.insert(changeRequests).values(
@@ -495,7 +502,7 @@ async function insertChangeRequests(
       creativeId: creative.id,
       category: point.category,
       note: point.note || null,
-      mediaKey: creative.mediaKey,
+      mediaKey: seenMediaKey,
       source,
       actor,
     })),
@@ -1073,11 +1080,12 @@ export class MemoryPapaStore implements PapaStore {
     const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
     if (!creative) return null;
     if (input.approvalState === "approved" && creative.mediaKey && creative.mediaKey !== input.reviewedMediaKey) return "stale";
+    if (pointsAreStale(input, creative.mediaKey)) return "stale";
     creative.approvalState = input.approvalState;
     creative.approvalNote = input.note ?? null;
     creative.updatedAt = new Date().toISOString();
     this.logAudit(orgId, "creative.approval", "creative", creativeId, input.approvalState, { actorSub });
-    this.addChangeRequests(creative, pointsOf(input), "workspace", actorSub);
+    this.addChangeRequests(creative, pointsOf(input), "workspace", actorSub, input.reviewedMediaKey ?? null);
     return creative;
   }
 
@@ -1086,6 +1094,7 @@ export class MemoryPapaStore implements PapaStore {
     points: ChangePoint[],
     source: ChangeRequestRecord["source"],
     actor: string,
+    seenMediaKey: string | null,
   ): void {
     if (points.length === 0) return;
     const now = new Date().toISOString();
@@ -1096,7 +1105,7 @@ export class MemoryPapaStore implements PapaStore {
         creativeId: creative.id,
         category: point.category,
         note: point.note || null,
-        mediaKey: creative.mediaKey,
+        mediaKey: seenMediaKey,
         status: "open",
         source,
         actor,
@@ -1492,7 +1501,7 @@ export class MemoryPapaStore implements PapaStore {
       shareId: share.id,
       shareLabel: share.label,
     });
-    this.addChangeRequests(creative, pointsOf(input), "review_link", share.label);
+    this.addChangeRequests(creative, pointsOf(input), "review_link", share.label, creative.mediaKey);
     return creative;
   }
 
@@ -1536,6 +1545,10 @@ export class MemoryPapaStore implements PapaStore {
       if (e.orgId === orgId && e.artifactKey) keys.add(e.artifactKey);
     }
     for (const r of this.visualRefs) {
+      if (r.orgId === orgId && r.mediaKey) keys.add(r.mediaKey);
+    }
+    // An image a change request names is removed when a new one replaces it. This covers a removal that failed.
+    for (const r of this.changeRequestsList) {
       if (r.orgId === orgId && r.mediaKey) keys.add(r.mediaKey);
     }
     return [...keys];
@@ -2525,6 +2538,10 @@ export class PgPapaStore implements PapaStore {
             input.approvalState === "approved"
               ? sql`(${creatives.mediaKey} IS NULL OR ${creatives.mediaKey} = ${input.reviewedMediaKey ?? ""})`
               : undefined,
+            // Points that name an image version are saved only while the ad still shows that version.
+            pointsOf(input).length > 0 && input.reviewedMediaKey !== undefined
+              ? sql`${creatives.mediaKey} = ${input.reviewedMediaKey}`
+              : undefined,
           ),
         )
         .returning();
@@ -2544,7 +2561,7 @@ export class PgPapaStore implements PapaStore {
         outcome: input.approvalState,
         metadata: { actorSub },
       });
-      await insertChangeRequests(tx, updated, pointsOf(input), "workspace", actorSub);
+      await insertChangeRequests(tx, updated, pointsOf(input), "workspace", actorSub, input.reviewedMediaKey ?? null);
 
       return {
         ...updated,
@@ -3298,7 +3315,7 @@ export class PgPapaStore implements PapaStore {
         outcome: input.approvalState,
         metadata: { shareId: share.id, shareLabel: share.label },
       });
-      await insertChangeRequests(tx, updated, pointsOf(input), "review_link", share.label);
+      await insertChangeRequests(tx, updated, pointsOf(input), "review_link", share.label, updated.mediaKey);
       return {
         ...updated,
         stage: updated.stage as CreativeStage,
@@ -3386,13 +3403,16 @@ export class PgPapaStore implements PapaStore {
         scope === "org_snapshot" ? await tx.select().from(campaigns).where(eq(campaigns.orgId, orgId)) : [];
 
       const creativeIds = creativeRows.map((c) => c.id);
+      // The whole workspace needs no list of ads. One brief takes the points of its own ads.
       const changeRequestRows =
-        creativeIds.length > 0
-          ? await tx
-              .select()
-              .from(changeRequests)
-              .where(and(eq(changeRequests.orgId, orgId), inArray(changeRequests.creativeId, creativeIds)))
-          : [];
+        scope === "org_snapshot"
+          ? await tx.select().from(changeRequests).where(eq(changeRequests.orgId, orgId))
+          : creativeIds.length > 0
+            ? await tx
+                .select()
+                .from(changeRequests)
+                .where(and(eq(changeRequests.orgId, orgId), inArray(changeRequests.creativeId, creativeIds)))
+            : [];
 
       return {
         version: "papa.export.v1",
@@ -3433,6 +3453,14 @@ export class PgPapaStore implements PapaStore {
         if (r.artifactKey) keys.add(r.artifactKey);
       }
       for (const r of rRows) {
+        if (r.mediaKey) keys.add(r.mediaKey);
+      }
+      // An image a change request names is removed when a new one replaces it. This covers a removal that failed.
+      const crRows = await tx
+        .select({ mediaKey: changeRequests.mediaKey })
+        .from(changeRequests)
+        .where(eq(changeRequests.orgId, orgId));
+      for (const r of crRows) {
         if (r.mediaKey) keys.add(r.mediaKey);
       }
       return [...keys];

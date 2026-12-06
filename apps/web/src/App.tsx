@@ -323,6 +323,8 @@ export function App() {
   const [askingFor, setAskingFor] = useState<string | null>(null);
   const [askKinds, setAskKinds] = useState<ChangeCategory[]>([]);
   const [askNote, setAskNote] = useState("");
+  const [askBusy, setAskBusy] = useState(false);
+  const askInFlight = useRef(false);
   const briefInFlight = useRef(false);
   const campaignAttempt = useRef<{ key: string; id: string } | null>(null);
   // "" is no campaign, NEW_CAMPAIGN makes one with the brief, any other value is a campaign id.
@@ -1075,7 +1077,7 @@ export function App() {
       } catch (err) {
         if (authSessionRef.current === sid) {
           if (err instanceof ApiRequestError && err.status === 409) {
-            setAuthStatusNote("This image changed. Look at the new one, then approve.");
+            setAuthStatusNote("This image changed. Look at the new one, then decide.");
             void handleOpenLightbox(id);
           } else {
             setAuthStatusNote("Couldn't save your decision. Try again.");
@@ -1894,7 +1896,18 @@ export function App() {
               };
 
   async function decide(id: string, approvalState: ApprovalState, ask?: { kinds: ChangeCategory[]; note: string }) {
-    const saved = await handleSetApproval(id, approvalState, ask);
+    // One decision at a time: a second tap on Send must not save the same points twice.
+    if (askInFlight.current) return;
+    if (ask && ask.kinds.length === 0 && !ask.note.trim()) return;
+    askInFlight.current = true;
+    setAskBusy(true);
+    let saved = false;
+    try {
+      saved = await handleSetApproval(id, approvalState, ask);
+    } finally {
+      askInFlight.current = false;
+      setAskBusy(false);
+    }
     if (!saved) return;
     closeAsk();
     const next = brandCreatives.find((c) => c.id !== id && isNeedsDecision(c));
@@ -3562,7 +3575,7 @@ export function App() {
                             </span>
                           </li>
                         ))}
-                        {c.approvalState === "changes_requested" && c.approvalNote && asked.length === 0 && (
+                        {c.approvalState === "changes_requested" && c.approvalNote && !asked.some((r) => r.note === c.approvalNote) && (
                           <li dir="auto" className="whitespace-pre-wrap break-words px-3.5 py-2.5 text-muted-foreground">
                             {c.approvalNote}
                           </li>
@@ -3577,7 +3590,7 @@ export function App() {
                               const before = asked[i - 1];
                               const sameAsk = before && before.note === r.note && before.actor === r.actor && before.createdAt === r.createdAt;
                               return (
-                              <li key={r.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                              <li key={r.id} className="px-3.5 pb-0.5 pt-2.5">
                                 <div className={`min-w-0 ${r.status === "open" ? "" : "text-muted-foreground line-through"}`}>
                                   <p className="font-medium">{changeKindLabel(r.category)}</p>
                                   {r.note && !sameAsk && (
@@ -3587,13 +3600,25 @@ export function App() {
                                     <p dir="auto" className="break-words text-[12px] text-muted-foreground">Client, {r.actor}</p>
                                   )}
                                 </div>
-                                <button
-                                  type="button"
-                                  className="min-h-11 shrink-0 px-1 text-[13px] font-medium text-[#1F7A7E] underline-offset-2 hover:underline"
-                                  onClick={() => void handleResolveChange(r, r.status === "open" ? "done" : "open")}
-                                >
-                                  {r.status === "open" ? "Mark done" : "Open again"}
-                                </button>
+                                <div className="flex items-center justify-end gap-4">
+                                  {r.status === "open" && (
+                                    <button
+                                      type="button"
+                                      aria-label={`Dismiss ${changeKindLabel(r.category)}`}
+                                      className="min-h-11 px-1 text-[13px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                                      onClick={() => void handleResolveChange(r, "dismissed")}
+                                    >
+                                      Dismiss
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="min-h-11 px-1 text-[13px] font-medium text-[#1F7A7E] underline-offset-2 hover:underline"
+                                    onClick={() => void handleResolveChange(r, r.status === "open" ? "done" : "open")}
+                                  >
+                                    {r.status === "open" ? "Mark done" : "Open again"}
+                                  </button>
+                                </div>
                               </li>
                               );
                             })}
@@ -3648,7 +3673,7 @@ export function App() {
                             <Button type="button" variant="secondary" size="default" onClick={closeAsk}>
                               Back
                             </Button>
-                            <Button type="submit" variant="primary" size="default">
+                            <Button type="submit" variant="primary" size="default" disabled={askBusy || (askKinds.length === 0 && !askNote.trim())}>
                               Send
                             </Button>
                           </div>

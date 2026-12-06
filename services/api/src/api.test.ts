@@ -1374,7 +1374,11 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(await store.listChangeRequests(org.id)).toEqual([]);
     expect((await store.listCreatives(org.id, mine.first.batch.id))[0]!.approvalState).toBe("pending");
 
-    const asked = await call("POST", approval, "a", { approvalState: "changes_requested", note: "Two points.", changes: points });
+    // Points that name an image the ad no longer shows are refused, and nothing is saved.
+    const unseen = await call("POST", approval, "a", { approvalState: "changes_requested", reviewedMediaKey: "obj/old.png", changes: points });
+    expect([unseen.status, unseen.body.error]).toEqual([409, "stale_image"]);
+    expect(await store.listChangeRequests(org.id)).toEqual([]);
+    const asked = await call("POST", approval, "a", { approvalState: "changes_requested", note: "Two points.", reviewedMediaKey: `obj/${draft.id}.png`, changes: points });
     expect([asked.status, asked.body.creative.approvalState]).toEqual([200, "changes_requested"]);
     const listed = (await call("GET", `${base}/change-requests?creativeId=${draft.id}`, "a")).body.changeRequests;
     expect(listed.map((r) => [r.category, r.note, r.status, r.source, r.actor, r.mediaKey]).sort()).toEqual([
@@ -1434,7 +1438,10 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect((await tool("creative_set_approval", { creativeId: draft.id, approvalState: "changes_requested", changes: [{ category: "composition", note: "Bottle sits too low." }] })).error).toBeUndefined();
     const all = (await tool("change_requests_list", { creativeId: draft.id }, "read_only")).data!.changeRequests;
     expect(all.map((r) => r.category).sort()).toEqual(["brand_fit", "composition", "headline", "lighting"]);
-    expect(all.find((r) => r.category === "composition")).toMatchObject({ source: "workspace", actor: "agent-1" });
+    // The AI named no image, so the point names none.
+    expect(all.find((r) => r.category === "composition")).toMatchObject({ source: "workspace", actor: "agent-1", mediaKey: null });
+    expect((await tool("creative_set_approval", { creativeId: draft.id, approvalState: "changes_requested", reviewedMediaKey: "obj/old.png", changes: [{ category: "colour" }] })).error?.code).toBe(-32002);
+    expect((await store.collectOrgMediaKeys(org.id)).filter((k) => k === `obj/${draft.id}.png`).length).toBe(1);
 
     // 7. Activity, the download, and deletion.
     const audit = await store.listAuditEvents(org.id);

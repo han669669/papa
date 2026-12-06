@@ -550,7 +550,7 @@ try {
       const clientAsk = await decide(finalId, { decision: "changes_requested", imageVersion: final.imageVersion, changes: [{ category: "brand_fit", note: "E2E: not our tone." }] });
       expect(clientAsk.status === 200, `client ask for changes -> ${clientAsk.status}`);
       const fromClient = (await get(`/change-requests?creativeId=${finalId}`)).json.changeRequests?.[0];
-      expect(fromClient?.source === "review_link" && fromClient.actor === "E2E client review" && fromClient.category === "brand_fit", `client change point -> ${JSON.stringify(fromClient).slice(0, 200)}`);
+      expect(fromClient?.source === "review_link" && fromClient.actor === "E2E client review" && fromClient.category === "brand_fit" && fromClient.note === "E2E: not our tone." && typeof fromClient.mediaKey === "string" && fromClient.mediaKey.length > 0, `client change point -> ${JSON.stringify(fromClient).slice(0, 200)}`);
 
       const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
       const page = await phone.newPage();

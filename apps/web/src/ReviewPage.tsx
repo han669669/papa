@@ -98,6 +98,7 @@ export function ReviewPage({ token }: { token: string }) {
   async function decide(decision: Decision) {
     if (!ad || !view) return;
     const text = decision === "changes_requested" ? note.trim() : "";
+    if (decision === "changes_requested" && !text && kinds.length === 0) return;
     if (apiUrl) {
       setBusy(true);
       try {
@@ -282,7 +283,7 @@ export function ReviewPage({ token }: { token: string }) {
                 className="h-12 rounded-full bg-[#F1EFE9] text-[15px] font-medium">
                 Back
               </button>
-              <button type="submit" disabled={!canDecide} className="h-12 rounded-full bg-[#191B19] text-[15px] font-medium text-[#FBFAF7] disabled:opacity-50">
+              <button type="submit" disabled={!canDecide || (kinds.length === 0 && !note.trim())} className="h-12 rounded-full bg-[#191B19] text-[15px] font-medium text-[#FBFAF7] disabled:opacity-50">
                 Send
               </button>
             </div>

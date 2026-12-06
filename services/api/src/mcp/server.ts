@@ -263,7 +263,7 @@ const MCP_TOOLS = [
   {
     name: "creative_set_approval",
     description:
-      "Set human approval state independently from production state. To approve a rendered creative, pass reviewedMediaKey: the mediaKey of the image that was reviewed. With changes_requested, pass changes: one point per kind of change, each saved as a change request.",
+      "Set human approval state independently from production state. To approve a rendered creative, pass reviewedMediaKey: the mediaKey of the image that was reviewed. With changes_requested, pass changes: one point per kind of change, each saved as a change request. Pass reviewedMediaKey with them too, so each point names the image it is about.",
     inputSchema: {
       type: "object",
       properties: {
@@ -279,7 +279,7 @@ const MCP_TOOLS = [
             type: "object",
             properties: {
               category: { type: "string", enum: ["composition", "lighting", "colour", "product_accuracy", "typography", "headline", "brand_fit", "creative_direction"] },
-              note: { type: "string", description: "What to change, in plain words. 500 characters or fewer." },
+              note: { type: "string", maxLength: 500, description: "What to change, in plain words. 500 characters or fewer." },
             },
             required: ["category"],
             additionalProperties: false,
@@ -727,7 +727,7 @@ export async function handleMcpMessage(
       const creative = await ctx.store.setCreativeApproval(ctx.orgId, ctx.actorSub, creativeId, parsed.data);
       if (!creative) return rpcError(id, -32602, "Creative not found in active organisation.");
       if (creative === "stale") {
-        return rpcError(id, -32002, "The image changed or reviewedMediaKey is missing. Read the creative again, look at the image, then approve with its mediaKey.");
+        return rpcError(id, -32002, "The image changed or reviewedMediaKey is missing. Read the creative again, look at the image, then decide with its mediaKey.");
       }
       return textResult(id, { creative });
     }

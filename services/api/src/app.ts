@@ -589,7 +589,7 @@ export function createApp(config: AppConfig) {
     const creative = await store!.setCreativeApproval(member.orgId, user.sub, creativeId, parsed.data);
     if (!creative) return c.json({ error: "not_found" }, 404);
     if (creative === "stale") {
-      return c.json({ error: "stale_image", message: "This image changed. Look at the new one, then approve." }, 409);
+      return c.json({ error: "stale_image", message: "This image changed. Look at the new one, then decide." }, 409);
     }
     return c.json({ creative });
   });
