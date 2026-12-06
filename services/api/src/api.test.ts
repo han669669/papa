@@ -13,7 +13,7 @@ import { buildSearchDocId, processSearchOutboxForOrg, sanitizeSearchDocument } f
 import { createTestEnvelopeVault, maskKeyHint } from "./security/kms-vault.js";
 import { renderInviteMail, type InviteMail } from "./providers/mail.js";
 import type { ProductionDeps } from "./services/production.js";
-import { INVITES_PER_DAY, MemoryPapaStore, type CreatedBatch, type RenderJobRecord } from "./store/repository.js";
+import { INVITES_PER_DAY, MemoryPapaStore, type CampaignRecord, type CreatedBatch, type RenderJobRecord } from "./store/repository.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -1204,7 +1204,9 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
         headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
-      return { status: res.status, body: (await res.json()) as Record<string, any> };
+      // Each answer carries only some of these; a test reads the ones its request returns.
+      type Body = { org: { id: string }; campaign: CampaignRecord; campaigns: CampaignRecord[]; batch: { campaignId: string | null }; error: string };
+      return { status: res.status, body: (await res.json()) as Body };
     };
     const org = (await call("POST", "/v1/orgs", "a", { name: "Campaign Studio", slug: "campaign-studio" })).body.org;
     const other = (await call("POST", "/v1/orgs", "b", { name: "Other Studio", slug: "other-studio" })).body.org;

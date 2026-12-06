@@ -7,6 +7,7 @@ import {
   type Look,
   type ProviderName,
   type QaStatus,
+  type TargetMarket,
   type Treatment,
 } from "@papa/domain";
 import {
@@ -45,6 +46,7 @@ import {
   getStoredAccessToken,
   ApiRequestError,
   hasInviteToken,
+  type Campaign,
   type MemberRole,
   PapaApiClient,
   readInviteToken,
@@ -177,6 +179,16 @@ function renderBlockerNote(err: unknown): string {
 
 /** Customer-facing names. The stored values stay `wild` and `headline`. */
 const TREATMENT_LABEL: Record<"wild" | "headline", string> = { wild: "Image only", headline: "Image with headline" };
+const MARKET_OPTIONS: Array<[TargetMarket, string]> = [
+  ["SG", "Singapore"],
+  ["AU", "Australia"],
+  ["GB", "United Kingdom"],
+  ["US", "United States"],
+  ["other", "Another market"],
+];
+const NEW_CAMPAIGN = "new";
+const marketLabel = (market: TargetMarket) => MARKET_OPTIONS.find(([value]) => value === market)?.[1] ?? market;
+
 const LOOK_OPTIONS: Array<[Look, string]> = [
   ["warm_studio", "Warm studio"],
   ["colour_block", "Colour block"],
@@ -297,6 +309,11 @@ export function App() {
   const [showNewDraft, setShowNewDraft] = useState(false);
   const [batchPreset, setBatchPreset] = useState<"focused" | "standard" | "expanded">("standard");
   const [batchLook, setBatchLook] = useState<Look>("warm_studio");
+  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
+  // "" is no campaign, NEW_CAMPAIGN makes one with the brief, any other value is a campaign id.
+  const [batchCampaign, setBatchCampaign] = useState("");
+  const [campaignName, setCampaignName] = useState("");
+  const [campaignMarket, setCampaignMarket] = useState<TargetMarket>("SG");
   const [isOffline, setIsOffline] = useState<boolean>(
     typeof navigator !== "undefined" ? !navigator.onLine : false,
   );
@@ -491,6 +508,7 @@ export function App() {
           byokRes,
           grantRes,
           auditRes,
+          campaignRes,
         ] = await Promise.allSettled([
           api.listBrands(firstOrgId),
           api.listProducts(firstOrgId),
@@ -501,8 +519,10 @@ export function App() {
           api.listByok(firstOrgId),
           api.listGrants(firstOrgId),
           api.listAuditEvents(firstOrgId),
+          api.listCampaigns(firstOrgId),
         ]);
         if (isStale()) return;
+        if (campaignRes.status === "fulfilled") setCampaigns(campaignRes.value.campaigns);
         // People load after the first batch, not with it. The stage runs 10 requests at a time, and one more is refused.
         const loadPeople = (triesLeft: number): void => {
           void api
@@ -710,6 +730,9 @@ export function App() {
     setBatchTitle("");
     setBatchProductId("");
     setBatches([]);
+    setCampaigns([]);
+    setBatchCampaign("");
+    setCampaignName("");
     setSelectedBatchId("");
     setBrandName("");
     setProductName("");
@@ -737,13 +760,42 @@ export function App() {
         setAuthStatusNote("Add a product in Brands first.");
         return;
       }
+      const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
+      // A campaign picked for another product is not sent: the list shows only this product's campaigns.
+      let campaignId = campaigns.find(
+        (c) => c.id === batchCampaign && c.productId === targetProduct.id && c.status === "active",
+      )?.id;
+      if (batchCampaign === NEW_CAMPAIGN) {
+        const name = campaignName.trim();
+        if (name.length < 2) {
+          setAuthStatusNote("Give the campaign a name.");
+          return;
+        }
+        try {
+          const made = await api.createCampaign(activeOrgId, {
+            brandId: targetProduct.brandId,
+            productId: targetProduct.id,
+            name,
+            targetMarket: campaignMarket,
+          });
+          if (authSessionRef.current !== sid) return;
+          campaignId = made.campaign.id;
+          // Kept even if the brief then fails, so a second try does not make the campaign twice.
+          setCampaigns((prev) => [made.campaign, ...prev]);
+          setBatchCampaign(made.campaign.id);
+          setCampaignName("");
+        } catch {
+          if (authSessionRef.current === sid) setAuthStatusNote("Couldn't save the campaign. Try again.");
+          return;
+        }
+      }
       try {
-        const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         const res = await api.createBatch(activeOrgId, {
           brandId: targetProduct.brandId,
           productId: targetProduct.id,
           treatment: batchTreatment,
           title,
+          ...(campaignId ? { campaignId } : {}),
           ...(batchTreatment === "headline" ? { headline: title } : {}),
           look: batchLook,
           // The scene in plain words. The server's house recipe adds the product, the look and the fixed rules.
@@ -1628,6 +1680,9 @@ export function App() {
   const canAdminister = !isLiveConnected || yourRole === "owner" || yourRole === "admin";
   const selectedBrand = brands.find((b) => b.id === activeBrandId) ?? brands[0] ?? null;
   const brandProducts = selectedBrand ? products.filter((p) => p.brandId === selectedBrand.id) : [];
+  const productCampaigns = campaigns.filter(
+    (c) => c.status === "active" && c.productId === (brandProducts.find((p) => p.id === batchProductId) ?? brandProducts[0])?.id,
+  );
   const brandFacts = selectedBrand ? facts.filter((f) => f.brandId === selectedBrand.id) : [];
   const brandVisualRefs = selectedBrand ? visualRefs.filter((r) => r.brandId === selectedBrand.id) : [];
   const hasVerifiedPackshot = brandVisualRefs.some(
@@ -2182,6 +2237,59 @@ export function App() {
                       )}
                     </select>
                   </div>
+
+                  {isLiveConnected && (
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="space-y-1.5 sm:col-span-2">
+                        <Label htmlFor="batch-campaign">Campaign</Label>
+                        <select
+                          id="batch-campaign"
+                          value={productCampaigns.some((c) => c.id === batchCampaign) || batchCampaign === NEW_CAMPAIGN ? batchCampaign : ""}
+                          onChange={(e) => setBatchCampaign(e.target.value)}
+                          className="flex h-9 w-full rounded-[10px] border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <option value="">No campaign</option>
+                          {productCampaigns.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name} ({marketLabel(c.targetMarket)})
+                            </option>
+                          ))}
+                          <option value={NEW_CAMPAIGN}>New campaign</option>
+                        </select>
+                      </div>
+                      {batchCampaign === NEW_CAMPAIGN && (
+                        <>
+                          <div className="space-y-1.5">
+                            <Label htmlFor="campaign-name">Campaign name</Label>
+                            <Input
+                              id="campaign-name"
+                              dir="auto"
+                              value={campaignName}
+                              onChange={(e) => setCampaignName(e.target.value)}
+                              placeholder="Summer launch"
+                              maxLength={140}
+                              required
+                            />
+                          </div>
+                          <div className="space-y-1.5">
+                            <Label htmlFor="campaign-market">Where the ads run</Label>
+                            <select
+                              id="campaign-market"
+                              value={campaignMarket}
+                              onChange={(e) => setCampaignMarket(e.target.value as TargetMarket)}
+                              className="flex h-9 w-full rounded-[10px] border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                              {MARKET_OPTIONS.map(([value, label]) => (
+                                <option key={value} value={value}>
+                                  {label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
 
                   <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
                     <Button

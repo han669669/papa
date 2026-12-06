@@ -364,10 +364,29 @@ try {
       expect(status.status === 200 && !JSON.stringify([put.json, status.json]).includes(FAL_KEY), "key came back in a response");
     });
 
+    let campaignId;
+    await step("make: a campaign names its market, and an archived campaign takes no brief", async () => {
+      const unknown = await post("/campaigns", { brandId, productId, name: "E2E Summer", targetMarket: "FR" });
+      expect(unknown.status === 400, `unknown market -> ${unknown.status}`);
+      const made = await post("/campaigns", { brandId, productId, name: "E2E Summer", targetMarket: "SG" });
+      expect(made.status === 201 && made.json.campaign?.targetMarket === "SG", `campaign -> ${made.status} ${JSON.stringify(made.json).slice(0, 200)}`);
+      campaignId = made.json.campaign.id;
+      const brief = { brandId, productId, treatment: "wild", title: "E2E archived", prompt: "A bottle on wet black stone", campaignId };
+      const archived = await post(`/campaigns/${campaignId}`, { status: "archived" }, "PATCH");
+      expect(archived.json.campaign?.status === "archived", `archive -> ${archived.status}`);
+      const refused = await post("/batches", brief);
+      expect(refused.status === 404 && refused.json.error === "campaign_not_found", `brief in an archived campaign -> ${refused.status}`);
+      const active = await post(`/campaigns/${campaignId}`, { status: "active" }, "PATCH");
+      expect(active.json.campaign?.status === "active", `make active -> ${active.status}`);
+      const listed = await get("/campaigns");
+      expect(listed.json.campaigns?.some((c) => c.id === campaignId), "the campaign is not in the list");
+    });
+
     await step("make: HEADLINE brief makes drafts", async () => {
-      const batch = await post("/batches", { brandId, productId, treatment: "headline", title: "E2E Cold Brew", headline: "Steeped 18 hours.", subline: "Poured over ice.", prompt: "A dark glass bottle of cold brew coffee on wet black stone with ice, moody studio light, product centred in the lower half, empty dark space at the top.", verifiedFactIds: [factId] });
+      const batch = await post("/batches", { brandId, productId, campaignId, treatment: "headline", title: "E2E Cold Brew", headline: "Steeped 18 hours.", subline: "Poured over ice.", prompt: "A dark glass bottle of cold brew coffee on wet black stone with ice, moody studio light, product centred in the lower half, empty dark space at the top.", verifiedFactIds: [factId] });
       expect(batch.status === 201, `batch -> ${batch.status} ${JSON.stringify(batch.json).slice(0, 200)}`);
       batchId = (batch.json.batch ?? batch.json).id;
+      expect(!campaignId || batch.json.batch?.campaignId === campaignId, "the brief is not in its campaign");
       creatives = batch.json.creatives ?? (await get(`/creatives?batchId=${batchId}`)).json.creatives;
       expect(creatives?.length >= 1, "no drafts");
       draft = creatives[0];
