@@ -1663,7 +1663,8 @@ export function App() {
     { label: "Add a product", done: brandProducts.length > 0, go: () => openBrand("truth") },
     { label: "Add a product photo", done: hasVerifiedPackshot, go: () => openBrand("visuals") },
     { label: "Add a fact with its source", done: brandFacts.some((f) => f.verified), optional: true, go: () => openBrand("truth") },
-    ...(isLiveConnected
+    // Only an Owner or an Admin can read or save keys. A Member cannot tell if the key is there, so the step is not theirs.
+    ...(isLiveConnected && yourRole !== "member"
       ? [{ label: "Add your fal.ai key", done: byok.some((k) => k.provider === "fal"), go: () => setTab("settings") }]
       : []),
   ];
