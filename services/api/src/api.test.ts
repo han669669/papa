@@ -2,7 +2,7 @@ import { CreateBatchInputSchema } from "@papa/domain";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { canPromoteToFinal, OUTPUT_TARGETS } from "@papa/domain";
 import { createApp } from "./app.js";
 import { withTenantTx, type PapaDb } from "./db/rls.js";
@@ -1152,6 +1152,14 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const ownerInvite = await invite("owner-token", "z@example.test", "admin");
     expect(await store.revokeInvite(org.id, "user-admin", ownerInvite.body.invite!.id)).toBe("forbidden");
 
+    // An Admin manages Members only: a client reviewer does not become a Member through an Admin.
+    await store.addMembershipForTest({ orgId: org.id, userSub: "user-viewer", email: "viewer@example.test", role: "client_reviewer", status: "active" });
+    expect((await call("PATCH", `${base}/members/user-viewer`, "admin-token", { role: "member" })).status).toBe(403);
+    expect((await call("PATCH", `${base}/members/user-viewer`, "owner-token", { role: "member" })).status).toBe(200);
+
+    // Only a person who is an Owner at that moment deletes the workspace.
+    expect(await store.deleteOrg(org.id, "user-admin", "team-studio")).toEqual({ ok: false, reason: "forbidden" });
+
     // A removed person cannot come back with an older open link.
     people["again-token"] = { sub: "user-again", email: "again@example.test" };
     const firstLink = await invite("owner-token", "again@example.test", "member");
@@ -1187,6 +1195,18 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect((await call("GET", `${base}/brands`, "member-token")).status).toBe(403);
     expect((await call("DELETE", `${base}/members/user-owner`, "owner-token")).status).toBe(200);
     expect((await call("GET", `${base}/members`, "owner-token")).status).toBe(403);
+
+    // A link ends after 7 days, and nobody joins through it.
+    people["late-token"] = { sub: "user-late", email: "late@example.test" };
+    const lateLink = await invite("owner-token", "late@example.test", "member");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 7 * 24 * 3600_000 + 1000);
+      expect((await accept("late-token", lateLink.body.token!)).status).toBe(404);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect((await store.listMembers(org.id)).some((m) => m.userSub === "user-late")).toBe(false);
 
     const audit = (await store.listAuditEvents(org.id)).map((e) => e.action);
     expect(audit).toEqual(expect.arrayContaining(["invite.create", "invite.accept", "invite.revoke", "member.role", "member.remove"]));

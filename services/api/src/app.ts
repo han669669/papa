@@ -582,7 +582,8 @@ export function createApp(config: AppConfig) {
     if (!canManageRole(member.role, parsed.data.role)) return c.json({ error: "forbidden" }, 403);
     const created = await store!.createInvite(member.orgId, user.sub, parsed.data);
     if (created === "forbidden") return c.json({ error: "forbidden" }, 403);
-    // The token is shown once. Only its hash is stored.
+    // The token is shown once. Only its hash is stored, and no cache may keep the answer.
+    c.header("Cache-Control", "no-store");
     return c.json({ invite: created.invite, token: created.rawToken, invitePath: `/invite/${created.rawToken}` }, 201);
   });
 
@@ -653,7 +654,7 @@ export function createApp(config: AppConfig) {
     if (!INVITE_TOKEN_RE.test(token)) return c.json({ error: "not_found" }, 404);
     const email = await resolveVerifiedEmail(extractBearerToken(c.req.header("authorization")) ?? "");
     if (!email) {
-      return c.json({ error: "email_unverified", message: "Confirm your email address, then open the invite again." }, 403);
+      return c.json({ error: "email_unverified", message: "Confirm your email address, then sign in again." }, 403);
     }
     const result = await store.acceptInvite(token, user.sub, email);
     if (result === null) return c.json({ error: "not_found", message: "This invite has ended or was used." }, 404);
@@ -815,6 +816,7 @@ export function createApp(config: AppConfig) {
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     const mediaKeys = config.exportStorage ? await store!.collectOrgMediaKeys(member.orgId) : [];
     const res = await store!.deleteOrg(member.orgId, user.sub, parsed.data.confirmSlug);
+    if (!res.ok && res.reason === "forbidden") return c.json({ error: "forbidden" }, 403);
     if (!res.ok) return c.json({ error: "confirm_slug_mismatch", message: res.reason }, 400);
     if (config.exportStorage && mediaKeys.length > 0) {
       await config.exportStorage.deleteMediaKeys(mediaKeys).catch(() => {});

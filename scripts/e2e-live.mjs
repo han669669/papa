@@ -680,7 +680,13 @@ try {
         for (const st of [sessionStorage, localStorage]) for (let i = 0; i < st.length; i += 1) out.push(st.getItem(st.key(i)) ?? "");
         return out;
       });
-      const guestToken = stored.flatMap((v) => v.match(/eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+/g) ?? []).find((t) => jwtClaims(t).token_use === "access");
+      const guestToken = stored.flatMap((v) => v.match(/eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+/g) ?? []).find((t) => {
+        try {
+          return jwtClaims(t).token_use === "access";
+        } catch {
+          return false;
+        }
+      });
       expect(guestToken, "no access token for the invited person");
       const guestOrgs = (await call(guestToken, "/v1/orgs")).json.orgs ?? [];
       expect(guestOrgs.length === 1 && guestOrgs[0].id === orgId, `the invited person has ${guestOrgs.length} workspaces`);

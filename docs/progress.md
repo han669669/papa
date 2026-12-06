@@ -14,7 +14,6 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 - Briefs with "Image only" and "Image with headline", drafts, finals, checks on the picture, approval.
 - The real product photo goes to the image model. The headline and the logo are placed by code.
 - Research through Parallel. Images through fal.ai.
-- People: invite by link for one email, roles Owner, Admin and Member, one Owner always stays.
 - Client review links: approve, ask for changes, or view only. A decision names the picture version seen.
 - Downloads: PNG, JPEG, and a ZIP of approved finals.
 - MCP server: tools for the workspace, briefs, images, research and downloads.

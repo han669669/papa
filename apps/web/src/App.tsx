@@ -145,10 +145,12 @@ interface AuditItem {
   at: string;
 }
 
-const ROLE_LABELS: Record<MemberRole, string> = { owner: "Owner", admin: "Admin", member: "Member" };
+/** A person in the list can also hold the client reviewer role, which nobody gives out here. */
+type ListedRole = MemberRole | "client_reviewer";
+const ROLE_LABELS: Record<ListedRole, string> = { owner: "Owner", admin: "Admin", member: "Member", client_reviewer: "Client reviewer" };
 
 /** An Admin manages Members only. Only an Owner manages Admins and Owners. The server enforces the same rule. */
-function canManage(yours: string, theirs: MemberRole): boolean {
+function canManage(yours: string, theirs: ListedRole): boolean {
   return yours === "owner" || (yours === "admin" && theirs === "member");
 }
 
@@ -157,7 +159,7 @@ function memberNote(err: unknown, fallback: string): string {
   const code = err instanceof ApiRequestError ? err.code : undefined;
   if (code === "last_owner") return "A workspace needs one Owner. Make another person an Owner first.";
   if (code === "email_mismatch") return "This invite is for another email address. Sign out, then sign in with that address.";
-  if (code === "email_unverified") return "Confirm your email address, then open the invite again.";
+  if (code === "email_unverified") return "Confirm your email address, then sign in again.";
   if (code === "already_member") return "You are in this workspace already.";
   if (code === "not_found") return "This invite has ended or was used. Ask for a new one.";
   if (code === "forbidden") return "Your role cannot do this.";
@@ -370,12 +372,13 @@ export function App() {
       ? "You have an invite. Sign in or sign up with the invited email address to join."
       : null,
   );
-  const [members, setMembers] = useState<Array<{ userSub: string; email: string; role: MemberRole; isYou: boolean }>>(() =>
+  const [members, setMembers] = useState<Array<{ userSub: string; email: string; role: ListedRole; isYou: boolean }>>(() =>
     // The demo has no server, so it shows one person: you, as the Owner.
     liveConfig ? [] : [{ userSub: "demo-owner", email: "demo@users.invalid", role: "owner", isYou: true }],
   );
   const [invites, setInvites] = useState<Array<{ id: string; email: string; role: MemberRole; link?: string }>>([]);
-  const [yourRole, setYourRole] = useState<string>("owner");
+  // Signed in, the role is the least one until the server names it.
+  const [yourRole, setYourRole] = useState<string>(liveConfig ? "member" : "owner");
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<MemberRole>("member");
   const authSessionRef = useRef(0);
@@ -456,7 +459,9 @@ export function App() {
           } catch (err) {
             // The server gave its answer, so the link is spent. An expired sign-in, a lost connection or the wrong
             // account keeps it: the person signs out, signs in with the invited address, and the link is tried again.
-            const retry = err instanceof ApiRequestError && (err.status === 401 || err.status >= 500 || err.code === "email_mismatch");
+            // An unconfirmed address keeps it too, for the sign-in after the person confirms.
+            const keep = err instanceof ApiRequestError && (err.code === "email_mismatch" || err.code === "email_unverified");
+            const retry = err instanceof ApiRequestError && (err.status === 401 || err.status >= 500 || keep);
             if (err instanceof ApiRequestError && !retry) forgetInviteToken();
             if (!isStale()) setAuthStatusNote(memberNote(err, "The invite could not be used. Open the link again."));
           }
@@ -498,15 +503,21 @@ export function App() {
         ]);
         if (isStale()) return;
         // People load after the first batch, not with it. The stage runs 10 requests at a time, and one more is refused.
-        void api
-          .listMembers(firstOrgId)
-          .then((res) => {
-            if (isStale()) return;
-            setMembers(res.members);
-            setInvites(res.invites);
-            setYourRole(res.yourRole);
-          })
-          .catch(() => undefined);
+        const loadPeople = (triesLeft: number): void => {
+          void api
+            .listMembers(firstOrgId)
+            .then((res) => {
+              if (isStale()) return;
+              setMembers(res.members);
+              setInvites(res.invites);
+              setYourRole(res.yourRole);
+            })
+            .catch(() => {
+              // Without the answer the role stays the least one, so a busy stage gets two more tries.
+              if (triesLeft > 0 && !isStale()) window.setTimeout(() => loadPeople(triesLeft - 1), 1500);
+            });
+        };
+        loadPeople(2);
         if (brandRes.status === "fulfilled") {
           setBrands(brandRes.value.brands);
           if (brandRes.value.brands.length > 0) {
@@ -1538,7 +1549,8 @@ export function App() {
       }
     } else {
       setInvites((prev) => [
-        { id: `inv-${Date.now()}`, email, role, link: `${window.location.origin}/invite/demo` },
+        // The demo makes no link: there is no workspace to join.
+        { id: `inv-${Date.now()}`, email, role },
         ...prev,
       ]);
     }
@@ -1611,6 +1623,8 @@ export function App() {
     : null;
 
   const isLiveConnected = Boolean(liveConfig && accessToken);
+  // Keys, connected AI and downloads belong to an Owner or an Admin. The API refuses them for anyone else.
+  const canAdminister = !isLiveConnected || yourRole === "owner" || yourRole === "admin";
   const selectedBrand = brands.find((b) => b.id === activeBrandId) ?? brands[0] ?? null;
   const brandProducts = selectedBrand ? products.filter((p) => p.brandId === selectedBrand.id) : [];
   const brandFacts = selectedBrand ? facts.filter((f) => f.brandId === selectedBrand.id) : [];
@@ -1666,7 +1680,7 @@ export function App() {
     { label: "Add a product photo", done: hasVerifiedPackshot, go: () => openBrand("visuals") },
     { label: "Add a fact with its source", done: brandFacts.some((f) => f.verified), optional: true, go: () => openBrand("truth") },
     // Only an Owner or an Admin can read or save keys. A Member cannot tell if the key is there, so the step is not theirs.
-    ...(isLiveConnected && yourRole !== "member"
+    ...(isLiveConnected && canAdminister
       ? [{ label: "Add your fal.ai key", done: byok.some((k) => k.provider === "fal"), go: () => setTab("settings") }]
       : []),
   ];
@@ -2796,6 +2810,7 @@ export function App() {
               </div>
 
               {/* Exports */}
+              {canAdminister && (
               <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-4">
                 <div>
                   <h2 className="text-[17px] font-medium tracking-[-0.01em]">Exports</h2>
@@ -2858,6 +2873,7 @@ export function App() {
                   )}
                 </div>
               </div>
+              )}
             </div>
           </section>
         )}
@@ -2870,14 +2886,18 @@ export function App() {
                 Settings
               </p>
               <h1 className="mt-1 text-[28px] font-medium leading-[1.05] tracking-[-0.04em] sm:text-[40px]">
-                {isLiveConnected && !byok.some((k) => k.provider === "fal")
+                {!canAdminister
+                  ? "People"
+                  : isLiveConnected && !byok.some((k) => k.provider === "fal")
                   ? "Add your fal.ai key"
                   : !grants.some((g) => g.status === "active")
                     ? "Connect your AI"
                     : "People, keys and connected AI"}
               </h1>
               <p className="mt-2 text-[17px] text-muted-foreground">
-                {isLiveConnected && !byok.some((k) => k.provider === "fal")
+                {!canAdminister
+                  ? "An Owner or an Admin looks after keys, connected AI and downloads."
+                  : isLiveConnected && !byok.some((k) => k.provider === "fal")
                   ? "Papa. needs it to make images. You pay fal.ai directly."
                   : !grants.some((g) => g.status === "active")
                     ? "Do the work from your AI: Claude, ChatGPT, Gemini, Grok Bot or Devin."
@@ -2887,6 +2907,7 @@ export function App() {
               </p>
             </div>
 
+            {canAdminister && (
             <div className="grid gap-6 lg:grid-cols-2">
               {/* BYOK Vault */}
               <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-5">
@@ -3075,6 +3096,7 @@ export function App() {
                 </div>
               </div>
             </div>
+            )}
 
             {/* People */}
             <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-5">
@@ -3132,6 +3154,11 @@ export function App() {
                           onChange={(e) => void handleSetRole(m.userSub, e.target.value as MemberRole)}
                           className="h-9 rounded-full border border-border bg-card px-3 text-[13px]"
                         >
+                          {m.role === "client_reviewer" && (
+                            <option value="client_reviewer" disabled>
+                              {ROLE_LABELS.client_reviewer}
+                            </option>
+                          )}
                           {(["member", "admin", "owner"] as const)
                             .filter((r) => canManage(yourRole, r))
                             .map((r) => (
@@ -3165,7 +3192,11 @@ export function App() {
                         </Badge>
                       </div>
                       <p className="mt-0.5 text-[11px] text-muted-foreground">
-                        {i.link ? "Copy the link now and send it. It is not shown again." : "Link sent by you. Not shown again."}
+                        {i.link
+                            ? "Copy the link now and send it. It is not shown again."
+                            : isLiveConnected
+                              ? "Link sent by you. Not shown again."
+                              : "The demo makes no link. Sign in to invite people."}
                       </p>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">

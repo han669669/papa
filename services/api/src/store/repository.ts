@@ -1325,6 +1325,7 @@ export class MemoryPapaStore implements PapaStore {
   ): Promise<{ ok: true } | { ok: false; reason: string }> {
     const org = this.orgs.get(orgId);
     if (!org) return { ok: false, reason: "Organisation not found." };
+    if (this.activeRole(orgId, actorSub) !== "owner") return { ok: false, reason: "forbidden" };
     if (org.slug !== confirmSlug) return { ok: false, reason: "confirmSlug does not match organisation slug." };
     this.orgs.delete(orgId);
     this.memberships = this.memberships.filter((m) => m.orgId !== orgId);
@@ -2642,6 +2643,8 @@ export class PgPapaStore implements PapaStore {
       if (!invite || invite.status !== "pending" || invite.expiresAt.getTime() <= Date.now()) return null;
       if (invite.email !== verifiedEmail.trim().toLowerCase()) return "email_mismatch";
       await tx.execute(sql`SELECT set_config('app.org_id', ${invite.orgId}, true)`);
+      // Two invites for one person, accepted at the same moment, run one after the other. Only one adds the membership.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${invite.orgId}:${userSub}`}, 0))`);
       const [existing] = await tx
         .select()
         .from(orgMemberships)
@@ -3073,12 +3076,19 @@ export class PgPapaStore implements PapaStore {
 
   async deleteOrg(
     orgId: string,
-    _actorSub: string,
+    actorSub: string,
     confirmSlug: string,
   ): Promise<{ ok: true } | { ok: false; reason: string }> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const [org] = await tx.select().from(organisations).where(eq(organisations.id, orgId)).limit(1);
       if (!org) return { ok: false, reason: "Organisation not found." };
+      // Read the Owner rows again under the lock a role change takes. A person demoted a moment ago cannot delete.
+      const owners = await tx
+        .select({ userSub: orgMemberships.userSub })
+        .from(orgMemberships)
+        .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.status, "active"), eq(orgMemberships.role, "owner")))
+        .for("update");
+      if (!owners.some((o) => o.userSub === actorSub)) return { ok: false, reason: "forbidden" };
       if (org.slug !== confirmSlug) return { ok: false, reason: "confirmSlug does not match organisation slug." };
       await tx.delete(organisations).where(eq(organisations.id, orgId));
       return { ok: true };

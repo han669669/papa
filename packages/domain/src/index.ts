@@ -299,7 +299,7 @@ export type SetMemberRoleInput = z.infer<typeof SetMemberRoleInputSchema>;
  */
 export function canManageRole(actor: OrgRole, target: OrgRole): boolean {
   if (actor === "owner") return true;
-  return actor === "admin" && (target === "member" || target === "client_reviewer");
+  return actor === "admin" && target === "member";
 }
 
 export function canEditWorkspaceEntities(role: OrgRole): boolean {

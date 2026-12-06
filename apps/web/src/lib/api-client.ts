@@ -141,26 +141,44 @@ export type MemberRole = "owner" | "admin" | "member";
 
 /** An invite link is /invite/<token>. The token waits here through sign-in, in this tab only. */
 const INVITE_KEY = "papa_invite_token";
+// A browser can block storage or have it full. Then the value is absent, and the app still starts.
+function storageGet(store: () => Storage, key: string): string | null {
+  try {
+    return store().getItem(key);
+  } catch {
+    return null;
+  }
+}
+function storageSet(store: () => Storage, key: string, value: string | null): void {
+  try {
+    if (value === null) store().removeItem(key);
+    else store().setItem(key, value);
+  } catch {
+    // Nothing to do: the value is a convenience.
+  }
+}
+const tabStore = () => sessionStorage;
+const browserStore = () => localStorage;
 export function rememberInviteToken(token: string): void {
-  sessionStorage.setItem(INVITE_KEY, token);
+  storageSet(tabStore, INVITE_KEY, token);
 }
 export function hasInviteToken(): boolean {
-  return sessionStorage.getItem(INVITE_KEY) !== null;
+  return storageGet(tabStore, INVITE_KEY) !== null;
 }
 export function readInviteToken(): string | null {
-  return sessionStorage.getItem(INVITE_KEY);
+  return storageGet(tabStore, INVITE_KEY);
 }
 export function forgetInviteToken(): void {
-  sessionStorage.removeItem(INVITE_KEY);
+  storageSet(tabStore, INVITE_KEY, null);
 }
 
 /** The workspace this browser opened last. A person in two workspaces comes back to the same one after a reload. */
 const ORG_KEY = "papa_active_org";
 export function rememberOrgId(orgId: string): void {
-  localStorage.setItem(ORG_KEY, orgId);
+  storageSet(browserStore, ORG_KEY, orgId);
 }
 export function readOrgId(): string | null {
-  return localStorage.getItem(ORG_KEY);
+  return storageGet(browserStore, ORG_KEY);
 }
 
 export class PapaApiClient {
@@ -500,7 +518,7 @@ export class PapaApiClient {
 
   listMembers(orgId: string) {
     return this.request<{
-      members: Array<{ userSub: string; email: string; role: MemberRole; isYou: boolean }>;
+      members: Array<{ userSub: string; email: string; role: MemberRole | "client_reviewer"; isYou: boolean }>;
       invites: Array<{ id: string; email: string; role: MemberRole; expiresAt: string }>;
       yourRole: MemberRole | "client_reviewer";
     }>(`/v1/orgs/${orgId}/members`);
