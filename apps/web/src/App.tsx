@@ -156,7 +156,7 @@ function canManage(yours: string, theirs: MemberRole): boolean {
 function memberNote(err: unknown, fallback: string): string {
   const code = err instanceof ApiRequestError ? err.code : undefined;
   if (code === "last_owner") return "A workspace needs one Owner. Make another person an Owner first.";
-  if (code === "email_mismatch") return "This invite is for another email address. Sign in with that address.";
+  if (code === "email_mismatch") return "This invite is for another email address. Sign out, then sign in with that address.";
   if (code === "email_unverified") return "Confirm your email address, then open the invite again.";
   if (code === "already_member") return "You are in this workspace already.";
   if (code === "not_found") return "This invite has ended or was used. Ask for a new one.";
@@ -454,8 +454,10 @@ export function App() {
             forgetInviteToken();
             rememberOrgId(joinedOrgId);
           } catch (err) {
-            // The server gave its answer, so the link is spent. An expired sign-in or a lost connection keeps it for the next try.
-            if (err instanceof ApiRequestError && err.status !== 401 && err.status < 500) forgetInviteToken();
+            // The server gave its answer, so the link is spent. An expired sign-in, a lost connection or the wrong
+            // account keeps it: the person signs out, signs in with the invited address, and the link is tried again.
+            const retry = err instanceof ApiRequestError && (err.status === 401 || err.status >= 500 || err.code === "email_mismatch");
+            if (err instanceof ApiRequestError && !retry) forgetInviteToken();
             if (!isStale()) setAuthStatusNote(memberNote(err, "The invite could not be used. Open the link again."));
           }
           if (isStale()) return;
