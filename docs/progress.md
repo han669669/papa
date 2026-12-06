@@ -15,6 +15,7 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 - The real product photo goes to the image model. The headline and the logo are placed by code.
 - Research through Parallel. Images through fal.ai.
 - Client review links: approve, ask for changes, or view only. A decision names the picture version seen.
+- People: invites by link (one use, one confirmed email address, 7 days), roles Owner, Admin and Member, one Owner always. Live test 23 of 23 on 06-12-2026 (PR #63, PR #64). People are managed in the browser only; MCP has no tool for it yet.
 - Downloads: PNG, JPEG, and a ZIP of approved finals.
 - MCP server: tools for the workspace, briefs, images, research and downloads.
 - Sign-in, the custom domain, the marketing site and the workspace.
@@ -26,7 +27,7 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 
 | Item | State |
 |---|---|
-| Members, invites by link, roles (Owner, Admin, Member) | Merged and deployed (PR #63, 06-12-2026), migration `0008_org_invites.sql` applied by the deploy. Live test on that deploy: 22 of 23; the people step failed on a doubled "People" title in a Member's Settings. The pull request that carries this line fixes the title. Run `npm run test:e2e:live` after its deploy, then move this row to the done list. People are managed in the browser only; MCP has no tool for it yet. |
+| Invite emails through Amazon SES (branch `feat/invite-emails`) | Started 06-12-2026. Sends from `han@heypapa.pro` when an invite is made, with a rate limit and a bounce and complaint alarm. |
 
 ## Next, in this order
 
