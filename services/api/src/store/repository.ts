@@ -8,6 +8,10 @@ import {
   type ApprovalState,
   type CreateAgentGrantInput,
   type CreateBatchInput,
+  type CreateCampaignInput,
+  type UpdateCampaignInput,
+  type TargetMarket,
+  type CampaignStatus,
   type CreateBrandInput,
   type UpdateBrandInput,
   type CreateExportInput,
@@ -38,6 +42,7 @@ import { withTenantTx, type PapaDb } from "../db/rls.js";
 import {
   agentGrants,
   auditEvents,
+  campaigns,
   brandFacts,
   brandProducts,
   brands,
@@ -165,8 +170,24 @@ export interface CreativeBatchRecord {
   prompt: string;
   look: Look | null;
   verifiedFactIds: string[];
+  campaignId: string | null;
   productionState: ProductionState;
   createdAt: string;
+}
+
+/** What createBatch answers when the brief is made. */
+export type CreatedBatch = { batch: CreativeBatchRecord; draft: CreativeRecord };
+
+export interface CampaignRecord {
+  id: string;
+  orgId: string;
+  brandId: string;
+  productId: string;
+  name: string;
+  targetMarket: TargetMarket;
+  status: CampaignStatus;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface CreativeRecord {
@@ -404,6 +425,21 @@ export class SlugConflictError extends Error {
   }
 }
 
+/** The keys of an update that carry a value. An absent key is left as it is. */
+function definedOnly<T extends object>(input: T): Partial<T> {
+  return Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)) as Partial<T>;
+}
+
+function campaignOf(row: typeof campaigns.$inferSelect): CampaignRecord {
+  return {
+    ...row,
+    targetMarket: row.targetMarket as TargetMarket,
+    status: row.status as CampaignStatus,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
 export interface PapaStore {
   getMembership(orgId: string, userSub: string): Promise<MembershipRecord | null>;
   listUserOrgs(userSub: string): Promise<OrgRecord[]>;
@@ -429,12 +465,22 @@ export interface PapaStore {
   createAgentGrant(orgId: string, actorSub: string, input: CreateAgentGrantInput): Promise<AgentGrantRecord>;
   revokeAgentGrant(orgId: string, actorSub: string, grantId: string): Promise<boolean>;
 
+  listCampaigns(orgId: string, brandId?: string): Promise<CampaignRecord[]>;
+  /** Null when the product is not a product of the brand in this workspace. */
+  createCampaign(orgId: string, actorSub: string, input: CreateCampaignInput): Promise<CampaignRecord | null>;
+  updateCampaign(
+    orgId: string,
+    actorSub: string,
+    campaignId: string,
+    input: UpdateCampaignInput,
+  ): Promise<CampaignRecord | null>;
   listBatches(orgId: string, brandId?: string): Promise<CreativeBatchRecord[]>;
+  /** Null when the product or a fact does not fit. A campaign must be active and for the same brand and product. */
   createBatch(
     orgId: string,
     actorSub: string,
     input: CreateBatchInput,
-  ): Promise<{ batch: CreativeBatchRecord; draft: CreativeRecord } | null>;
+  ): Promise<{ batch: CreativeBatchRecord; draft: CreativeRecord } | null | "campaign_not_found">;
   listCreatives(orgId: string, batchId?: string): Promise<CreativeRecord[]>;
   recordQaResult(
     orgId: string,
@@ -563,6 +609,7 @@ export class MemoryPapaStore implements PapaStore {
   private byok = new Map<string, EncryptedEnvelope & { provider: ProviderName; status: string; updatedAt: string }>();
   private grants: AgentGrantRecord[] = [];
   private batches: CreativeBatchRecord[] = [];
+  private campaignsList: CampaignRecord[] = [];
   private creativesList: CreativeRecord[] = [];
   private jobsList: RenderJobRecord[] = [];
   private sharesList: Array<ShareLinkRecord & { tokenHash: string }> = [];
@@ -777,6 +824,35 @@ export class MemoryPapaStore implements PapaStore {
     return this.vault.decrypt(orgId, provider, entry);
   }
 
+  async listCampaigns(orgId: string, brandId?: string): Promise<CampaignRecord[]> {
+    return this.campaignsList.filter((c) => c.orgId === orgId && (!brandId || c.brandId === brandId));
+  }
+
+  async createCampaign(orgId: string, actorSub: string, input: CreateCampaignInput): Promise<CampaignRecord | null> {
+    const product = this.products.find(
+      (p) => p.orgId === orgId && p.id === input.productId && p.brandId === input.brandId,
+    );
+    if (!product) return null;
+    const now = new Date().toISOString();
+    const campaign: CampaignRecord = { id: randomUUID(), orgId, ...input, status: "active", createdAt: now, updatedAt: now };
+    this.campaignsList.unshift(campaign);
+    this.logAudit(orgId, "campaign.create", "campaign", campaign.id, "ok", { actorSub, targetMarket: input.targetMarket });
+    return campaign;
+  }
+
+  async updateCampaign(
+    orgId: string,
+    actorSub: string,
+    campaignId: string,
+    input: UpdateCampaignInput,
+  ): Promise<CampaignRecord | null> {
+    const campaign = this.campaignsList.find((c) => c.orgId === orgId && c.id === campaignId);
+    if (!campaign) return null;
+    Object.assign(campaign, definedOnly(input), { updatedAt: new Date().toISOString() });
+    this.logAudit(orgId, "campaign.update", "campaign", campaign.id, "ok", { actorSub, changed: Object.keys(definedOnly(input)) });
+    return campaign;
+  }
+
   async listBatches(orgId: string, brandId?: string): Promise<CreativeBatchRecord[]> {
     return this.batches.filter((b) => b.orgId === orgId && (!brandId || b.brandId === brandId));
   }
@@ -785,11 +861,24 @@ export class MemoryPapaStore implements PapaStore {
     orgId: string,
     actorSub: string,
     input: CreateBatchInput,
-  ): Promise<{ batch: CreativeBatchRecord; draft: CreativeRecord } | null> {
+  ): Promise<{ batch: CreativeBatchRecord; draft: CreativeRecord } | null | "campaign_not_found"> {
     const product = this.products.find(
       (p) => p.orgId === orgId && p.id === input.productId && p.brandId === input.brandId,
     );
     if (!product) return null;
+    if (
+      input.campaignId &&
+      !this.campaignsList.some(
+        (c) =>
+          c.orgId === orgId &&
+          c.id === input.campaignId &&
+          c.brandId === input.brandId &&
+          c.productId === input.productId &&
+          c.status === "active",
+      )
+    ) {
+      return "campaign_not_found";
+    }
     if (input.verifiedFactIds.length > 0) {
       const uniqueIds = Array.from(new Set(input.verifiedFactIds));
       for (const fid of uniqueIds) {
@@ -817,6 +906,7 @@ export class MemoryPapaStore implements PapaStore {
       prompt: input.prompt,
       look: input.look ?? null,
       verifiedFactIds: input.verifiedFactIds,
+      campaignId: input.campaignId ?? null,
       productionState: "review_ready",
       createdAt: now,
     };
@@ -1282,6 +1372,7 @@ export class MemoryPapaStore implements PapaStore {
       brands: scope === "org_snapshot" ? this.brands.filter((b) => b.orgId === orgId) : [],
       products: scope === "org_snapshot" ? this.products.filter((p) => p.orgId === orgId) : [],
       facts: scope === "org_snapshot" ? this.facts.filter((f) => f.orgId === orgId) : [],
+      campaigns: scope === "org_snapshot" ? this.campaignsList.filter((c) => c.orgId === orgId) : [],
       batches,
       creatives,
     };
@@ -1346,6 +1437,7 @@ export class MemoryPapaStore implements PapaStore {
     this.facts = this.facts.filter((f) => f.orgId !== orgId);
     this.grants = this.grants.filter((g) => g.orgId !== orgId);
     this.batches = this.batches.filter((b) => b.orgId !== orgId);
+    this.campaignsList = this.campaignsList.filter((c) => c.orgId !== orgId);
     this.creativesList = this.creativesList.filter((c) => c.orgId !== orgId);
     this.sharesList = this.sharesList.filter((s) => s.orgId !== orgId);
     this.invitesList = this.invitesList.filter((i) => i.orgId !== orgId);
@@ -1977,11 +2069,18 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async createBatch(
-    orgId: string,
-    actorSub: string,
-    input: CreateBatchInput,
-  ): Promise<{ batch: CreativeBatchRecord; draft: CreativeRecord } | null> {
+  async listCampaigns(orgId: string, brandId?: string): Promise<CampaignRecord[]> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const rows = await tx
+        .select()
+        .from(campaigns)
+        .where(brandId ? and(eq(campaigns.orgId, orgId), eq(campaigns.brandId, brandId)) : eq(campaigns.orgId, orgId))
+        .orderBy(desc(campaigns.createdAt));
+      return rows.map(campaignOf);
+    });
+  }
+
+  async createCampaign(orgId: string, actorSub: string, input: CreateCampaignInput): Promise<CampaignRecord | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const prod = await tx
         .select({ id: brandProducts.id })
@@ -1995,6 +2094,83 @@ export class PgPapaStore implements PapaStore {
         )
         .limit(1);
       if (prod.length === 0) return null;
+      const [row] = await tx.insert(campaigns).values({ orgId, ...input }).returning();
+      if (!row) throw new Error("Failed to insert campaign.");
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "campaign.create",
+        targetType: "campaign",
+        targetId: row.id,
+        outcome: "ok",
+        metadata: { actorSub, targetMarket: input.targetMarket },
+      });
+      return campaignOf(row);
+    });
+  }
+
+  async updateCampaign(
+    orgId: string,
+    actorSub: string,
+    campaignId: string,
+    input: UpdateCampaignInput,
+  ): Promise<CampaignRecord | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const changes = definedOnly(input);
+      const [row] = await tx
+        .update(campaigns)
+        .set({ ...changes, updatedAt: new Date() })
+        .where(and(eq(campaigns.orgId, orgId), eq(campaigns.id, campaignId)))
+        .returning();
+      if (!row) return null;
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "campaign.update",
+        targetType: "campaign",
+        targetId: row.id,
+        outcome: "ok",
+        metadata: { actorSub, changed: Object.keys(changes) },
+      });
+      return campaignOf(row);
+    });
+  }
+
+  async createBatch(
+    orgId: string,
+    actorSub: string,
+    input: CreateBatchInput,
+  ): Promise<{ batch: CreativeBatchRecord; draft: CreativeRecord } | null | "campaign_not_found"> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const prod = await tx
+        .select({ id: brandProducts.id })
+        .from(brandProducts)
+        .where(
+          and(
+            eq(brandProducts.orgId, orgId),
+            eq(brandProducts.id, input.productId),
+            eq(brandProducts.brandId, input.brandId),
+          ),
+        )
+        .limit(1);
+      if (prod.length === 0) return null;
+
+      if (input.campaignId) {
+        // FOR SHARE: the campaign cannot be archived between this check and the insert.
+        const found = await tx
+          .select({ id: campaigns.id })
+          .from(campaigns)
+          .where(
+            and(
+              eq(campaigns.orgId, orgId),
+              eq(campaigns.id, input.campaignId),
+              eq(campaigns.brandId, input.brandId),
+              eq(campaigns.productId, input.productId),
+              eq(campaigns.status, "active"),
+            ),
+          )
+          .limit(1)
+          .for("share");
+        if (found.length === 0) return "campaign_not_found";
+      }
 
       if (input.verifiedFactIds.length > 0) {
         const uniqueIds = Array.from(new Set(input.verifiedFactIds));
@@ -2026,6 +2202,7 @@ export class PgPapaStore implements PapaStore {
           prompt: input.prompt,
           look: input.look ?? null,
           verifiedFactIds: input.verifiedFactIds,
+          campaignId: input.campaignId ?? null,
           productionState: "review_ready",
         })
         .returning();
@@ -2994,6 +3171,8 @@ export class PgPapaStore implements PapaStore {
         scope === "org_snapshot" ? await tx.select().from(brandProducts).where(eq(brandProducts.orgId, orgId)) : [];
       const factRows =
         scope === "org_snapshot" ? await tx.select().from(brandFacts).where(eq(brandFacts.orgId, orgId)) : [];
+      const campaignRows =
+        scope === "org_snapshot" ? await tx.select().from(campaigns).where(eq(campaigns.orgId, orgId)) : [];
 
       return {
         version: "papa.export.v1",
@@ -3003,6 +3182,7 @@ export class PgPapaStore implements PapaStore {
         brands: brandRows,
         products: productRows,
         facts: factRows,
+        campaigns: campaignRows,
         batches: batchRows,
         creatives: creativeRows,
       };

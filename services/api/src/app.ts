@@ -10,6 +10,8 @@ import {
   SetMemberRoleInputSchema,
   CreateAgentGrantInputSchema,
   CreateBatchInputSchema,
+  CreateCampaignInputSchema,
+  UpdateCampaignInputSchema,
   CreateBrandInputSchema,
   CreateExportInputSchema,
   CreateOrgInputSchema,
@@ -502,7 +504,49 @@ export function createApp(config: AppConfig) {
     }
     const created = await store!.createBatch(member.orgId, user.sub, parsed.data);
     if (!created) return c.json({ error: "product_not_found" }, 404);
+    if (created === "campaign_not_found") {
+      return c.json(
+        { error: "campaign_not_found", message: "Pick an active campaign for the same brand and product." },
+        404,
+      );
+    }
     return c.json(created, 201);
+  });
+
+  app.get("/v1/orgs/:orgId/campaigns", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member) return c.json({ error: "forbidden" }, 403);
+    const brandId = c.req.query("brandId");
+    if (brandId && !UUID_RE.test(brandId)) return c.json({ error: "invalid_brand_id" }, 400);
+    return c.json({ campaigns: await store!.listCampaigns(member.orgId, brandId || undefined) });
+  });
+
+  app.post("/v1/orgs/:orgId/campaigns", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const parsed = CreateCampaignInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const campaign = await store!.createCampaign(member.orgId, user.sub, parsed.data);
+    if (!campaign) return c.json({ error: "product_not_found" }, 404);
+    return c.json({ campaign }, 201);
+  });
+
+  app.patch("/v1/orgs/:orgId/campaigns/:campaignId", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const campaignId = c.req.param("campaignId");
+    if (!UUID_RE.test(campaignId)) return c.json({ error: "invalid_campaign_id" }, 400);
+    const parsed = UpdateCampaignInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const campaign = await store!.updateCampaign(member.orgId, user.sub, campaignId, parsed.data);
+    if (!campaign) return c.json({ error: "campaign_not_found" }, 404);
+    return c.json({ campaign });
   });
 
   app.get("/v1/orgs/:orgId/creatives", async (c) => {

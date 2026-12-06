@@ -13,7 +13,7 @@ import { buildSearchDocId, processSearchOutboxForOrg, sanitizeSearchDocument } f
 import { createTestEnvelopeVault, maskKeyHint } from "./security/kms-vault.js";
 import { renderInviteMail, type InviteMail } from "./providers/mail.js";
 import type { ProductionDeps } from "./services/production.js";
-import { INVITES_PER_DAY, MemoryPapaStore, type RenderJobRecord } from "./store/repository.js";
+import { INVITES_PER_DAY, MemoryPapaStore, type CreatedBatch, type RenderJobRecord } from "./store/repository.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -952,7 +952,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       title: "Product Lock Test",
       prompt: "Cold brew can on limestone pedestal",
       verifiedFactIds: [],
-    }))!;
+    })) as CreatedBatch;
     const job = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id)) as RenderJobRecord;
     let productLockChecked = false;
     await processRenderMessage(
