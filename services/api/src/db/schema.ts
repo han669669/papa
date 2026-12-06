@@ -193,6 +193,12 @@ export const creatives = pgTable("creatives", {
     .$type<Array<{ code: string; severity: string; message: string }>>()
     .notNull()
     .default([]),
+  // One refinement round: the revised scene and words of this ad, and the image before the round.
+  refinedScene: text("refined_scene"),
+  refinedHeadline: text("refined_headline"),
+  refinedSubline: text("refined_subline"),
+  refinementRound: integer("refinement_round").notNull().default(0),
+  previousMediaKey: text("previous_media_key"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });

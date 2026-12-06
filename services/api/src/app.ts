@@ -24,6 +24,7 @@ import {
   ResearchQueryInputSchema,
   SearchEntityTypeSchema,
   SearchQueryInputSchema,
+  RefineCreativeInputSchema,
   ResolveChangeRequestInputSchema,
   SetApprovalInputSchema,
   ShareDecisionInputSchema,
@@ -40,6 +41,7 @@ import {
   creativeMedia,
   exportDownload,
   queueRender,
+  refineCreative,
   research,
   verifyReference,
   type Failure,
@@ -656,6 +658,19 @@ export function createApp(config: AppConfig) {
     return result.ok ? c.json({ job: result.job }, 202) : c.json(failure(result), result.status);
   });
 
+  app.post("/v1/orgs/:orgId/creatives/:creativeId/refine", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const creativeId = c.req.param("creativeId");
+    if (!UUID_RE.test(creativeId)) return c.json({ error: "invalid_request", message: "creativeId must be a valid UUID." }, 400);
+    const parsed = RefineCreativeInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const result = await refineCreative(production!, member.orgId, user.sub, creativeId, parsed.data);
+    return result.ok ? c.json({ job: result.job, creative: result.creative }, 202) : c.json(failure(result), result.status);
+  });
+
   // --- Members and invites ---
 
   const USER_SUB_RE = /^[\w.:-]{1,128}$/;
@@ -810,7 +825,8 @@ export function createApp(config: AppConfig) {
     if (!member) return c.json({ error: "forbidden" }, 403);
     const creativeId = c.req.param("creativeId");
     if (!UUID_RE.test(creativeId)) return c.json({ error: "invalid_creative_id" }, 400);
-    const result = await creativeMedia(production!, member.orgId, creativeId);
+    const version = c.req.query("version") === "previous" ? "previous" : "current";
+    const result = await creativeMedia(production!, member.orgId, creativeId, version);
     if (!result.ok) return c.json(failure(result), result.status);
     c.header("Cache-Control", "no-store");
     return c.json({ url: result.url, mediaKey: result.mediaKey, expiresInSeconds: result.expiresInSeconds });

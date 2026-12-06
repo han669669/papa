@@ -265,7 +265,7 @@ export function houseRules(role?: RuleRole): { rulesVersion: string; role: RuleR
 }
 
 /** The MCP tools that act on the house bar: each refuses a call without the current rulesVersion. */
-export const RULES_GATED = new Set(["batch_create", "creative_render", "creative_record_qa"]);
+export const RULES_GATED = new Set(["batch_create", "creative_render", "creative_refine", "creative_record_qa"]);
 
 /** Null when the call may go on, else the refusal text. */
 export function rulesGate(tool: string, args: Record<string, unknown>): string | null {

@@ -6,7 +6,7 @@ import { createDataApiDb } from "./db/rls.js";
 import { createFalClient, type FalClient } from "./providers/fal.js";
 import { buildDraftPrompt, buildFinalPrompt, sceneKey } from "./recipe/house.js";
 import { createAwsKmsVault } from "./security/kms-vault.js";
-import { PgPapaStore, type PapaStore } from "./store/repository.js";
+import { briefOf, PgPapaStore, type PapaStore } from "./store/repository.js";
 
 const MAX_IMAGE_BYTES = 12_000_000;
 
@@ -86,12 +86,21 @@ export async function processRenderMessage(
     }
 
     const isHeadline = record.creative.treatment === "headline";
+    // A final is made from the draft a person approved: from its scene image, and with its words.
+    const approvedDraft =
+      record.creative.stage === "final"
+        ? (await deps.store.listCreatives(msg.orgId, record.batch.id)).find(
+            (c) => c.stage === "draft" && c.approvalState === "approved" && c.mediaKey,
+          )
+        : undefined;
+    // The ad's own revised scene and words, from its refinement round, come before the brief.
+    const brief = briefOf(approvedDraft ?? record.creative, record.batch);
     if (isHeadline) {
       // Ask before the paid call: a headline the font cannot draw or fit would waste the scene.
       const copy = await deps.invokePixels({
         action: "check_copy",
-        headline: record.batch.headline,
-        ...(record.batch.subline ? { subline: record.batch.subline } : {}),
+        headline: brief.headline,
+        ...(brief.subline ? { subline: brief.subline } : {}),
       });
       if (copy.placeable !== true) {
         await deps.store.failRenderJob(
@@ -110,15 +119,12 @@ export async function processRenderMessage(
       treatment: record.creative.treatment,
       look: record.batch.look,
       productName: await productName(deps, msg.orgId, record.batch.brandId, record.batch.productId),
-      scene: record.batch.prompt,
-      copy: isHeadline ? [record.batch.headline, record.batch.subline] : [],
+      scene: brief.scene,
+      copy: isHeadline ? [brief.headline, brief.subline] : [],
     });
     let reference = await deps.readMedia(productLockRef.mediaKey);
     let prompt = draftPrompt;
     if (record.creative.stage === "final") {
-      const approvedDraft = (await deps.store.listCreatives(msg.orgId, record.batch.id)).find(
-        (c) => c.stage === "draft" && c.approvalState === "approved" && c.mediaKey,
-      );
       const scene = approvedDraft ? await deps.readMedia(sceneKey(approvedDraft.id)).catch(() => null) : null;
       if (scene) {
         reference = scene;
@@ -152,7 +158,7 @@ export async function processRenderMessage(
       action: "compose_s3",
       key: finishedKey,
       output_key: finalKey,
-      ...(isHeadline ? { headline: record.batch.headline, subline: record.batch.subline || undefined } : {}),
+      ...(isHeadline ? { headline: brief.headline, subline: brief.subline || undefined } : {}),
       ...(fontFamily ? { font_family: fontFamily } : {}),
       ...(logoRef?.mediaKey ? { logo_key: logoRef.mediaKey } : {}),
     });
@@ -202,8 +208,9 @@ export async function processRenderMessage(
       deriveQaStatus(defects),
     );
     // A new render replaces the image, so the old object must not stay in storage.
+    // The image from before a refinement round is the one exception: it is kept to compare.
     const previousKey = record.creative.mediaKey;
-    if (deps.deleteMedia && previousKey && previousKey !== finalKey) {
+    if (deps.deleteMedia && previousKey && previousKey !== finalKey && previousKey !== record.creative.previousMediaKey) {
       await deps.deleteMedia(previousKey).catch(() => {});
     }
   } catch (err) {

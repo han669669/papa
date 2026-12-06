@@ -194,6 +194,29 @@ export const CreateBatchInputSchema = z
   });
 export type CreateBatchInput = z.infer<typeof CreateBatchInputSchema>;
 
+/** How many refinement rounds one draft gets. */
+export const INCLUDED_REFINEMENT_ROUNDS = 1;
+
+/**
+ * One refinement round on a draft: the revised scene or words for that one ad. A person or their AI writes them.
+ * Papa. does not rewrite anything itself. The text is untrusted, as the brief is.
+ */
+export const RefineCreativeInputSchema = z
+  .object({
+    scene: z.string().trim().min(10).max(2000).optional(),
+    headline: placeableCopy(120)
+      .refine((text) => text.length >= 2, { message: "A headline needs 2 characters or more." })
+      .optional(),
+    /** An empty subline removes it. */
+    subline: placeableCopy(200).optional(),
+    /** The open change requests of this ad that the round answers. They are marked done. */
+    changeRequestIds: z.array(z.string().uuid()).max(40).default([]),
+  })
+  .refine((v) => v.scene !== undefined || v.headline !== undefined || v.subline !== undefined, {
+    message: "Give a scene, a headline or a subline to change.",
+  });
+export type RefineCreativeInput = z.infer<typeof RefineCreativeInputSchema>;
+
 export const RecordQaResultInputSchema = z.object({
   defects: z.array(QaDefectSchema).default([]),
   apcaLc: z.number().min(0).max(120).optional(),
