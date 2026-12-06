@@ -715,6 +715,18 @@ try {
         after = await read();
         if ((after.mediaKey && after.mediaKey !== before) || /fail/.test(after.productionState)) break;
       }
+      expect(after.mediaKey && after.mediaKey !== before, `no new image after the round; state ${after.productionState}`);
+      expect(after.previousMediaKey === before && after.refinedScene === round.scene, "the round is not on the draft");
+      const [now, earlier] = await Promise.all([get(`/creatives/${draftId}/media`), get(`/creatives/${draftId}/media?version=previous`)]);
+      expect(now.json.mediaKey === after.mediaKey && earlier.json.mediaKey === before, "the two image links name the wrong images");
+      expect((await fetch(earlier.json.url)).ok, "the image before the round does not load");
+      const points = (await get(`/change-requests?creativeId=${draftId}`)).json.changeRequests;
+      expect(points.find((r) => r.id === point.id)?.status === "done", "the answered point is not marked done");
+      const second = await post(`/creatives/${draftId}/refine`, round);
+      expect(second.status === 409 && second.json.error === "refinement_used", `second round -> ${second.status} ${second.json.error}`);
+      expect((await get("/audit")).json.events.some((e) => e.action === "creative.refine" && e.targetId === draftId), "the round is not in Activity");
+    });
+  }
 
   if (orgId) {
     await step("people: an invited person joins by link, a Member cannot invite, and one Owner stays", async () => {
@@ -812,18 +824,6 @@ try {
       expect((await call(guestToken, `${base}/brands`)).status === 403, "a person who left still reads the workspace");
     });
 
-  }
-      expect(after.mediaKey && after.mediaKey !== before, `no new image after the round; state ${after.productionState}`);
-      expect(after.previousMediaKey === before && after.refinedScene === round.scene, "the round is not on the draft");
-      const [now, earlier] = await Promise.all([get(`/creatives/${draftId}/media`), get(`/creatives/${draftId}/media?version=previous`)]);
-      expect(now.json.mediaKey === after.mediaKey && earlier.json.mediaKey === before, "the two image links name the wrong images");
-      expect((await fetch(earlier.json.url)).ok, "the image before the round does not load");
-      const points = (await get(`/change-requests?creativeId=${draftId}`)).json.changeRequests;
-      expect(points.find((r) => r.id === point.id)?.status === "done", "the answered point is not marked done");
-      const second = await post(`/creatives/${draftId}/refine`, round);
-      expect(second.status === 409 && second.json.error === "refinement_used", `second round -> ${second.status} ${second.json.error}`);
-      expect((await get("/audit")).json.events.some((e) => e.action === "creative.refine" && e.targetId === draftId), "the round is not in Activity");
-    });
   }
 
   // Last of the workspace steps, so its extra brief does not change what the steps above see.
