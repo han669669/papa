@@ -3,6 +3,8 @@ import {
   canEditWorkspaceEntities,
   canManageSecretsAndGrants,
   CreateBatchInputSchema,
+  CreateCampaignInputSchema,
+  UpdateCampaignInputSchema,
   CreateBrandInputSchema,
   UpdateBrandInputSchema,
   CreateExportInputSchema,
@@ -173,6 +175,41 @@ const MCP_TOOLS = [
     },
   },
   {
+    name: "campaign_list",
+    description: "List the campaigns of the workspace, or of one brand. A campaign groups the briefs for one product in one target market.",
+    inputSchema: { type: "object", properties: { brandId: { type: "string" } }, additionalProperties: false },
+  },
+  {
+    name: "campaign_create",
+    description: "Create a campaign for one product of a brand. targetMarket is the market the ads run in; ask the human when it is not known. Then pass campaignId to batch_create.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        brandId: { type: "string" },
+        productId: { type: "string" },
+        name: { type: "string" },
+        targetMarket: { type: "string", enum: ["US", "GB", "AU", "SG", "other"] },
+      },
+      required: ["brandId", "productId", "name", "targetMarket"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "campaign_update",
+    description: "Rename a campaign, change its target market, or set status archived or active. An archived campaign keeps its briefs and ads and takes no new brief.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        campaignId: { type: "string" },
+        name: { type: "string" },
+        targetMarket: { type: "string", enum: ["US", "GB", "AU", "SG", "other"] },
+        status: { type: "string", enum: ["active", "archived"] },
+      },
+      required: ["campaignId"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "batch_create",
     description: "Create a creative batch and its first 1024x1280 4:5 draft. treatment wild is image only; treatment headline places the exact headline and subline by code.",
     inputSchema: {
@@ -191,6 +228,7 @@ const MCP_TOOLS = [
           description: "Backdrop, light and camera. Default warm_studio. Use a different look for each ad of a set.",
         },
         verifiedFactIds: { type: "array", items: { type: "string" } },
+        campaignId: { type: "string", description: "Optional. An active campaign for the same brand and product, from campaign_list or campaign_create." },
         rulesVersion: { type: "string", description: "From rules_get." },
       },
       required: ["brandId", "productId", "treatment", "title", "prompt", "rulesVersion"],
@@ -591,7 +629,36 @@ export async function handleMcpMessage(
       }
       const created = await ctx.store.createBatch(ctx.orgId, ctx.actorSub, parsed.data);
       if (!created) return rpcError(id, -32602, "Brand or product not found in active organisation.");
+      if (created === "campaign_not_found") {
+        return rpcError(id, -32602, "Campaign not found. It must be an active campaign for the same brand and product.");
+      }
       return textResult(id, created);
+    }
+    if (name === "campaign_list") {
+      const brandId = typeof args.brandId === "string" ? args.brandId : undefined;
+      if (brandId && !UUID_RE.test(brandId)) return rpcError(id, -32602, "brandId must be a valid UUID.");
+      return textResult(id, { campaigns: await ctx.store.listCampaigns(ctx.orgId, brandId) });
+    }
+    if (name === "campaign_create") {
+      if (isReadOnly) return rpcError(id, -32001, "Agent grant is read-only.");
+      const parsed = CreateCampaignInputSchema.safeParse(args);
+      if (!parsed.success) return rpcError(id, -32602, parsed.error.issues[0]?.message ?? "Invalid arguments.");
+      const campaign = await ctx.store.createCampaign(ctx.orgId, ctx.actorSub, parsed.data);
+      if (!campaign) return rpcError(id, -32602, "Brand or product not found in active organisation.");
+      if (campaign === "campaign_id_taken") return rpcError(id, -32602, "That id is in use. Call again with a new id, or with none.");
+      return textResult(id, { campaign });
+    }
+    if (name === "campaign_update") {
+      if (isReadOnly) return rpcError(id, -32001, "Agent grant is read-only.");
+      const { campaignId, ...rest } = args;
+      if (typeof campaignId !== "string" || !UUID_RE.test(campaignId)) {
+        return rpcError(id, -32602, "campaignId must be a valid UUID.");
+      }
+      const parsed = UpdateCampaignInputSchema.safeParse(rest);
+      if (!parsed.success) return rpcError(id, -32602, parsed.error.issues[0]?.message ?? "Invalid arguments.");
+      const campaign = await ctx.store.updateCampaign(ctx.orgId, ctx.actorSub, campaignId, parsed.data);
+      if (!campaign) return rpcError(id, -32602, "Campaign not found in active organisation.");
+      return textResult(id, { campaign });
     }
     if (name === "creatives_list") {
       const batchId = typeof args.batchId === "string" ? args.batchId : undefined;

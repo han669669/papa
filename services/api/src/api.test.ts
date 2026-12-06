@@ -13,7 +13,7 @@ import { buildSearchDocId, processSearchOutboxForOrg, sanitizeSearchDocument } f
 import { createTestEnvelopeVault, maskKeyHint } from "./security/kms-vault.js";
 import { renderInviteMail, type InviteMail } from "./providers/mail.js";
 import type { ProductionDeps } from "./services/production.js";
-import { INVITES_PER_DAY, MemoryPapaStore, type RenderJobRecord } from "./store/repository.js";
+import { INVITES_PER_DAY, MemoryPapaStore, type CampaignRecord, type CreatedBatch, type RenderJobRecord } from "./store/repository.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -952,7 +952,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       title: "Product Lock Test",
       prompt: "Cold brew can on limestone pedestal",
       verifiedFactIds: [],
-    }))!;
+    })) as CreatedBatch;
     const job = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id)) as RenderJobRecord;
     let productLockChecked = false;
     await processRenderMessage(
@@ -1182,6 +1182,140 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
   // Ways the invite email can fail: the mail service is down (the link must still work); a workspace is used to send
   // bulk mail; a workspace name carries markup or a line break into the mail; a Member triggers mail; the link in the
   // mail points at another host.
+  // Ways a campaign can go wrong, written before the code:
+  // 1. a campaign for a product of another brand, or of another workspace;
+  // 2. a brief put in a campaign of another product, another workspace, or an archived campaign;
+  // 3. a brief with a campaign that does not fit is half made (a brief row with no campaign);
+  // 4. a person outside the workspace reads or changes a campaign;
+  // 5. an update with nothing in it, or with a market Papa. does not know;
+  // 6. an archived campaign loses its briefs; 7. the workspace export leaves campaigns out.
+  it("keeps campaigns to one product and one market, and briefs to an active campaign", async () => {
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const app = createApp({
+      stage: "test",
+      region: "ap-southeast-2",
+      store,
+      verifyToken: async (token) => ({ sub: `user-${token}`, scope: "papa/org" }),
+      resolveVerifiedEmail: async (token) => `${token}@example.test`,
+    });
+    const call = async (method: string, path: string, token: string, body?: unknown) => {
+      const res = await app.request(`https://api.example.test${path}`, {
+        method,
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      // Each answer carries only some of these; a test reads the ones its request returns.
+      type Body = { org: { id: string }; campaign: CampaignRecord; campaigns: CampaignRecord[]; batch: { campaignId: string | null }; error: string };
+      return { status: res.status, body: (await res.json()) as Body };
+    };
+    const org = (await call("POST", "/v1/orgs", "a", { name: "Campaign Studio", slug: "campaign-studio" })).body.org;
+    const other = (await call("POST", "/v1/orgs", "b", { name: "Other Studio", slug: "other-studio" })).body.org;
+    const brand = await store.createBrand(org.id, "user-a", { name: "Cold Brew", slug: "cold-brew" });
+    const brand2 = await store.createBrand(org.id, "user-a", { name: "Oat Bar", slug: "oat-bar" });
+    const product = (await store.createProduct(org.id, "user-a", { brandId: brand.id, name: "Bottle", slug: "bottle", summary: "" }))!;
+    const product2 = (await store.createProduct(org.id, "user-a", { brandId: brand.id, name: "Can", slug: "can", summary: "" }))!;
+    const otherBrand = await store.createBrand(other.id, "user-b", { name: "Tea", slug: "tea" });
+    const otherProduct = (await store.createProduct(other.id, "user-b", { brandId: otherBrand.id, name: "Tin", slug: "tin", summary: "" }))!;
+    const base = `/v1/orgs/${org.id}`;
+    const input = { brandId: brand.id, productId: product.id, name: "Summer launch", targetMarket: "SG" };
+
+    // 1.
+    expect((await call("POST", `${base}/campaigns`, "a", { ...input, brandId: brand2.id })).status).toBe(404);
+    expect((await call("POST", `${base}/campaigns`, "a", { ...input, productId: otherProduct.id })).status).toBe(404);
+    expect((await call("POST", `${base}/campaigns`, "a", { ...input, targetMarket: "FR" })).status).toBe(400);
+    const made = await call("POST", `${base}/campaigns`, "a", input);
+    expect(made.status).toBe(201);
+    const campaign = made.body.campaign;
+    expect(campaign).toMatchObject({ name: "Summer launch", targetMarket: "SG", status: "active", productId: product.id });
+    const otherCampaign = (await store.createCampaign(other.id, "user-b", {
+      brandId: otherBrand.id,
+      productId: otherProduct.id,
+      name: "Tea time",
+      targetMarket: "GB",
+    })) as CampaignRecord;
+
+    // 4.
+    expect((await call("GET", `${base}/campaigns`, "b")).status).toBe(403);
+    expect((await call("POST", `${base}/campaigns`, "b", input)).status).toBe(403);
+    expect((await call("PATCH", `${base}/campaigns/${campaign.id}`, "b", { name: "Taken" })).status).toBe(403);
+    expect((await call("PATCH", `${base}/campaigns/${otherCampaign.id}`, "a", { name: "Taken" })).status).toBe(404);
+    expect((await call("GET", `${base}/campaigns`, "a")).body.campaigns.map((c: { id: string }) => c.id)).toEqual([campaign.id]);
+    expect((await call("GET", `${base}/campaigns?brandId=${brand2.id}`, "a")).body.campaigns).toEqual([]);
+
+    // A request sent again with the same id makes one campaign. Another workspace's id is not answered.
+    const twiceId = "11111111-1111-4111-8111-111111111111";
+    const once = await call("POST", `${base}/campaigns`, "a", { ...input, id: twiceId, name: "Sent twice" });
+    const twice = await call("POST", `${base}/campaigns`, "a", { ...input, id: twiceId, name: "Sent twice" });
+    expect([once.status, twice.status, twice.body.campaign.id]).toEqual([201, 201, twiceId]);
+    expect((await store.listCampaigns(org.id)).filter((c) => c.name === "Sent twice").length).toBe(1);
+    const taken = await call("POST", `${base}/campaigns`, "a", { ...input, id: otherCampaign.id });
+    expect([taken.status, taken.body.error]).toEqual([409, "campaign_id_taken"]);
+    expect((await store.listCampaigns(other.id)).map((c) => c.name)).toEqual(["Tea time"]);
+
+    // 2 and 3.
+    const brief = { brandId: brand.id, productId: product.id, treatment: "wild", title: "Ice", prompt: "A bottle on wet stone with ice" };
+    const inCampaign = await call("POST", `${base}/batches`, "a", { ...brief, campaignId: campaign.id });
+    expect(inCampaign.status).toBe(201);
+    expect(inCampaign.body.batch.campaignId).toBe(campaign.id);
+    expect((await call("POST", `${base}/batches`, "a", brief)).body.batch.campaignId).toBeNull();
+    for (const wrong of [
+      { ...brief, productId: product2.id, campaignId: campaign.id },
+      { ...brief, campaignId: otherCampaign.id },
+      { ...brief, campaignId: "not-a-uuid" },
+    ]) {
+      const res = await call("POST", `${base}/batches`, "a", wrong);
+      expect([res.status, res.body.error]).toEqual(wrong.campaignId === "not-a-uuid" ? [400, "invalid_request"] : [404, "campaign_not_found"]);
+    }
+    expect((await store.listBatches(org.id)).length).toBe(2);
+
+    // 5.
+    expect((await call("PATCH", `${base}/campaigns/${campaign.id}`, "a", {})).status).toBe(400);
+    expect((await call("PATCH", `${base}/campaigns/${campaign.id}`, "a", { targetMarket: "FR" })).status).toBe(400);
+    const renamed = await call("PATCH", `${base}/campaigns/${campaign.id}`, "a", { name: "Summer launch 2", targetMarket: "AU" });
+    expect(renamed.body.campaign).toMatchObject({ name: "Summer launch 2", targetMarket: "AU", status: "active" });
+
+    // 6. Archived: no new brief, the old brief stays, and it can be made active again.
+    expect((await call("PATCH", `${base}/campaigns/${campaign.id}`, "a", { status: "archived" })).body.campaign.status).toBe("archived");
+    expect((await call("POST", `${base}/batches`, "a", { ...brief, campaignId: campaign.id })).body.error).toBe("campaign_not_found");
+    expect((await store.listBatches(org.id)).filter((b) => b.campaignId === campaign.id).length).toBe(1);
+    await call("PATCH", `${base}/campaigns/${campaign.id}`, "a", { status: "active" });
+    expect((await call("POST", `${base}/batches`, "a", { ...brief, campaignId: campaign.id })).status).toBe(201);
+
+    // The same rules over MCP: a read-only grant cannot write, and a brief takes only a fitting campaign.
+    const tool = async (name: string, args: Record<string, unknown>, scopeMode = "owner_equivalent") => {
+      const ctx = { orgId: org.id, actorSub: "user-a", grantId: "grant-1", scopeMode, store, production: { store } as unknown as ProductionDeps };
+      const res = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, ctx);
+      const answer = res.body as { result?: { content: Array<{ text: string }> }; error?: { code: number; message: string } };
+      type Data = { campaign: CampaignRecord; campaigns: CampaignRecord[]; batch: { campaignId: string | null }; rulesVersion: string };
+      return { error: answer.error, data: answer.result ? (JSON.parse(answer.result.content[0]!.text) as Data) : undefined };
+    };
+    const mcpInput = { ...input, name: "From an AI", targetMarket: "GB" };
+    expect((await tool("campaign_create", mcpInput, "read_only")).error?.code).toBe(-32001);
+    expect((await tool("campaign_update", { campaignId: campaign.id, name: "Taken" }, "read_only")).error?.code).toBe(-32001);
+    expect((await tool("campaign_create", { ...mcpInput, productId: otherProduct.id })).error?.code).toBe(-32602);
+    expect((await tool("campaign_update", { campaignId: otherCampaign.id, name: "Taken" })).error?.code).toBe(-32602);
+    expect((await tool("campaign_update", { campaignId: campaign.id })).error?.code).toBe(-32602);
+    const viaMcp = (await tool("campaign_create", mcpInput)).data!.campaign;
+    expect(viaMcp).toMatchObject({ name: "From an AI", targetMarket: "GB", status: "active" });
+    expect((await tool("campaign_list", {}, "read_only")).data!.campaigns.map((c) => c.id).sort()).toEqual([campaign.id, twiceId, viaMcp.id].sort());
+    const { rulesVersion } = (await tool("rules_get", {})).data!;
+    const mcpBrief = { ...brief, rulesVersion };
+    expect((await tool("batch_create", { ...mcpBrief, campaignId: viaMcp.id })).data!.batch.campaignId).toBe(viaMcp.id);
+    expect((await tool("batch_create", { ...mcpBrief, campaignId: otherCampaign.id })).error?.message).toMatch(/Campaign not found/);
+    expect((await tool("campaign_update", { campaignId: viaMcp.id, status: "archived" })).data!.campaign.status).toBe("archived");
+    expect((await tool("batch_create", { ...mcpBrief, campaignId: viaMcp.id })).error?.message).toMatch(/Campaign not found/);
+
+    // 7.
+    const snapshot = (await store.buildExportBundle(org.id, "org_snapshot", null)) as unknown as { campaigns: Array<{ id: string }> };
+    expect(snapshot.campaigns.map((c) => c.id).sort()).toEqual([campaign.id, twiceId, viaMcp.id].sort());
+    expect((await store.listAuditEvents(org.id)).filter((e) => e.action.startsWith("campaign.")).length).toBe(7);
+
+    const migration = readFileSync(path.join(__dirname, "db/migrations/0009_campaigns.sql"), "utf8");
+    expect(migration).toContain("ALTER TABLE campaigns FORCE ROW LEVEL SECURITY");
+    expect(migration).toContain("FOREIGN KEY (org_id, brand_id, product_id, campaign_id) REFERENCES campaigns (org_id, brand_id, product_id, id)");
+    expect(migration).toContain("FOREIGN KEY (org_id, brand_id, product_id) REFERENCES brand_products (org_id, brand_id, id)");
+  });
+
   it("emails the invite, keeps the link when mail fails, and limits invites a day", async () => {
     const store = new MemoryPapaStore(createTestEnvelopeVault());
     const sent: InviteMail[] = [];

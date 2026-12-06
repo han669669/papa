@@ -2,7 +2,7 @@ import { LookSchema } from "@papa/domain";
 import { describe, expect, it } from "vitest";
 import { processRenderMessage, type RenderWorkerDeps } from "../render-worker.js";
 import { createTestEnvelopeVault } from "../security/kms-vault.js";
-import { MemoryPapaStore, type RenderJobRecord } from "../store/repository.js";
+import { MemoryPapaStore, type CreatedBatch, type RenderJobRecord } from "../store/repository.js";
 import { buildDraftPrompt, buildFinalPrompt, LOOKS, RENDER_SUFFIX, RENDER_SUFFIX_WILD, sceneKey } from "./house.js";
 
 const draft = (over: Partial<Parameters<typeof buildDraftPrompt>[0]> = {}) =>
@@ -89,7 +89,7 @@ describe("render worker with the house recipe", () => {
       prompt: "A giant oat bar on a yellow seamless",
       look: "colour_block",
       verifiedFactIds: [],
-    }))!;
+    })) as CreatedBatch;
 
     const media = new Map<string, Uint8Array>([[ref.mediaKey, new Uint8Array([1])]]);
     const calls: Array<{ prompt: string; stage: string; image: string }> = [];

@@ -6,7 +6,7 @@
 //
 //   PAPA_E2E_STACK=PapaDevStack AWS_PROFILE=... node scripts/e2e-live.mjs
 import { execFileSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { chromium } from "playwright";
@@ -311,31 +311,62 @@ try {
     expect(res.status === 403, `status after revoke ${res.status}`);
   });
 
+  // Free steps: they make records only, so they run in every run.
+  const post = async (path, body, method = "POST") => {
+    const res = await rest(webToken, `/v1/orgs/${orgId}${path}`, { method, body: JSON.stringify(body ?? {}) });
+    const json = await res.json().catch(() => ({}));
+    return { status: res.status, json };
+  };
+  const get = async (path) => {
+    const res = await rest(webToken, `/v1/orgs/${orgId}${path}`);
+    return { status: res.status, json: await res.json().catch(() => ({})) };
+  };
+  let brandId, productId, factId, campaignId;
+
+  await step("make: brand, product and one verified fact", async () => {
+    const brand = await post("/brands", { name: "E2E Test Brand", slug: `e2e-${Date.now()}` });
+    expect(brand.status === 201, `brand -> ${brand.status}`);
+    brandId = (brand.json.brand ?? brand.json).id;
+    const product = await post("/products", { brandId, name: "E2E Cold Brew", slug: "e2e-cold-brew", productUrl: "https://example.com/cold-brew", summary: "Made-up test product." });
+    expect(product.status === 201, `product -> ${product.status}`);
+    productId = (product.json.product ?? product.json).id;
+    const fact = await post(`/brands/${brandId}/facts`, { brandId, productId, claim: "Steeped for 18 hours.", sourceUrl: "https://example.com/cold-brew", sourceQuote: "Steeped for 18 hours.", verified: true });
+    expect(fact.status === 201, `fact -> ${fact.status}`);
+    factId = (fact.json.fact ?? fact.json).id;
+  });
+
+  await step("make: a campaign names its market, and an archived campaign takes no brief", async () => {
+    const unknown = await post("/campaigns", { brandId, productId, name: "E2E Summer", targetMarket: "FR" });
+    expect(unknown.status === 400, `unknown market -> ${unknown.status}`);
+    const wanted = { id: randomUUID(), brandId, productId, name: "E2E Summer", targetMarket: "SG" };
+    const made = await post("/campaigns", wanted);
+    expect(made.status === 201 && made.json.campaign?.targetMarket === "SG", `campaign -> ${made.status} ${JSON.stringify(made.json).slice(0, 200)}`);
+    campaignId = made.json.campaign.id;
+    // The same request again, as after a lost answer, makes no second campaign.
+    const again = await post("/campaigns", wanted);
+    expect(again.status === 201 && again.json.campaign?.id === campaignId, `same request again -> ${again.status}`);
+    const count = (await get("/campaigns")).json.campaigns?.filter((c) => c.name === "E2E Summer").length;
+    expect(count === 1, `the same request twice made ${count} campaigns`);
+    const brief = { brandId, productId, treatment: "wild", title: "E2E archived", prompt: "A bottle on wet black stone", campaignId };
+    let active;
+    try {
+      const archived = await post(`/campaigns/${campaignId}`, { status: "archived" }, "PATCH");
+      expect(archived.json.campaign?.status === "archived", `archive -> ${archived.status}`);
+      const refused = await post("/batches", brief);
+      expect(refused.status === 404 && refused.json.error === "campaign_not_found", `brief in an archived campaign -> ${refused.status}`);
+    } finally {
+      // Always made active again, so a failure here does not show up as a failed brief later.
+      active = await post(`/campaigns/${campaignId}`, { status: "active" }, "PATCH");
+    }
+    expect(active.json.campaign?.status === "active", `make active -> ${active.status}`);
+    const listed = await get("/campaigns");
+    expect(listed.json.campaigns?.some((c) => c.id === campaignId), "the campaign is not in the list");
+  });
+
   // Production path. It spends a few cents on the image provider, so it runs only when a key is given.
   const FAL_KEY = process.env.PAPA_E2E_FAL_KEY;
   if (FAL_KEY) {
-    const post = async (path, body, method = "POST") => {
-      const res = await rest(webToken, `/v1/orgs/${orgId}${path}`, { method, body: JSON.stringify(body ?? {}) });
-      const json = await res.json().catch(() => ({}));
-      return { status: res.status, json };
-    };
-    const get = async (path) => {
-      const res = await rest(webToken, `/v1/orgs/${orgId}${path}`);
-      return { status: res.status, json: await res.json().catch(() => ({})) };
-    };
-    let brandId, productId, factId, batchId, creatives, draft, finalId;
-
-    await step("make: brand, product and one verified fact", async () => {
-      const brand = await post("/brands", { name: "E2E Test Brand", slug: `e2e-${Date.now()}` });
-      expect(brand.status === 201, `brand -> ${brand.status}`);
-      brandId = (brand.json.brand ?? brand.json).id;
-      const product = await post("/products", { brandId, name: "E2E Cold Brew", slug: "e2e-cold-brew", productUrl: "https://example.com/cold-brew", summary: "Made-up test product." });
-      expect(product.status === 201, `product -> ${product.status}`);
-      productId = (product.json.product ?? product.json).id;
-      const fact = await post(`/brands/${brandId}/facts`, { brandId, productId, claim: "Steeped for 18 hours.", sourceUrl: "https://example.com/cold-brew", sourceQuote: "Steeped for 18 hours.", verified: true });
-      expect(fact.status === 201, `fact -> ${fact.status}`);
-      factId = (fact.json.fact ?? fact.json).id;
-    });
+    let batchId, creatives, draft, finalId;
 
     await step("make: product photograph uploads to private storage and verifies", async () => {
       const ref = await post(`/brands/${brandId}/references`, { productId, kind: "product_lock", label: "E2E pack shot", contentType: "image/png" });
@@ -365,9 +396,10 @@ try {
     });
 
     await step("make: HEADLINE brief makes drafts", async () => {
-      const batch = await post("/batches", { brandId, productId, treatment: "headline", title: "E2E Cold Brew", headline: "Steeped 18 hours.", subline: "Poured over ice.", prompt: "A dark glass bottle of cold brew coffee on wet black stone with ice, moody studio light, product centred in the lower half, empty dark space at the top.", verifiedFactIds: [factId] });
+      const batch = await post("/batches", { brandId, productId, campaignId, treatment: "headline", title: "E2E Cold Brew", headline: "Steeped 18 hours.", subline: "Poured over ice.", prompt: "A dark glass bottle of cold brew coffee on wet black stone with ice, moody studio light, product centred in the lower half, empty dark space at the top.", verifiedFactIds: [factId] });
       expect(batch.status === 201, `batch -> ${batch.status} ${JSON.stringify(batch.json).slice(0, 200)}`);
       batchId = (batch.json.batch ?? batch.json).id;
+      expect(!campaignId || batch.json.batch?.campaignId === campaignId, "the brief is not in its campaign");
       creatives = batch.json.creatives ?? (await get(`/creatives?batchId=${batchId}`)).json.creatives;
       expect(creatives?.length >= 1, "no drafts");
       draft = creatives[0];

@@ -140,6 +140,35 @@ const placeableCopy = (max: number) =>
     .transform((text) => text.trim().replace(/[ \t\r\n]+/g, " ").normalize("NFC"))
     .pipe(z.string().max(max).regex(PLACEABLE_COPY, "Use Latin letters, digits and common punctuation."));
 
+/** The market the ads run in. Every campaign names one. It is recorded only: no claim rule reads it yet. */
+export const TargetMarketSchema = z.enum(["US", "GB", "AU", "SG", "other"]);
+export type TargetMarket = z.infer<typeof TargetMarketSchema>;
+
+export const CampaignStatusSchema = z.enum(["active", "archived"]);
+export type CampaignStatus = z.infer<typeof CampaignStatusSchema>;
+
+export const CreateCampaignInputSchema = z.object({
+  /** Made by the caller. A request sent again with the same id answers the campaign it made the first time. */
+  id: z.string().uuid().optional(),
+  brandId: z.string().uuid(),
+  productId: z.string().uuid(),
+  name: z.string().trim().min(2).max(140),
+  targetMarket: TargetMarketSchema,
+});
+export type CreateCampaignInput = z.infer<typeof CreateCampaignInputSchema>;
+
+/** An archived campaign keeps its briefs and ads, and takes no new brief. */
+export const UpdateCampaignInputSchema = z
+  .object({
+    name: z.string().trim().min(2).max(140).optional(),
+    targetMarket: TargetMarketSchema.optional(),
+    status: CampaignStatusSchema.optional(),
+  })
+  .refine((v) => v.name !== undefined || v.targetMarket !== undefined || v.status !== undefined, {
+    message: "Give a name, a target market or a status to change.",
+  });
+export type UpdateCampaignInput = z.infer<typeof UpdateCampaignInputSchema>;
+
 export const CreateBatchInputSchema = z
   .object({
     brandId: z.string().uuid(),
@@ -151,6 +180,8 @@ export const CreateBatchInputSchema = z
     prompt: z.string().trim().min(10).max(2000),
     look: LookSchema.optional(),
     verifiedFactIds: z.array(z.string().uuid()).default([]),
+    /** The campaign this brief belongs to. It must be an active campaign for the same brand and product. */
+    campaignId: z.string().uuid().optional(),
   })
   .superRefine((val, ctx) => {
     if (val.treatment === "headline" && (!val.headline || val.headline.trim().length < 2)) {

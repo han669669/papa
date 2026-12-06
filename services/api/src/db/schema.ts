@@ -130,6 +130,24 @@ export const auditEvents = pgTable("audit_events", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
+export const campaigns = pgTable("campaigns", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  orgId: uuid("org_id")
+    .notNull()
+    .references(() => organisations.id, { onDelete: "cascade" }),
+  brandId: uuid("brand_id")
+    .notNull()
+    .references(() => brands.id, { onDelete: "cascade" }),
+  productId: uuid("product_id")
+    .notNull()
+    .references(() => brandProducts.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  targetMarket: text("target_market").notNull(),
+  status: text("status").notNull().default("active"),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
 export const creativeBatches = pgTable("creative_batches", {
   id: uuid("id").defaultRandom().primaryKey(),
   orgId: uuid("org_id")
@@ -148,6 +166,8 @@ export const creativeBatches = pgTable("creative_batches", {
   prompt: text("prompt").notNull(),
   look: text("look"),
   verifiedFactIds: jsonb("verified_fact_ids").$type<string[]>().notNull().default([]),
+  // The database links (org_id, brand_id, product_id, campaign_id) to the campaign: see 0009_campaigns.sql.
+  campaignId: uuid("campaign_id"),
   productionState: text("production_state").notNull().default("validated"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });

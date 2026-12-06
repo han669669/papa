@@ -1,4 +1,13 @@
-import type { ApprovalState, Look, ProductionState, QaStatus, Treatment } from "@papa/domain";
+import type { ApprovalState, CampaignStatus, Look, ProductionState, QaStatus, TargetMarket, Treatment } from "@papa/domain";
+
+export interface Campaign {
+  id: string;
+  brandId: string;
+  productId: string;
+  name: string;
+  targetMarket: TargetMarket;
+  status: CampaignStatus;
+}
 
 /**
  * Browser OAuth 2.1 Authorization Code + PKCE (S256) client and typed REST client for Papa.
@@ -271,6 +280,20 @@ export class PapaApiClient {
     });
   }
 
+  listCampaigns(orgId: string) {
+    return this.request<{ campaigns: Campaign[] }>(`/v1/orgs/${orgId}/campaigns`);
+  }
+
+  createCampaign(
+    orgId: string,
+    input: { id: string; brandId: string; productId: string; name: string; targetMarket: TargetMarket },
+  ) {
+    return this.request<{ campaign: Campaign }>(`/v1/orgs/${orgId}/campaigns`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
   listBatches(orgId: string) {
     return this.request<{
       batches: Array<{ id: string; brandId: string; title: string; treatment: "wild" | "headline" }>;
@@ -304,6 +327,7 @@ export class PapaApiClient {
       headline?: string;
       prompt: string;
       look?: Look;
+      campaignId?: string;
     },
   ) {
     return this.request<{
