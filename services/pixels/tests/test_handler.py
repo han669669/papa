@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from unittest import mock
 import numpy as np
 from PIL import Image
 
@@ -99,8 +100,12 @@ class TestPixelsHandler(unittest.TestCase):
             arr = np.full((1280, 1024, 3), (240, 236, 228), dtype=np.uint8)
             arr[int(1280 * 0.36):1100, 430:594] = (40, 28, 20)
             Image.fromarray(arr).save(src)
+            with mock.patch.object(handler, "HOUSE_AREAS", (handler.HOUSE_AREA,)):  # the house area alone refuses it
+                alone = handler.house_compose(src, dst, "Steeped 18 hours.", "Poured over ice.", logo)
+            self.assertEqual([d["code"] for d in alone["defects"]], ["BRAND_FONT_MISSING", "COPY_ON_EDGE"])
             res = handler.house_compose(src, dst, "Steeped 18 hours.", "Poured over ice.", logo)
             self.assertTrue(res["copy_exact"])
+            self.assertIn("bottom 32.9% of the height", res["report"])
             self.assertTrue(res["logo_placed"])
             self.assertEqual([d["code"] for d in res["defects"]], ["BRAND_FONT_MISSING"])
             with Image.open(dst) as out:
