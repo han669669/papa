@@ -81,7 +81,7 @@ const FOOD = "If food shows, it looks like real photographed food: clean cut fac
 const NO_WORDS = "No words, letters or numbers anywhere in the picture except the product's own print.";
 // The logo and the words are set in code after the render, in the top of the picture.
 const ROOM_HEADLINE =
-  "Leave the top band of the picture plain for a logo added later, and leave the upper part of the picture, from 12% to 40% of the height, as plain, even backdrop for words added later.";
+  "Leave the top band of the picture plain for a logo added later, and leave the upper part of the picture, from 15% to 42% of the height, as plain, even backdrop for words added later. The top of the product and of every object sits below 45% of the height.";
 const ROOM_WILD = "Leave the top band of the picture plain for a logo added later.";
 
 /**

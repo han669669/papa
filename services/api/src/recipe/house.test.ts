@@ -25,7 +25,8 @@ describe("house recipe prompts", () => {
     expect(p.startsWith("Premium studio product photograph for a static social ad. Image 1 is the exact product: Oat bar.")).toBe(true);
     expect(p).toContain("Scene: The bar stands on a desk. A seamless warm cream sweep");
     expect(p).not.toContain("Lunch, sorted.");
-    expect(p).toContain("from 12% to 40% of the height");
+    expect(p).toContain("from 15% to 42% of the height");
+    expect(p).toContain("sits below 45% of the height");
     expect(p).toContain("No other objects. No hands.");
     expect(p).toContain("clean cut faces, no crumbs anywhere");
     expect(p.endsWith(RENDER_SUFFIX)).toBe(true);
@@ -47,7 +48,7 @@ describe("house recipe prompts", () => {
     expect(p).toContain("Concept: The bar stands on a desk beside one open wrapper.");
     expect(p).toContain("Scale and the extras are free");
     expect(p).toContain("No human faces.");
-    expect(p).not.toContain("12% to 40%");
+    expect(p).not.toContain("15% to 42%");
     expect(p.endsWith(RENDER_SUFFIX_WILD)).toBe(true);
     expect(p).not.toContain("keeps its real size");
   });

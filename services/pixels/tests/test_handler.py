@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from unittest import mock
 import numpy as np
 from PIL import Image
 
@@ -93,6 +94,24 @@ class TestPixelsHandler(unittest.TestCase):
             self.assertFalse(res["copy_exact"])
             self.assertEqual([d["code"] for d in res["defects"]], ["BRAND_FONT_MISSING", "COPY_ON_EDGE"])
             self.assertEqual(res["defects"][1]["severity"], "critical")
+
+            # The top of a tall product inside the lower part of the band (a real refusal, 06-12-2026: a bottle cap
+            # at 36% of the height). The words take the shorter band above it, in the ink and with the logo.
+            arr = np.full((1280, 1024, 3), (240, 236, 228), dtype=np.uint8)
+            arr[int(1280 * 0.36):1100, 430:594] = (40, 28, 20)
+            Image.fromarray(arr).save(src)
+            with mock.patch.object(handler, "HOUSE_AREAS", (handler.HOUSE_AREA,)):  # the house area alone refuses it
+                alone = handler.house_compose(src, dst, "Steeped 18 hours.", "Poured over ice.", logo)
+            self.assertEqual([d["code"] for d in alone["defects"]], ["BRAND_FONT_MISSING", "COPY_ON_EDGE"])
+            res = handler.house_compose(src, dst, "Steeped 18 hours.", "Poured over ice.", logo)
+            self.assertTrue(res["copy_exact"])
+            self.assertIn("bottom 32.9% of the height", res["report"])
+            self.assertTrue(res["logo_placed"])
+            self.assertEqual([d["code"] for d in res["defects"]], ["BRAND_FONT_MISSING"])
+            with Image.open(dst) as out:
+                placed = np.asarray(out.convert("RGB"))
+                self.assertLess(int(placed[int(1280 * 0.15):int(1280 * 0.33)].min()), 60)  # the words, above the product
+                self.assertTrue((placed[int(1280 * 0.335):] == arr[int(1280 * 0.335):]).all())  # nothing set on or beside it
 
             # Image only: the logo alone. A busy top refuses the logo with a warning, and the ad keeps its scene.
             Image.new("RGB", (1024, 1280), (240, 236, 228)).save(src)
