@@ -2,7 +2,7 @@
 
 Read this after `AGENTS.md`. It says what is done, what is in work, what is next and what is parked. Update it in the same pull request as your change. Dates are day-month-year.
 
-Last update: 04-12-2026.
+Last update: 06-12-2026.
 
 ## The goal now
 
@@ -27,14 +27,7 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 
 | Item | State |
 |---|---|
-| Members, invites by link, roles (Owner, Admin, Member) | In review. Migration `0006_org_invites.sql` is applied on a11-dev, with its `removed_at` column on `org_memberships`. People are managed in the browser only; MCP has no tool for it yet. |
-| Mail for `heypapa.pro` | The DNS records are deployed and in review, not yet on `main`. Do not deploy from `main` until that pull request merges: the deploy would remove the records. Amazon SES is verified and has production access (AWS, 04-12-2026). The owner's one mailbox is at Purelymail, and its DNS check passes. |
-
-### Resume here (04-12-2026)
-
-1. Members pull request: fixes for the second review round are pushed and deployed to a11-dev. Still to do: read the result of a new `npm run test:e2e:live` run (sign-out now ends the sign-in service's session; this is not proven live), record a verdict for each review finding, then merge when CI, review and the live test are clean.
-2. Mail DNS pull request: review found nothing. Confirm CI on the newest commit, merge, then tell the branding session that `main` is safe to deploy.
-3. Then build the invite email (item 1 below). One test mail from SES to the owner's mailbox was accepted by SES; the owner has not yet confirmed that it arrived.
+| Members, invites by link, roles (Owner, Admin, Member) | In review. Migration `0008_org_invites.sql` runs in the deploy from `main`. People are managed in the browser only; MCP has no tool for it yet. |
 
 ## Next, in this order
 
@@ -55,7 +48,6 @@ Not yet proven: a restore from backup, and a real alarm from a real fault.
 - Stripe billing, plans and brand limits. Needs the owner's Stripe account.
 - The spend cap and usage ledger. Follows billing.
 - The production stage.
-- Before production and billing go live: remind the owner to move the AWS account to a paid plan. The free plan ends on 21-05-2027 or when its credits end, and the account then closes.
 
 ## Out of scope
 
@@ -63,9 +55,12 @@ Buying media. Publishing to ad accounts. Claims invented by Papa. A generic imag
 
 ## Facts an agent needs
 
-- The deploy does not change the database. Apply a new file in `services/api/src/db/migrations/` to the stage as the database owner before the code that needs it merges (`docs/deploy.md`).
-- a11-dev keeps 1 day of database backups (free plan limit). Production is set to 35 days.
-- The AWS account runs 10 Lambda requests at a time. A page that sends more than 10 reads at once gets a 503 on the extra ones.
+- The deploy from `main` applies new files in `services/api/src/db/migrations/` to a11-dev (`docs/deploy.md`). Production is by hand.
+- Never deploy a11-dev from a branch. Only the workflow deploys, from `main`.
+- a11-dev keeps 1 day of database backups. Production is set to 35 days.
+- The AWS account runs 1,000 Lambda requests at a time (AWS raised the limit, 06-12-2026).
+- Code review is cubic (cubic.dev). It reviews each pull request by itself. Public repositories have 80,000 lines a month.
+- Mail: Amazon SES sends from `han@heypapa.pro` with production access. The owner's one mailbox is at Purelymail.
 - Run CDK synth and deploy one after the other. Both write to `infra/cdk.out`.
 - A second session does the marketing site copy and design. Read its merged pull requests before you change `apps/marketing`.
 - The owner approves spend, production deploys and anything sent to another person. He does not write code.
