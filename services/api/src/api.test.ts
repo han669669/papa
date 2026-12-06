@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { canPromoteToFinal, OUTPUT_TARGETS } from "@papa/domain";
-import { createApp } from "./app.js";
+import { createApp, type VerifiedToken } from "./app.js";
 import { withTenantTx, type PapaDb } from "./db/rls.js";
 import { handleMcpMessage } from "./mcp/server.js";
 import { processRenderMessage } from "./render-worker.js";
@@ -14,7 +14,7 @@ import { buildSearchDocId, processSearchOutboxForOrg, sanitizeSearchDocument } f
 import { createTestEnvelopeVault, maskKeyHint } from "./security/kms-vault.js";
 import { renderInviteMail, type InviteMail } from "./providers/mail.js";
 import type { ProductionDeps } from "./services/production.js";
-import { INVITES_PER_DAY, MemoryPapaStore, type CampaignRecord, type ChangeRequestRecord, type CreatedBatch, type CreativeRecord, type RenderJobRecord } from "./store/repository.js";
+import { INVITES_PER_DAY, MemoryPapaStore, type CampaignRecord, type ChangeRequestRecord, type CreatedBatch, type CreativeRecord, type MembershipRecord, type RenderJobRecord } from "./store/repository.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -2019,6 +2019,78 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
 
     // An unknown tool is a protocol fault with no store too.
     expect(mcpAnswer(await call("no_such_tool", {}, "owner_equivalent", false)).rpcError?.code).toBe(-32602);
+  });
+
+  it("lets an AI app that names itself by link reach only the workspace that connected it", async () => {
+    // Ways this could fail, written before the code:
+    //  1. a token issued for another address is accepted here (confused deputy)
+    //  2. a token with this connector's scope but no audience, or with the web scope, stops working
+    //  3. a scope of another connector (same shape, other host) is accepted
+    //  4. an app that sends no workspace gets a workspace that never connected it, or one of another person
+    //  5. an app connected in two workspaces of one person lands in one of them by guess
+    //  6. a token with no client matches any active grant
+    //  7. a Member's app keeps full access through an owner-level grant
+    //  8. the metadata still names a scope Cognito refuses for this address
+    const CLAUDE = "https://claude.ai/oauth/claude-code-client-metadata";
+    const HERE = "https://api.example.test/mcp";
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const mine = await store.createOrg("user-a", "a@example.test", { name: "Mine", slug: "mine" });
+    const second = await store.createOrg("user-a", "a@example.test", { name: "Second", slug: "second" });
+    const theirs = await store.createOrg("user-b", "b@example.test", { name: "Theirs", slug: "theirs" });
+    await store.createAgentGrant(theirs.id, "user-b", { clientIdUrl: CLAUDE, scopeMode: "owner_equivalent" });
+    const tokens: Record<string, VerifiedToken> = {
+      bound: { sub: "user-a", scope: `openid ${HERE}/org`, clientId: CLAUDE, audience: HERE },
+      unbound: { sub: "user-a", scope: `${HERE}/org`, clientId: CLAUDE },
+      web_scope: { sub: "user-a", scope: "papa/org", clientId: CLAUDE },
+      other_audience: { sub: "user-a", scope: `${HERE}/org`, clientId: CLAUDE, audience: "https://other.example.test/mcp" },
+      other_scope: { sub: "user-a", scope: "https://other.example.test/mcp/org", clientId: CLAUDE },
+      no_client: { sub: "user-a", scope: `${HERE}/org`, audience: HERE },
+      member: { sub: "user-m", scope: `${HERE}/org`, clientId: CLAUDE, audience: HERE },
+    };
+    const app = createApp({ stage: "test", region: "ap-southeast-2", store, verifyToken: async (t) => tokens[t] ?? null });
+    const ask = (token: string, orgId?: string) =>
+      app.request(HERE, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}`, ...(orgId ? { "x-papa-org-id": orgId } : {}) },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "workspace_ping", arguments: {} } }),
+      });
+    const workspaceOf = async (res: Response) => mcpAnswer<{ org?: { id: string }; id?: string }>(await res.json());
+
+    const meta = (await (await app.request("https://api.example.test/.well-known/oauth-protected-resource")).json()) as { resource: string; scopes_supported: string[] };
+    expect(meta.resource).toBe(HERE);
+    expect(meta.scopes_supported).toEqual(["openid", "email", `${HERE}/org`]);
+
+    // Not connected anywhere of this person: refused, though another person's workspace connected the same app.
+    expect((await ask("bound")).status).toBe(403);
+    expect((await ask("bound", theirs.id)).status).toBe(403);
+
+    await store.createAgentGrant(mine.id, "user-a", { clientIdUrl: CLAUDE, scopeMode: "owner_equivalent" });
+    for (const good of ["bound", "unbound", "web_scope"]) {
+      const res = await ask(good);
+      expect(res.status, good).toBe(200);
+      expect(JSON.stringify(await workspaceOf(res)), good).toContain(mine.id);
+    }
+    for (const bad of ["other_audience", "other_scope"]) {
+      const res = await ask(bad);
+      expect(res.status, bad).toBe(401);
+      expect(res.headers.get("www-authenticate"), bad).toContain('error="invalid_token"');
+    }
+    expect((await ask("no_client")).status).toBe(403);
+    expect((await ask("no_client", mine.id)).status).toBe(403);
+
+    // A Member's app is read-only, whatever the grant says.
+    await store.addMembershipForTest({ orgId: mine.id, userSub: "user-m", email: "m@example.test", role: "client_reviewer", status: "active" } as MembershipRecord);
+    const asMember = await app.request(HERE, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer member" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "brand_create", arguments: { name: "X", slug: "x" } } }),
+    });
+    expect(mcpAnswer(await asMember.json()).error?.code).toBe("forbidden");
+
+    // Connected in two workspaces: no guess. Naming one still works.
+    await store.createAgentGrant(second.id, "user-a", { clientIdUrl: CLAUDE, scopeMode: "read_only" });
+    expect((await ask("bound")).status).toBe(403);
+    expect((await ask("bound", second.id)).status).toBe(200);
   });
 
 });

@@ -50,7 +50,22 @@ import {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export type VerifiedToken = { sub: string; email?: string; scope?: string; clientId?: string };
+/** `audience` is set when the client asked for a token for one address (OAuth resource binding). */
+export type VerifiedToken = { sub: string; email?: string; scope?: string; clientId?: string; audience?: string };
+
+/** The scope the web app's token carries. A self-registered AI app carries `<connector address>/org` instead. */
+const WORKSPACE_SCOPE = "papa/org";
+const hasOrgScope = (scope: string) => scope.split(" ").some((s) => s === WORKSPACE_SCOPE || /^https:\/\/[^\s]+\/mcp\/org$/.test(s));
+
+/**
+ * True when the token may be used at this connector address.
+ * A token bound to an address is good for that address only, and its scope must be this connector's own.
+ */
+export function tokenIsForConnector(token: VerifiedToken, connectorUrl: string): boolean {
+  const scopes = (token.scope ?? "").split(" ");
+  if (token.audience !== undefined && token.audience !== connectorUrl) return false;
+  return scopes.includes(WORKSPACE_SCOPE) || scopes.includes(`${connectorUrl}/org`);
+}
 export type TokenVerifier = (token: string) => Promise<VerifiedToken | null>;
 export type OrgGrantAuthorizer = (
   claims: VerifiedToken,
@@ -107,9 +122,10 @@ function buildVerifier(config: AppConfig): TokenVerifier {
     try {
       const payload = await verifier.verify(token);
       const scope = typeof payload.scope === "string" ? payload.scope : "";
-      if (!scope.split(" ").includes("papa/org")) return null;
+      if (!hasOrgScope(scope)) return null;
       const clientId = typeof payload.client_id === "string" ? payload.client_id : undefined;
-      return { sub: payload.sub, scope, clientId };
+      const audience = typeof payload.aud === "string" ? payload.aud : undefined;
+      return { sub: payload.sub, scope, clientId, audience };
     } catch {
       return null;
     }
@@ -147,15 +163,30 @@ function buildGrantAuthorizer(config: AppConfig): OrgGrantAuthorizer {
     return async () => null;
   }
   const store = config.store;
-  return async (claims, requestedOrgId) => {
-    if (!requestedOrgId || !UUID_RE.test(requestedOrgId)) return null;
-    const membership = await store.getMembership(requestedOrgId, claims.sub);
+  const grantIn = async (claims: VerifiedToken, orgId: string) => {
+    // A token with no client is no client's token. Without this, any active grant would match.
+    if (!claims.clientId) return null;
+    const membership = await store.getMembership(orgId, claims.sub);
     if (!membership || membership.status !== "active") return null;
-    const grant = await store.findActiveAgentGrant(requestedOrgId, claims.clientId);
+    const grant = await store.findActiveAgentGrant(orgId, claims.clientId);
     if (!grant) return null;
     // Never allow a read-only org member (e.g. client_reviewer) to escalate via an owner_equivalent grant.
     const effectiveScope = canEditWorkspaceEntities(membership.role) ? grant.scopeMode : "read_only";
-    return { orgId: requestedOrgId, grantId: grant.id, scopeMode: effectiveScope, role: membership.role };
+    return { orgId, grantId: grant.id, scopeMode: effectiveScope, role: membership.role };
+  };
+  return async (claims, requestedOrgId) => {
+    if (requestedOrgId !== undefined) return UUID_RE.test(requestedOrgId) ? grantIn(claims, requestedOrgId) : null;
+    // A real AI app cannot name a workspace: it sends only its token. Use the one workspace of this person
+    // that has connected this app. With none, or more than one, refuse: Papa. never guesses a workspace.
+    // Every workspace is read until a second match: stopping early at a limit could hide that second match.
+    let only: Awaited<ReturnType<typeof grantIn>> = null;
+    for (const org of await store.listUserOrgs(claims.sub)) {
+      const grant = await grantIn(claims, org.id);
+      if (!grant) continue;
+      if (only) return null;
+      only = grant;
+    }
+    return only;
   };
 }
 
@@ -208,7 +239,7 @@ export function createApp(config: AppConfig) {
     return c.json({
       resource: `${origin}/mcp`,
       authorization_servers: config.cognitoIssuer ? [config.cognitoIssuer] : [],
-      scopes_supported: ["openid", "email", "papa/org"],
+      scopes_supported: ["openid", "email", `${origin}/mcp/org`],
       bearer_methods_supported: ["header"],
     });
   });
@@ -231,6 +262,11 @@ export function createApp(config: AppConfig) {
     if (!verified) {
       c.header("WWW-Authenticate", `${challenge}, error="invalid_token"`);
       return c.json({ error: "invalid_token", message: "Access token verification failed." }, 401);
+    }
+
+    if (!tokenIsForConnector(verified, `${origin}/mcp`)) {
+      c.header("WWW-Authenticate", `${challenge}, error="invalid_token"`);
+      return c.json({ error: "invalid_token", message: "This access token was not issued for this address." }, 401);
     }
 
     const requestedOrgId = c.req.header("x-papa-org-id");

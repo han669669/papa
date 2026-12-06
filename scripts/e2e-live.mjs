@@ -15,6 +15,8 @@ const STACK = process.env.PAPA_E2E_STACK ?? "PapaDevStack";
 const REGION = process.env.AWS_REGION ?? "ap-southeast-2";
 const REPORT = process.env.PAPA_E2E_REPORT ?? "e2e-live-report.json";
 const EXT_REDIRECT = "http://localhost:8976/callback";
+// One of the links in MCP_CLIENT_LINKS (infra). Its document allows a loopback redirect, so the test can play the app.
+const SELF_REGISTERED_APP = "https://claude.ai/oauth/claude-code-client-metadata";
 if (STACK.includes("Prod") && process.env.PAPA_E2E_ALLOW_PROD !== "yes") {
   throw new Error("Refusing to run against a production stack without PAPA_E2E_ALLOW_PROD=yes");
 }
@@ -213,22 +215,25 @@ try {
     };
   });
 
-  await step("mcp: outside client completes OAuth code + PKCE and gets its own token", async () => {
+  // What a real outside client does: code + PKCE in a browser, a loopback address for the redirect, no secret.
+  const authorise = async ({ clientId, redirect, scope, resource }) => {
     const verifier = b64url(randomBytes(32));
     const challenge = b64url(createHash("sha256").update(verifier).digest());
     const state = b64url(randomBytes(8));
-    const url = `${COGNITO}/oauth2/authorize?${new URLSearchParams({
-      response_type: "code", client_id: extClientId, redirect_uri: EXT_REDIRECT, scope: "openid email papa/org",
-      state, code_challenge: challenge, code_challenge_method: "S256",
-    })}`;
-    // A real outside client listens on a loopback address for the redirect.
     let callback;
     // Keep only the first redirect with a state: the browser then asks the same server for /favicon.ico.
     const server = createServer((req, res) => {
-      const hit = new URL(req.url, EXT_REDIRECT);
+      const hit = new URL(req.url, "http://localhost");
       if (!callback && hit.searchParams.has("state")) callback = hit;
       res.end("ok");
-    }).listen(8976, "127.0.0.1");
+    });
+    // No port in the address: take a free one, as an app with a loopback redirect does.
+    await new Promise((resolve, reject) => server.once("error", reject).listen(Number(new URL(redirect).port), "127.0.0.1", resolve));
+    if (!new URL(redirect).port) redirect = `http://localhost:${server.address().port}/callback`;
+    const url = `${COGNITO}/oauth2/authorize?${new URLSearchParams({
+      response_type: "code", client_id: clientId, redirect_uri: redirect, scope,
+      state, code_challenge: challenge, code_challenge_method: "S256", ...(resource ? { resource } : {}),
+    })}`;
     const extPage = await context.newPage();
     try {
       await extPage.goto(url);
@@ -236,22 +241,27 @@ try {
         if (i === 4 && (await extPage.locator('input[name="username"]:visible').count())) await fillHostedUi(extPage);
         await extPage.waitForTimeout(500);
       }
+      expect(callback, `no redirect; the sign-in page says: ${(await extPage.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 160)}`);
     } finally {
       await extPage.close();
       server.close();
     }
-    expect(callback, "outside client never received a redirect");
     expect(callback.searchParams.get("state") === state, "state mismatch");
+    expect(callback.searchParams.has("code"), `authorise -> ${callback.searchParams.get("error")}: ${callback.searchParams.get("error_description")}`);
     const tokenRes = await fetch(`${COGNITO}/oauth2/token`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
-        grant_type: "authorization_code", client_id: extClientId, code: callback.searchParams.get("code"),
-        redirect_uri: EXT_REDIRECT, code_verifier: verifier,
+        grant_type: "authorization_code", client_id: clientId, code: callback.searchParams.get("code"),
+        redirect_uri: redirect, code_verifier: verifier,
       }),
     });
     expect(tokenRes.status === 200, `token endpoint -> ${tokenRes.status}`);
-    extToken = (await tokenRes.json()).access_token;
+    return (await tokenRes.json()).access_token;
+  };
+
+  await step("mcp: outside client completes OAuth code + PKCE and gets its own token", async () => {
+    extToken = await authorise({ clientId: extClientId, redirect: EXT_REDIRECT, scope: "openid email papa/org" });
     expect(jwtClaims(extToken).client_id === extClientId, "token is not for the outside client");
   });
 
@@ -313,6 +323,40 @@ try {
     expect(revoke.status < 300, `revoke -> ${revoke.status}`);
     const res = await mcp(extToken, orgId, { jsonrpc: "2.0", id: 7, method: "tools/list", params: {} });
     expect(res.status === 403, `status after revoke ${res.status}`);
+  });
+
+  // An AI app that registers itself: it names itself by the link of its own document, and nobody made it an app client.
+  await step("mcp: an AI app that names itself by link signs in, waits for the Owner, then works with no workspace header", async () => {
+    const conf = await (await fetch(`${issuer}/.well-known/openid-configuration`)).json();
+    expect(conf.client_id_metadata_document_supported === true, "the sign-in service does not announce self-registration");
+    const meta = await (await fetch(`${API}/.well-known/oauth-protected-resource`)).json();
+    const scope = meta.scopes_supported.join(" ");
+    const token = await authorise({ clientId: SELF_REGISTERED_APP, redirect: "http://localhost/callback", scope, resource: meta.resource });
+    const claims = jwtClaims(token);
+    expect(claims.client_id === SELF_REGISTERED_APP, `token client is ${claims.client_id}`);
+    expect(claims.aud === `${API}/mcp`, `token audience is ${claims.aud}`);
+    const call = (org) => mcp(token, org, { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "workspace_ping", arguments: {} } });
+    expect((await call()).status === 403, "an app nobody connected was let in");
+    const connect = await rest(webToken, `/v1/orgs/${orgId}/agent-grants`, {
+      method: "POST", body: JSON.stringify({ clientIdUrl: SELF_REGISTERED_APP, scopeMode: "read_only" }),
+    });
+    expect(connect.status === 201, `connect -> ${connect.status}`);
+    const res = await call();
+    expect(res.status === 200, `after connect -> ${res.status}`);
+    expect(JSON.parse(res.json.result.content[0].text).orgId === orgId, "the app did not land in the workspace that connected it");
+    // A link that is not on the list is refused by the sign-in service itself.
+    // Same request, only the link differs: the listed link is sent on to the sign-in page, the other is not.
+    const ask = (clientId) => fetch(`${COGNITO}/oauth2/authorize?${new URLSearchParams({
+      response_type: "code", client_id: clientId, redirect_uri: "http://localhost/callback",
+      scope, state: "s", code_challenge: b64url(randomBytes(32)), code_challenge_method: "S256", resource: meta.resource,
+    })}`, { redirect: "manual" });
+    const toSignIn = (res) => res.status === 302 && new URL(res.headers.get("location"), COGNITO).pathname === "/login";
+    expect(toSignIn(await ask(SELF_REGISTERED_APP)), "the listed link was not sent to the sign-in page");
+    const stranger = await ask("https://example.com/oauth/client.json");
+    expect(!toSignIn(stranger) && !(stranger.headers.get("location") ?? "").startsWith("http://localhost"), `a link that is not on the list was accepted (${stranger.status})`);
+    const revoke = await rest(webToken, `/v1/orgs/${orgId}/agent-grants/${(await connect.json()).grant.id}/revoke`, { method: "POST" });
+    expect(revoke.status < 300 && (await call()).status === 403, "revoke did not stop the app");
+    return { client: SELF_REGISTERED_APP, audience: claims.aud };
   });
 
   // Free steps: they make records only, so they run in every run.

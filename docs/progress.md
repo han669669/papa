@@ -2,7 +2,7 @@
 
 Read this after `AGENTS.md`. It says what is done, what is in work, what is next and what is parked. Update it in the same pull request as your change. Dates are day-month-year.
 
-Last update: 06-12-2026.
+Last update: 07-12-2026.
 
 ## The goal now
 
@@ -22,6 +22,7 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 - Campaigns: a campaign groups the briefs for one product in one market (Singapore, Australia, United Kingdom, United States or another). A brief can sit in an active campaign; an archived campaign keeps its briefs and takes no new one. Browser API, MCP tools (`campaign_list`, `campaign_create`, `campaign_update`) and the "New brief" form. The database keeps a campaign and its briefs in one workspace, brand and product. The market is recorded only: no claim rule reads it yet. Proven on 06-12-2026 (PR #70): the full live test passed 43 of 43 with the keys.
 - Structured change requests: "Ask for changes" takes points. Each names one of eight kinds (composition, lighting, colour, product accuracy, typography, headline, brand fit, creative direction) and may carry a note. It works in the workspace, on the client review link and over MCP (`creative_set_approval` with `changes`, `change_requests_list`, `change_request_resolve`). Each point keeps who asked, the image version seen and its state (open, done, dismissed), and is in Activity and in the workspace download. Proven on 07-12-2026 (PR #71): the full live test passed 44 of 44 with the keys.
 - Refinement round: a draft with an image gets one round. A person or their AI gives the revised scene, headline or subline for that one ad and names the open change requests it answers (they are marked done); Papa. makes the image again and rewrites nothing itself. The image before the round is kept and shown as Before and After. A second round is refused (`refinement_used`) until billing exists. No decision lands on an ad while its new image is being made. The final takes the approved draft's revised words. Browser API (`POST /creatives/:id/refine`, `GET /creatives/:id/media?version=previous`), MCP (`creative_refine`, house rules needed) and the workspace form. The image call uses the workspace's own fal key. Proven on 07-12-2026 (PR #72): the full live test passed 45 of 45 with the keys. Known gap: the client review page still shows the brief's headline as text under a refined ad.
+- MCP refusals: a refused tool call answers a tool result with `isError`, the reason as text, and `structuredContent` `{ error, message }` where `error` is `forbidden`, `invalid_arguments`, `refused` or `unavailable` (a provider or storage outage; the call can be repeated). A JSON-RPC error is kept for the protocol: a bad request, an unknown method, an unknown tool. A bad argument names the argument where one argument is at fault, and never repeats the value sent. A fault that throws stays an HTTP 500, so the API alarm still sees it. Proven on 07-12-2026 (PR #73): the full live test passed 45 of 45 with the keys.
 - Downloads: PNG, JPEG, and a ZIP of approved finals.
 - MCP server: tools for the workspace, briefs, images, research and downloads.
 - Sign-in, the custom domain, the marketing site and the workspace.
@@ -33,15 +34,14 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 
 | Item | State |
 |---|---|
-| MCP refusals | In review. A refused tool call answers a tool result with `isError`, the reason as text, and `structuredContent` `{ error, message }` where `error` is `forbidden`, `invalid_arguments`, `refused` or `unavailable` (a provider or storage outage; the call can be repeated). A JSON-RPC error is kept for the protocol: a bad request, an unknown method, an unknown tool. A bad argument names the argument. A fault that throws stays an HTTP 500, so the API alarm still sees it. Not proven live until the merge deploys. |
+| Automatic MCP client registration | In review. An AI app registers itself by the link of its own client document (OAuth Client ID Metadata Documents in Cognito). Papa. accepts only the links in `MCP_CLIENT_LINKS` (`infra/lib/papa-stack.ts`): Claude Code only for now. Claude and Visual Studio Code publish a client document too; each is added after its own sign-in is proven. Open dynamic registration stays off. The token carries the link as its client, so an Owner connects the app in Settings as before. The sign-in page moves to Cognito managed login (it is needed for this), with the default style for now. A token is issued for the connector address and Papa. refuses a token issued for another address. An app that sends no workspace lands in the one workspace of that person that connected it; with none or more than one it is refused. Proven on throwaway user pools on 07-12-2026: the classic sign-in page refuses a link ("Invalid client id"), managed login accepts it, and a request for the connector address needs a resource server named by that address. Not proven live until the merge deploys. Not proven inside the real apps: that needs the owner. Not found yet: a client document for ChatGPT, Cursor and Devin. |
 
 ## Next, in this order
 
-1. Automatic MCP client registration, proven per client.
-2. Audit gaps: required MFA for Owner and Admin, 60-second signed links, fuller Activity, deletion and recovery, several finals per brief, export with uploads.
-3. Client reviewer as a signed-in role. Access to chosen brands only for a Member. Ownership transfer as its own flow.
-4. Narrow the CDK bootstrap and the deploy role before a production stage exists.
-5. Security and code-quality review of the whole codebase. It includes same-workspace foreign keys (`(org_id, id)`) on the older tenant tables; campaigns have them, and elsewhere the store checks and the row rules keep a link inside one workspace.
+1. Audit gaps: required MFA for Owner and Admin, 60-second signed links, fuller Activity, deletion and recovery, several finals per brief, export with uploads.
+2. Client reviewer as a signed-in role. Access to chosen brands only for a Member. Ownership transfer as its own flow.
+3. Narrow the CDK bootstrap and the deploy role before a production stage exists.
+4. Security and code-quality review of the whole codebase. It includes same-workspace foreign keys (`(org_id, id)`) on the older tenant tables; campaigns have them, and elsewhere the store checks and the row rules keep a link inside one workspace.
 
 Not yet proven: a restore from backup, and a real alarm from a real fault.
 
