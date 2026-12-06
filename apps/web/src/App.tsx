@@ -2887,7 +2887,7 @@ export function App() {
               </p>
               <h1 className="mt-1 text-[28px] font-medium leading-[1.05] tracking-[-0.04em] sm:text-[40px]">
                 {!canAdminister
-                  ? "People"
+                  ? "Your workspace"
                   : isLiveConnected && !byok.some((k) => k.provider === "fal")
                   ? "Add your fal.ai key"
                   : !grants.some((g) => g.status === "active")
