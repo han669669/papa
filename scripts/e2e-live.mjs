@@ -47,7 +47,9 @@ const COGNITO = outputs.CognitoDomainUrl;
 
 const email = `e2e-${Date.now()}@example.com`;
 const password = `E2e-${randomBytes(12).toString("base64url")}9aA`;
-const guest = { email: `e2e-guest-${Date.now()}@example.com`, password: `E2e-${randomBytes(12).toString("base64url")}9aA` };
+// Invites are mailed. The Amazon SES test mailbox takes the mail and does not count against the sending record.
+const simulated = (label) => `success+${label}-${Date.now()}@simulator.amazonses.com`;
+const guest = { email: simulated("e2e-guest"), password: `E2e-${randomBytes(12).toString("base64url")}9aA` };
 let guestMade = false;
 let extClientId;
 let webToken;
@@ -632,6 +634,7 @@ try {
         "--password", guest.password, "--permanent", "--region", REGION]);
 
       const invite = await call(webToken, `${base}/invites`, "POST", { email: guest.email, role: "member" });
+      expect(invite.json.emailSent === true, "the invite email was not sent");
       expect(invite.status === 201 && /^\/invite\/papa_inv_/.test(invite.json.invitePath ?? ""), `invite -> ${invite.status}`);
       const listed = JSON.stringify((await call(webToken, `${base}/members`)).json);
       expect(listed.includes(guest.email) && !listed.includes(invite.json.token), "the list hides the invite or shows its token");
@@ -671,7 +674,7 @@ try {
       const down = await call(webToken, `${base}/members/${joined.userSub}`, "PATCH", { role: "member" });
       expect(down.status === 200 && down.json.member?.role === "member", `Admin to Member -> ${down.status}`);
       const spare = await call(webToken, `${base}/invites`, "POST", { email: guest.email, role: "admin" });
-      const other = await call(webToken, `${base}/invites`, "POST", { email: `other-${guest.email}`, role: "member" });
+      const other = await call(webToken, `${base}/invites`, "POST", { email: simulated("e2e-other"), role: "member" });
       expect(spare.status === 201 && other.status === 201, `more invites -> ${spare.status} ${other.status}`);
       expect((await call(webToken, `${base}/invites/${other.json.invite.id}`, "DELETE")).status === 200, "an invite could not be switched off");
 
@@ -697,7 +700,7 @@ try {
       await guestPage.getByRole("button", { name: "Settings", exact: true }).first().click();
       await guestPage.getByRole("heading", { name: "People", exact: true }).waitFor({ timeout: 15000 });
       await guestPage.getByRole("button", { name: "Leave", exact: true }).waitFor({ timeout: 15000 });
-      expect((await guestPage.getByRole("button", { name: "Make invite link" }).count()) === 0, "a Member sees the invite form");
+      expect((await guestPage.getByRole("button", { name: "Send invite" }).count()) === 0, "a Member sees the invite form");
       expect(await guestPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "Settings scrolls sideways at 390px");
       await guestPage.screenshot({ path: "e2e-live-people.png", fullPage: true });
       await ctx.close();

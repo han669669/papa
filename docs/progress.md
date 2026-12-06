@@ -27,11 +27,10 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 
 | Item | State |
 |---|---|
-| Invite emails through Amazon SES (branch `feat/invite-emails`) | Started 06-12-2026. Sends from `han@heypapa.pro` when an invite is made, with a rate limit and a bounce and complaint alarm. |
+| Invite emails through Amazon SES | In review. An invite is emailed from `han@heypapa.pro`; the link is still shown once to copy, and stays valid when the mail fails. Limit: 20 invites a workspace in 24 hours. Bounced and complaining addresses are suppressed; alarms at a 5% bounce rate and a 0.25% complaint rate. The live test mails the Amazon SES test mailbox only. After the merge deploys: run `npm run test:e2e:live`, then send one real invite to `han@heypapa.pro` and read it. |
 
 ## Next, in this order
 
-1. Invite emails through Amazon SES, sent from `han@heypapa.pro`. AWS granted production access (04-12-2026). Build: send on invite create, `ses:SendEmail` for the API Lambda on this identity only, a limit on invites per workspace, and an alarm on bounces and complaints (both promised to AWS in the request). Until it is live, an invite is a link the inviter copies.
 2. MCP tools to upload the product photo and the logo.
 3. Campaigns, structured change requests and a refinement round.
 4. MCP: report a refused tool call as an `isError` tool result on every tool.

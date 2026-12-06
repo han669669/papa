@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, ilike, inArray, or, sql } from "drizzle-orm";
 import {
   canPromoteToFinal,
   deriveQaStatus,
@@ -87,6 +87,8 @@ export type MemberChange = MembershipRecord | "last_owner" | "forbidden" | null;
 export type InviteAcceptance = { orgId: string; role: AssignableRole } | "email_mismatch" | "already_member" | null;
 
 const INVITE_TTL_MS = 7 * 24 * 3600_000;
+/** The most invites one workspace may make in 24 hours. It stops a workspace from being used to send bulk mail. */
+export const INVITES_PER_DAY = 20;
 
 export interface BrandRecord {
   id: string;
@@ -474,7 +476,11 @@ export interface PapaStore {
   removeMember(orgId: string, actorSub: string, targetSub: string): Promise<MemberChange>;
   listInvites(orgId: string): Promise<InviteRecord[]>;
   /** The store reads the actor's role again at the write. "forbidden" means the role no longer allows it. */
-  createInvite(orgId: string, actorSub: string, input: CreateInviteInput): Promise<{ invite: InviteRecord; rawToken: string } | "forbidden">;
+  createInvite(
+    orgId: string,
+    actorSub: string,
+    input: CreateInviteInput,
+  ): Promise<{ invite: InviteRecord; rawToken: string } | "forbidden" | "rate_limited">;
   revokeInvite(orgId: string, actorSub: string, inviteId: string): Promise<InviteRecord | "forbidden" | null>;
   /** The token is the credential, and it works once, only for the invited email. */
   acceptInvite(rawToken: string, userSub: string, verifiedEmail: string): Promise<InviteAcceptance>;
@@ -1078,11 +1084,17 @@ export class MemoryPapaStore implements PapaStore {
     return this.memberships.find((m) => m.orgId === orgId && m.userSub === userSub && m.status === "active")?.role;
   }
 
-  async createInvite(orgId: string, actorSub: string, input: CreateInviteInput): Promise<{ invite: InviteRecord; rawToken: string } | "forbidden"> {
+  async createInvite(
+    orgId: string,
+    actorSub: string,
+    input: CreateInviteInput,
+  ): Promise<{ invite: InviteRecord; rawToken: string } | "forbidden" | "rate_limited"> {
     const actorRole = this.activeRole(orgId, actorSub);
     if (!actorRole || !canManageRole(actorRole, input.role)) return "forbidden";
-    const rawToken = generateInviteToken();
     const now = Date.now();
+    const recent = this.invitesList.filter((i) => i.orgId === orgId && Date.parse(i.createdAt) > now - 24 * 3600_000);
+    if (recent.length >= INVITES_PER_DAY) return "rate_limited";
+    const rawToken = generateInviteToken();
     const invite: InviteRecord = {
       id: randomUUID(),
       orgId,
@@ -2581,10 +2593,19 @@ export class PgPapaStore implements PapaStore {
     return actor?.role as OrgRole | undefined;
   }
 
-  async createInvite(orgId: string, actorSub: string, input: CreateInviteInput): Promise<{ invite: InviteRecord; rawToken: string } | "forbidden"> {
+  async createInvite(
+    orgId: string,
+    actorSub: string,
+    input: CreateInviteInput,
+  ): Promise<{ invite: InviteRecord; rawToken: string } | "forbidden" | "rate_limited"> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const actorRole = await this.lockedActorRole(tx, orgId, actorSub);
       if (!actorRole || !canManageRole(actorRole, input.role)) return "forbidden";
+      const [recent] = await tx
+        .select({ n: sql<number>`count(*)::int` })
+        .from(orgInvites)
+        .where(and(eq(orgInvites.orgId, orgId), gt(orgInvites.createdAt, new Date(Date.now() - 24 * 3600_000))));
+      if ((recent?.n ?? 0) >= INVITES_PER_DAY) return "rate_limited";
       const rawToken = generateInviteToken();
       const [row] = await tx
         .insert(orgInvites)

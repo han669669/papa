@@ -10,7 +10,8 @@ import { processRenderMessage } from "./render-worker.js";
 import { stripCopy, sceneKey } from "./recipe/house.js";
 import { buildSearchDocId, processSearchOutboxForOrg, sanitizeSearchDocument } from "./search-indexer.js";
 import { createTestEnvelopeVault, maskKeyHint } from "./security/kms-vault.js";
-import { MemoryPapaStore, type RenderJobRecord } from "./store/repository.js";
+import { renderInviteMail, type InviteMail } from "./providers/mail.js";
+import { INVITES_PER_DAY, MemoryPapaStore, type RenderJobRecord } from "./store/repository.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -1054,6 +1055,70 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
   // ends or is switched off; an Admin who makes an Owner or removes one; a Member who invites; a person of another
   // workspace who lists, invites or removes; the last Owner who leaves or is demoted; a removed person who still gets in, or who comes back with an older open link; a role that changes between the check and the write;
   // a token or its hash returned by a list; an unverified email accepted.
+  // Ways the invite email can fail: the mail service is down (the link must still work); a workspace is used to send
+  // bulk mail; a workspace name carries markup or a line break into the mail; a Member triggers mail; the link in the
+  // mail points at another host.
+  it("emails the invite, keeps the link when mail fails, and limits invites a day", async () => {
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const sent: InviteMail[] = [];
+    let mailWorks = true;
+    const app = createApp({
+      stage: "test",
+      region: "ap-southeast-2",
+      store,
+      webAppUrl: "https://app.example.test",
+      sendInviteMail: async (mail) => {
+        if (!mailWorks) throw new Error("mail service down");
+        sent.push(mail);
+        return true;
+      },
+      verifyToken: async (token) => ({ sub: token === "owner-token" ? "user-owner" : "user-member", scope: "papa/org" }),
+      resolveVerifiedEmail: async (token) => (token === "owner-token" ? "owner@example.test" : "member@example.test"),
+    });
+    const call = (method: string, path: string, token: string, body?: unknown) =>
+      app.request(`https://api.example.test${path}`, {
+        method,
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    const name = 'Team <b>Studio</b>\nBcc: all@example.test';
+    const { org } = (await (await call("POST", "/v1/orgs", "owner-token", { name, slug: "mail-studio" })).json()) as { org: { id: string } };
+    const invite = async (token: string, email: string) => {
+      const res = await call("POST", `/v1/orgs/${org.id}/invites`, token, { email, role: "member" });
+      return { status: res.status, body: (await res.json()) as { token?: string; emailSent?: boolean; error?: string } };
+    };
+
+    const first = await invite("owner-token", "member@example.test");
+    expect(first.body.emailSent).toBe(true);
+    expect(sent).toEqual([
+      { to: "member@example.test", workspaceName: name, roleLabel: "a Member", link: `https://app.example.test/invite/${first.body.token}` },
+    ]);
+    const rendered = renderInviteMail(sent[0]!);
+    expect(rendered.subject).not.toMatch(/[\r\n]/);
+    expect(rendered.html).toContain("Team &lt;b&gt;Studio&lt;/b&gt; Bcc:");
+    expect(rendered.html).not.toContain("<b>");
+    expect(rendered.text).toContain(sent[0]!.link);
+
+    // The mail service is down: the invite is made and the link works.
+    mailWorks = false;
+    const second = await invite("owner-token", "other@example.test");
+    expect(second.status).toBe(201);
+    expect(second.body.emailSent).toBe(false);
+    expect((await call("POST", "/v1/invites/accept", "member-token", { token: first.body.token })).status).toBe(200);
+
+    // A Member sends no mail.
+    mailWorks = true;
+    expect((await invite("member-token", "x@example.test")).status).toBe(403);
+    expect(sent).toHaveLength(1);
+
+    // 20 invites in 24 hours, then no more, and no more mail.
+    for (let i = 2; i < INVITES_PER_DAY; i += 1) expect((await invite("owner-token", `p${i}@example.test`)).status).toBe(201);
+    const over = await invite("owner-token", "late@example.test");
+    expect(over.status).toBe(429);
+    expect(over.body.error).toBe("rate_limited");
+    expect(sent).toHaveLength(INVITES_PER_DAY - 1);
+  });
+
   it("invites by link for one email, enforces roles, and keeps one Owner", async () => {
     const vault = createTestEnvelopeVault();
     const store = new MemoryPapaStore(vault);

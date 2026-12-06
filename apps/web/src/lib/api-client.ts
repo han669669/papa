@@ -528,6 +528,8 @@ export class PapaApiClient {
     return this.request<{
       invite: { id: string; email: string; role: MemberRole; expiresAt: string };
       invitePath: string;
+      /** True when Papa. sent the invite by email. */
+      emailSent?: boolean;
     }>(`/v1/orgs/${orgId}/invites`, { method: "POST", body: JSON.stringify({ email, role }) });
   }
 

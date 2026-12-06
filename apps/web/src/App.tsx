@@ -162,6 +162,7 @@ function memberNote(err: unknown, fallback: string): string {
   if (code === "email_unverified") return "Confirm your email address, then sign in again.";
   if (code === "already_member") return "You are in this workspace already.";
   if (code === "not_found") return "This invite has ended or was used. Ask for a new one.";
+  if (code === "rate_limited") return "This workspace made too many invites today. Try again tomorrow.";
   if (code === "forbidden") return "Your role cannot do this.";
   return fallback;
 }
@@ -376,7 +377,7 @@ export function App() {
     // The demo has no server, so it shows one person: you, as the Owner.
     liveConfig ? [] : [{ userSub: "demo-owner", email: "demo@users.invalid", role: "owner", isYou: true }],
   );
-  const [invites, setInvites] = useState<Array<{ id: string; email: string; role: MemberRole; link?: string }>>([]);
+  const [invites, setInvites] = useState<Array<{ id: string; email: string; role: MemberRole; link?: string; emailSent?: boolean }>>([]);
   // Signed in, the role is the least one until the server names it.
   const [yourRole, setYourRole] = useState<string>(liveConfig ? "member" : "owner");
   const [inviteEmail, setInviteEmail] = useState("");
@@ -1542,7 +1543,7 @@ export function App() {
         const res = await api.createInvite(activeOrgId, email, role);
         if (authSessionRef.current !== sid) return;
         const link = `${window.location.origin}${res.invitePath}`;
-        setInvites((prev) => [{ id: res.invite.id, email: res.invite.email, role: res.invite.role, link }, ...prev]);
+        setInvites((prev) => [{ id: res.invite.id, email: res.invite.email, role: res.invite.role, link, emailSent: res.emailSent === true }, ...prev]);
       } catch (err) {
         if (authSessionRef.current === sid) setAuthStatusNote(memberNote(err, "Couldn't make the invite. Try again."));
         return;
@@ -3103,7 +3104,7 @@ export function App() {
               <div>
                 <h2 className="text-[17px] font-medium tracking-[-0.01em]">People</h2>
                 <p className="text-[13px] text-muted-foreground">
-                  No fee per person. An invite link works once, for that email address only, for 7 days.
+                  No fee per person. Papa. emails the invite. Its link works once, for that email address only, for 7 days.
                 </p>
               </div>
 
@@ -3134,7 +3135,7 @@ export function App() {
                       ))}
                   </select>
                   <Button type="submit" variant="primary" size="default" leadingIcon={Link2}>
-                    Make invite link
+                    Send invite
                   </Button>
                 </form>
               )}
@@ -3193,9 +3194,11 @@ export function App() {
                       </div>
                       <p className="mt-0.5 text-[11px] text-muted-foreground">
                         {i.link
-                            ? "Copy the link now and send it. It is not shown again."
+                            ? i.emailSent
+                              ? "Email sent. You can also copy the link now. It is not shown again."
+                              : "Copy the link now and send it. It is not shown again."
                             : isLiveConnected
-                              ? "Link sent by you. Not shown again."
+                              ? "Invite made. The link is not shown again."
                               : "The demo makes no link. Sign in to invite people."}
                       </p>
                     </div>

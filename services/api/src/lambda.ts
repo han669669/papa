@@ -5,6 +5,7 @@ import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { handle } from "hono/aws-lambda";
 import { createApp } from "./app.js";
+import { createSesInviteMailer } from "./providers/mail.js";
 import { createDataApiDb } from "./db/rls.js";
 import { createAwsKmsVault } from "./security/kms-vault.js";
 import { PgPapaStore } from "./store/repository.js";
@@ -19,6 +20,8 @@ const renderQueueUrl = process.env.RENDER_QUEUE_URL;
 const searchIndexQueueUrl = process.env.SEARCH_INDEX_QUEUE_URL;
 const mediaBucketName = process.env.MEDIA_BUCKET;
 const pixelFunctionName = process.env.PIXEL_FUNCTION_NAME;
+const mailFromAddress = process.env.MAIL_FROM_ADDRESS;
+const webAppUrl = process.env.WEB_APP_URL;
 
 const sfn = renderStateMachineArn ? new SFNClient({ region }) : undefined;
 const sqs = renderQueueUrl || searchIndexQueueUrl ? new SQSClient({ region }) : undefined;
@@ -43,6 +46,11 @@ const app = createApp({
   webClientId: process.env.COGNITO_WEB_CLIENT_ID,
   cognitoDomainUrl: process.env.COGNITO_DOMAIN_URL,
   store,
+  webAppUrl,
+  sendInviteMail:
+    mailFromAddress && webAppUrl
+      ? createSesInviteMailer({ region, fromAddress: mailFromAddress, configurationSet: process.env.MAIL_CONFIGURATION_SET })
+      : undefined,
   enqueueRender:
     sfn && renderStateMachineArn
       ? async (msg) => {

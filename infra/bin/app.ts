@@ -31,6 +31,8 @@ const domain: PapaDomainProps | undefined =
 new PapaStack(app, "PapaDevStack", {
   stage: "dev",
   domain: domainStage === "dev" ? domain : undefined,
+  // The mail identity is in PapaDnsStack. Only the stage that holds the domain sends mail.
+  mail: domainStage === "dev" ? { domain: zoneName, fromAddress: `han@${zoneName}` } : undefined,
   env: { region },
   synthesizer: new DefaultStackSynthesizer({ qualifier: "papadev" }),
 });
@@ -38,6 +40,7 @@ new PapaStack(app, "PapaDevStack", {
 new PapaStack(app, "PapaProdStack", {
   stage: "prod",
   domain: domainStage === "prod" ? domain : undefined,
+  mail: domainStage === "prod" ? { domain: zoneName, fromAddress: `han@${zoneName}` } : undefined,
   env: { region },
   synthesizer: new DefaultStackSynthesizer({ qualifier: "papaprod" }),
 });
