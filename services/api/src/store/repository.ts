@@ -241,7 +241,7 @@ const NOT_REFINED = { refinedScene: null, refinedHeadline: null, refinedSubline:
 
 const RENDER_STUCK_AFTER_MS = 15 * 60 * 1000;
 
-/** The same rule as renderIsRunning, for a statement: no approval lands while a new image is being made. */
+/** The same rule as renderIsRunning, for a statement: no decision lands while a new image is being made. */
 const NO_RENDER_RUNNING = sql`NOT (${creatives.productionState} = 'queued' AND ${creatives.updatedAt} > now() - interval '15 minutes')`;
 
 /** A queued render blocks a second one, so one image is paid for once. A job stuck for 15 minutes can be sent again. */
@@ -692,7 +692,8 @@ export interface PapaStore {
     mediaKey: string,
     qaDefects: QaDefect[],
     qaStatus: QaStatus,
-  ): Promise<void>;
+    // Answers the image kept from before a refinement round, read in the same step, so the caller never deletes it.
+  ): Promise<{ previousMediaKey: string | null }>;
   failRenderJob(orgId: string, jobId: string, creativeId: string, reason: string): Promise<void>;
 
   listMembers(orgId: string): Promise<MembershipRecord[]>;
@@ -1170,8 +1171,8 @@ export class MemoryPapaStore implements PapaStore {
     const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
     if (!creative) return null;
     if (input.approvalState === "approved" && creative.mediaKey && creative.mediaKey !== input.reviewedMediaKey) return "stale";
-    // A new image is being made and will replace this one. An approval now would be of an image that goes away.
-    if (input.approvalState === "approved" && renderIsRunning(creative.productionState, creative.updatedAt)) return "stale";
+    // A new image is being made and will replace this one. A decision now would be on an image that goes away.
+    if (renderIsRunning(creative.productionState, creative.updatedAt)) return "stale";
     if (pointsAreStale(input, creative.mediaKey)) return "stale";
     creative.approvalState = input.approvalState;
     creative.approvalNote = input.note ?? null;
@@ -1358,7 +1359,7 @@ export class MemoryPapaStore implements PapaStore {
     mediaKey: string,
     qaDefects: QaDefect[],
     qaStatus: QaStatus,
-  ): Promise<void> {
+  ): Promise<{ previousMediaKey: string | null }> {
     const job = this.jobsList.find((j) => j.orgId === orgId && j.id === jobId);
     if (job) job.status = "completed";
     const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
@@ -1372,6 +1373,7 @@ export class MemoryPapaStore implements PapaStore {
       creative.updatedAt = new Date().toISOString();
     }
     this.logAudit(orgId, "creative.render_completed", "creative", creativeId, qaStatus, { jobId });
+    return { previousMediaKey: creative?.previousMediaKey ?? null };
   }
 
   async failRenderJob(orgId: string, jobId: string, creativeId: string, reason: string): Promise<void> {
@@ -1610,7 +1612,7 @@ export class MemoryPapaStore implements PapaStore {
     );
     if (!creative || !creative.mediaKey || creative.qaStatus !== "pass") return null;
     if (creative.mediaKey !== input.reviewedMediaKey) return "stale";
-    if (input.approvalState === "approved" && renderIsRunning(creative.productionState, creative.updatedAt)) return "stale";
+    if (renderIsRunning(creative.productionState, creative.updatedAt)) return "stale";
     creative.approvalState = input.approvalState;
     creative.approvalNote = input.note ?? null;
     creative.updatedAt = new Date().toISOString();
@@ -2658,8 +2660,8 @@ export class PgPapaStore implements PapaStore {
             input.approvalState === "approved"
               ? sql`(${creatives.mediaKey} IS NULL OR ${creatives.mediaKey} = ${input.reviewedMediaKey ?? ""})`
               : undefined,
-            // A new image is being made and will replace this one: no approval lands meanwhile.
-            input.approvalState === "approved" ? NO_RENDER_RUNNING : undefined,
+            // A new image is being made and will replace this one: no decision lands meanwhile.
+            NO_RENDER_RUNNING,
             // Points that name an image version are saved only while the ad still shows that version.
             pointsOf(input).length > 0 && input.reviewedMediaKey !== undefined
               ? sql`${creatives.mediaKey} = ${input.reviewedMediaKey}`
@@ -3036,14 +3038,14 @@ export class PgPapaStore implements PapaStore {
     mediaKey: string,
     qaDefects: QaDefect[],
     qaStatus: QaStatus,
-  ): Promise<void> {
-    await withTenantTx(this.db, orgId, async (tx) => {
+  ): Promise<{ previousMediaKey: string | null }> {
+    return withTenantTx(this.db, orgId, async (tx) => {
       const now = new Date();
       await tx
         .update(jobs)
         .set({ status: "completed", updatedAt: now })
         .where(and(eq(jobs.orgId, orgId), eq(jobs.id, jobId)));
-      await tx
+      const [updated] = await tx
         .update(creatives)
         .set({
           mediaKey,
@@ -3054,7 +3056,8 @@ export class PgPapaStore implements PapaStore {
           qaStatus,
           updatedAt: now,
         })
-        .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)));
+        .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)))
+        .returning({ previousMediaKey: creatives.previousMediaKey });
       await tx.insert(auditEvents).values({
         orgId,
         action: "creative.render_completed",
@@ -3063,6 +3066,7 @@ export class PgPapaStore implements PapaStore {
         outcome: qaStatus,
         metadata: { jobId },
       });
+      return { previousMediaKey: updated?.previousMediaKey ?? null };
     });
   }
 
@@ -3515,7 +3519,7 @@ export class PgPapaStore implements PapaStore {
           and(
             inShare,
             sql`${creatives.mediaKey} = ${input.reviewedMediaKey ?? ""}`,
-            input.approvalState === "approved" ? NO_RENDER_RUNNING : undefined,
+            NO_RENDER_RUNNING,
           ),
         )
         .returning();

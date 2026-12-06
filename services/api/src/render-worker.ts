@@ -202,7 +202,7 @@ export async function processRenderMessage(
     if (deps.deleteMedia) {
       await Promise.all([rawKey, finishedKey].map((key) => deps.deleteMedia!(key).catch(() => {})));
     }
-    await deps.store.completeRenderJob(
+    const { previousMediaKey: keptKey } = await deps.store.completeRenderJob(
       msg.orgId,
       msg.jobId,
       msg.creativeId,
@@ -212,10 +212,8 @@ export async function processRenderMessage(
     );
     // A new render replaces the image, so the old object must not stay in storage.
     // The image from before a refinement round is the one exception: it is kept to compare.
-    // Read again: a round that started while this image was made keeps the replaced image as its Before.
-    // If that read fails, nothing is deleted: the image job is done and must not be failed for a clean-up.
-    const fresh = await deps.store.getCreativeWithBatch(msg.orgId, msg.creativeId).catch(() => null);
-    if (fresh && deps.deleteMedia && replacedKey && replacedKey !== finalKey && replacedKey !== fresh.creative.previousMediaKey) {
+    // keptKey comes from the step that completed the job, so a round that started meanwhile keeps its Before.
+    if (deps.deleteMedia && replacedKey && replacedKey !== finalKey && replacedKey !== keptKey) {
       await deps.deleteMedia(replacedKey).catch(() => {});
     }
   } catch (err) {

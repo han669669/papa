@@ -97,11 +97,16 @@ export async function refineCreative(
       target.batch,
     );
     if (words.headline) {
-      const copy = await deps.invokePixels({
-        action: "check_copy",
-        headline: words.headline,
-        ...(words.subline ? { subline: words.subline } : {}),
-      });
+      let copy: Record<string, unknown>;
+      try {
+        copy = await deps.invokePixels({
+          action: "check_copy",
+          headline: words.headline,
+          ...(words.subline ? { subline: words.subline } : {}),
+        });
+      } catch {
+        return fail(503, "pixel_service_unavailable", "The words could not be checked. Try again.");
+      }
       if (copy.placeable !== true) {
         return fail(400, "copy_not_placeable", "The headline has a character or a word that cannot be placed. Change it.");
       }

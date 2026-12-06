@@ -719,7 +719,7 @@ try {
       expect(after.previousMediaKey === before && after.refinedScene === round.scene, "the round is not on the draft");
       const [now, earlier] = await Promise.all([get(`/creatives/${draftId}/media`), get(`/creatives/${draftId}/media?version=previous`)]);
       expect(now.json.mediaKey === after.mediaKey && earlier.json.mediaKey === before, "the two image links name the wrong images");
-      expect((await fetch(earlier.json.url)).ok, "the image before the round does not load");
+      expect((await Promise.all([fetch(now.json.url), fetch(earlier.json.url)])).every((res) => res.ok), "the new image or the one before the round does not load");
       const points = (await get(`/change-requests?creativeId=${draftId}`)).json.changeRequests;
       expect(points.find((r) => r.id === point.id)?.status === "done", "the answered point is not marked done");
       const second = await post(`/creatives/${draftId}/refine`, round);

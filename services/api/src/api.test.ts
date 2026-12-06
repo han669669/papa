@@ -1608,9 +1608,11 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(round).toMatchObject({ refinementRound: 1, refinedScene: revised.scene, refinedHeadline: "Brewed slow.", refinedSubline: "", previousMediaKey: before, productionState: "queued", approvalState: "pending", approvalNote: null });
     expect((await store.listChangeRequests(org.id, { creativeId: draft.id })).map((r) => r.status)).toEqual(["done", "done", "done"]);
 
-    // While the new image is being made, the earlier one cannot be approved: it is about to go.
-    const early = await call("POST", `${base}/creatives/${draft.id}/approval`, "a", { approvalState: "approved", reviewedMediaKey: before });
-    expect([early.status, early.body.error]).toEqual([409, "stale_image"]);
+    // While the new image is being made, no decision lands on the earlier one: it is about to go.
+    for (const approvalState of ["approved", "changes_requested", "rejected"]) {
+      const early = await call("POST", `${base}/creatives/${draft.id}/approval`, "a", { approvalState, reviewedMediaKey: before });
+      expect([early.status, early.body.error]).toEqual([409, "stale_image"]);
+    }
 
     // 5. and 6. The new image comes from the revised scene and words. The image before it stays.
     await renderNext();

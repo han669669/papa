@@ -811,10 +811,14 @@ export function App() {
     };
   }
 
-  /** Something changed, and a changed scene has 10 letters or more. */
+  /** Something changed, a changed scene has 10 letters or more, and a changed headline has 2 or more. */
   function refineReady(c: CreativeItem): boolean {
     const changes = refineChanges(c);
-    return Object.keys(changes).length > 0 && (changes.scene === undefined || changes.scene.length >= 10);
+    return (
+      Object.keys(changes).length > 0 &&
+      (changes.scene === undefined || changes.scene.length >= 10) &&
+      (changes.headline === undefined || changes.headline.length >= 2)
+    );
   }
 
   async function handleRefine(c: CreativeItem) {
