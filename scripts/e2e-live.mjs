@@ -436,6 +436,7 @@ try {
         if (final.mediaKey || /fail/.test(final.productionState)) break;
       }
       expect(final.mediaKey, `no final image; state ${final.productionState}`);
+      expect(final.qaStatus !== "fail", `the final failed Papa's own checks: ${JSON.stringify(final.qaDefects ?? final.defects ?? null).slice(0, 400)}`);
       const media = await get(`/creatives/${finalId}/media`);
       const bytes = Buffer.from(await (await fetch(media.json.url)).arrayBuffer());
       const [w, h] = [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
@@ -454,7 +455,7 @@ try {
       const link = `${API}${share.json.reviewPath}`;
       const view = await (await fetch(link)).json();
       const final = view.creatives?.find((c) => c.id === finalId);
-      expect(view.canApprove === false && final?.imageUrl && final.imageVersion, "the view-only link shows no image for the final");
+      expect(view.canApprove === false && final?.imageUrl && final.imageVersion, `the view-only link shows no image for the final: ${JSON.stringify({ canApprove: view.canApprove, final: final && { stage: final.stage, productionState: final.productionState, qaStatus: final.qaStatus, approvalState: final.approvalState } })}`);
       const before = (await get(`/creatives?batchId=${batchId}`)).json.creatives.find((c) => c.id === finalId).approvalState;
       const refused = await fetch(`${link}/creatives/${finalId}/decision`, {
         method: "POST",
