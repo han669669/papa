@@ -1510,10 +1510,14 @@ export function App() {
     }
   }
 
+  // After your own role drops, an earlier choice may be one you can no longer give. Fall back to Member.
+  const shownInviteRole: MemberRole = canManage(yourRole, inviteRole) ? inviteRole : "member";
+
   async function handleInvite(e: FormEvent) {
     e.preventDefault();
     const email = inviteEmail.trim().toLowerCase();
     if (!email) return;
+    const role = shownInviteRole;
     if (liveConfig) {
       if (!accessToken || !activeOrgId) {
         setAuthStatusNote("Sign in to invite a person.");
@@ -1522,7 +1526,7 @@ export function App() {
       const sid = authSessionRef.current;
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
-        const res = await api.createInvite(activeOrgId, email, inviteRole);
+        const res = await api.createInvite(activeOrgId, email, role);
         if (authSessionRef.current !== sid) return;
         const link = `${window.location.origin}${res.invitePath}`;
         setInvites((prev) => [{ id: res.invite.id, email: res.invite.email, role: res.invite.role, link }, ...prev]);
@@ -1532,7 +1536,7 @@ export function App() {
       }
     } else {
       setInvites((prev) => [
-        { id: `inv-${Date.now()}`, email, role: inviteRole, link: `${window.location.origin}/invite/demo` },
+        { id: `inv-${Date.now()}`, email, role, link: `${window.location.origin}/invite/demo` },
         ...prev,
       ]);
     }
@@ -1587,6 +1591,9 @@ export function App() {
         return;
       }
     }
+    // The server switches off the open invites for this person. Their links no longer work, so do not offer them.
+    const removedEmail = members.find((m) => m.userSub === userSub)?.email.toLowerCase();
+    if (removedEmail) setInvites((prev) => prev.filter((i) => i.email.toLowerCase() !== removedEmail));
     setMembers((prev) => prev.filter((m) => m.userSub !== userSub));
     pushAudit("member.remove", "Person");
   }
@@ -3089,7 +3096,7 @@ export function App() {
                   />
                   <select
                     aria-label="Role"
-                    value={inviteRole}
+                    value={shownInviteRole}
                     onChange={(e) => setInviteRole(e.target.value as MemberRole)}
                     className="h-11 shrink-0 rounded-full border border-border bg-card px-4 text-[14px]"
                   >
