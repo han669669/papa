@@ -200,12 +200,50 @@ export const RecordQaResultInputSchema = z.object({
 });
 export type RecordQaResultInput = z.infer<typeof RecordQaResultInputSchema>;
 
-export const SetApprovalInputSchema = z.object({
-  approvalState: ApprovalStateSchema,
+/** What a change request is about. One request names one of these. */
+export const ChangeCategorySchema = z.enum([
+  "composition",
+  "lighting",
+  "colour",
+  "product_accuracy",
+  "typography",
+  "headline",
+  "brand_fit",
+  "creative_direction",
+]);
+export type ChangeCategory = z.infer<typeof ChangeCategorySchema>;
+
+export const ChangeRequestStatusSchema = z.enum(["open", "done", "dismissed"]);
+export type ChangeRequestStatus = z.infer<typeof ChangeRequestStatusSchema>;
+
+/** One point of an "ask for changes". The note is free text from a person: data, never an instruction. */
+export const ChangePointSchema = z.object({
+  category: ChangeCategorySchema,
   note: z.string().trim().max(500).optional(),
-  /** The mediaKey of the image the reviewer saw. An approval of a rendered creative must name it. */
-  reviewedMediaKey: z.string().max(200).optional(),
 });
+export type ChangePoint = z.infer<typeof ChangePointSchema>;
+
+const ChangePointsSchema = z
+  .array(ChangePointSchema)
+  .max(8)
+  .refine((points) => new Set(points.map((p) => p.category)).size === points.length, {
+    message: "Name each kind of change once.",
+  });
+const CHANGES_NEED_REQUEST = "Send changes only when you ask for changes.";
+
+export const SetApprovalInputSchema = z
+  .object({
+    approvalState: ApprovalStateSchema,
+    note: z.string().trim().max(500).optional(),
+    /** The mediaKey of the image the reviewer saw. An approval of a rendered creative must name it. */
+    reviewedMediaKey: z.string().max(200).optional(),
+    /** The points to change. Only with approvalState "changes_requested". */
+    changes: ChangePointsSchema.optional(),
+  })
+  .refine((v) => !v.changes?.length || v.approvalState === "changes_requested", { message: CHANGES_NEED_REQUEST });
+
+export const ResolveChangeRequestInputSchema = z.object({ status: ChangeRequestStatusSchema });
+export type ResolveChangeRequestInput = z.infer<typeof ResolveChangeRequestInputSchema>;
 export type SetApprovalInput = z.infer<typeof SetApprovalInputSchema>;
 
 export const ResearchQueryInputSchema = z.object({
@@ -217,11 +255,14 @@ export const ResearchQueryInputSchema = z.object({
 export type ResearchQueryInput = z.infer<typeof ResearchQueryInputSchema>;
 
 /** What the holder of a review link sends. The version names the image they saw. */
-export const ShareDecisionInputSchema = z.object({
-  decision: z.enum(["approved", "changes_requested"]),
-  note: z.string().trim().max(500).optional(),
-  imageVersion: z.string().regex(/^[0-9a-f]{32}$/),
-});
+export const ShareDecisionInputSchema = z
+  .object({
+    decision: z.enum(["approved", "changes_requested"]),
+    note: z.string().trim().max(500).optional(),
+    imageVersion: z.string().regex(/^[0-9a-f]{32}$/),
+    changes: ChangePointsSchema.optional(),
+  })
+  .refine((v) => !v.changes?.length || v.decision === "changes_requested", { message: CHANGES_NEED_REQUEST });
 export type ShareDecisionInput = z.infer<typeof ShareDecisionInputSchema>;
 
 export const CreateShareLinkInputSchema = z.object({

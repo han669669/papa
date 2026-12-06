@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { readLiveAuthConfig } from "./lib/api-client.js";
+import type { ChangeCategory } from "@papa/domain";
+import { ChangeKindPicker, changePoints } from "@/components/ChangeKinds";
 import { Logo } from "@/components/Logo";
 
 type Decision = "approved" | "changes_requested";
@@ -48,6 +50,7 @@ export function ReviewPage({ token }: { token: string }) {
   const [index, setIndex] = useState(0);
   const [asking, setAsking] = useState(false);
   const [note, setNote] = useState("");
+  const [kinds, setKinds] = useState<ChangeCategory[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   // Image versions that have finished loading. A client can decide only on an image they can see.
@@ -87,6 +90,7 @@ export function ReviewPage({ token }: { token: string }) {
       setIndex(next);
       setAsking(false);
       setNote("");
+      setKinds([]);
       setMessage(null);
     }
   }
@@ -94,6 +98,7 @@ export function ReviewPage({ token }: { token: string }) {
   async function decide(decision: Decision) {
     if (!ad || !view) return;
     const text = decision === "changes_requested" ? note.trim() : "";
+    if (decision === "changes_requested" && !text && kinds.length === 0) return;
     if (apiUrl) {
       setBusy(true);
       try {
@@ -101,7 +106,12 @@ export function ReviewPage({ token }: { token: string }) {
           method: "POST",
           headers: { "content-type": "application/json" },
           referrerPolicy: "no-referrer",
-          body: JSON.stringify({ decision, imageVersion: ad.imageVersion, ...(text ? { note: text } : {}) }),
+          body: JSON.stringify({
+            decision,
+            imageVersion: ad.imageVersion,
+            ...(text ? { note: text } : {}),
+            ...(decision === "changes_requested" && kinds.length ? { changes: changePoints(kinds, text) } : {}),
+          }),
         });
         if (res.status === 409) {
           await load();
@@ -125,6 +135,7 @@ export function ReviewPage({ token }: { token: string }) {
     });
     setAsking(false);
     setNote("");
+    setKinds([]);
     setMessage(null);
     const order = [...ads.slice(index + 1), ...ads.slice(0, index)];
     const nextOpen = order.find((item) => item.id !== ad.id && !STATE_LABEL[item.approvalState]);
@@ -248,7 +259,9 @@ export function ReviewPage({ token }: { token: string }) {
             }}
             className="space-y-2"
           >
-            <label htmlFor="review-note" className="text-[14px] text-[#6B6D66]">What should change?</label>
+            <p className="text-[14px] text-[#6B6D66]">What is it about?</p>
+            <ChangeKindPicker value={kinds} onChange={setKinds} />
+            <label htmlFor="review-note" className="block pt-1 text-[14px] text-[#6B6D66]">What should change?</label>
             <textarea
               id="review-note"
               value={note}
@@ -256,7 +269,7 @@ export function ReviewPage({ token }: { token: string }) {
               maxLength={500}
               rows={3}
               autoFocus
-              required
+              required={kinds.length === 0}
               className="block w-full rounded-2xl border border-[#E6E3DB] bg-white p-3 text-[16px] outline-none focus-visible:border-[#191B19]"
             />
             <div className="grid grid-cols-2 gap-2">
@@ -265,11 +278,12 @@ export function ReviewPage({ token }: { token: string }) {
                 onClick={() => {
                   setAsking(false);
                   setNote("");
+                  setKinds([]);
                 }}
                 className="h-12 rounded-full bg-[#F1EFE9] text-[15px] font-medium">
                 Back
               </button>
-              <button type="submit" disabled={!canDecide} className="h-12 rounded-full bg-[#191B19] text-[15px] font-medium text-[#FBFAF7] disabled:opacity-50">
+              <button type="submit" disabled={!canDecide || (kinds.length === 0 && !note.trim())} className="h-12 rounded-full bg-[#191B19] text-[15px] font-medium text-[#FBFAF7] disabled:opacity-50">
                 Send
               </button>
             </div>

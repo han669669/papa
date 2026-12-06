@@ -12,6 +12,9 @@ import {
   type UpdateCampaignInput,
   type TargetMarket,
   type CampaignStatus,
+  type ChangeCategory,
+  type ChangePoint,
+  type ChangeRequestStatus,
   type CreateBrandInput,
   type UpdateBrandInput,
   type CreateExportInput,
@@ -43,6 +46,7 @@ import {
   agentGrants,
   auditEvents,
   campaigns,
+  changeRequests,
   brandFacts,
   brandProducts,
   brands,
@@ -430,6 +434,47 @@ function definedOnly<T extends object>(input: T): Partial<T> {
   return Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)) as Partial<T>;
 }
 
+/** One point a person asked to change on one ad. */
+export interface ChangeRequestRecord {
+  id: string;
+  orgId: string;
+  creativeId: string;
+  category: ChangeCategory;
+  note: string | null;
+  /** The image the person saw when they asked. */
+  mediaKey: string | null;
+  status: ChangeRequestStatus;
+  /** "workspace": a person or an AI of the workspace, actor is their id. "review_link": a client, actor is the link name. */
+  source: "workspace" | "review_link";
+  actor: string;
+  createdAt: string;
+  resolvedAt: string | null;
+  resolvedBy: string | null;
+}
+
+export type ChangeRequestFilter = { creativeId?: string; batchId?: string };
+
+function changeRequestOf(row: typeof changeRequests.$inferSelect): ChangeRequestRecord {
+  return {
+    ...row,
+    category: row.category as ChangeCategory,
+    status: row.status as ChangeRequestStatus,
+    source: row.source as ChangeRequestRecord["source"],
+    createdAt: row.createdAt.toISOString(),
+    resolvedAt: row.resolvedAt?.toISOString() ?? null,
+  };
+}
+
+/** True when the points name an image version and the ad now shows another: the person did not see this image. */
+function pointsAreStale(input: SetApprovalInput, mediaKey: string | null): boolean {
+  return pointsOf(input).length > 0 && input.reviewedMediaKey !== undefined && input.reviewedMediaKey !== mediaKey;
+}
+
+/** The points of an "ask for changes". Any other decision carries none. */
+function pointsOf(input: SetApprovalInput): ChangePoint[] {
+  return input.approvalState === "changes_requested" ? (input.changes ?? []) : [];
+}
+
 function campaignOf(row: typeof campaigns.$inferSelect): CampaignRecord {
   return {
     ...row,
@@ -438,6 +483,41 @@ function campaignOf(row: typeof campaigns.$inferSelect): CampaignRecord {
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
+}
+
+/** Saves the points of one "ask for changes" in the transaction of the decision, with one audit entry. */
+async function insertChangeRequests(
+  tx: Parameters<Parameters<PapaDb["transaction"]>[0]>[0],
+  creative: { id: string; orgId: string },
+  points: ChangePoint[],
+  source: ChangeRequestRecord["source"],
+  actor: string,
+  // The image version the person named. Null when they named none.
+  seenMediaKey: string | null,
+): Promise<void> {
+  if (points.length === 0) return;
+  await tx.insert(changeRequests).values(
+    points.map((point) => ({
+      orgId: creative.orgId,
+      creativeId: creative.id,
+      category: point.category,
+      note: point.note || null,
+      mediaKey: seenMediaKey,
+      source,
+      actor,
+    })),
+  );
+  await tx.insert(auditEvents).values({
+    orgId: creative.orgId,
+    action: "change_request.create",
+    targetType: "creative",
+    targetId: creative.id,
+    outcome: "ok",
+    metadata: {
+      ...(source === "workspace" ? { actorSub: actor } : { shareLabel: actor }),
+      categories: points.map((p) => p.category),
+    },
+  });
 }
 
 export interface PapaStore {
@@ -499,6 +579,16 @@ export interface PapaStore {
     actorSub: string,
     creativeId: string,
   ): Promise<{ ok: true; finalCreative: CreativeRecord } | { ok: false; reason: string }>;
+
+  /** Newest first. With no filter, every change request of the workspace. */
+  listChangeRequests(orgId: string, filter?: ChangeRequestFilter): Promise<ChangeRequestRecord[]>;
+  /** Marks one change request open, done or dismissed. */
+  resolveChangeRequest(
+    orgId: string,
+    actorSub: string,
+    changeRequestId: string,
+    status: ChangeRequestStatus,
+  ): Promise<ChangeRequestRecord | null>;
 
   getCreativeWithBatch(
     orgId: string,
@@ -610,6 +700,7 @@ export class MemoryPapaStore implements PapaStore {
   private grants: AgentGrantRecord[] = [];
   private batches: CreativeBatchRecord[] = [];
   private campaignsList: CampaignRecord[] = [];
+  private changeRequestsList: ChangeRequestRecord[] = [];
   private creativesList: CreativeRecord[] = [];
   private jobsList: RenderJobRecord[] = [];
   private sharesList: Array<ShareLinkRecord & { tokenHash: string }> = [];
@@ -989,11 +1080,71 @@ export class MemoryPapaStore implements PapaStore {
     const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
     if (!creative) return null;
     if (input.approvalState === "approved" && creative.mediaKey && creative.mediaKey !== input.reviewedMediaKey) return "stale";
+    if (pointsAreStale(input, creative.mediaKey)) return "stale";
     creative.approvalState = input.approvalState;
     creative.approvalNote = input.note ?? null;
     creative.updatedAt = new Date().toISOString();
     this.logAudit(orgId, "creative.approval", "creative", creativeId, input.approvalState, { actorSub });
+    this.addChangeRequests(creative, pointsOf(input), "workspace", actorSub, input.reviewedMediaKey ?? null);
     return creative;
+  }
+
+  private addChangeRequests(
+    creative: CreativeRecord,
+    points: ChangePoint[],
+    source: ChangeRequestRecord["source"],
+    actor: string,
+    seenMediaKey: string | null,
+  ): void {
+    if (points.length === 0) return;
+    const now = new Date().toISOString();
+    for (const point of points) {
+      this.changeRequestsList.unshift({
+        id: randomUUID(),
+        orgId: creative.orgId,
+        creativeId: creative.id,
+        category: point.category,
+        note: point.note || null,
+        mediaKey: seenMediaKey,
+        status: "open",
+        source,
+        actor,
+        createdAt: now,
+        resolvedAt: null,
+        resolvedBy: null,
+      });
+    }
+    this.logAudit(creative.orgId, "change_request.create", "creative", creative.id, "ok", {
+      ...(source === "workspace" ? { actorSub: actor } : { shareLabel: actor }),
+      categories: points.map((p) => p.category),
+    });
+  }
+
+  async listChangeRequests(orgId: string, filter: ChangeRequestFilter = {}): Promise<ChangeRequestRecord[]> {
+    const inBatch = filter.batchId
+      ? new Set(this.creativesList.filter((c) => c.orgId === orgId && c.batchId === filter.batchId).map((c) => c.id))
+      : null;
+    return this.changeRequestsList.filter(
+      (r) =>
+        r.orgId === orgId &&
+        (!filter.creativeId || r.creativeId === filter.creativeId) &&
+        (!inBatch || inBatch.has(r.creativeId)),
+    );
+  }
+
+  async resolveChangeRequest(
+    orgId: string,
+    actorSub: string,
+    changeRequestId: string,
+    status: ChangeRequestStatus,
+  ): Promise<ChangeRequestRecord | null> {
+    const request = this.changeRequestsList.find((r) => r.orgId === orgId && r.id === changeRequestId);
+    if (!request) return null;
+    request.status = status;
+    request.resolvedAt = status === "open" ? null : new Date().toISOString();
+    request.resolvedBy = status === "open" ? null : actorSub;
+    this.logAudit(orgId, "change_request.resolve", "change_request", request.id, status, { actorSub });
+    return request;
   }
 
   async promoteToFinal(
@@ -1350,6 +1501,7 @@ export class MemoryPapaStore implements PapaStore {
       shareId: share.id,
       shareLabel: share.label,
     });
+    this.addChangeRequests(creative, pointsOf(input), "review_link", share.label, creative.mediaKey);
     return creative;
   }
 
@@ -1380,6 +1532,7 @@ export class MemoryPapaStore implements PapaStore {
       campaigns: scope === "org_snapshot" ? this.campaignsList.filter((c) => c.orgId === orgId) : [],
       batches,
       creatives,
+      changeRequests: this.changeRequestsList.filter((r) => r.orgId === orgId && creatives.some((c) => c.id === r.creativeId)),
     };
   }
 
@@ -1392,6 +1545,10 @@ export class MemoryPapaStore implements PapaStore {
       if (e.orgId === orgId && e.artifactKey) keys.add(e.artifactKey);
     }
     for (const r of this.visualRefs) {
+      if (r.orgId === orgId && r.mediaKey) keys.add(r.mediaKey);
+    }
+    // An image a change request names is removed when a new one replaces it. This covers a removal that failed.
+    for (const r of this.changeRequestsList) {
       if (r.orgId === orgId && r.mediaKey) keys.add(r.mediaKey);
     }
     return [...keys];
@@ -1443,6 +1600,7 @@ export class MemoryPapaStore implements PapaStore {
     this.grants = this.grants.filter((g) => g.orgId !== orgId);
     this.batches = this.batches.filter((b) => b.orgId !== orgId);
     this.campaignsList = this.campaignsList.filter((c) => c.orgId !== orgId);
+    this.changeRequestsList = this.changeRequestsList.filter((r) => r.orgId !== orgId);
     this.creativesList = this.creativesList.filter((c) => c.orgId !== orgId);
     this.sharesList = this.sharesList.filter((s) => s.orgId !== orgId);
     this.invitesList = this.invitesList.filter((i) => i.orgId !== orgId);
@@ -2380,6 +2538,10 @@ export class PgPapaStore implements PapaStore {
             input.approvalState === "approved"
               ? sql`(${creatives.mediaKey} IS NULL OR ${creatives.mediaKey} = ${input.reviewedMediaKey ?? ""})`
               : undefined,
+            // Points that name an image version are saved only while the ad still shows that version.
+            pointsOf(input).length > 0 && input.reviewedMediaKey !== undefined
+              ? sql`${creatives.mediaKey} = ${input.reviewedMediaKey}`
+              : undefined,
           ),
         )
         .returning();
@@ -2399,6 +2561,7 @@ export class PgPapaStore implements PapaStore {
         outcome: input.approvalState,
         metadata: { actorSub },
       });
+      await insertChangeRequests(tx, updated, pointsOf(input), "workspace", actorSub, input.reviewedMediaKey ?? null);
 
       return {
         ...updated,
@@ -2413,6 +2576,57 @@ export class PgPapaStore implements PapaStore {
         createdAt: updated.createdAt.toISOString(),
         updatedAt: updated.updatedAt.toISOString(),
       };
+    });
+  }
+
+  async listChangeRequests(orgId: string, filter: ChangeRequestFilter = {}): Promise<ChangeRequestRecord[]> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const rows = await tx
+        .select()
+        .from(changeRequests)
+        .where(
+          and(
+            eq(changeRequests.orgId, orgId),
+            filter.creativeId ? eq(changeRequests.creativeId, filter.creativeId) : undefined,
+            filter.batchId
+              ? inArray(
+                  changeRequests.creativeId,
+                  tx
+                    .select({ id: creatives.id })
+                    .from(creatives)
+                    .where(and(eq(creatives.orgId, orgId), eq(creatives.batchId, filter.batchId))),
+                )
+              : undefined,
+          ),
+        )
+        .orderBy(desc(changeRequests.createdAt));
+      return rows.map(changeRequestOf);
+    });
+  }
+
+  async resolveChangeRequest(
+    orgId: string,
+    actorSub: string,
+    changeRequestId: string,
+    status: ChangeRequestStatus,
+  ): Promise<ChangeRequestRecord | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const open = status === "open";
+      const [row] = await tx
+        .update(changeRequests)
+        .set({ status, resolvedAt: open ? null : new Date(), resolvedBy: open ? null : actorSub })
+        .where(and(eq(changeRequests.orgId, orgId), eq(changeRequests.id, changeRequestId)))
+        .returning();
+      if (!row) return null;
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "change_request.resolve",
+        targetType: "change_request",
+        targetId: row.id,
+        outcome: status,
+        metadata: { actorSub },
+      });
+      return changeRequestOf(row);
     });
   }
 
@@ -3101,6 +3315,7 @@ export class PgPapaStore implements PapaStore {
         outcome: input.approvalState,
         metadata: { shareId: share.id, shareLabel: share.label },
       });
+      await insertChangeRequests(tx, updated, pointsOf(input), "review_link", share.label, updated.mediaKey);
       return {
         ...updated,
         stage: updated.stage as CreativeStage,
@@ -3187,6 +3402,18 @@ export class PgPapaStore implements PapaStore {
       const campaignRows =
         scope === "org_snapshot" ? await tx.select().from(campaigns).where(eq(campaigns.orgId, orgId)) : [];
 
+      const creativeIds = creativeRows.map((c) => c.id);
+      // The whole workspace needs no list of ads. One brief takes the points of its own ads.
+      const changeRequestRows =
+        scope === "org_snapshot"
+          ? await tx.select().from(changeRequests).where(eq(changeRequests.orgId, orgId))
+          : creativeIds.length > 0
+            ? await tx
+                .select()
+                .from(changeRequests)
+                .where(and(eq(changeRequests.orgId, orgId), inArray(changeRequests.creativeId, creativeIds)))
+            : [];
+
       return {
         version: "papa.export.v1",
         exportedAt: new Date().toISOString(),
@@ -3198,6 +3425,7 @@ export class PgPapaStore implements PapaStore {
         campaigns: campaignRows,
         batches: batchRows,
         creatives: creativeRows,
+        changeRequests: changeRequestRows,
       };
     });
   }
@@ -3225,6 +3453,14 @@ export class PgPapaStore implements PapaStore {
         if (r.artifactKey) keys.add(r.artifactKey);
       }
       for (const r of rRows) {
+        if (r.mediaKey) keys.add(r.mediaKey);
+      }
+      // An image a change request names is removed when a new one replaces it. This covers a removal that failed.
+      const crRows = await tx
+        .select({ mediaKey: changeRequests.mediaKey })
+        .from(changeRequests)
+        .where(eq(changeRequests.orgId, orgId));
+      for (const r of crRows) {
         if (r.mediaKey) keys.add(r.mediaKey);
       }
       return [...keys];
