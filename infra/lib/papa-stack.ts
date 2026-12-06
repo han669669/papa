@@ -42,10 +42,16 @@ const REPO_ROOT = path.resolve(__dirname, "../..");
 
 /**
  * The AI apps that may register themselves, each by the exact link of its own client document.
- * Add a link only after that app's sign-in is proven end to end. No wildcard: a wide pattern accepts apps nobody checked.
+ * Add a link only after a script proves it against Cognito with the app's own document: sign-in with code + PKCE,
+ * a token for the connector address with the link as its client, and a refresh. Proof inside the app itself comes
+ * after (docs/progress.md); a listed app still reaches nothing until an Owner connects it.
+ * No wildcard: a wide pattern accepts apps nobody checked.
  */
 const MCP_CLIENT_LINKS = [
   "https://claude.ai/oauth/claude-code-client-metadata",
+  "https://claude.ai/oauth/mcp-oauth-client-metadata",
+  "https://vscode.dev/oauth/client-metadata.json",
+  "https://insiders.vscode.dev/oauth/client-metadata.json",
 ];
 
 export interface PapaStackProps extends StackProps {
@@ -593,7 +599,7 @@ function handler(event) {
       });
       branding.node.addDependency(userPoolDomain);
     }
-    // No L2 construct yet. One policy holds up to five links; a link is added only after its app is proven.
+    // No L2 construct yet. One policy holds up to five links; see MCP_CLIENT_LINKS for when a link is added.
     new CfnResource(this, "McpClientLinks", {
       type: "AWS::Cognito::CIMDPolicy",
       properties: {
