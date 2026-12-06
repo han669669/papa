@@ -166,7 +166,8 @@ export const creativeBatches = pgTable("creative_batches", {
   prompt: text("prompt").notNull(),
   look: text("look"),
   verifiedFactIds: jsonb("verified_fact_ids").$type<string[]>().notNull().default([]),
-  campaignId: uuid("campaign_id").references(() => campaigns.id, { onDelete: "set null" }),
+  // The database links (org_id, campaign_id) to campaigns (org_id, id): see 0009_campaigns.sql.
+  campaignId: uuid("campaign_id"),
   productionState: text("production_state").notNull().default("validated"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });

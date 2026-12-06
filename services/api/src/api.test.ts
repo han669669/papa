@@ -1271,14 +1271,39 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     await call("PATCH", `${base}/campaigns/${campaign.id}`, "a", { status: "active" });
     expect((await call("POST", `${base}/batches`, "a", { ...brief, campaignId: campaign.id })).status).toBe(201);
 
+    // The same rules over MCP: a read-only grant cannot write, and a brief takes only a fitting campaign.
+    const tool = async (name: string, args: Record<string, unknown>, scopeMode = "owner_equivalent") => {
+      const ctx = { orgId: org.id, actorSub: "user-a", grantId: "grant-1", scopeMode, store, production: { store } as unknown as ProductionDeps };
+      const res = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, ctx);
+      const answer = res.body as { result?: { content: Array<{ text: string }> }; error?: { code: number; message: string } };
+      type Data = { campaign: CampaignRecord; campaigns: CampaignRecord[]; batch: { campaignId: string | null }; rulesVersion: string };
+      return { error: answer.error, data: answer.result ? (JSON.parse(answer.result.content[0]!.text) as Data) : undefined };
+    };
+    const mcpInput = { ...input, name: "From an AI", targetMarket: "GB" };
+    expect((await tool("campaign_create", mcpInput, "read_only")).error?.code).toBe(-32001);
+    expect((await tool("campaign_update", { campaignId: campaign.id, name: "Taken" }, "read_only")).error?.code).toBe(-32001);
+    expect((await tool("campaign_create", { ...mcpInput, productId: otherProduct.id })).error?.code).toBe(-32602);
+    expect((await tool("campaign_update", { campaignId: otherCampaign.id, name: "Taken" })).error?.code).toBe(-32602);
+    expect((await tool("campaign_update", { campaignId: campaign.id })).error?.code).toBe(-32602);
+    const viaMcp = (await tool("campaign_create", mcpInput)).data!.campaign;
+    expect(viaMcp).toMatchObject({ name: "From an AI", targetMarket: "GB", status: "active" });
+    expect((await tool("campaign_list", {}, "read_only")).data!.campaigns.map((c) => c.id).sort()).toEqual([campaign.id, viaMcp.id].sort());
+    const { rulesVersion } = (await tool("rules_get", {})).data!;
+    const mcpBrief = { ...brief, rulesVersion };
+    expect((await tool("batch_create", { ...mcpBrief, campaignId: viaMcp.id })).data!.batch.campaignId).toBe(viaMcp.id);
+    expect((await tool("batch_create", { ...mcpBrief, campaignId: otherCampaign.id })).error?.message).toMatch(/Campaign not found/);
+    expect((await tool("campaign_update", { campaignId: viaMcp.id, status: "archived" })).data!.campaign.status).toBe("archived");
+    expect((await tool("batch_create", { ...mcpBrief, campaignId: viaMcp.id })).error?.message).toMatch(/Campaign not found/);
+
     // 7.
     const snapshot = (await store.buildExportBundle(org.id, "org_snapshot", null)) as unknown as { campaigns: Array<{ id: string }> };
-    expect(snapshot.campaigns.map((c) => c.id)).toEqual([campaign.id]);
-    expect((await store.listAuditEvents(org.id)).filter((e) => e.action.startsWith("campaign.")).length).toBe(4);
+    expect(snapshot.campaigns.map((c) => c.id).sort()).toEqual([campaign.id, viaMcp.id].sort());
+    expect((await store.listAuditEvents(org.id)).filter((e) => e.action.startsWith("campaign.")).length).toBe(6);
 
     const migration = readFileSync(path.join(__dirname, "db/migrations/0009_campaigns.sql"), "utf8");
     expect(migration).toContain("ALTER TABLE campaigns FORCE ROW LEVEL SECURITY");
-    expect(migration).toContain("ADD COLUMN IF NOT EXISTS campaign_id uuid REFERENCES campaigns(id) ON DELETE SET NULL");
+    expect(migration).toContain("FOREIGN KEY (org_id, campaign_id) REFERENCES campaigns (org_id, id)");
+    expect(migration).toContain("FOREIGN KEY (org_id, brand_id, product_id) REFERENCES brand_products (org_id, brand_id, id)");
   });
 
   it("emails the invite, keeps the link when mail fails, and limits invites a day", async () => {

@@ -212,6 +212,8 @@ function maskKey(raw: string): string {
 
 const ACTIVITY_LABELS: Record<string, string> = {
   "batch.create": "Brief made",
+  "campaign.create": "Campaign made",
+  "campaign.update": "Campaign changed",
   "creative.qa_pass": "Check passed",
   "creative.qa_fail": "Check failed",
   "creative.qa": "Check run",
@@ -310,6 +312,7 @@ export function App() {
   const [batchPreset, setBatchPreset] = useState<"focused" | "standard" | "expanded">("standard");
   const [batchLook, setBatchLook] = useState<Look>("warm_studio");
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
+  const briefInFlight = useRef(false);
   // "" is no campaign, NEW_CAMPAIGN makes one with the brief, any other value is a campaign id.
   const [batchCampaign, setBatchCampaign] = useState("");
   const [campaignName, setCampaignName] = useState("");
@@ -751,6 +754,17 @@ export function App() {
     e.preventDefault();
     const title = batchTitle.trim();
     if (title.length < 2) return;
+    // One brief at a time: a second tap must not make a second campaign or a second brief.
+    if (briefInFlight.current) return;
+    briefInFlight.current = true;
+    try {
+      await createCreative(title);
+    } finally {
+      briefInFlight.current = false;
+    }
+  }
+
+  async function createCreative(title: string) {
     const sid = authSessionRef.current;
     if (liveConfig && accessToken && activeOrgId) {
       const activeBrandProducts = products.filter((p) => p.brandId === activeBrandId);
@@ -835,8 +849,16 @@ export function App() {
         setShowNewDraft(false);
         pushAudit("batch.create", title);
         return;
-      } catch {
-        if (authSessionRef.current === sid) setAuthStatusNote("Couldn't save the brief. Try again.");
+      } catch (err) {
+        if (authSessionRef.current !== sid) return;
+        if (err instanceof ApiRequestError && err.code === "campaign_not_found") {
+          // The campaign was archived or removed after this page loaded.
+          setCampaigns((prev) => prev.map((c) => (c.id === campaignId ? { ...c, status: "archived" } : c)));
+          setBatchCampaign("");
+          setAuthStatusNote("That campaign is archived. Pick another campaign, or none.");
+          return;
+        }
+        setAuthStatusNote("Couldn't save the brief. Try again.");
         return;
       }
     }

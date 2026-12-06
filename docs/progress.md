@@ -30,7 +30,7 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 
 | Item | State |
 |---|---|
-| Campaigns | In review. A campaign groups the briefs for one product in one market (Singapore, Australia, United Kingdom, United States or another). A brief can sit in an active campaign; an archived campaign keeps its briefs and takes no new one. Browser API, MCP tools `campaign_list`, `campaign_create` and `campaign_update`, and the "New brief" form. Database file `0009_campaigns.sql`. Not yet proven live. The market is recorded; no claim rule reads it yet. |
+| Campaigns | In review. A campaign groups the briefs for one product in one market (Singapore, Australia, United Kingdom, United States or another). A brief can sit in an active campaign; an archived campaign keeps its briefs and takes no new one. Browser API, MCP tools `campaign_list`, `campaign_create` and `campaign_update`, and the "New brief" form. Database file `0009_campaigns.sql`. Not yet proven live. The market is recorded; no claim rule reads it yet. The live test has 43 steps; the brand and campaign steps cost nothing and now run without the image key too. |
 | Structured change requests and a refinement round | Next, in its own pull request after Campaigns. |
 
 ## Next, in this order
@@ -41,7 +41,7 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 4. Audit gaps: required MFA for Owner and Admin, 60-second signed links, fuller Activity, deletion and recovery, several finals per brief, export with uploads.
 5. Client reviewer as a signed-in role. Access to chosen brands only for a Member. Ownership transfer as its own flow.
 6. Narrow the CDK bootstrap and the deploy role before a production stage exists.
-7. Security and code-quality review of the whole codebase.
+7. Security and code-quality review of the whole codebase. It includes same-workspace foreign keys (`(org_id, id)`) on the older tenant tables; campaigns have them, and elsewhere the store checks and the row rules keep a link inside one workspace.
 
 Not yet proven: a restore from backup, and a real alarm from a real fault.
 

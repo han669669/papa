@@ -140,7 +140,7 @@ const placeableCopy = (max: number) =>
     .transform((text) => text.trim().replace(/[ \t\r\n]+/g, " ").normalize("NFC"))
     .pipe(z.string().max(max).regex(PLACEABLE_COPY, "Use Latin letters, digits and common punctuation."));
 
-/** The market the ads run in. Every campaign names one, so claims can be read against that market's rules. */
+/** The market the ads run in. Every campaign names one. It is recorded only: no claim rule reads it yet. */
 export const TargetMarketSchema = z.enum(["US", "GB", "AU", "SG", "other"]);
 export type TargetMarket = z.infer<typeof TargetMarketSchema>;
 
