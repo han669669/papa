@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS campaigns (
   status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (org_id, id),
+  UNIQUE (org_id, brand_id, product_id, id),
   FOREIGN KEY (org_id, brand_id) REFERENCES brands (org_id, id) ON DELETE CASCADE,
   -- The product is a product of that brand, in that workspace.
   FOREIGN KEY (org_id, brand_id, product_id) REFERENCES brand_products (org_id, brand_id, id) ON DELETE CASCADE
@@ -42,10 +42,11 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON campaigns TO papa_app;
 ALTER TABLE creative_batches ADD COLUMN IF NOT EXISTS campaign_id uuid;
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'creative_batches_campaign_same_org_fk') THEN
+  -- A brief sits only in a campaign of its own workspace, brand and product. A brief with no campaign is not checked.
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'creative_batches_campaign_same_product_fk') THEN
     ALTER TABLE creative_batches
-      ADD CONSTRAINT creative_batches_campaign_same_org_fk
-      FOREIGN KEY (org_id, campaign_id) REFERENCES campaigns (org_id, id);
+      ADD CONSTRAINT creative_batches_campaign_same_product_fk
+      FOREIGN KEY (org_id, brand_id, product_id, campaign_id) REFERENCES campaigns (org_id, brand_id, product_id, id);
   END IF;
 END $$;
 CREATE INDEX IF NOT EXISTS idx_creative_batches_campaign ON creative_batches (org_id, campaign_id) WHERE campaign_id IS NOT NULL;

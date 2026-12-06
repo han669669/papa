@@ -1302,7 +1302,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
 
     const migration = readFileSync(path.join(__dirname, "db/migrations/0009_campaigns.sql"), "utf8");
     expect(migration).toContain("ALTER TABLE campaigns FORCE ROW LEVEL SECURITY");
-    expect(migration).toContain("FOREIGN KEY (org_id, campaign_id) REFERENCES campaigns (org_id, id)");
+    expect(migration).toContain("FOREIGN KEY (org_id, brand_id, product_id, campaign_id) REFERENCES campaigns (org_id, brand_id, product_id, id)");
     expect(migration).toContain("FOREIGN KEY (org_id, brand_id, product_id) REFERENCES brand_products (org_id, brand_id, id)");
   });
 
