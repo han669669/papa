@@ -31,14 +31,14 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 
 ## Next, in this order
 
-2. MCP tools to upload the product photo and the logo.
-3. Campaigns, structured change requests and a refinement round.
-4. MCP: report a refused tool call as an `isError` tool result on every tool.
-5. Automatic MCP client registration, proven per client.
-6. Audit gaps: required MFA for Owner and Admin, 60-second signed links, fuller Activity, deletion and recovery, several finals per brief, export with uploads.
-7. Client reviewer as a signed-in role. Access to chosen brands only for a Member. Ownership transfer as its own flow.
-8. Narrow the CDK bootstrap and the deploy role before a production stage exists.
-9. Security and code-quality review of the whole codebase.
+1. MCP tools to upload the product photo and the logo.
+2. Campaigns, structured change requests and a refinement round.
+3. MCP: report a refused tool call as an `isError` tool result on every tool.
+4. Automatic MCP client registration, proven per client.
+5. Audit gaps: required MFA for Owner and Admin, 60-second signed links, fuller Activity, deletion and recovery, several finals per brief, export with uploads.
+6. Client reviewer as a signed-in role. Access to chosen brands only for a Member. Ownership transfer as its own flow.
+7. Narrow the CDK bootstrap and the deploy role before a production stage exists.
+8. Security and code-quality review of the whole codebase.
 
 Not yet proven: a restore from backup, and a real alarm from a real fault.
 
