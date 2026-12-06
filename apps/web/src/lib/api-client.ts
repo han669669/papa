@@ -59,6 +59,12 @@ export function clearStoredAccessToken(): void {
   }
 }
 
+/** Ends the sign-in service's own session too. Without this, "Sign in" would return the same account with no prompt. */
+export function endCognitoSession(config: LiveAuthConfig): void {
+  const params = new URLSearchParams({ client_id: config.clientId, logout_uri: `${window.location.origin}/` });
+  window.location.assign(`${config.cognitoDomain}/logout?${params.toString()}`);
+}
+
 export async function startCognitoPkceLogin(config: LiveAuthConfig): Promise<void> {
   const verifier = generateRandomUrlSafe(32);
   const state = generateRandomUrlSafe(16);
@@ -129,6 +135,50 @@ export class ApiRequestError extends Error {
   ) {
     super(`API request failed (${status})`);
   }
+}
+
+export type MemberRole = "owner" | "admin" | "member";
+
+/** An invite link is /invite/<token>. The token waits here through sign-in, in this tab only. */
+const INVITE_KEY = "papa_invite_token";
+// A browser can block storage or have it full. Then the value is absent, and the app still starts.
+function storageGet(store: () => Storage, key: string): string | null {
+  try {
+    return store().getItem(key);
+  } catch {
+    return null;
+  }
+}
+function storageSet(store: () => Storage, key: string, value: string | null): void {
+  try {
+    if (value === null) store().removeItem(key);
+    else store().setItem(key, value);
+  } catch {
+    // Nothing to do: the value is a convenience.
+  }
+}
+const tabStore = () => sessionStorage;
+const browserStore = () => localStorage;
+export function rememberInviteToken(token: string): void {
+  storageSet(tabStore, INVITE_KEY, token);
+}
+export function hasInviteToken(): boolean {
+  return storageGet(tabStore, INVITE_KEY) !== null;
+}
+export function readInviteToken(): string | null {
+  return storageGet(tabStore, INVITE_KEY);
+}
+export function forgetInviteToken(): void {
+  storageSet(tabStore, INVITE_KEY, null);
+}
+
+/** The workspace this browser opened last. A person in two workspaces comes back to the same one after a reload. */
+const ORG_KEY = "papa_active_org";
+export function rememberOrgId(orgId: string): void {
+  storageSet(browserStore, ORG_KEY, orgId);
+}
+export function readOrgId(): string | null {
+  return storageGet(browserStore, ORG_KEY);
 }
 
 export class PapaApiClient {
@@ -464,6 +514,43 @@ export class PapaApiClient {
       }>;
       engine: string;
     }>(`/v1/orgs/${orgId}/search?${qs.toString()}`);
+  }
+
+  listMembers(orgId: string) {
+    return this.request<{
+      members: Array<{ userSub: string; email: string; role: MemberRole | "client_reviewer"; isYou: boolean }>;
+      invites: Array<{ id: string; email: string; role: MemberRole; expiresAt: string }>;
+      yourRole: MemberRole | "client_reviewer";
+    }>(`/v1/orgs/${orgId}/members`);
+  }
+
+  createInvite(orgId: string, email: string, role: MemberRole) {
+    return this.request<{
+      invite: { id: string; email: string; role: MemberRole; expiresAt: string };
+      invitePath: string;
+    }>(`/v1/orgs/${orgId}/invites`, { method: "POST", body: JSON.stringify({ email, role }) });
+  }
+
+  revokeInvite(orgId: string, inviteId: string) {
+    return this.request<{ invite: { id: string } }>(`/v1/orgs/${orgId}/invites/${inviteId}`, { method: "DELETE" });
+  }
+
+  setMemberRole(orgId: string, userSub: string, role: MemberRole) {
+    return this.request<{ member: { userSub: string; role: MemberRole } }>(
+      `/v1/orgs/${orgId}/members/${encodeURIComponent(userSub)}`,
+      { method: "PATCH", body: JSON.stringify({ role }) },
+    );
+  }
+
+  removeMember(orgId: string, userSub: string) {
+    return this.request<{ ok: true }>(`/v1/orgs/${orgId}/members/${encodeURIComponent(userSub)}`, { method: "DELETE" });
+  }
+
+  acceptInvite(token: string) {
+    return this.request<{ orgId: string; role: MemberRole }>("/v1/invites/accept", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    });
   }
 
   listShares(orgId: string) {

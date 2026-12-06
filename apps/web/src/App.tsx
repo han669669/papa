@@ -44,9 +44,16 @@ import {
   completeCognitoPkceCallback,
   getStoredAccessToken,
   ApiRequestError,
+  hasInviteToken,
+  type MemberRole,
   PapaApiClient,
+  readInviteToken,
+  forgetInviteToken,
+  rememberOrgId,
+  readOrgId,
   readLiveAuthConfig,
   startCognitoPkceLogin,
+  endCognitoSession,
 } from "./lib/api-client.js";
 
 type TabId = "studio" | "brands" | "shares" | "settings";
@@ -138,6 +145,27 @@ interface AuditItem {
   at: string;
 }
 
+/** A person in the list can also hold the client reviewer role, which nobody gives out here. */
+type ListedRole = MemberRole | "client_reviewer";
+const ROLE_LABELS: Record<ListedRole, string> = { owner: "Owner", admin: "Admin", member: "Member", client_reviewer: "Client reviewer" };
+
+/** An Admin manages Members only. Only an Owner manages Admins and Owners. The server enforces the same rule. */
+function canManage(yours: string, theirs: ListedRole): boolean {
+  return yours === "owner" || (yours === "admin" && theirs === "member");
+}
+
+/** Says why a change to people or invites was refused, from the API's error code. */
+function memberNote(err: unknown, fallback: string): string {
+  const code = err instanceof ApiRequestError ? err.code : undefined;
+  if (code === "last_owner") return "A workspace needs one Owner. Make another person an Owner first.";
+  if (code === "email_mismatch") return "This invite is for another email address. Sign out, then sign in with that address.";
+  if (code === "email_unverified") return "Confirm your email address, then sign in again.";
+  if (code === "already_member") return "You are in this workspace already.";
+  if (code === "not_found") return "This invite has ended or was used. Ask for a new one.";
+  if (code === "forbidden") return "Your role cannot do this.";
+  return fallback;
+}
+
 /** Says what stops an image from being made, from the API's error code. */
 function renderBlockerNote(err: unknown): string {
   const code = err instanceof ApiRequestError ? err.code : undefined;
@@ -180,6 +208,11 @@ const ACTIVITY_LABELS: Record<string, string> = {
   "creative.approval": "Decision saved",
   "creative.promote_final": "Full-size ad made",
   "visual_reference.create": "Photo added",
+  "invite.create": "Person invited",
+  "invite.revoke": "Invite switched off",
+  "invite.accept": "Person joined",
+  "member.role": "Role changed",
+  "member.remove": "Person removed",
   "share.create": "Review link made",
   "share.revoke": "Review link switched off",
   "export.create": "Export made",
@@ -334,7 +367,20 @@ export function App() {
   const [liveConfig] = useState(() => readLiveAuthConfig());
   const [accessToken, setAccessToken] = useState<string | null>(() => getStoredAccessToken());
   const [activeOrgId, setActiveOrgId] = useState<string | null>(null);
-  const [authStatusNote, setAuthStatusNote] = useState<string | null>(null);
+  const [authStatusNote, setAuthStatusNote] = useState<string | null>(() =>
+    liveConfig && !getStoredAccessToken() && hasInviteToken()
+      ? "You have an invite. Sign in or sign up with the invited email address to join."
+      : null,
+  );
+  const [members, setMembers] = useState<Array<{ userSub: string; email: string; role: ListedRole; isYou: boolean }>>(() =>
+    // The demo has no server, so it shows one person: you, as the Owner.
+    liveConfig ? [] : [{ userSub: "demo-owner", email: "demo@users.invalid", role: "owner", isYou: true }],
+  );
+  const [invites, setInvites] = useState<Array<{ id: string; email: string; role: MemberRole; link?: string }>>([]);
+  // Signed in, the role is the least one until the server names it.
+  const [yourRole, setYourRole] = useState<string>(liveConfig ? "member" : "owner");
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteRole, setInviteRole] = useState<MemberRole>("member");
   const authSessionRef = useRef(0);
   const queuingRenderIdsRef = useRef<Set<string>>(new Set());
 
@@ -403,9 +449,28 @@ export function App() {
         setAccessToken(token);
         if (!token) return;
         const api = new PapaApiClient(liveConfig.apiUrl, token);
+        let joinedOrgId: string | undefined;
+        const inviteToken = readInviteToken();
+        if (inviteToken) {
+          try {
+            joinedOrgId = (await api.acceptInvite(inviteToken)).orgId;
+            forgetInviteToken();
+            rememberOrgId(joinedOrgId);
+          } catch (err) {
+            // The server gave its answer, so the link is spent. An expired sign-in, a lost connection or the wrong
+            // account keeps it: the person signs out, signs in with the invited address, and the link is tried again.
+            // An unconfirmed address keeps it too, for the sign-in after the person confirms.
+            const keep = err instanceof ApiRequestError && (err.code === "email_mismatch" || err.code === "email_unverified");
+            const retry = err instanceof ApiRequestError && (err.status === 401 || err.status >= 500 || keep);
+            if (err instanceof ApiRequestError && !retry) forgetInviteToken();
+            if (!isStale()) setAuthStatusNote(memberNote(err, "The invite could not be used. Open the link again."));
+          }
+          if (isStale()) return;
+        }
         const { orgs } = await api.listOrgs();
         if (isStale()) return;
-        let firstOrgId = orgs[0]?.id;
+        const wantedOrgId = joinedOrgId ?? readOrgId();
+        let firstOrgId = orgs.find((o) => o.id === wantedOrgId)?.id ?? orgs[0]?.id;
         if (!firstOrgId) {
           const created = await api.createOrg(
             "My Studio",
@@ -437,6 +502,22 @@ export function App() {
           api.listAuditEvents(firstOrgId),
         ]);
         if (isStale()) return;
+        // People load after the first batch, not with it. The stage runs 10 requests at a time, and one more is refused.
+        const loadPeople = (triesLeft: number): void => {
+          void api
+            .listMembers(firstOrgId)
+            .then((res) => {
+              if (isStale()) return;
+              setMembers(res.members);
+              setInvites(res.invites);
+              setYourRole(res.yourRole);
+            })
+            .catch(() => {
+              // Without the answer the role stays the least one, so a busy stage gets two more tries.
+              if (triesLeft > 0 && !isStale()) window.setTimeout(() => loadPeople(triesLeft - 1), 1500);
+            });
+        };
+        loadPeople(2);
         if (brandRes.status === "fulfilled") {
           setBrands(brandRes.value.brands);
           if (brandRes.value.brands.length > 0) {
@@ -548,9 +629,8 @@ export function App() {
             })),
           );
         }
-        if (grantRes.status === "fulfilled") {
-          setGrants(grantRes.value.grants);
-        }
+        // A Member may not see connections. An empty list, not the sample one.
+        setGrants(grantRes.status === "fulfilled" ? grantRes.value.grants : []);
         if (auditRes.status === "fulfilled") {
           setAudits(
             auditRes.value.events.map((ev) => ({
@@ -620,6 +700,10 @@ export function App() {
     setByok([]);
     setGrants([]);
     setAudits([]);
+    setMembers([]);
+    setInvites([]);
+    setYourRole("member");
+    setInviteEmail("");
     setParallelKeyInput("");
     setFalKeyInput("");
     setBatchTitle("");
@@ -636,6 +720,7 @@ export function App() {
     setLightboxCreativeId(null);
     setMediaUrls({});
     setAuthStatusNote(null);
+    if (liveConfig) endCognitoSession(liveConfig);
   }
 
   async function handleCreateCreative(e: FormEvent) {
@@ -1438,6 +1523,95 @@ export function App() {
     }
   }
 
+  // After your own role drops, an earlier choice may be one you can no longer give. Fall back to Member.
+  const shownInviteRole: MemberRole = canManage(yourRole, inviteRole) ? inviteRole : "member";
+
+  async function handleInvite(e: FormEvent) {
+    e.preventDefault();
+    const email = inviteEmail.trim().toLowerCase();
+    if (!email) return;
+    const role = shownInviteRole;
+    if (liveConfig) {
+      if (!accessToken || !activeOrgId) {
+        setAuthStatusNote("Sign in to invite a person.");
+        return;
+      }
+      const sid = authSessionRef.current;
+      try {
+        const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
+        const res = await api.createInvite(activeOrgId, email, role);
+        if (authSessionRef.current !== sid) return;
+        const link = `${window.location.origin}${res.invitePath}`;
+        setInvites((prev) => [{ id: res.invite.id, email: res.invite.email, role: res.invite.role, link }, ...prev]);
+      } catch (err) {
+        if (authSessionRef.current === sid) setAuthStatusNote(memberNote(err, "Couldn't make the invite. Try again."));
+        return;
+      }
+    } else {
+      setInvites((prev) => [
+        // The demo makes no link: there is no workspace to join.
+        { id: `inv-${Date.now()}`, email, role },
+        ...prev,
+      ]);
+    }
+    pushAudit("invite.create", email);
+    setInviteEmail("");
+  }
+
+  async function handleRevokeInvite(id: string) {
+    const sid = authSessionRef.current;
+    if (liveConfig && accessToken && activeOrgId) {
+      try {
+        await new PapaApiClient(liveConfig.apiUrl, accessToken).revokeInvite(activeOrgId, id);
+        if (authSessionRef.current !== sid) return;
+      } catch (err) {
+        if (authSessionRef.current === sid) setAuthStatusNote(memberNote(err, "Couldn't switch the invite off. Try again."));
+        return;
+      }
+    }
+    setInvites((prev) => prev.filter((i) => i.id !== id));
+    pushAudit("invite.revoke", "Invite");
+  }
+
+  async function handleSetRole(userSub: string, role: MemberRole) {
+    const sid = authSessionRef.current;
+    if (liveConfig && accessToken && activeOrgId) {
+      try {
+        await new PapaApiClient(liveConfig.apiUrl, accessToken).setMemberRole(activeOrgId, userSub, role);
+        if (authSessionRef.current !== sid) return;
+      } catch (err) {
+        if (authSessionRef.current === sid) setAuthStatusNote(memberNote(err, "Couldn't change the role. Try again."));
+        return;
+      }
+    }
+    setMembers((prev) => prev.map((m) => (m.userSub === userSub ? { ...m, role } : m)));
+    if (members.find((m) => m.userSub === userSub)?.isYou) setYourRole(role);
+    pushAudit("member.role", ROLE_LABELS[role]);
+  }
+
+  async function handleRemoveMember(userSub: string, isYou: boolean) {
+    const sid = authSessionRef.current;
+    if (liveConfig && accessToken && activeOrgId) {
+      try {
+        await new PapaApiClient(liveConfig.apiUrl, accessToken).removeMember(activeOrgId, userSub);
+        if (authSessionRef.current !== sid) return;
+      } catch (err) {
+        if (authSessionRef.current === sid) setAuthStatusNote(memberNote(err, "Couldn't remove the person. Try again."));
+        return;
+      }
+      // After you leave, nothing in this workspace is yours to see. Load again from the start.
+      if (isYou) {
+        window.location.assign("/");
+        return;
+      }
+    }
+    // The server switches off the open invites for this person. Their links no longer work, so do not offer them.
+    const removedEmail = members.find((m) => m.userSub === userSub)?.email.toLowerCase();
+    if (removedEmail) setInvites((prev) => prev.filter((i) => i.email.toLowerCase() !== removedEmail));
+    setMembers((prev) => prev.filter((m) => m.userSub !== userSub));
+    pushAudit("member.remove", "Person");
+  }
+
   function handleCopy(id: string, value: string) {
     void navigator.clipboard?.writeText(value);
     setCopiedId(id);
@@ -1449,6 +1623,8 @@ export function App() {
     : null;
 
   const isLiveConnected = Boolean(liveConfig && accessToken);
+  // Keys, connected AI and downloads belong to an Owner or an Admin. The API refuses them for anyone else.
+  const canAdminister = !isLiveConnected || yourRole === "owner" || yourRole === "admin";
   const selectedBrand = brands.find((b) => b.id === activeBrandId) ?? brands[0] ?? null;
   const brandProducts = selectedBrand ? products.filter((p) => p.brandId === selectedBrand.id) : [];
   const brandFacts = selectedBrand ? facts.filter((f) => f.brandId === selectedBrand.id) : [];
@@ -1503,7 +1679,8 @@ export function App() {
     { label: "Add a product", done: brandProducts.length > 0, go: () => openBrand("truth") },
     { label: "Add a product photo", done: hasVerifiedPackshot, go: () => openBrand("visuals") },
     { label: "Add a fact with its source", done: brandFacts.some((f) => f.verified), optional: true, go: () => openBrand("truth") },
-    ...(isLiveConnected
+    // Only an Owner or an Admin can read or save keys. A Member cannot tell if the key is there, so the step is not theirs.
+    ...(isLiveConnected && canAdminister
       ? [{ label: "Add your fal.ai key", done: byok.some((k) => k.provider === "fal"), go: () => setTab("settings") }]
       : []),
   ];
@@ -2633,6 +2810,7 @@ export function App() {
               </div>
 
               {/* Exports */}
+              {canAdminister && (
               <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-4">
                 <div>
                   <h2 className="text-[17px] font-medium tracking-[-0.01em]">Exports</h2>
@@ -2695,6 +2873,7 @@ export function App() {
                   )}
                 </div>
               </div>
+              )}
             </div>
           </section>
         )}
@@ -2707,14 +2886,18 @@ export function App() {
                 Settings
               </p>
               <h1 className="mt-1 text-[28px] font-medium leading-[1.05] tracking-[-0.04em] sm:text-[40px]">
-                {isLiveConnected && !byok.some((k) => k.provider === "fal")
+                {!canAdminister
+                  ? "People"
+                  : isLiveConnected && !byok.some((k) => k.provider === "fal")
                   ? "Add your fal.ai key"
                   : !grants.some((g) => g.status === "active")
                     ? "Connect your AI"
-                    : "Keys and connected AI"}
+                    : "People, keys and connected AI"}
               </h1>
               <p className="mt-2 text-[17px] text-muted-foreground">
-                {isLiveConnected && !byok.some((k) => k.provider === "fal")
+                {!canAdminister
+                  ? "An Owner or an Admin looks after keys, connected AI and downloads."
+                  : isLiveConnected && !byok.some((k) => k.provider === "fal")
                   ? "Papa. needs it to make images. You pay fal.ai directly."
                   : !grants.some((g) => g.status === "active")
                     ? "Do the work from your AI: Claude, ChatGPT, Gemini, Grok Bot or Devin."
@@ -2724,6 +2907,7 @@ export function App() {
               </p>
             </div>
 
+            {canAdminister && (
             <div className="grid gap-6 lg:grid-cols-2">
               {/* BYOK Vault */}
               <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-5">
@@ -2912,7 +3096,125 @@ export function App() {
                 </div>
               </div>
             </div>
+            )}
 
+            {/* People */}
+            <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-5">
+              <div>
+                <h2 className="text-[17px] font-medium tracking-[-0.01em]">People</h2>
+                <p className="text-[13px] text-muted-foreground">
+                  No fee per person. An invite link works once, for that email address only, for 7 days.
+                </p>
+              </div>
+
+              {canManage(yourRole, "member") && (
+                <form onSubmit={(e) => void handleInvite(e)} className="flex min-w-0 flex-col gap-2 sm:flex-row">
+                  <Input
+                    type="email"
+                    aria-label="Email address to invite"
+                    value={inviteEmail}
+                    onChange={(e) => setInviteEmail(e.target.value)}
+                    placeholder="Their work email"
+                    autoComplete="off"
+                    required
+                    className="min-w-0 flex-1"
+                  />
+                  <select
+                    aria-label="Role"
+                    value={shownInviteRole}
+                    onChange={(e) => setInviteRole(e.target.value as MemberRole)}
+                    className="h-11 shrink-0 rounded-full border border-border bg-card px-4 text-[14px]"
+                  >
+                    {(["member", "admin", "owner"] as const)
+                      .filter((r) => canManage(yourRole, r))
+                      .map((r) => (
+                        <option key={r} value={r}>
+                          {ROLE_LABELS[r]}
+                        </option>
+                      ))}
+                  </select>
+                  <Button type="submit" variant="primary" size="default" leadingIcon={Link2}>
+                    Make invite link
+                  </Button>
+                </form>
+              )}
+
+              <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card">
+                {members.map((m) => (
+                  <div key={m.userSub} className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 p-3.5">
+                    <p className="min-w-0 flex-1 basis-full truncate text-[13px] font-medium sm:basis-0">
+                      {m.email.endsWith("@users.invalid") ? "Workspace owner" : m.email}
+                      {m.isYou && <span className="font-normal text-muted-foreground"> (you)</span>}
+                    </p>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {canManage(yourRole, m.role) ? (
+                        <select
+                          aria-label={`Role of ${m.email}`}
+                          value={m.role}
+                          onChange={(e) => void handleSetRole(m.userSub, e.target.value as MemberRole)}
+                          className="h-9 rounded-full border border-border bg-card px-3 text-[13px]"
+                        >
+                          {m.role === "client_reviewer" && (
+                            <option value="client_reviewer" disabled>
+                              {ROLE_LABELS.client_reviewer}
+                            </option>
+                          )}
+                          {(["member", "admin", "owner"] as const)
+                            .filter((r) => canManage(yourRole, r))
+                            .map((r) => (
+                              <option key={r} value={r}>
+                                {ROLE_LABELS[r]}
+                              </option>
+                            ))}
+                        </select>
+                      ) : (
+                        <span className="px-1 text-[13px] text-muted-foreground">{ROLE_LABELS[m.role]}</span>
+                      )}
+                      {(m.isYou || canManage(yourRole, m.role)) && (
+                        <Button
+                          variant="destructive"
+                          size="compact"
+                          onClick={() => void handleRemoveMember(m.userSub, m.isYou)}
+                        >
+                          {m.isYou ? "Leave" : "Remove"}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+                {invites.map((i) => (
+                  <div key={i.id} className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 p-3.5">
+                    <div className="min-w-0 flex-1 basis-full sm:basis-0">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <p className="max-w-full truncate text-[13px] font-medium">{i.email}</p>
+                        <Badge variant="dot" size="compact" color="gray">
+                          Invited as {ROLE_LABELS[i.role]}
+                        </Badge>
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-muted-foreground">
+                        {i.link
+                            ? "Copy the link now and send it. It is not shown again."
+                            : isLiveConnected
+                              ? "Link sent by you. Not shown again."
+                              : "The demo makes no link. Sign in to invite people."}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {i.link && (
+                        <Button variant="secondary" size="compact" onClick={() => handleCopy(i.id, i.link!)}>
+                          {copiedId === i.id ? "Copied" : "Copy link"}
+                        </Button>
+                      )}
+                      {canManage(yourRole, i.role) && (
+                        <Button variant="destructive" size="compact" onClick={() => void handleRevokeInvite(i.id)}>
+                          Switch off
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
           </section>
         )}
       </main>
