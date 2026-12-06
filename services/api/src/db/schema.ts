@@ -197,6 +197,24 @@ export const creatives = pgTable("creatives", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
+export const changeRequests = pgTable("change_requests", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  orgId: uuid("org_id")
+    .notNull()
+    .references(() => organisations.id, { onDelete: "cascade" }),
+  // The database links (org_id, creative_id) to the ad: see 0010_change_requests.sql.
+  creativeId: uuid("creative_id").notNull(),
+  category: text("category").notNull(),
+  note: text("note"),
+  mediaKey: text("media_key"),
+  status: text("status").notNull().default("open"),
+  source: text("source").notNull(),
+  actor: text("actor").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+  resolvedBy: text("resolved_by"),
+});
+
 export const jobs = pgTable("jobs", {
   id: uuid("id").defaultRandom().primaryKey(),
   orgId: uuid("org_id")

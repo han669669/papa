@@ -24,6 +24,7 @@ import {
   ResearchQueryInputSchema,
   SearchEntityTypeSchema,
   SearchQueryInputSchema,
+  ResolveChangeRequestInputSchema,
   SetApprovalInputSchema,
   ShareDecisionInputSchema,
   StoreByokKeyInputSchema,
@@ -593,6 +594,33 @@ export function createApp(config: AppConfig) {
     return c.json({ creative });
   });
 
+  app.get("/v1/orgs/:orgId/change-requests", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member) return c.json({ error: "forbidden" }, 403);
+    const creativeId = c.req.query("creativeId");
+    const batchId = c.req.query("batchId");
+    if ((creativeId && !UUID_RE.test(creativeId)) || (batchId && !UUID_RE.test(batchId))) {
+      return c.json({ error: "invalid_request", message: "creativeId and batchId must be valid UUIDs." }, 400);
+    }
+    return c.json({ changeRequests: await store!.listChangeRequests(member.orgId, { creativeId, batchId }) });
+  });
+
+  app.patch("/v1/orgs/:orgId/change-requests/:changeRequestId", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const changeRequestId = c.req.param("changeRequestId");
+    if (!UUID_RE.test(changeRequestId)) return c.json({ error: "not_found" }, 404);
+    const parsed = ResolveChangeRequestInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const changeRequest = await store!.resolveChangeRequest(member.orgId, user.sub, changeRequestId, parsed.data.status);
+    if (!changeRequest) return c.json({ error: "not_found" }, 404);
+    return c.json({ changeRequest });
+  });
+
   app.post("/v1/orgs/:orgId/creatives/:creativeId/promote-final", async (c) => {
     const user = await requireUser(c.req.header("authorization"));
     if (!user) return c.json({ error: "unauthorized" }, 401);
@@ -864,6 +892,7 @@ export function createApp(config: AppConfig) {
       approvalState: parsed.data.decision,
       note: parsed.data.note,
       reviewedMediaKey: seen.mediaKey!,
+      changes: parsed.data.changes,
     });
     if (!creative) return c.json({ error: "not_found" }, 404);
     if (creative === "stale") return stale();

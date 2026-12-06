@@ -1,4 +1,5 @@
-import { CreateBatchInputSchema } from "@papa/domain";
+import { ChangeCategorySchema, CreateBatchInputSchema } from "@papa/domain";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,7 +14,7 @@ import { buildSearchDocId, processSearchOutboxForOrg, sanitizeSearchDocument } f
 import { createTestEnvelopeVault, maskKeyHint } from "./security/kms-vault.js";
 import { renderInviteMail, type InviteMail } from "./providers/mail.js";
 import type { ProductionDeps } from "./services/production.js";
-import { INVITES_PER_DAY, MemoryPapaStore, type CampaignRecord, type CreatedBatch, type RenderJobRecord } from "./store/repository.js";
+import { INVITES_PER_DAY, MemoryPapaStore, type CampaignRecord, type ChangeRequestRecord, type CreatedBatch, type RenderJobRecord } from "./store/repository.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -1314,6 +1315,143 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(migration).toContain("ALTER TABLE campaigns FORCE ROW LEVEL SECURITY");
     expect(migration).toContain("FOREIGN KEY (org_id, brand_id, product_id, campaign_id) REFERENCES campaigns (org_id, brand_id, product_id, id)");
     expect(migration).toContain("FOREIGN KEY (org_id, brand_id, product_id) REFERENCES brand_products (org_id, brand_id, id)");
+  });
+
+  it("saves each point of an ask for changes, for the workspace, a review link and an AI", async () => {
+    // Ways this can fail, written before the code:
+    // 1. Points arrive with an approval, so "approved" carries a list of faults.
+    // 2. A kind that does not exist, the same kind twice, or more than 8 points is saved.
+    // 3. A point is saved on an ad of another workspace, or read or resolved from another workspace.
+    // 4. A review link saves points on an ad outside its brief, on a stale image, or when it is view-only.
+    // 5. A read-only AI resolves a point; a signed-in outsider reads or resolves one.
+    // 6. The decision is saved and its points are not (or the reverse).
+    // 7. The points are missing from Activity, from the download, or stay after the workspace is deleted.
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const app = createApp({
+      stage: "test",
+      region: "ap-southeast-2",
+      store,
+      verifyToken: async (token) => ({ sub: `user-${token}`, scope: "papa/org" }),
+      resolveVerifiedEmail: async (token) => `${token}@example.test`,
+    });
+    type Body = { org: { id: string }; changeRequests: ChangeRequestRecord[]; changeRequest: ChangeRequestRecord; token: string; error: string; creative: { approvalState: string } };
+    const call = async (method: string, path: string, token: string | null, body?: unknown) => {
+      const res = await app.request(`https://api.example.test${path}`, {
+        method,
+        headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      return { status: res.status, body: (await res.json()) as Body };
+    };
+    const org = (await call("POST", "/v1/orgs", "a", { name: "Change Studio", slug: "change-studio" })).body.org;
+    const other = (await call("POST", "/v1/orgs", "b", { name: "Other Change", slug: "other-change" })).body.org;
+    const seed = async (orgId: string, sub: string) => {
+      const brand = await store.createBrand(orgId, sub, { name: "Cold Brew", slug: "cold-brew" });
+      const product = (await store.createProduct(orgId, sub, { brandId: brand.id, name: "Bottle", slug: "bottle", summary: "" }))!;
+      const brief = { brandId: brand.id, productId: product.id, treatment: "wild" as const, title: "Brief", prompt: "A bottle on stone", verifiedFactIds: [] };
+      const first = (await store.createBatch(orgId, sub, brief)) as CreatedBatch;
+      const second = (await store.createBatch(orgId, sub, { ...brief, title: "Second brief" })) as CreatedBatch;
+      for (const made of [first, second]) {
+        const job = (await store.queueRenderJob(orgId, sub, made.draft.id)) as RenderJobRecord;
+        await store.completeRenderJob(orgId, job.id, made.draft.id, `obj/${made.draft.id}.png`, [], "pass");
+      }
+      return { first, second };
+    };
+    const mine = await seed(org.id, "user-a");
+    const theirs = await seed(other.id, "user-b");
+    const base = `/v1/orgs/${org.id}`;
+    const draft = mine.first.draft;
+    const approval = `${base}/creatives/${draft.id}/approval`;
+    const points = [{ category: "lighting", note: "Too dark on the label." }, { category: "headline" }];
+
+    // 1. and 2.
+    expect((await call("POST", approval, "a", { approvalState: "approved", reviewedMediaKey: `obj/${draft.id}.png`, changes: points })).status).toBe(400);
+    expect((await call("POST", approval, "a", { approvalState: "changes_requested", changes: [{ category: "price" }] })).status).toBe(400);
+    expect((await call("POST", approval, "a", { approvalState: "changes_requested", changes: [points[1], points[1]] })).status).toBe(400);
+    const nine = Array.from({ length: 9 }, () => ({ category: "colour" }));
+    expect((await call("POST", approval, "a", { approvalState: "changes_requested", changes: nine })).status).toBe(400);
+    // 6. A refused request saves nothing, not the decision either.
+    expect(await store.listChangeRequests(org.id)).toEqual([]);
+    expect((await store.listCreatives(org.id, mine.first.batch.id))[0]!.approvalState).toBe("pending");
+
+    const asked = await call("POST", approval, "a", { approvalState: "changes_requested", note: "Two points.", changes: points });
+    expect([asked.status, asked.body.creative.approvalState]).toEqual([200, "changes_requested"]);
+    const listed = (await call("GET", `${base}/change-requests?creativeId=${draft.id}`, "a")).body.changeRequests;
+    expect(listed.map((r) => [r.category, r.note, r.status, r.source, r.actor, r.mediaKey]).sort()).toEqual([
+      ["headline", null, "open", "workspace", "user-a", `obj/${draft.id}.png`],
+      ["lighting", "Too dark on the label.", "open", "workspace", "user-a", `obj/${draft.id}.png`],
+    ]);
+    // An ask with no points still works, as before.
+    expect((await call("POST", approval, "a", { approvalState: "changes_requested", note: "Plain." })).status).toBe(200);
+    expect((await store.listChangeRequests(org.id)).length).toBe(2);
+
+    // 3. Another workspace: no save, no read, no resolve.
+    const theirDraft = theirs.first.draft;
+    expect((await call("POST", `${base}/creatives/${theirDraft.id}/approval`, "a", { approvalState: "changes_requested", changes: points })).status).toBe(404);
+    expect(await store.listChangeRequests(other.id)).toEqual([]);
+    expect((await call("GET", `${base}/change-requests?creativeId=${theirDraft.id}`, "a")).body.changeRequests).toEqual([]);
+    expect((await call("GET", `/v1/orgs/${other.id}/change-requests`, "a")).status).toBe(403);
+    expect((await call("PATCH", `/v1/orgs/${other.id}/change-requests/${listed[0]!.id}`, "b", { status: "done" })).status).toBe(404);
+    expect((await call("GET", `${base}/change-requests?batchId=not-a-uuid`, "a")).status).toBe(400);
+    expect((await call("GET", `${base}/change-requests?batchId=${mine.second.batch.id}`, "a")).body.changeRequests).toEqual([]);
+    expect((await call("GET", `${base}/change-requests?batchId=${mine.first.batch.id}`, "a")).body.changeRequests.length).toBe(2);
+
+    // 4. A review link.
+    const version = (mediaKey: string) => createHash("sha256").update(mediaKey).digest("hex").slice(0, 32);
+    const link = (await call("POST", `${base}/shares`, "a", { batchId: mine.first.batch.id, label: "Client round 1" })).body.token;
+    const viewOnly = (await call("POST", `${base}/shares`, "a", { batchId: mine.first.batch.id, label: "View", canApprove: false })).body.token;
+    const decision = { decision: "changes_requested", imageVersion: version(`obj/${draft.id}.png`), changes: [{ category: "brand_fit", note: "Not our tone." }] };
+    expect((await call("POST", `/r/${viewOnly}/creatives/${draft.id}/decision`, null, decision)).status).toBe(403);
+    expect((await call("POST", `/r/${link}/creatives/${mine.second.draft.id}/decision`, null, { ...decision, imageVersion: version(`obj/${mine.second.draft.id}.png`) })).status).toBe(404);
+    expect((await call("POST", `/r/${link}/creatives/${draft.id}/decision`, null, { ...decision, imageVersion: "0".repeat(32) })).status).toBe(409);
+    expect((await call("POST", `/r/${link}/creatives/${draft.id}/decision`, null, { ...decision, decision: "approved" })).status).toBe(400);
+    expect((await store.listChangeRequests(org.id)).length).toBe(2);
+    expect((await call("POST", `/r/${link}/creatives/${draft.id}/decision`, null, decision)).status).toBe(200);
+    const fromClient = (await store.listChangeRequests(org.id))[0]!;
+    expect(fromClient).toMatchObject({ category: "brand_fit", note: "Not our tone.", source: "review_link", actor: "Client round 1", status: "open" });
+
+    // 5. Resolve: an outsider and a read-only AI cannot; a Member and an AI with write access can.
+    const one = `${base}/change-requests/${fromClient.id}`;
+    expect((await call("PATCH", one, "b", { status: "done" })).status).toBe(403);
+    expect((await call("PATCH", one, "a", { status: "fixed" })).status).toBe(400);
+    expect((await call("PATCH", `${base}/change-requests/${randomUUID()}`, "a", { status: "done" })).status).toBe(404);
+    const done = (await call("PATCH", one, "a", { status: "done" })).body.changeRequest;
+    expect([done.status, done.resolvedBy, typeof done.resolvedAt]).toEqual(["done", "user-a", "string"]);
+    const tool = async (name: string, args: Record<string, unknown>, scopeMode = "owner_equivalent", orgId = org.id) => {
+      const ctx = { orgId, actorSub: "agent-1", grantId: "grant-1", scopeMode, store, production: { store } as unknown as ProductionDeps };
+      const res = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, ctx);
+      const answer = res.body as { result?: { content: Array<{ text: string }> }; error?: { code: number; message: string } };
+      type Data = { changeRequests: ChangeRequestRecord[]; changeRequest: ChangeRequestRecord };
+      return { error: answer.error, data: answer.result ? (JSON.parse(answer.result.content[0]!.text) as Data) : undefined };
+    };
+    expect((await tool("change_request_resolve", { changeRequestId: fromClient.id, status: "open" }, "read_only")).error?.code).toBe(-32001);
+    expect((await tool("change_request_resolve", { changeRequestId: fromClient.id, status: "open" }, "owner_equivalent", other.id)).error?.code).toBe(-32602);
+    expect((await tool("change_requests_list", { batchId: "x" })).error?.code).toBe(-32602);
+    expect((await tool("change_requests_list", {}, "read_only", other.id)).data!.changeRequests).toEqual([]);
+    const reopened = (await tool("change_request_resolve", { changeRequestId: fromClient.id, status: "open" })).data!.changeRequest;
+    expect([reopened.status, reopened.resolvedBy, reopened.resolvedAt]).toEqual(["open", null, null]);
+    expect((await tool("creative_set_approval", { creativeId: draft.id, approvalState: "approved", reviewedMediaKey: `obj/${draft.id}.png`, changes: points })).error?.code).toBe(-32602);
+    expect((await tool("creative_set_approval", { creativeId: draft.id, approvalState: "changes_requested", changes: [{ category: "composition", note: "Bottle sits too low." }] })).error).toBeUndefined();
+    const all = (await tool("change_requests_list", { creativeId: draft.id }, "read_only")).data!.changeRequests;
+    expect(all.map((r) => r.category).sort()).toEqual(["brand_fit", "composition", "headline", "lighting"]);
+    expect(all.find((r) => r.category === "composition")).toMatchObject({ source: "workspace", actor: "agent-1" });
+
+    // 7. Activity, the download, and deletion.
+    const audit = await store.listAuditEvents(org.id);
+    expect(audit.filter((e) => e.action === "change_request.create").length).toBe(3);
+    expect(audit.filter((e) => e.action === "change_request.resolve").map((e) => e.outcome).sort()).toEqual(["done", "open"]);
+    const snapshot = (await store.buildExportBundle(org.id, "org_snapshot", null)) as { changeRequests: ChangeRequestRecord[] };
+    expect(snapshot.changeRequests.length).toBe(4);
+    const pack = (await store.buildExportBundle(org.id, "batch_pack", mine.second.batch.id)) as { changeRequests: ChangeRequestRecord[] };
+    expect(pack.changeRequests).toEqual([]);
+    expect((await store.deleteOrg(org.id, "user-a", "change-studio")).ok).toBe(true);
+    expect(await store.listChangeRequests(org.id)).toEqual([]);
+
+    // The database file: forced row rules, a same-workspace link to the ad, and the eight kinds.
+    const migration = readFileSync(new URL("./db/migrations/0010_change_requests.sql", import.meta.url), "utf8");
+    expect(migration).toContain("ALTER TABLE change_requests FORCE ROW LEVEL SECURITY");
+    expect(migration).toContain("FOREIGN KEY (org_id, creative_id) REFERENCES creatives (org_id, id) ON DELETE CASCADE");
+    for (const kind of ChangeCategorySchema.options) expect(migration).toContain(`'${kind}'`);
   });
 
   it("emails the invite, keeps the link when mail fails, and limits invites a day", async () => {
