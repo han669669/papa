@@ -18,10 +18,12 @@ import {
 import { houseRules, RULE_ROLES, rulesGate, type RuleRole } from "./house-rules.js";
 import {
   createExport,
+  createReference,
   creativeMedia,
   exportDownload,
   queueRender,
   research,
+  verifyReference,
   type Failure,
   type ProductionDeps,
 } from "../services/production.js";
@@ -364,7 +366,8 @@ const MCP_TOOLS = [
   },
   {
     name: "visual_reference_create",
-    description: "Register a visual reference record for a brand/product (supports product_lock).",
+    description:
+      "Start the upload of a product photo (kind product_lock, with productId) or a logo (kind logo). Returns the record and uploadUrl. Send the file with one HTTP PUT to uploadUrl within 5 minutes, with the header Content-Type set to the same contentType. Then call visual_reference_verify. The image is not used until it is verified.",
     inputSchema: {
       type: "object",
       properties: {
@@ -375,6 +378,17 @@ const MCP_TOOLS = [
         contentType: { type: "string", enum: ["image/png", "image/jpeg", "image/webp"] },
       },
       required: ["brandId", "label"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "visual_reference_verify",
+    description:
+      "Check an uploaded image after the PUT to its uploadUrl. Papa reads the real bytes: a sound PNG, JPEG or WebP of the declared contentType becomes verified and can be used in ads; anything else is rejected and removed. An image is checked once: to replace it, start a new upload.",
+    inputSchema: {
+      type: "object",
+      properties: { refId: { type: "string" } },
+      required: ["refId"],
       additionalProperties: false,
     },
   },
@@ -699,9 +713,19 @@ export async function handleMcpMessage(
       if (isReadOnly) return rpcError(id, -32001, "Agent grant is read-only.");
       const parsed = CreateVisualReferenceInputSchema.safeParse(args);
       if (!parsed.success) return rpcError(id, -32602, parsed.error.issues[0]?.message ?? "Invalid arguments.");
-      const ref = await ctx.store.createVisualReference(ctx.orgId, ctx.actorSub, parsed.data);
-      if (!ref) return rpcError(id, -32602, "Brand or product not found in active organisation.");
-      return textResult(id, { reference: ref });
+      if (!ctx.production) return rpcError(id, -32603, "Production is not configured.");
+      const made = await createReference(ctx.production, ctx.orgId, ctx.actorSub, parsed.data);
+      if (!made.ok) return failed(made);
+      return textResult(id, { reference: made.reference, uploadUrl: made.uploadUrl, expiresInSeconds: made.expiresInSeconds });
+    }
+    if (name === "visual_reference_verify") {
+      if (isReadOnly) return rpcError(id, -32001, "Agent grant is read-only.");
+      const refId = typeof args.refId === "string" ? args.refId : "";
+      if (!UUID_RE.test(refId)) return rpcError(id, -32602, "refId must be a valid UUID.");
+      if (!ctx.production) return rpcError(id, -32603, "Production is not configured.");
+      const verified = await verifyReference(ctx.production, ctx.orgId, ctx.actorSub, refId);
+      if (!verified.ok) return failed(verified);
+      return textResult(id, { reference: verified.reference });
     }
     if (name === "visual_reference_delete") {
       if (isReadOnly) return rpcError(id, -32001, "Agent grant is read-only.");

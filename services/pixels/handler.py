@@ -159,6 +159,7 @@ def verify_reference_image(path: str) -> dict[str, Any]:
         if getattr(img, "is_animated", False) or getattr(img, "n_frames", 1) > 1:
             raise Refused("Animated reference images are not supported.")
         width, height = img.size
+        fmt = img.format
         if width < 64 or height < 64:
             raise Refused(f"Reference image {width}x{height} is below minimum 64x64 resolution.")
         if width * height > Image.MAX_IMAGE_PIXELS:
@@ -173,6 +174,7 @@ def verify_reference_image(path: str) -> dict[str, Any]:
         "width": width,
         "height": height,
         "aspect_ratio": f"{ratio:.4f}",
+        "format": fmt,
     }
 
 

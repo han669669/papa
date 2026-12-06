@@ -1,8 +1,9 @@
 // Production steps that the web routes and the MCP tools both run. One place, so the two cannot drift.
-import type { CreateExportInput } from "@papa/domain";
+import { randomUUID } from "node:crypto";
+import type { CreateExportInput, CreateVisualReferenceInput } from "@papa/domain";
 import type { ExportStorage } from "../app.js";
 import type { ParallelClient } from "../providers/parallel.js";
-import type { ExportRequestRecord, PapaStore, RenderJobRecord } from "../store/repository.js";
+import type { ExportRequestRecord, PapaStore, RenderJobRecord, VisualReferenceRecord } from "../store/repository.js";
 
 export const LINK_SECONDS = 300;
 
@@ -12,10 +13,13 @@ export interface ProductionDeps {
   enqueueRender?: (msg: { orgId: string; jobId: string; creativeId: string }) => Promise<void>;
   invokePixels?: (payload: Record<string, unknown>) => Promise<Record<string, unknown>>;
   parallelClient: ParallelClient;
+  enqueueSearchIndex?: (orgId: string) => Promise<void>;
 }
 
 export type Failure = { ok: false; status: 400 | 404 | 409 | 502 | 503; error: string; message?: string };
 type Result<T> = ({ ok: true } & T) | Failure;
+
+const UPLOAD_SECONDS = 300;
 
 const fail = (status: Failure["status"], error: string, message?: string): Failure => ({ ok: false, status, error, message });
 
@@ -59,6 +63,99 @@ export async function creativeMedia(
   if (!deps.exportStorage) return fail(503, "media_storage_not_configured");
   const url = await deps.exportStorage.presignDownload(found.creative.mediaKey, LINK_SECONDS);
   return { ok: true, url, mediaKey: found.creative.mediaKey, expiresInSeconds: LINK_SECONDS };
+}
+
+const FORMAT_TYPES: Record<string, string> = { PNG: "image/png", JPEG: "image/jpeg", WEBP: "image/webp" };
+
+/** Makes the record of an uploaded image and a short upload address for its file. */
+export async function createReference(
+  deps: ProductionDeps,
+  orgId: string,
+  actorSub: string,
+  input: CreateVisualReferenceInput,
+): Promise<Result<{ reference: VisualReferenceRecord; uploadUrl: string; expiresInSeconds: number }>> {
+  const storage = deps.exportStorage;
+  if (!storage?.presignUpload) return fail(503, "media_storage_not_configured");
+  const reference = await deps.store.createVisualReference(orgId, actorSub, input);
+  if (!reference) return fail(404, "brand_or_product_not_found");
+  try {
+    const uploadUrl = await storage.presignUpload(reference.mediaKey, reference.contentType, UPLOAD_SECONDS);
+    return { ok: true, reference, uploadUrl, expiresInSeconds: UPLOAD_SECONDS };
+  } catch {
+    // No address, no upload: a record that can never be filled must not stay.
+    await deps.store.deleteVisualReference(orgId, actorSub, reference.id).catch(() => {});
+    return fail(503, "upload_unavailable", "The upload could not start; please retry.");
+  }
+}
+
+/**
+ * Checks an uploaded file by its real bytes, never by its name or declared type, and decides it once.
+ *
+ * The upload address stays valid for some minutes and could write the file again after the check. So the file
+ * is first copied to a new key that no upload address reaches; the check runs on that copy, and only that copy
+ * is used in ads. A file that is not a sound image of the declared type is rejected and removed.
+ */
+export async function verifyReference(
+  deps: ProductionDeps,
+  orgId: string,
+  actorSub: string,
+  refId: string,
+  brandId?: string,
+): Promise<Result<{ reference: VisualReferenceRecord }>> {
+  const existing = await deps.store.getVisualReference(orgId, refId);
+  if (!existing || (brandId && existing.brandId !== brandId)) return fail(404, "reference_not_found");
+  if (existing.status !== "pending_upload") {
+    return fail(409, "reference_already_checked", "This image was checked before. Start a new upload to replace it.");
+  }
+  const storage = deps.exportStorage;
+  if (!deps.invokePixels) return fail(503, "pixel_service_not_configured");
+  if (!storage?.sealUpload) return fail(503, "media_storage_not_configured");
+
+  // Read now: a store may hand out the live record, which the update below changes.
+  const { mediaKey: uploadKey, contentType } = existing;
+  const sealedKey = `obj/${randomUUID()}${uploadKey.slice(uploadKey.lastIndexOf("."))}`;
+  const discard = (keys: string[]) => storage.deleteMediaKeys(keys).catch(() => {});
+  let uploaded: boolean;
+  try {
+    uploaded = await storage.sealUpload(uploadKey, sealedKey);
+  } catch {
+    return fail(503, "media_storage_unavailable", "The file could not be read just now; please retry.");
+  }
+  if (!uploaded) {
+    return fail(409, "upload_not_found", "No file was found. Send the file to the upload address first, then retry.");
+  }
+
+  let out: Record<string, unknown>;
+  try {
+    out = await deps.invokePixels({ action: "verify_reference_s3", key: sealedKey });
+  } catch {
+    await discard([sealedKey]);
+    return fail(503, "pixel_service_unavailable", "Reference verification is temporarily unavailable; please retry.");
+  }
+  const sound =
+    out.ok === true &&
+    typeof out.width === "number" &&
+    typeof out.height === "number" &&
+    typeof out.format === "string" &&
+    FORMAT_TYPES[out.format] === contentType;
+  const width = sound ? (out.width as number) : 0;
+  const height = sound ? (out.height as number) : 0;
+
+  const reference = await deps.store.verifyVisualReference(orgId, actorSub, refId, {
+    width,
+    height,
+    aspectRatio: sound ? (typeof out.aspect_ratio === "string" ? out.aspect_ratio : (width / height).toFixed(4)) : "0",
+    status: sound ? "verified" : "rejected",
+    mediaKey: sound ? sealedKey : undefined,
+  });
+  if (!reference) {
+    // Another check decided it first.
+    await discard([sealedKey]);
+    return fail(409, "reference_already_checked", "This image was checked before. Start a new upload to replace it.");
+  }
+  await discard(sound ? [uploadKey] : [uploadKey, sealedKey]);
+  if (sound && deps.enqueueSearchIndex) await deps.enqueueSearchIndex(orgId).catch(() => {});
+  return { ok: true, reference };
 }
 
 export async function createExport(

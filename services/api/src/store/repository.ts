@@ -526,7 +526,7 @@ export interface PapaStore {
     orgId: string,
     actorSub: string,
     refId: string,
-    meta: { width: number; height: number; aspectRatio: string; status: VisualReferenceStatus },
+    meta: { width: number; height: number; aspectRatio: string; status: VisualReferenceStatus; mediaKey?: string },
   ): Promise<VisualReferenceRecord | null>;
   deleteVisualReference(
     orgId: string,
@@ -1432,10 +1432,12 @@ export class MemoryPapaStore implements PapaStore {
     orgId: string,
     actorSub: string,
     refId: string,
-    meta: { width: number; height: number; aspectRatio: string; status: VisualReferenceStatus },
+    meta: { width: number; height: number; aspectRatio: string; status: VisualReferenceStatus; mediaKey?: string },
   ): Promise<VisualReferenceRecord | null> {
-    const rec = this.visualRefs.find((r) => r.orgId === orgId && r.id === refId);
+    // Only an upload that waits for its check can be decided, and only once.
+    const rec = this.visualRefs.find((r) => r.orgId === orgId && r.id === refId && r.status === "pending_upload");
     if (!rec) return null;
+    if (meta.mediaKey) rec.mediaKey = meta.mediaKey;
     rec.width = meta.width;
     rec.height = meta.height;
     rec.aspectRatio = meta.aspectRatio;
@@ -3228,7 +3230,7 @@ export class PgPapaStore implements PapaStore {
     orgId: string,
     actorSub: string,
     refId: string,
-    meta: { width: number; height: number; aspectRatio: string; status: VisualReferenceStatus },
+    meta: { width: number; height: number; aspectRatio: string; status: VisualReferenceStatus; mediaKey?: string },
   ): Promise<VisualReferenceRecord | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const [row] = await tx
@@ -3238,8 +3240,12 @@ export class PgPapaStore implements PapaStore {
           height: meta.height,
           aspectRatio: meta.aspectRatio,
           status: meta.status,
+          ...(meta.mediaKey ? { mediaKey: meta.mediaKey } : {}),
         })
-        .where(and(eq(visualReferences.orgId, orgId), eq(visualReferences.id, refId)))
+        // Only an upload that waits for its check can be decided, and only once.
+        .where(
+          and(eq(visualReferences.orgId, orgId), eq(visualReferences.id, refId), eq(visualReferences.status, "pending_upload")),
+        )
         .returning();
       if (!row) return null;
       const record: VisualReferenceRecord = {

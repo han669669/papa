@@ -16,6 +16,7 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 - Research through Parallel. Images through fal.ai.
 - Client review links: approve, ask for changes, or view only. A decision names the picture version seen.
 - People: invites by link (one use, one confirmed email address, 7 days), roles Owner, Admin and Member, one Owner always. Live test 23 of 23 on 06-12-2026 (PR #63, PR #64). People are managed in the browser only; MCP has no tool for it yet.
+- Invite emails: an invite is emailed from `han@heypapa.pro` through Amazon SES; the link is also shown once to copy. 20 invites a workspace in any 24 hours. Bounced and complaining addresses are suppressed, with alarms at a 5% bounce rate and a 0.25% complaint rate. Proven on 06-12-2026 (PR #65): the live test's invite was sent by the deployed app to the Amazon SES test mailbox (23 of 23 steps, run without the provider keys). Not yet proven: delivery to a real inbox. One test mail in the invite layout went to `han@heypapa.pro`; the owner's word that it arrived is open.
 - Downloads: PNG, JPEG, and a ZIP of approved finals.
 - MCP server: tools for the workspace, briefs, images, research and downloads.
 - Sign-in, the custom domain, the marketing site and the workspace.
@@ -27,18 +28,17 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 
 | Item | State |
 |---|---|
-| Invite emails through Amazon SES | In review. An invite is emailed from `han@heypapa.pro`; the link is still shown once to copy, and stays valid when the mail fails. Limit: 20 invites a workspace in any 24 hours. Bounced and complaining addresses are suppressed; alarms at a 5% bounce rate and a 0.25% complaint rate. The live test mails the Amazon SES test mailbox only. After the merge deploys: run `npm run test:e2e:live`, then send one real invite to `han@heypapa.pro` and read it. |
+| MCP tools to upload the product photo and the logo | In review. `visual_reference_create` answers a 5-minute upload address; the AI sends the file with one PUT, then calls the new `visual_reference_verify`. The check runs on a private copy that the upload address cannot write to, reads the real bytes, and decides an image once. A file that is not an image of the declared type is rejected and removed. The web routes and the MCP tools run one shared code path. After the merge deploys: run the full live test, `npm run test:e2e:live` with `PAPA_E2E_FAL_KEY` and `PAPA_E2E_PARALLEL_KEY` set (42 steps; 23 without the keys, and those 23 make no image and upload nothing). |
 
 ## Next, in this order
 
-1. MCP tools to upload the product photo and the logo.
-2. Campaigns, structured change requests and a refinement round.
-3. MCP: report a refused tool call as an `isError` tool result on every tool.
-4. Automatic MCP client registration, proven per client.
-5. Audit gaps: required MFA for Owner and Admin, 60-second signed links, fuller Activity, deletion and recovery, several finals per brief, export with uploads.
-6. Client reviewer as a signed-in role. Access to chosen brands only for a Member. Ownership transfer as its own flow.
-7. Narrow the CDK bootstrap and the deploy role before a production stage exists.
-8. Security and code-quality review of the whole codebase.
+1. Campaigns, structured change requests and a refinement round.
+2. MCP: report a refused tool call as an `isError` tool result on every tool.
+3. Automatic MCP client registration, proven per client.
+4. Audit gaps: required MFA for Owner and Admin, 60-second signed links, fuller Activity, deletion and recovery, several finals per brief, export with uploads.
+5. Client reviewer as a signed-in role. Access to chosen brands only for a Member. Ownership transfer as its own flow.
+6. Narrow the CDK bootstrap and the deploy role before a production stage exists.
+7. Security and code-quality review of the whole codebase.
 
 Not yet proven: a restore from backup, and a real alarm from a real fault.
 

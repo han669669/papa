@@ -216,7 +216,7 @@ function render(sections: readonly Section[]): string {
 
 /** The batch flow as steps, with Papa's tools. HEADLINE is engine v2; WILD is engine v1. */
 export const FLOW = `## Flow: HEADLINE (engine v2), a set of 3 ads
-1. rules_get (this text). brands_list, products_list, visual_references_list: the product needs a verified product photo, and the brand a verified logo. When either is missing, ask for it and stop.
+1. rules_get (this text). brands_list, products_list, visual_references_list: the product needs a verified product photo, and the brand a verified logo. When either is missing, ask the person for the file, upload it (visual_reference_create, one PUT of the file to uploadUrl, visual_reference_verify), and go on only when it is verified. Never make, redraw or alter a product photo or a logo yourself.
 2. The brand font: read the brand's site and set its Google Fonts name with brand_update, unless brands_list shows it.
 3. The writer: facts and research, then the idea burst (at least 8 per stage).
 4. The critic, in a fresh context: 1 tof, 1 mof, 1 bof, and 2 spares per stage.

@@ -6,11 +6,13 @@ import { describe, expect, it, vi } from "vitest";
 import { canPromoteToFinal, OUTPUT_TARGETS } from "@papa/domain";
 import { createApp } from "./app.js";
 import { withTenantTx, type PapaDb } from "./db/rls.js";
+import { handleMcpMessage } from "./mcp/server.js";
 import { processRenderMessage } from "./render-worker.js";
 import { stripCopy, sceneKey } from "./recipe/house.js";
 import { buildSearchDocId, processSearchOutboxForOrg, sanitizeSearchDocument } from "./search-indexer.js";
 import { createTestEnvelopeVault, maskKeyHint } from "./security/kms-vault.js";
 import { renderInviteMail, type InviteMail } from "./providers/mail.js";
+import type { ProductionDeps } from "./services/production.js";
 import { INVITES_PER_DAY, MemoryPapaStore, type RenderJobRecord } from "./store/repository.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -795,7 +797,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       },
       invokePixels: async (payload) => {
         if (payload.action === "verify_reference_s3") {
-          return { ok: true, width: 1200, height: 1500, aspect_ratio: "0.8000" };
+          return { ok: true, width: 1200, height: 1500, aspect_ratio: "0.8000", format: "PNG" };
         }
         return { ok: true, placeable: true };
       },
@@ -806,6 +808,9 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
         },
         async presignUpload(key) {
           return `https://s3.example.test/upload/${key}`;
+        },
+        async sealUpload() {
+          return true;
         },
         async deleteMediaKeys(keys) {
           deletedKeys.push(...keys);
@@ -1055,6 +1060,125 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
   // ends or is switched off; an Admin who makes an Owner or removes one; a Member who invites; a person of another
   // workspace who lists, invites or removes; the last Owner who leaves or is demoted; a removed person who still gets in, or who comes back with an older open link; a role that changes between the check and the write;
   // a token or its hash returned by a list; an unverified email accepted.
+  // Ways an upload by an AI can fail: a read-only grant uploads; the check runs with no file sent; the file is not
+  // an image, or not of the declared type; the pixel service or the storage is down or absent; the reference is in
+  // another workspace; a storage fault is reported as "no file"; the upload address is used again after the check; an image is checked twice; a rejected
+  // file stays in storage; a record stays when its upload address could not be made.
+  it("lets an AI upload a product photo or a logo over MCP, and verifies the real bytes", async () => {
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const org = await store.createOrg("sub-owner", "owner@example.test", { name: "Upload Studio", slug: "upload-studio" });
+    const other = await store.createOrg("sub-other", "other@example.test", { name: "Other Studio", slug: "other-studio" });
+    const brand = await store.createBrand(org.id, "sub-owner", { name: "Cold Brew", slug: "cold-brew" });
+    const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+    const objects = new Map<string, Uint8Array>();
+    let pixelsDown = false;
+    let presignDown = false;
+    let storageDown = false;
+    const storage = {
+      presignDownload: async (key: string) => `https://media.example.test/get/${key}`,
+      presignUpload: async (key: string) => {
+        if (presignDown) throw new Error("down");
+        return `https://media.example.test/put/${key}`;
+      },
+      sealUpload: async (from: string, to: string) => {
+        if (storageDown) throw new Error("AccessDenied");
+        const bytes = objects.get(from);
+        if (bytes) objects.set(to, bytes);
+        return Boolean(bytes);
+      },
+      deleteMediaKeys: async (keys: string[]) => keys.forEach((k) => objects.delete(k)),
+    };
+    // What a client does with the upload address.
+    const put = (uploadUrl: string, bytes: Uint8Array) => objects.set(uploadUrl.replace("https://media.example.test/put/", ""), bytes);
+    const production = {
+      store,
+      parallelClient: { search: async () => ({ query: "", results: [] }) },
+      exportStorage: storage,
+      // Like the real service, it reads the stored bytes of the key it is given.
+      invokePixels: async (payload: Record<string, unknown>) => {
+        if (pixelsDown) throw new Error("down");
+        const bytes = objects.get(String(payload.key));
+        return bytes && bytes[0] === 0x89 && bytes[1] === 0x50 ? { ok: true, width: 800, height: 1000, format: "PNG" } : { ok: false };
+      },
+    } as unknown as ProductionDeps;
+    const ctx = (orgId: string, scopeMode: string, deps: ProductionDeps = production) => ({
+      orgId,
+      actorSub: "sub-owner",
+      grantId: "grant-1",
+      scopeMode,
+      store,
+      production: deps,
+    });
+    type Ref = { id: string; status: string; mediaKey: string; width?: number; height?: number };
+    const tool = async (name: string, args: Record<string, unknown>, c = ctx(org.id, "owner_equivalent")) => {
+      const res = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, c);
+      const body = res.body as { result?: { content: Array<{ text: string }> }; error?: { code: number; message: string } };
+      const data = body.result ? (JSON.parse(body.result.content[0]!.text) as { reference: Ref; uploadUrl?: string; expiresInSeconds?: number }) : undefined;
+      return { error: body.error, data };
+    };
+    const logo = { brandId: brand.id, kind: "logo", label: "Logo, light", contentType: "image/png" };
+    const count = async () => (await store.listVisualReferences(org.id, brand.id)).length;
+
+    // No record is made when the caller may not write, or when no upload address can be given.
+    expect((await tool("visual_reference_create", logo, ctx(org.id, "read_only"))).error?.code).toBe(-32001);
+    const noStorage = { ...production, exportStorage: undefined } as unknown as ProductionDeps;
+    expect((await tool("visual_reference_create", logo, ctx(org.id, "owner_equivalent", noStorage))).error?.code).toBe(-32002);
+    presignDown = true;
+    expect((await tool("visual_reference_create", logo)).error?.code).toBe(-32002);
+    presignDown = false;
+    expect(await count()).toBe(0);
+
+    const made = await tool("visual_reference_create", logo);
+    expect(made.data?.reference.status).toBe("pending_upload");
+    expect(made.data?.expiresInSeconds).toBe(300);
+    const refId = made.data!.reference.id;
+    const uploadKey = made.data!.reference.mediaKey;
+
+    // The check needs a file, a writer of this workspace, and the pixel service.
+    const early = await tool("visual_reference_verify", { refId });
+    expect(early.error?.code).toBe(-32002);
+    expect(early.error?.message).toMatch(/No file was found/);
+    put(made.data!.uploadUrl!, PNG);
+    expect((await tool("visual_reference_verify", { refId }, ctx(org.id, "read_only"))).error?.code).toBe(-32001);
+    expect((await tool("visual_reference_verify", { refId }, ctx(other.id, "owner_equivalent"))).error?.code).toBe(-32602);
+    const noPixels = { ...production, invokePixels: undefined } as unknown as ProductionDeps;
+    expect((await tool("visual_reference_verify", { refId }, ctx(org.id, "owner_equivalent", noPixels))).error?.code).toBe(-32002);
+    pixelsDown = true;
+    expect((await tool("visual_reference_verify", { refId })).error?.code).toBe(-32002);
+    pixelsDown = false;
+    // A storage fault is not "no file": the caller must retry, not upload again.
+    storageDown = true;
+    expect((await tool("visual_reference_verify", { refId })).error?.message).toMatch(/please retry/);
+    storageDown = false;
+    expect((await store.getVisualReference(org.id, refId))?.status).toBe("pending_upload");
+    expect([...objects.keys()]).toEqual([uploadKey]);
+
+    const ok = await tool("visual_reference_verify", { refId });
+    expect(ok.data?.reference).toMatchObject({ status: "verified", width: 800, height: 1000 });
+    // The verified image has a new key. The upload address cannot reach it, and the uploaded copy is gone.
+    const sealedKey = ok.data!.reference.mediaKey;
+    expect(sealedKey).not.toBe(uploadKey);
+    expect([...objects.keys()]).toEqual([sealedKey]);
+    put(made.data!.uploadUrl!, new TextEncoder().encode("swapped after the check"));
+    expect(objects.get(sealedKey)).toEqual(PNG);
+    // An image is checked once: a second check cannot bring the swapped file in.
+    expect((await tool("visual_reference_verify", { refId })).error?.message).toMatch(/checked before/);
+    expect((await store.getVisualReference(org.id, refId))?.mediaKey).toBe(sealedKey);
+
+    // A file that is not an image is rejected, and no copy of it stays.
+    objects.clear();
+    const second = await tool("visual_reference_create", { ...logo, label: "Logo, dark" });
+    put(second.data!.uploadUrl!, new TextEncoder().encode("<script>alert(1)</script>"));
+    expect((await tool("visual_reference_verify", { refId: second.data!.reference.id })).data?.reference.status).toBe("rejected");
+    expect(objects.size).toBe(0);
+
+    // A real PNG that was declared as a JPEG is rejected: the declared type is what the image model is told.
+    const third = await tool("visual_reference_create", { ...logo, label: "Logo, wrong type", contentType: "image/jpeg" });
+    put(third.data!.uploadUrl!, PNG);
+    expect((await tool("visual_reference_verify", { refId: third.data!.reference.id })).data?.reference.status).toBe("rejected");
+    expect(objects.size).toBe(0);
+  });
+
   // Ways the invite email can fail: the mail service is down (the link must still work); a workspace is used to send
   // bulk mail; a workspace name carries markup or a line break into the mail; a Member triggers mail; the link in the
   // mail points at another host.

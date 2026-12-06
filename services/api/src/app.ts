@@ -31,7 +31,17 @@ import { handleMcpMessage } from "./mcp/server.js";
 import type { InviteMailer } from "./providers/mail.js";
 import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
 import { SlugConflictError, type PapaStore } from "./store/repository.js";
-import { createExport, creativeMedia, exportDownload, queueRender, research, type Failure, type ProductionDeps } from "./services/production.js";
+import {
+  createExport,
+  createReference,
+  creativeMedia,
+  exportDownload,
+  queueRender,
+  research,
+  verifyReference,
+  type Failure,
+  type ProductionDeps,
+} from "./services/production.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -46,6 +56,11 @@ export interface ExportStorage {
   writeArtifact(key: string, body: Uint8Array, contentType: string): Promise<void>;
   presignDownload(key: string, expiresInSeconds?: number): Promise<string>;
   presignUpload?(key: string, contentType: string, expiresInSeconds?: number): Promise<string>;
+  /**
+   * Copies an uploaded file to a new key that no upload address can write to. Answers false when no file was
+   * uploaded, and throws on any other storage fault.
+   */
+  sealUpload?(fromKey: string, toKey: string): Promise<boolean>;
   deleteMediaKeys(keys: string[]): Promise<void>;
 }
 
@@ -158,7 +173,14 @@ export function createApp(config: AppConfig) {
   };
   const parallelClient = config.parallelClient ?? createParallelClient();
   const production: ProductionDeps | undefined = store
-    ? { store, parallelClient, exportStorage: config.exportStorage, enqueueRender: config.enqueueRender, invokePixels: config.invokePixels }
+    ? {
+        store,
+        parallelClient,
+        exportStorage: config.exportStorage,
+        enqueueRender: config.enqueueRender,
+        invokePixels: config.invokePixels,
+        enqueueSearchIndex: config.enqueueSearchIndex,
+      }
     : undefined;
   const failure = (f: Failure) => ({ error: f.error, ...(f.message ? { message: f.message } : {}) });
 
@@ -880,14 +902,10 @@ export function createApp(config: AppConfig) {
     const raw = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     const parsed = CreateVisualReferenceInputSchema.safeParse({ ...raw, brandId });
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
-    const ref = await store!.createVisualReference(member.orgId, user.sub, parsed.data);
-    if (!ref) return c.json({ error: "brand_or_product_not_found" }, 404);
-    let uploadUrl: string | null = null;
-    if (config.exportStorage?.presignUpload) {
-      uploadUrl = await config.exportStorage.presignUpload(ref.mediaKey, ref.contentType, 300);
-    }
+    const made = await createReference(production!, member.orgId, user.sub, parsed.data);
+    if (!made.ok) return c.json(failure(made), made.status);
     c.header("Cache-Control", "no-store");
-    return c.json({ reference: ref, uploadUrl, expiresInSeconds: uploadUrl ? 300 : null }, 201);
+    return c.json({ reference: made.reference, uploadUrl: made.uploadUrl, expiresInSeconds: made.expiresInSeconds }, 201);
   });
 
   app.post("/v1/orgs/:orgId/brands/:brandId/references/:refId/verify", async (c) => {
@@ -899,47 +917,9 @@ export function createApp(config: AppConfig) {
     const refId = c.req.param("refId");
     if (!UUID_RE.test(brandId)) return c.json({ error: "invalid_brand_id" }, 400);
     if (!UUID_RE.test(refId)) return c.json({ error: "invalid_reference_id" }, 400);
-    const existing = await store!.getVisualReference(member.orgId, refId);
-    if (!existing || existing.brandId !== brandId) return c.json({ error: "reference_not_found" }, 404);
-
-    let width = 1024;
-    let height = 1024;
-    let aspectRatio = "1.0000";
-    let status: "verified" | "rejected" = "verified";
-
-    if (config.invokePixels) {
-      let out: Record<string, unknown>;
-      try {
-        out = await config.invokePixels({ action: "verify_reference_s3", key: existing.mediaKey });
-      } catch {
-        return c.json(
-          { error: "pixel_service_unavailable", message: "Reference verification is temporarily unavailable; please retry." },
-          503,
-        );
-      }
-      if (out.ok === true && typeof out.width === "number" && typeof out.height === "number") {
-        width = out.width;
-        height = out.height;
-        aspectRatio = typeof out.aspect_ratio === "string" ? out.aspect_ratio : (width / height).toFixed(4);
-        status = "verified";
-      } else {
-        status = "rejected";
-      }
-    }
-
-    const updated = await store!.verifyVisualReference(member.orgId, user.sub, refId, {
-      width,
-      height,
-      aspectRatio,
-      status,
-    });
-    if (status === "rejected" && config.exportStorage) {
-      await config.exportStorage.deleteMediaKeys([existing.mediaKey]).catch(() => {});
-    }
-    if (status === "verified" && config.enqueueSearchIndex) {
-      await config.enqueueSearchIndex(member.orgId).catch(() => {});
-    }
-    return c.json({ reference: updated });
+    const verified = await verifyReference(production!, member.orgId, user.sub, refId, brandId);
+    if (!verified.ok) return c.json(failure(verified), verified.status);
+    return c.json({ reference: verified.reference });
   });
 
   app.delete("/v1/orgs/:orgId/brands/:brandId/references/:refId", async (c) => {
