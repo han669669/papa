@@ -1474,8 +1474,15 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     // 9. The round is missing from Activity, or Activity holds the revised words.
     const store = new MemoryPapaStore(createTestEnvelopeVault());
     const enqueued: Array<{ orgId: string; jobId: string; creativeId: string }> = [];
+    const refusedWords: string[] = [];
     const production = {
       store,
+      // The pixel step refuses a headline it cannot place. Here: one that holds "###".
+      invokePixels: async (payload: Record<string, unknown>) => {
+        const placeable = !String(payload.headline).includes("###");
+        if (!placeable) refusedWords.push(String(payload.headline));
+        return { ok: true, placeable };
+      },
       enqueueRender: async (msg: { orgId: string; jobId: string; creativeId: string }) => {
         enqueued.push(msg);
       },
@@ -1492,6 +1499,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       region: "ap-southeast-2",
       store,
       enqueueRender: production.enqueueRender,
+      invokePixels: production.invokePixels,
       exportStorage: production.exportStorage,
       verifyToken: async (token) => ({ sub: `user-${token}`, scope: "papa/org" }),
       resolveVerifiedEmail: async (token) => `${token}@example.test`,
@@ -1561,7 +1569,19 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect((await refine(draft.id, { scene: "short" })).status).toBe(400);
     expect((await refine(draft.id, { headline: "x" })).status).toBe(400);
     expect((await refine(draft.id, revised, "b")).status).toBe(403);
-    expect((await call("POST", `/v1/orgs/${other.id}/creatives/${draft.id}/refine`, "b", revised)).body.error).toBe("byok_key_missing");
+    // Another workspace with its own key and photo still cannot reach this draft.
+    await store.storeByokKey(other.id, "user-b", { provider: "fal", apiKey: "fal_key_other_123456" });
+    const otherBrand = await store.createBrand(other.id, "user-b", { name: "Tea", slug: "tea" });
+    const otherProduct = (await store.createProduct(other.id, "user-b", { brandId: otherBrand.id, name: "Tin", slug: "tin", summary: "" }))!;
+    const otherPhoto = (await store.createVisualReference(other.id, "user-b", { brandId: otherBrand.id, productId: otherProduct.id, kind: "product_lock", label: "Tin", contentType: "image/png" }))!;
+    await store.verifyVisualReference(other.id, "user-b", otherPhoto.id, { width: 1024, height: 1280, aspectRatio: "4:5", status: "verified" });
+    const crossed = await call("POST", `/v1/orgs/${other.id}/creatives/${draft.id}/refine`, "b", revised);
+    expect([crossed.status, crossed.body.error]).toEqual([404, "not_found"]);
+    // Words the font cannot place are refused before the round is used.
+    const unplaceable = await refine(draft.id, { headline: "Brewed ### slow." });
+    expect([unplaceable.status, unplaceable.body.error, refusedWords]).toEqual([400, "copy_not_placeable", ["Brewed ### slow."]]);
+    expect((await call("GET", `${base}/creatives/${draft.id}/media?version=oldest`, "a")).status).toBe(400);
+    expect(await read(draft.id)).toMatchObject({ refinementRound: 0, refinedHeadline: null, mediaKey: before });
 
     // 4. Points are asked, one is marked done. A round that names a wrong one saves nothing.
     await store.setCreativeApproval(org.id, "user-a", draft.id, { approvalState: "changes_requested", changes: [{ category: "lighting" }, { category: "headline" }, { category: "colour" }] });
@@ -1584,8 +1604,13 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(both.map((r) => r.status).sort()).toEqual([202, 409]);
     expect(enqueued.length).toBe(1);
     const round = both.find((r) => r.status === 202)!.body.creative;
-    expect(round).toMatchObject({ refinementRound: 1, refinedScene: revised.scene, refinedHeadline: "Brewed slow.", refinedSubline: "", previousMediaKey: before, productionState: "queued" });
+    // The ask for changes was on the earlier image. The round ends that decision.
+    expect(round).toMatchObject({ refinementRound: 1, refinedScene: revised.scene, refinedHeadline: "Brewed slow.", refinedSubline: "", previousMediaKey: before, productionState: "queued", approvalState: "pending", approvalNote: null });
     expect((await store.listChangeRequests(org.id, { creativeId: draft.id })).map((r) => r.status)).toEqual(["done", "done", "done"]);
+
+    // While the new image is being made, the earlier one cannot be approved: it is about to go.
+    const early = await call("POST", `${base}/creatives/${draft.id}/approval`, "a", { approvalState: "approved", reviewedMediaKey: before });
+    expect([early.status, early.body.error]).toEqual([409, "stale_image"]);
 
     // 5. and 6. The new image comes from the revised scene and words. The image before it stays.
     await renderNext();
@@ -1657,6 +1682,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     await renderNext();
     expect((await tool("creative_refine", { ...mcpArgs, rulesVersion })).error?.message).toMatch(/one included round/);
     expect((await tool("creative_media_url", { creativeId: second2.draft.id, version: "previous" })).data!.mediaKey).toBe(viaMcp.previousMediaKey);
+    expect((await tool("creative_media_url", { creativeId: second2.draft.id, version: "first" })).error?.code).toBe(-32602);
 
     // 9. Activity names what changed, never the words.
     const rounds = (await store.listAuditEvents(org.id, 200)).filter((e) => e.action === "creative.refine");

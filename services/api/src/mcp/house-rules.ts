@@ -197,7 +197,7 @@ const defects = () =>
   `## CH. Defects (the codes of creative_record_qa)\nOne D item, or two F items, rejects a draft or a final. Record a D item with severity critical; record F items as warning, or as critical when there are two or more. Kill an idea that needs a defect to work.\n${CHECK_CODES.map(([c, t]) => `- ${c}: ${t}`).join("\n")}`;
 
 const HEAD =
-  "# Papa house rules\nThe bar Papa holds every ad to. Follow them in every client. What the person who approves says in this session wins. Send the rulesVersion with batch_create, creative_render and creative_record_qa: they refuse a call without the current one.";
+  "# Papa house rules\nThe bar Papa holds every ad to. Follow them in every client. What the person who approves says in this session wins. Send the rulesVersion with batch_create, creative_render, creative_refine and creative_record_qa: they refuse a call without the current one.";
 
 /** What each role does. The critic runs in a fresh context with only the brand and the batch ids, so it does not see the writer's reasons. */
 export const ROLE_BRIEFS: Record<Exclude<RuleRole, "main">, string> = {

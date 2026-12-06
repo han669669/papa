@@ -241,6 +241,9 @@ const NOT_REFINED = { refinedScene: null, refinedHeadline: null, refinedSubline:
 
 const RENDER_STUCK_AFTER_MS = 15 * 60 * 1000;
 
+/** The same rule as renderIsRunning, for a statement: no approval lands while a new image is being made. */
+const NO_RENDER_RUNNING = sql`NOT (${creatives.productionState} = 'queued' AND ${creatives.updatedAt} > now() - interval '15 minutes')`;
+
 /** A queued render blocks a second one, so one image is paid for once. A job stuck for 15 minutes can be sent again. */
 function renderIsRunning(productionState: string, updatedAt: string | Date): boolean {
   return productionState === "queued" && Date.now() - new Date(updatedAt).getTime() < RENDER_STUCK_AFTER_MS;
@@ -563,14 +566,26 @@ function refineRefusal(
   return null;
 }
 
-/** What a refinement round writes on the ad. A field the round does not name keeps its value. */
+/** The words a round gives. A field the round does not name is left out. */
+export function refinedWords(input: Pick<RefineCreativeInput, "headline" | "subline">) {
+  return {
+    ...(input.headline !== undefined ? { refinedHeadline: input.headline } : {}),
+    ...(input.subline !== undefined ? { refinedSubline: input.subline } : {}),
+  };
+}
+
+/**
+ * What a refinement round writes on the ad. A field the round does not name keeps its value.
+ * The decision on the earlier image ends here: the new image needs its own.
+ */
 function refinedFields(creative: { mediaKey: string | null; refinementRound: number }, input: RefineCreativeInput) {
   return {
     ...(input.scene !== undefined ? { refinedScene: input.scene } : {}),
-    ...(input.headline !== undefined ? { refinedHeadline: input.headline } : {}),
-    ...(input.subline !== undefined ? { refinedSubline: input.subline } : {}),
+    ...refinedWords(input),
     refinementRound: creative.refinementRound + 1,
     previousMediaKey: creative.mediaKey,
+    approvalState: "pending" as const,
+    approvalNote: null,
   };
 }
 
@@ -1155,6 +1170,8 @@ export class MemoryPapaStore implements PapaStore {
     const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
     if (!creative) return null;
     if (input.approvalState === "approved" && creative.mediaKey && creative.mediaKey !== input.reviewedMediaKey) return "stale";
+    // A new image is being made and will replace this one. An approval now would be of an image that goes away.
+    if (input.approvalState === "approved" && renderIsRunning(creative.productionState, creative.updatedAt)) return "stale";
     if (pointsAreStale(input, creative.mediaKey)) return "stale";
     creative.approvalState = input.approvalState;
     creative.approvalNote = input.note ?? null;
@@ -1593,6 +1610,7 @@ export class MemoryPapaStore implements PapaStore {
     );
     if (!creative || !creative.mediaKey || creative.qaStatus !== "pass") return null;
     if (creative.mediaKey !== input.reviewedMediaKey) return "stale";
+    if (input.approvalState === "approved" && renderIsRunning(creative.productionState, creative.updatedAt)) return "stale";
     creative.approvalState = input.approvalState;
     creative.approvalNote = input.note ?? null;
     creative.updatedAt = new Date().toISOString();
@@ -2640,6 +2658,8 @@ export class PgPapaStore implements PapaStore {
             input.approvalState === "approved"
               ? sql`(${creatives.mediaKey} IS NULL OR ${creatives.mediaKey} = ${input.reviewedMediaKey ?? ""})`
               : undefined,
+            // A new image is being made and will replace this one: no approval lands meanwhile.
+            input.approvalState === "approved" ? NO_RENDER_RUNNING : undefined,
             // Points that name an image version are saved only while the ad still shows that version.
             pointsOf(input).length > 0 && input.reviewedMediaKey !== undefined
               ? sql`${creatives.mediaKey} = ${input.reviewedMediaKey}`
@@ -3491,7 +3511,13 @@ export class PgPapaStore implements PapaStore {
         .update(creatives)
         .set({ approvalState: input.approvalState, approvalNote: input.note ?? null, updatedAt: new Date() })
         // The check and the write are one statement, so the client cannot decide on an image they did not see.
-        .where(and(inShare, sql`${creatives.mediaKey} = ${input.reviewedMediaKey ?? ""}`))
+        .where(
+          and(
+            inShare,
+            sql`${creatives.mediaKey} = ${input.reviewedMediaKey ?? ""}`,
+            input.approvalState === "approved" ? NO_RENDER_RUNNING : undefined,
+          ),
+        )
         .returning();
       if (!updated) {
         const [exists] = await tx.select({ id: creatives.id }).from(creatives).where(inShare);

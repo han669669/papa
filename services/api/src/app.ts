@@ -825,7 +825,11 @@ export function createApp(config: AppConfig) {
     if (!member) return c.json({ error: "forbidden" }, 403);
     const creativeId = c.req.param("creativeId");
     if (!UUID_RE.test(creativeId)) return c.json({ error: "invalid_creative_id" }, 400);
-    const version = c.req.query("version") === "previous" ? "previous" : "current";
+    const asked = c.req.query("version");
+    if (asked !== undefined && asked !== "current" && asked !== "previous") {
+      return c.json({ error: "invalid_request", message: "version must be 'current' or 'previous'." }, 400);
+    }
+    const version = asked === "previous" ? "previous" : "current";
     const result = await creativeMedia(production!, member.orgId, creativeId, version);
     if (!result.ok) return c.json(failure(result), result.status);
     c.header("Cache-Control", "no-store");

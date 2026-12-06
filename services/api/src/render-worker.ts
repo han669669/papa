@@ -74,7 +74,6 @@ export async function processRenderMessage(
 
     // Read now: the store may hand back the same record after the job completes, with the new image on it.
     const replacedKey = record.creative.mediaKey;
-    const keptKey = record.creative.previousMediaKey;
 
     const falKey = await deps.store.getDecryptedByokKey(msg.orgId, "fal");
     if (!falKey) {
@@ -213,7 +212,10 @@ export async function processRenderMessage(
     );
     // A new render replaces the image, so the old object must not stay in storage.
     // The image from before a refinement round is the one exception: it is kept to compare.
-    if (deps.deleteMedia && replacedKey && replacedKey !== finalKey && replacedKey !== keptKey) {
+    // Read again: a round that started while this image was made keeps the replaced image as its Before.
+    // If that read fails, nothing is deleted: the image job is done and must not be failed for a clean-up.
+    const fresh = await deps.store.getCreativeWithBatch(msg.orgId, msg.creativeId).catch(() => null);
+    if (fresh && deps.deleteMedia && replacedKey && replacedKey !== finalKey && replacedKey !== fresh.creative.previousMediaKey) {
       await deps.deleteMedia(replacedKey).catch(() => {});
     }
   } catch (err) {

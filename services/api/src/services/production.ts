@@ -3,13 +3,15 @@ import { randomUUID } from "node:crypto";
 import type { CreateExportInput, CreateVisualReferenceInput, RefineCreativeInput } from "@papa/domain";
 import type { ExportStorage } from "../app.js";
 import type { ParallelClient } from "../providers/parallel.js";
-import type {
-  CreativeRecord,
-  ExportRequestRecord,
-  PapaStore,
-  RefineRefusal,
-  RenderJobRecord,
-  VisualReferenceRecord,
+import {
+  briefOf,
+  refinedWords,
+  type CreativeRecord,
+  type ExportRequestRecord,
+  type PapaStore,
+  type RefineRefusal,
+  type RenderJobRecord,
+  type VisualReferenceRecord,
 } from "../store/repository.js";
 
 export const LINK_SECONDS = 300;
@@ -87,6 +89,23 @@ export async function refineCreative(
   if (!target) return fail(404, "not_found");
   if (!(await store.getProductLockReference(orgId, target.batch.productId))) {
     return fail(409, "product_photo_missing", "Add and verify a product photo first.");
+  }
+  // Ask before the round is used: words the font cannot draw or fit would waste it.
+  if (deps.invokePixels && (input.headline !== undefined || input.subline !== undefined)) {
+    const words = briefOf(
+      { ...target.creative, ...refinedWords(input) },
+      target.batch,
+    );
+    if (words.headline) {
+      const copy = await deps.invokePixels({
+        action: "check_copy",
+        headline: words.headline,
+        ...(words.subline ? { subline: words.subline } : {}),
+      });
+      if (copy.placeable !== true) {
+        return fail(400, "copy_not_placeable", "The headline has a character or a word that cannot be placed. Change it.");
+      }
+    }
   }
   const refined = await store.refineCreative(orgId, actorSub, creativeId, input);
   if (refined === "not_found") return fail(404, "not_found");

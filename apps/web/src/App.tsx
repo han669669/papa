@@ -197,6 +197,7 @@ function renderBlockerNote(err: unknown): string {
   const code = err instanceof ApiRequestError ? err.code : undefined;
   if (code === "refinement_used") return "This draft has had its one included round.";
   if (code === "render_in_progress") return "This image is being made. Wait until it is ready.";
+  if (code === "copy_not_placeable") return "The headline has a character or a word that cannot be placed. Change it.";
   if (code === "product_photo_missing") return "Add and verify a product photo in Brands, then tap Make image.";
   if (code === "byok_key_missing") return "Add a fal.ai key in Settings, then tap Make image.";
   return "The image could not be started. Try again.";
@@ -352,6 +353,8 @@ export function App() {
   const [refineScene, setRefineScene] = useState("");
   const [refineHeadline, setRefineHeadline] = useState("");
   const [refineSubline, setRefineSubline] = useState("");
+  // The scene and words when the form opened. A field that still equals its start is not sent.
+  const [refineStart, setRefineStart] = useState({ scene: "", headline: "", subline: "" });
   const [refinePoints, setRefinePoints] = useState<string[]>([]);
   const [refineBusy, setRefineBusy] = useState(false);
   const refineInFlight = useRef(false);
@@ -781,45 +784,91 @@ export function App() {
         return;
       }
     }
-    setRefineScene(c.refined?.scene ?? brief?.prompt ?? "");
-    setRefineHeadline(c.refined?.headline ?? brief?.headline ?? c.title);
-    setRefineSubline(c.refined?.subline ?? brief?.subline ?? c.subtitle ?? "");
+    const start = {
+      scene: (c.refined?.scene ?? brief?.prompt ?? "").trim(),
+      headline: (c.refined?.headline ?? brief?.headline ?? c.title).trim(),
+      subline: (c.refined?.subline ?? brief?.subline ?? c.subtitle ?? "").trim(),
+    };
+    setRefineStart(start);
+    setRefineScene(start.scene);
+    setRefineHeadline(start.headline);
+    setRefineSubline(start.subline);
     setRefinePoints(changeRequests.filter((r) => r.creativeId === c.id && r.status === "open").map((r) => r.id));
     setAskingFor(null);
     setRefiningFor(c.id);
   }
 
+  /** The fields of the form that differ from what the ad is made from now. Only these are sent. */
+  function refineChanges(c: CreativeItem) {
+    const scene = refineScene.trim();
+    const headline = refineHeadline.trim();
+    const subline = refineSubline.trim();
+    const words = c.treatment === "headline";
+    return {
+      ...(scene !== refineStart.scene ? { scene } : {}),
+      ...(words && headline !== refineStart.headline ? { headline } : {}),
+      ...(words && subline !== refineStart.subline ? { subline } : {}),
+    };
+  }
+
+  /** Something changed, and a changed scene has 10 letters or more. */
+  function refineReady(c: CreativeItem): boolean {
+    const changes = refineChanges(c);
+    return Object.keys(changes).length > 0 && (changes.scene === undefined || changes.scene.length >= 10);
+  }
+
   async function handleRefine(c: CreativeItem) {
     // One round at a time: a second tap must not ask for a second image.
-    if (refineInFlight.current) return;
-    const scene = refineScene.trim();
-    if (scene.length < 10) return;
-    const words = c.treatment === "headline" ? { headline: refineHeadline.trim(), subline: refineSubline.trim() } : {};
+    if (refineInFlight.current || !refineReady(c)) return;
+    const changes = refineChanges(c);
+    const live = liveConfig && accessToken && activeOrgId ? new PapaApiClient(liveConfig.apiUrl, accessToken) : null;
+    const orgId = activeOrgId;
     const sid = authSessionRef.current;
+    // The round is on the ad: the form closes, and the earlier image and its decision no longer count.
+    const settle = (fields: Partial<CreativeItem>) => {
+      setCreatives((prev) =>
+        prev.map((item) => (item.id === c.id ? { ...item, ...fields, approvalState: "pending", approvalNote: null } : item)),
+      );
+      setChangeRequests((prev) => prev.map((r) => (refinePoints.includes(r.id) ? { ...r, status: "done" } : r)));
+      setRefiningFor(null);
+      if (!live) return;
+      // Until the new image is drawn, there is none to decide on.
+      delete shownMediaKeysRef.current[c.id];
+      delete pendingMediaKeysRef.current[c.id];
+      setMediaUrls((prev) => {
+        const next = { ...prev };
+        delete next[c.id];
+        return next;
+      });
+    };
     refineInFlight.current = true;
     setRefineBusy(true);
     try {
-      // The demo keeps no earlier image, so it offers no Before and After.
-      let refined: ReturnType<typeof refinedOf> = { refinementRound: 1, hasPrevious: false, refined: { scene, headline: words.headline ?? null, subline: words.subline ?? null } };
-      if (liveConfig && accessToken && activeOrgId) {
-        const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
-        const res = await api.refineCreative(activeOrgId, c.id, { scene, ...words, changeRequestIds: refinePoints });
+      if (live && orgId) {
+        const res = await live.refineCreative(orgId, c.id, { ...changes, changeRequestIds: refinePoints });
         if (authSessionRef.current !== sid) return;
-        refined = refinedOf(res.creative);
+        settle({ ...refinedOf(res.creative), productionState: "queued" });
+      } else {
+        // The demo keeps no earlier image, so it offers no Before and After. Its preview shows the new words.
+        settle({
+          refinementRound: 1,
+          hasPrevious: false,
+          refined: { scene: changes.scene ?? null, headline: changes.headline ?? null, subline: changes.subline ?? null },
+          ...(changes.headline !== undefined ? { title: changes.headline } : {}),
+          ...(changes.subline !== undefined ? { subtitle: changes.subline } : {}),
+        });
       }
-      setCreatives((prev) =>
-        prev.map((item) =>
-          item.id === c.id
-            ? { ...item, ...refined, productionState: liveConfig ? "queued" : item.productionState, approvalState: "pending", approvalNote: null }
-            : item,
-        ),
-      );
-      setChangeRequests((prev) => prev.map((r) => (refinePoints.includes(r.id) ? { ...r, status: "done" } : r)));
       setAuthStatusNote(null);
       pushAudit("creative.refine", draftTitle(c.id));
-      setRefiningFor(null);
     } catch (err) {
-      if (authSessionRef.current === sid) setAuthStatusNote(renderBlockerNote(err));
+      if (authSessionRef.current !== sid) return;
+      if (err instanceof ApiRequestError && err.code === "queue_error") {
+        // The round is saved, but its image did not start. "Make the image again" makes it from the revised brief.
+        settle({ refinementRound: 1, hasPrevious: true, productionState: "failed" });
+        setAuthStatusNote("The round is saved, but the image did not start. Tap Make image.");
+        return;
+      }
+      setAuthStatusNote(renderBlockerNote(err));
     } finally {
       refineInFlight.current = false;
       setRefineBusy(false);
@@ -3825,7 +3874,7 @@ export function App() {
                             minLength={10}
                             maxLength={2000}
                             rows={4}
-                            required
+                            required={refineStart.scene !== ""}
                             className="block w-full rounded-2xl border border-border bg-background p-3 text-[16px] outline-none focus-visible:border-foreground"
                           />
                           {c.treatment === "headline" && (
@@ -3863,7 +3912,7 @@ export function App() {
                             <Button type="button" variant="secondary" size="default" onClick={() => setRefiningFor(null)}>
                               Back
                             </Button>
-                            <Button type="submit" variant="primary" size="default" disabled={refineBusy || refineScene.trim().length < 10}>
+                            <Button type="submit" variant="primary" size="default" disabled={refineBusy || !refineReady(c)}>
                               Make it again
                             </Button>
                           </div>

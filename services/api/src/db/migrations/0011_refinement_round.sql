@@ -15,7 +15,7 @@ ALTER TABLE creatives ADD COLUMN IF NOT EXISTS previous_media_key text;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'creatives_refinement_round_check') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'creatives'::regclass AND conname = 'creatives_refinement_round_check') THEN
     ALTER TABLE creatives ADD CONSTRAINT creatives_refinement_round_check CHECK (refinement_round BETWEEN 0 AND 1);
   END IF;
 END $$;
