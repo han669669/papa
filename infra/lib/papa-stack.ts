@@ -1,6 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ArnFormat, CfnOutput, Duration, RemovalPolicy, Stack, Tags, type StackProps } from "aws-cdk-lib";
+import { ArnFormat, CfnOutput, CfnResource, Duration, RemovalPolicy, Stack, Tags, type StackProps } from "aws-cdk-lib";
 import * as acm from "aws-cdk-lib/aws-certificatemanager";
 import * as apigwv2 from "aws-cdk-lib/aws-apigatewayv2";
 import * as integrations from "aws-cdk-lib/aws-apigatewayv2-integrations";
@@ -39,6 +39,14 @@ import { ALARM_EMAIL_PARAMETER } from "./github-deploy-stack.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../..");
+
+/**
+ * The AI apps that may register themselves, each by the exact link of its own client document.
+ * Add a link only after that app's sign-in is proven end to end. No wildcard: a wide pattern accepts apps nobody checked.
+ */
+const MCP_CLIENT_LINKS = [
+  "https://claude.ai/oauth/claude-code-client-metadata",
+];
 
 export interface PapaStackProps extends StackProps {
   stage: "dev" | "prod";
@@ -307,8 +315,10 @@ export class PapaStack extends Stack {
     });
 
     const cognitoDomainPrefix = `papa-${props.stage}-a11studio`;
-    userPool.addDomain("CognitoDomain", {
+    // Managed login, not the classic hosted UI: Cognito accepts a client that names itself by link (CIMD) only there.
+    const userPoolDomain = userPool.addDomain("CognitoDomain", {
       cognitoDomain: { domainPrefix: cognitoDomainPrefix },
+      managedLoginVersion: cognito.ManagedLoginVersion.NEWER_MANAGED_LOGIN,
     });
 
     const orgScope = new cognito.ResourceServerScope({
@@ -542,6 +552,54 @@ function handler(event) {
         allowHeaders: ["authorization", "content-type", "x-papa-org-id"],
       },
       defaultIntegration: new integrations.HttpLambdaIntegration("ApiIntegration", apiFunction),
+    });
+
+    // 6b. An AI app registers itself (OAuth Client ID Metadata Documents). The app names itself by an https link;
+    // Cognito reads the app's own document at that link and accepts it only when the link is on this list.
+    // Open dynamic registration stays off: it lets anyone create app clients in the pool.
+    // The token carries the link as `client_id`, which is what an Owner connects in Settings.
+    const mcpResourceUrl = `${httpApi.apiEndpoint}/mcp`;
+    const mcpOrgScope = new cognito.ResourceServerScope({
+      scopeName: "org",
+      scopeDescription: "Organisation-scoped Papa. MCP access",
+    });
+    // Named by the connector address: an MCP client asks for a token for this address (`resource`), and Cognito
+    // issues one only for scopes of the resource server with exactly that identifier.
+    const mcpResourceServer = userPool.addResourceServer("McpResourceServer", {
+      identifier: mcpResourceUrl,
+      scopes: [mcpOrgScope],
+    });
+    // The settings every self-registered app gets. Redirect addresses come from the app's own document, not from here.
+    const mcpClient = userPool.addClient("McpSelfRegisteredClient", {
+      generateSecret: false,
+      authFlows: {},
+      oAuth: {
+        flows: { authorizationCodeGrant: true },
+        scopes: [
+          cognito.OAuthScope.OPENID,
+          cognito.OAuthScope.EMAIL,
+          cognito.OAuthScope.resourceServer(mcpResourceServer, mcpOrgScope),
+        ],
+        callbackUrls: [`${webOriginUrl}/auth/callback`],
+      },
+    });
+    for (const [id, client] of [["Web", webClient], ["Mcp", mcpClient]] as const) {
+      const branding = new cognito.CfnManagedLoginBranding(this, `${id}LoginBranding`, {
+        userPoolId: userPool.userPoolId,
+        clientId: client.userPoolClientId,
+        useCognitoProvidedValues: true,
+      });
+      branding.node.addDependency(userPoolDomain);
+    }
+    // No L2 construct yet. One policy holds up to five links; a link is added only after its app is proven.
+    new CfnResource(this, "McpClientLinks", {
+      type: "AWS::Cognito::CIMDPolicy",
+      properties: {
+        UserPoolId: userPool.userPoolId,
+        ClientId: mcpClient.userPoolClientId,
+        PolicyName: `papa-${props.stage}-ai-apps`,
+        URLPatterns: MCP_CLIENT_LINKS,
+      },
     });
 
     // 7. Python 3.13 container Lambda for deterministic pixel processing (S3 obj/* only).
@@ -920,6 +978,7 @@ function handler(event) {
     }
 
     new CfnOutput(this, "ApiUrl", { value: httpApi.apiEndpoint });
+    new CfnOutput(this, "McpClientLinkList", { value: MCP_CLIENT_LINKS.join(" ") });
     new CfnOutput(this, "RenderStateMachineArn", { value: renderStateMachine.stateMachineArn });
     new CfnOutput(this, "SearchIndexQueueUrl", { value: searchIndexQueue.queueUrl });
     new CfnOutput(this, "UserPoolId", { value: userPool.userPoolId });

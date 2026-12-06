@@ -34,7 +34,7 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 
 | Item | State |
 |---|---|
-| Automatic MCP client registration | In work. An AI client registers itself with Papa. and is proven per client. |
+| Automatic MCP client registration | In review. An AI app registers itself by the link of its own client document (OAuth Client ID Metadata Documents in Cognito). Papa. accepts only the links in `MCP_CLIENT_LINKS` (`infra/lib/papa-stack.ts`): Claude Code only for now. Claude and Visual Studio Code publish a client document too; each is added after its own sign-in is proven. Open dynamic registration stays off. The token carries the link as its client, so an Owner connects the app in Settings as before. The sign-in page moves to Cognito managed login (it is needed for this), with the default style for now. A token is issued for the connector address and Papa. refuses a token issued for another address. An app that sends no workspace lands in the one workspace of that person that connected it; with none or more than one it is refused. Proven on throwaway user pools on 07-12-2026: the classic sign-in page refuses a link ("Invalid client id"), managed login accepts it, and a request for the connector address needs a resource server named by that address. Not proven live until the merge deploys. Not proven inside the real apps: that needs the owner. Not found yet: a client document for ChatGPT, Cursor and Devin. |
 
 ## Next, in this order
 
