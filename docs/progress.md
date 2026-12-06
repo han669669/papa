@@ -35,7 +35,7 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 
 | Item | State |
 |---|---|
-| Client registration: proof inside the real apps | Waits for han. He connects Claude Code (then Claude and Visual Studio Code) to a11-dev and reports the result. No client document found yet for ChatGPT, Cursor and Devin. The sign-in page has the Cognito default style; a Papa. style is not built. |
+| Client registration: proof inside the real apps | Waits for han. He connects Claude Code (then Claude, Visual Studio Code and Visual Studio Code Insiders) to a11-dev and reports the result. No client document found yet for ChatGPT, Cursor and Devin. The sign-in page has the Cognito default style; a Papa. style is not built. |
 
 ## Next, in this order
 
