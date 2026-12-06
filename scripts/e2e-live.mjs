@@ -634,8 +634,8 @@ try {
         "--password", guest.password, "--permanent", "--region", REGION]);
 
       const invite = await call(webToken, `${base}/invites`, "POST", { email: guest.email, role: "member" });
-      expect(invite.json.emailSent === true, "the invite email was not sent");
       expect(invite.status === 201 && /^\/invite\/papa_inv_/.test(invite.json.invitePath ?? ""), `invite -> ${invite.status}`);
+      expect(invite.json.emailSent === true, "the invite email was not sent");
       const listed = JSON.stringify((await call(webToken, `${base}/members`)).json);
       expect(listed.includes(guest.email) && !listed.includes(invite.json.token), "the list hides the invite or shows its token");
       // The sign-in service says who the person is. The owner has another email, so the link refuses them.

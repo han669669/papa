@@ -2601,6 +2601,8 @@ export class PgPapaStore implements PapaStore {
     return withTenantTx(this.db, orgId, async (tx) => {
       const actorRole = await this.lockedActorRole(tx, orgId, actorSub);
       if (!actorRole || !canManageRole(actorRole, input.role)) return "forbidden";
+      // One count-and-insert at a time for a workspace, so a burst cannot pass the daily limit.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${orgId}:invites`}, 0))`);
       const [recent] = await tx
         .select({ n: sql<number>`count(*)::int` })
         .from(orgInvites)

@@ -96,9 +96,10 @@ function buildVerifier(config: AppConfig): TokenVerifier {
   };
 }
 
-/** An access token carries no email. The sign-in service is the only authority on which email the person has proved. */
+/** How a role reads in an invite email. */
 const ROLE_LABELS: Record<string, string> = { owner: "an Owner", admin: "an Admin", member: "a Member" };
 
+/** An access token carries no email. The sign-in service is the only authority on which email the person has proved. */
 function buildEmailResolver(config: AppConfig): (accessToken: string) => Promise<string | null> {
   if (config.resolveVerifiedEmail) return config.resolveVerifiedEmail;
   const base = config.cognitoDomainUrl;
@@ -590,13 +591,17 @@ export function createApp(config: AppConfig) {
     const created = await store!.createInvite(member.orgId, user.sub, parsed.data);
     if (created === "forbidden") return c.json({ error: "forbidden" }, 403);
     if (created === "rate_limited") {
-      return c.json({ error: "rate_limited", message: "This workspace made too many invites today. Try again tomorrow." }, 429);
+      return c.json({ error: "rate_limited", message: "This workspace reached its invite limit for 24 hours. Try again later." }, 429);
     }
     const invitePath = `/invite/${created.rawToken}`;
     // The link stays valid when the mail fails: the person who invites copies it.
     let emailSent = false;
     if (config.sendInviteMail && config.webAppUrl) {
-      const workspaceName = (await store!.listUserOrgs(user.sub)).find((o) => o.id === member.orgId)?.name ?? "";
+      // The invite is saved by now. A fault here must not lose the one-time link, so the mail falls back to a plain name.
+      const workspaceName = await store!
+        .listUserOrgs(user.sub)
+        .then((orgs) => orgs.find((o) => o.id === member.orgId)?.name ?? "")
+        .catch(() => "");
       emailSent = await config
         .sendInviteMail({
           to: created.invite.email,

@@ -15,11 +15,18 @@ const escapeHtml = (s: string) =>
 
 /** A workspace name is customer text. It goes into mail as one short line, with no line break or control character. */
 const oneLine = (s: string) =>
-  s
-    .replace(/[\p{Cc}\u2028\u2029]+/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 80);
+  // Control characters become a space. Format characters (bidi overrides, zero-width marks) are removed:
+  // they could reorder or hide the text around the name.
+  Array.from(
+    s
+      .replace(/\p{Cf}+/gu, "")
+      .replace(/[\p{Cc}\u2028\u2029]+/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim(),
+  )
+    .slice(0, 80)
+    .join("")
+    .trim();
 
 export function renderInviteMail(mail: InviteMail): { subject: string; text: string; html: string } {
   const name = oneLine(mail.workspaceName) || "a workspace";
@@ -43,9 +50,10 @@ export function renderInviteMail(mail: InviteMail): { subject: string; text: str
 export function createSesInviteMailer(options: {
   region: string;
   fromAddress: string;
-  configurationSet?: string;
+  configurationSet: string;
 }): InviteMailer {
-  const client = new SESv2Client({ region: options.region });
+  // The invite is saved before the mail goes out, so a slow mail service must not hold the answer.
+  const client = new SESv2Client({ region: options.region, maxAttempts: 2 });
   return async (mail) => {
     const { subject, text, html } = renderInviteMail(mail);
     try {
@@ -62,6 +70,7 @@ export function createSesInviteMailer(options: {
             },
           },
         }),
+        { abortSignal: AbortSignal.timeout(8000) },
       );
       return true;
     } catch (err) {

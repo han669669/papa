@@ -27,7 +27,7 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 
 | Item | State |
 |---|---|
-| Invite emails through Amazon SES | In review. An invite is emailed from `han@heypapa.pro`; the link is still shown once to copy, and stays valid when the mail fails. Limit: 20 invites a workspace in 24 hours. Bounced and complaining addresses are suppressed; alarms at a 5% bounce rate and a 0.25% complaint rate. The live test mails the Amazon SES test mailbox only. After the merge deploys: run `npm run test:e2e:live`, then send one real invite to `han@heypapa.pro` and read it. |
+| Invite emails through Amazon SES | In review. An invite is emailed from `han@heypapa.pro`; the link is still shown once to copy, and stays valid when the mail fails. Limit: 20 invites a workspace in any 24 hours. Bounced and complaining addresses are suppressed; alarms at a 5% bounce rate and a 0.25% complaint rate. The live test mails the Amazon SES test mailbox only. After the merge deploys: run `npm run test:e2e:live`, then send one real invite to `han@heypapa.pro` and read it. |
 
 ## Next, in this order
 

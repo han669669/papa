@@ -21,6 +21,7 @@ const searchIndexQueueUrl = process.env.SEARCH_INDEX_QUEUE_URL;
 const mediaBucketName = process.env.MEDIA_BUCKET;
 const pixelFunctionName = process.env.PIXEL_FUNCTION_NAME;
 const mailFromAddress = process.env.MAIL_FROM_ADDRESS;
+const mailConfigurationSet = process.env.MAIL_CONFIGURATION_SET;
 const webAppUrl = process.env.WEB_APP_URL;
 
 const sfn = renderStateMachineArn ? new SFNClient({ region }) : undefined;
@@ -48,8 +49,9 @@ const app = createApp({
   store,
   webAppUrl,
   sendInviteMail:
-    mailFromAddress && webAppUrl
-      ? createSesInviteMailer({ region, fromAddress: mailFromAddress, configurationSet: process.env.MAIL_CONFIGURATION_SET })
+    // No configuration set, no mail: the set is what suppresses bounced addresses and needs TLS.
+    mailFromAddress && mailConfigurationSet && webAppUrl
+      ? createSesInviteMailer({ region, fromAddress: mailFromAddress, configurationSet: mailConfigurationSet })
       : undefined,
   enqueueRender:
     sfn && renderStateMachineArn

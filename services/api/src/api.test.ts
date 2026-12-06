@@ -1081,7 +1081,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
         headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
-    const name = 'Team <b>Studio</b>\nBcc: all@example.test';
+    const name = 'Team <b>Studio</b>\nBcc: all@example.test\u202E';
     const { org } = (await (await call("POST", "/v1/orgs", "owner-token", { name, slug: "mail-studio" })).json()) as { org: { id: string } };
     const invite = async (token: string, email: string) => {
       const res = await call("POST", `/v1/orgs/${org.id}/invites`, token, { email, role: "member" });
@@ -1098,6 +1098,10 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(rendered.html).toContain("Team &lt;b&gt;Studio&lt;/b&gt; Bcc:");
     expect(rendered.html).not.toContain("<b>");
     expect(rendered.text).toContain(sent[0]!.link);
+    expect(rendered.subject).not.toMatch(/\u202E/);
+    // A long name is cut between characters, never inside one.
+    const long = renderInviteMail({ ...sent[0]!, workspaceName: "🍋".repeat(100) });
+    expect(long.subject).toBe(`Join ${"🍋".repeat(80)} on Papa.`);
 
     // The mail service is down: the invite is made and the link works.
     mailWorks = false;

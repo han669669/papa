@@ -162,7 +162,7 @@ function memberNote(err: unknown, fallback: string): string {
   if (code === "email_unverified") return "Confirm your email address, then sign in again.";
   if (code === "already_member") return "You are in this workspace already.";
   if (code === "not_found") return "This invite has ended or was used. Ask for a new one.";
-  if (code === "rate_limited") return "This workspace made too many invites today. Try again tomorrow.";
+  if (code === "rate_limited") return "This workspace reached 20 invites in 24 hours. Try again later.";
   if (code === "forbidden") return "Your role cannot do this.";
   return fallback;
 }
