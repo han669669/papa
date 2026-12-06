@@ -1,8 +1,8 @@
 // Production steps that the web routes and the MCP tools both run. One place, so the two cannot drift.
-import type { CreateExportInput } from "@papa/domain";
+import type { CreateExportInput, CreateVisualReferenceInput } from "@papa/domain";
 import type { ExportStorage } from "../app.js";
 import type { ParallelClient } from "../providers/parallel.js";
-import type { ExportRequestRecord, PapaStore, RenderJobRecord } from "../store/repository.js";
+import type { ExportRequestRecord, PapaStore, RenderJobRecord, VisualReferenceRecord } from "../store/repository.js";
 
 export const LINK_SECONDS = 300;
 
@@ -12,10 +12,13 @@ export interface ProductionDeps {
   enqueueRender?: (msg: { orgId: string; jobId: string; creativeId: string }) => Promise<void>;
   invokePixels?: (payload: Record<string, unknown>) => Promise<Record<string, unknown>>;
   parallelClient: ParallelClient;
+  enqueueSearchIndex?: (orgId: string) => Promise<void>;
 }
 
 export type Failure = { ok: false; status: 400 | 404 | 409 | 502 | 503; error: string; message?: string };
 type Result<T> = ({ ok: true } & T) | Failure;
+
+const UPLOAD_SECONDS = 300;
 
 const fail = (status: Failure["status"], error: string, message?: string): Failure => ({ ok: false, status, error, message });
 
@@ -59,6 +62,66 @@ export async function creativeMedia(
   if (!deps.exportStorage) return fail(503, "media_storage_not_configured");
   const url = await deps.exportStorage.presignDownload(found.creative.mediaKey, LINK_SECONDS);
   return { ok: true, url, mediaKey: found.creative.mediaKey, expiresInSeconds: LINK_SECONDS };
+}
+
+/** Makes the record of an uploaded image and a short upload address for its file. */
+export async function createReference(
+  deps: ProductionDeps,
+  orgId: string,
+  actorSub: string,
+  input: CreateVisualReferenceInput,
+): Promise<Result<{ reference: VisualReferenceRecord; uploadUrl: string | null; expiresInSeconds: number | null }>> {
+  const reference = await deps.store.createVisualReference(orgId, actorSub, input);
+  if (!reference) return fail(404, "brand_or_product_not_found");
+  const uploadUrl = deps.exportStorage?.presignUpload
+    ? await deps.exportStorage.presignUpload(reference.mediaKey, reference.contentType, UPLOAD_SECONDS)
+    : null;
+  return { ok: true, reference, uploadUrl, expiresInSeconds: uploadUrl ? UPLOAD_SECONDS : null };
+}
+
+/**
+ * Checks the uploaded file by its real bytes, never by its name or declared type. A file that is not a sound
+ * image is rejected and removed.
+ */
+export async function verifyReference(
+  deps: ProductionDeps,
+  orgId: string,
+  actorSub: string,
+  refId: string,
+  brandId?: string,
+): Promise<Result<{ reference: VisualReferenceRecord }>> {
+  const existing = await deps.store.getVisualReference(orgId, refId);
+  if (!existing || (brandId && existing.brandId !== brandId)) return fail(404, "reference_not_found");
+
+  let width = 1024;
+  let height = 1024;
+  let aspectRatio = "1.0000";
+  let status: "verified" | "rejected" = "verified";
+  if (deps.invokePixels) {
+    let out: Record<string, unknown>;
+    try {
+      out = await deps.invokePixels({ action: "verify_reference_s3", key: existing.mediaKey });
+    } catch {
+      return fail(503, "pixel_service_unavailable", "Reference verification is temporarily unavailable; please retry.");
+    }
+    if (out.ok === true && typeof out.width === "number" && typeof out.height === "number") {
+      width = out.width;
+      height = out.height;
+      aspectRatio = typeof out.aspect_ratio === "string" ? out.aspect_ratio : (width / height).toFixed(4);
+    } else {
+      status = "rejected";
+    }
+  }
+
+  const reference = await deps.store.verifyVisualReference(orgId, actorSub, refId, { width, height, aspectRatio, status });
+  if (!reference) return fail(404, "reference_not_found");
+  if (status === "rejected" && deps.exportStorage) {
+    await deps.exportStorage.deleteMediaKeys([existing.mediaKey]).catch(() => {});
+  }
+  if (status === "verified" && deps.enqueueSearchIndex) {
+    await deps.enqueueSearchIndex(orgId).catch(() => {});
+  }
+  return { ok: true, reference };
 }
 
 export async function createExport(

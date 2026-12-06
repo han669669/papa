@@ -6,11 +6,13 @@ import { describe, expect, it, vi } from "vitest";
 import { canPromoteToFinal, OUTPUT_TARGETS } from "@papa/domain";
 import { createApp } from "./app.js";
 import { withTenantTx, type PapaDb } from "./db/rls.js";
+import { handleMcpMessage } from "./mcp/server.js";
 import { processRenderMessage } from "./render-worker.js";
 import { stripCopy, sceneKey } from "./recipe/house.js";
 import { buildSearchDocId, processSearchOutboxForOrg, sanitizeSearchDocument } from "./search-indexer.js";
 import { createTestEnvelopeVault, maskKeyHint } from "./security/kms-vault.js";
 import { renderInviteMail, type InviteMail } from "./providers/mail.js";
+import type { ProductionDeps } from "./services/production.js";
 import { INVITES_PER_DAY, MemoryPapaStore, type RenderJobRecord } from "./store/repository.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1055,6 +1057,67 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
   // ends or is switched off; an Admin who makes an Owner or removes one; a Member who invites; a person of another
   // workspace who lists, invites or removes; the last Owner who leaves or is demoted; a removed person who still gets in, or who comes back with an older open link; a role that changes between the check and the write;
   // a token or its hash returned by a list; an unverified email accepted.
+  // Ways an upload by an AI can fail: a read-only grant uploads; the file is not an image; the pixel service is down;
+  // the reference is in another workspace; an unverified image is treated as usable; a rejected file stays in storage.
+  it("lets an AI upload a product photo or a logo over MCP, and verifies the real bytes", async () => {
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const org = await store.createOrg("sub-owner", "owner@example.test", { name: "Upload Studio", slug: "upload-studio" });
+    const other = await store.createOrg("sub-other", "other@example.test", { name: "Other Studio", slug: "other-studio" });
+    const brand = await store.createBrand(org.id, "sub-owner", { name: "Cold Brew", slug: "cold-brew" });
+    const deleted: string[] = [];
+    let pixels: "sound" | "bad" | "down" = "sound";
+    const ctx = (orgId: string, scopeMode: string) => ({
+      orgId,
+      actorSub: "sub-owner",
+      grantId: "grant-1",
+      scopeMode,
+      store,
+      production: {
+        store,
+        parallelClient: { search: async () => ({ query: "", results: [] }) },
+        exportStorage: {
+          presignDownload: async (key: string) => `https://media.example.test/get/${key}`,
+          presignUpload: async (key: string, contentType: string) => `https://media.example.test/put/${key}?ct=${contentType}`,
+          deleteMediaKeys: async (keys: string[]) => void deleted.push(...keys),
+        },
+        invokePixels: async () => {
+          if (pixels === "down") throw new Error("down");
+          return pixels === "sound" ? { ok: true, width: 800, height: 1000 } : { ok: false };
+        },
+      } as unknown as ProductionDeps,
+    });
+    const tool = async (name: string, args: Record<string, unknown>, c = ctx(org.id, "owner_equivalent")) => {
+      const res = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, c);
+      const body = res.body as { result?: { content: Array<{ text: string }> }; error?: { code: number; message: string } };
+      return { error: body.error, data: body.result ? (JSON.parse(body.result.content[0]!.text) as { reference: Record<string, unknown>; uploadUrl?: string; expiresInSeconds?: number }) : undefined };
+    };
+    const logo = { brandId: brand.id, kind: "logo", label: "Logo, light", contentType: "image/png" };
+
+    expect((await tool("visual_reference_create", logo, ctx(org.id, "read_only"))).error?.code).toBe(-32001);
+
+    const made = await tool("visual_reference_create", logo);
+    expect(made.data?.reference.status).toBe("pending_upload");
+    expect(made.data?.uploadUrl).toBe(`https://media.example.test/put/${made.data?.reference.mediaKey}?ct=image/png`);
+    expect(made.data?.expiresInSeconds).toBe(300);
+    const refId = made.data!.reference.id as string;
+
+    expect((await tool("visual_reference_verify", { refId }, ctx(org.id, "read_only"))).error?.code).toBe(-32001);
+    expect((await tool("visual_reference_verify", { refId }, ctx(other.id, "owner_equivalent"))).error?.code).toBe(-32602);
+    pixels = "down";
+    expect((await tool("visual_reference_verify", { refId })).error?.code).toBe(-32603);
+    pixels = "sound";
+    const ok = await tool("visual_reference_verify", { refId });
+    expect(ok.data?.reference).toMatchObject({ status: "verified", width: 800, height: 1000 });
+    expect(deleted).toEqual([]);
+
+    // A file that is not a sound image is rejected, and its bytes are removed.
+    const second = await tool("visual_reference_create", { ...logo, label: "Logo, dark" });
+    pixels = "bad";
+    const bad = await tool("visual_reference_verify", { refId: second.data!.reference.id });
+    expect(bad.data?.reference.status).toBe("rejected");
+    expect(deleted).toEqual([second.data!.reference.mediaKey]);
+  });
+
   // Ways the invite email can fail: the mail service is down (the link must still work); a workspace is used to send
   // bulk mail; a workspace name carries markup or a line break into the mail; a Member triggers mail; the link in the
   // mail points at another host.

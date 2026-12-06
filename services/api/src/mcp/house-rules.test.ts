@@ -29,7 +29,7 @@ describe("house rules", () => {
 
   it("names only tools the Papa MCP server has", () => {
     const named = new Set(all.match(/\b[a-z]+_[a-z_]+\b/g));
-    const tools = ["rules_get", "brands_list", "brand_update", "products_list", "brand_facts_list", "brand_fact_add", "batch_create", "creatives_list", "creative_record_qa", "creative_set_approval", "creative_promote_final", "creative_render", "creative_media_url", "export_create", "research_search", "share_link_create", "visual_references_list", "visual_reference_create"];
+    const tools = ["rules_get", "brands_list", "brand_update", "products_list", "brand_facts_list", "brand_fact_add", "batch_create", "creatives_list", "creative_record_qa", "creative_set_approval", "creative_promote_final", "creative_render", "creative_media_url", "export_create", "research_search", "share_link_create", "visual_references_list", "visual_reference_create", "visual_reference_verify"];
     const values = ["warm_studio", "colour_block", "real_surface", "phone_photo", "top_down", "review_ready"];
     for (const n of named) expect([...tools, ...values].includes(n), n).toBe(true);
   });

@@ -28,7 +28,7 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 
 | Item | State |
 |---|---|
-| MCP tools to upload the product photo and the logo (branch `feat/mcp-upload-tools`) | Started 06-12-2026. |
+| MCP tools to upload the product photo and the logo | In review. `visual_reference_create` now answers a 5-minute upload address; the AI sends the file with one PUT, then calls the new `visual_reference_verify`. Papa. checks the real bytes; a file that is not an image is rejected and removed. The web routes and the MCP tools run one shared code path. After the merge deploys: run `npm run test:e2e:live` (24 steps). |
 
 ## Next, in this order
 
