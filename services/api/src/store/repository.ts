@@ -548,7 +548,7 @@ export class MemoryPapaStore implements PapaStore {
   private memberships: MembershipRecord[] = [];
   /** Per removed person: the invites that existed at the removal. None of them can bring the person back. */
   private barredInvites = new Map<string, Set<string>>();
-  private invitesList: Array<InviteRecord & { tokenHash: string }> = [];
+  private invitesList: Array<InviteRecord & { tokenHash: string; invitedBy: string }> = [];
   private brands: BrandRecord[] = [];
   private products: ProductRecord[] = [];
   private facts: BrandFactRecord[] = [];
@@ -1054,9 +1054,10 @@ export class MemoryPapaStore implements PapaStore {
     if (this.isLastOwner(orgId, target)) return "last_owner";
     target.status = "removed";
     this.barredInvites.set(`${orgId}:${targetSub}`, new Set(this.invitesList.filter((i) => i.orgId === orgId).map((i) => i.id)));
-    // An open invite for this person would let them back in with no new decision.
+    // An open invite for this person, or one this person made, would let them back in with no new decision.
     for (const i of this.invitesList) {
-      if (i.orgId === orgId && i.email === target.email.toLowerCase() && i.status === "pending") i.status = "revoked";
+      const theirs = i.email === target.email.toLowerCase() || i.invitedBy === targetSub;
+      if (i.orgId === orgId && theirs && i.status === "pending") i.status = "revoked";
     }
     this.logAudit(orgId, "member.remove", "member", targetSub, "ok", { actorSub, role: target.role });
     return { ...target };
@@ -1091,7 +1092,7 @@ export class MemoryPapaStore implements PapaStore {
       expiresAt: new Date(now + INVITE_TTL_MS).toISOString(),
       createdAt: new Date(now).toISOString(),
     };
-    this.invitesList.unshift({ ...invite, tokenHash: hashShareToken(rawToken) });
+    this.invitesList.unshift({ ...invite, tokenHash: hashShareToken(rawToken), invitedBy: actorSub });
     this.logAudit(orgId, "invite.create", "invite", invite.id, "ok", { actorSub, role: input.role });
     return { invite, rawToken };
   }
@@ -2514,11 +2515,17 @@ export class PgPapaStore implements PapaStore {
         .returning();
       if (!row) return null;
       if (change.status === "removed") {
-        // An open invite for this person would let them back in with no new decision.
+        // An open invite for this person, or one this person made, would let them back in with no new decision.
         await tx
           .update(orgInvites)
           .set({ status: "revoked" })
-          .where(and(eq(orgInvites.orgId, orgId), eq(orgInvites.email, target.email.toLowerCase()), eq(orgInvites.status, "pending")));
+          .where(
+            and(
+              eq(orgInvites.orgId, orgId),
+              or(eq(orgInvites.email, target.email.toLowerCase()), eq(orgInvites.invitedBy, targetSub)),
+              eq(orgInvites.status, "pending"),
+            ),
+          );
       }
       const { action, metadata } = audit(target);
       await tx.insert(auditEvents).values({ orgId, action, targetType: "member", targetId: targetSub, outcome: "ok", metadata });

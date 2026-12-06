@@ -1165,9 +1165,15 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect((await accept("again-token", otherAddressLink.body.token!)).status).toBe(404);
     people["again-token"] = { sub: "user-again", email: "again@example.test" };
     // A new invite, made after the removal, lets them in again.
-    const freshLink = await invite("owner-token", "again@example.test", "member");
+    const freshLink = await invite("owner-token", "again@example.test", "admin");
     expect((await accept("again-token", freshLink.body.token!)).status).toBe(200);
-    expect((await call("DELETE", `${base}/members/user-again`, "again-token")).status).toBe(200);
+
+    // A removed person's own invites end too. They cannot come back through a link they made for a second address.
+    people["second-token"] = { sub: "user-second", email: "second@example.test" };
+    const selfMadeLink = await invite("again-token", "second@example.test", "member");
+    expect(selfMadeLink.status).toBe(201);
+    expect((await call("DELETE", `${base}/members/user-again`, "owner-token")).status).toBe(200);
+    expect((await accept("second-token", selfMadeLink.body.token!)).status).toBe(404);
 
     // The workspace keeps one Owner.
     expect((await call("DELETE", `${base}/members/user-owner`, "owner-token")).status).toBe(409);
