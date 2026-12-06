@@ -148,6 +148,8 @@ export const CampaignStatusSchema = z.enum(["active", "archived"]);
 export type CampaignStatus = z.infer<typeof CampaignStatusSchema>;
 
 export const CreateCampaignInputSchema = z.object({
+  /** Made by the caller. A request sent again with the same id answers the campaign it made the first time. */
+  id: z.string().uuid().optional(),
   brandId: z.string().uuid(),
   productId: z.string().uuid(),
   name: z.string().trim().min(2).max(140),

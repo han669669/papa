@@ -313,6 +313,7 @@ export function App() {
   const [batchLook, setBatchLook] = useState<Look>("warm_studio");
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const briefInFlight = useRef(false);
+  const campaignAttempt = useRef<{ key: string; id: string } | null>(null);
   // "" is no campaign, NEW_CAMPAIGN makes one with the brief, any other value is a campaign id.
   const [batchCampaign, setBatchCampaign] = useState("");
   const [campaignName, setCampaignName] = useState("");
@@ -786,38 +787,25 @@ export function App() {
           return;
         }
         try {
+          // One id for one campaign: a second try after a lost answer sends the same id and gets the same campaign.
+          const key = `${targetProduct.id}|${campaignMarket}|${name}`;
+          if (campaignAttempt.current?.key !== key) campaignAttempt.current = { key, id: crypto.randomUUID() };
           const made = await api.createCampaign(activeOrgId, {
+            id: campaignAttempt.current.id,
             brandId: targetProduct.brandId,
             productId: targetProduct.id,
             name,
             targetMarket: campaignMarket,
           });
           if (authSessionRef.current !== sid) return;
+          campaignAttempt.current = null;
           campaignId = made.campaign.id;
           // Kept even if the brief then fails, so a second try does not make the campaign twice.
-          setCampaigns((prev) => [made.campaign, ...prev]);
+          setCampaigns((prev) => [made.campaign, ...prev.filter((c) => c.id !== made.campaign.id)]);
           setBatchCampaign(made.campaign.id);
           setCampaignName("");
         } catch {
-          // The answer may be lost after the campaign was saved. Read the list, so a second try uses that campaign
-          // and does not make it twice.
-          const listed = await api.listCampaigns(activeOrgId).catch(() => null);
-          if (authSessionRef.current !== sid) return;
-          const saved = listed?.campaigns.find(
-            (c) =>
-              c.productId === targetProduct.id &&
-              c.name === name &&
-              c.targetMarket === campaignMarket &&
-              c.status === "active",
-          );
-          if (listed) setCampaigns(listed.campaigns);
-          if (saved) {
-            setBatchCampaign(saved.id);
-            setCampaignName("");
-          }
-          setAuthStatusNote(
-            saved ? "The campaign is saved. Tap Make drafts again." : "Couldn't save the campaign. Try again.",
-          );
+          if (authSessionRef.current === sid) setAuthStatusNote("Couldn't save the campaign. Try again.");
           return;
         }
       }

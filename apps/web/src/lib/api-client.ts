@@ -286,7 +286,7 @@ export class PapaApiClient {
 
   createCampaign(
     orgId: string,
-    input: { brandId: string; productId: string; name: string; targetMarket: TargetMarket },
+    input: { id: string; brandId: string; productId: string; name: string; targetMarket: TargetMarket },
   ) {
     return this.request<{ campaign: Campaign }>(`/v1/orgs/${orgId}/campaigns`, {
       method: "POST",

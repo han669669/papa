@@ -1242,6 +1242,15 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect((await call("GET", `${base}/campaigns`, "a")).body.campaigns.map((c: { id: string }) => c.id)).toEqual([campaign.id]);
     expect((await call("GET", `${base}/campaigns?brandId=${brand2.id}`, "a")).body.campaigns).toEqual([]);
 
+    // A request sent again with the same id makes one campaign. Another workspace's id is not answered.
+    const twiceId = "11111111-1111-4111-8111-111111111111";
+    const once = await call("POST", `${base}/campaigns`, "a", { ...input, id: twiceId, name: "Sent twice" });
+    const twice = await call("POST", `${base}/campaigns`, "a", { ...input, id: twiceId, name: "Sent twice" });
+    expect([once.status, twice.status, twice.body.campaign.id]).toEqual([201, 201, twiceId]);
+    expect((await store.listCampaigns(org.id)).filter((c) => c.name === "Sent twice").length).toBe(1);
+    expect((await call("POST", `${base}/campaigns`, "a", { ...input, id: otherCampaign.id })).status).toBe(404);
+    expect((await store.listCampaigns(other.id)).map((c) => c.name)).toEqual(["Tea time"]);
+
     // 2 and 3.
     const brief = { brandId: brand.id, productId: product.id, treatment: "wild", title: "Ice", prompt: "A bottle on wet stone with ice" };
     const inCampaign = await call("POST", `${base}/batches`, "a", { ...brief, campaignId: campaign.id });
@@ -1287,7 +1296,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect((await tool("campaign_update", { campaignId: campaign.id })).error?.code).toBe(-32602);
     const viaMcp = (await tool("campaign_create", mcpInput)).data!.campaign;
     expect(viaMcp).toMatchObject({ name: "From an AI", targetMarket: "GB", status: "active" });
-    expect((await tool("campaign_list", {}, "read_only")).data!.campaigns.map((c) => c.id).sort()).toEqual([campaign.id, viaMcp.id].sort());
+    expect((await tool("campaign_list", {}, "read_only")).data!.campaigns.map((c) => c.id).sort()).toEqual([campaign.id, twiceId, viaMcp.id].sort());
     const { rulesVersion } = (await tool("rules_get", {})).data!;
     const mcpBrief = { ...brief, rulesVersion };
     expect((await tool("batch_create", { ...mcpBrief, campaignId: viaMcp.id })).data!.batch.campaignId).toBe(viaMcp.id);
@@ -1297,8 +1306,8 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
 
     // 7.
     const snapshot = (await store.buildExportBundle(org.id, "org_snapshot", null)) as unknown as { campaigns: Array<{ id: string }> };
-    expect(snapshot.campaigns.map((c) => c.id).sort()).toEqual([campaign.id, viaMcp.id].sort());
-    expect((await store.listAuditEvents(org.id)).filter((e) => e.action.startsWith("campaign.")).length).toBe(6);
+    expect(snapshot.campaigns.map((c) => c.id).sort()).toEqual([campaign.id, twiceId, viaMcp.id].sort());
+    expect((await store.listAuditEvents(org.id)).filter((e) => e.action.startsWith("campaign.")).length).toBe(7);
 
     const migration = readFileSync(path.join(__dirname, "db/migrations/0009_campaigns.sql"), "utf8");
     expect(migration).toContain("ALTER TABLE campaigns FORCE ROW LEVEL SECURITY");

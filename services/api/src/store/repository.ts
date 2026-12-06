@@ -833,8 +833,13 @@ export class MemoryPapaStore implements PapaStore {
       (p) => p.orgId === orgId && p.id === input.productId && p.brandId === input.brandId,
     );
     if (!product) return null;
+    if (input.id) {
+      const sameId = this.campaignsList.find((c) => c.id === input.id);
+      // The request came again. An id of another workspace, or of another product, is not answered.
+      if (sameId) return sameId.orgId === orgId && sameId.productId === input.productId ? sameId : null;
+    }
     const now = new Date().toISOString();
-    const campaign: CampaignRecord = { id: randomUUID(), orgId, ...input, status: "active", createdAt: now, updatedAt: now };
+    const campaign: CampaignRecord = { ...input, id: input.id ?? randomUUID(), orgId, status: "active", createdAt: now, updatedAt: now };
     this.campaignsList.unshift(campaign);
     this.logAudit(orgId, "campaign.create", "campaign", campaign.id, "ok", { actorSub, targetMarket: input.targetMarket });
     return campaign;
@@ -2094,8 +2099,16 @@ export class PgPapaStore implements PapaStore {
         )
         .limit(1);
       if (prod.length === 0) return null;
-      const [row] = await tx.insert(campaigns).values({ orgId, ...input }).returning();
-      if (!row) throw new Error("Failed to insert campaign.");
+      const [row] = await tx.insert(campaigns).values({ orgId, ...input }).onConflictDoNothing({ target: campaigns.id }).returning();
+      if (!row) {
+        // The id is taken: the request came again. An id of another workspace is not seen here, so it answers null.
+        const [again] = await tx
+          .select()
+          .from(campaigns)
+          .where(and(eq(campaigns.orgId, orgId), eq(campaigns.id, input.id ?? ""), eq(campaigns.productId, input.productId)))
+          .limit(1);
+        return again ? campaignOf(again) : null;
+      }
       await tx.insert(auditEvents).values({
         orgId,
         action: "campaign.create",
