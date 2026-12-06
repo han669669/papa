@@ -14,7 +14,7 @@ import { buildSearchDocId, processSearchOutboxForOrg, sanitizeSearchDocument } f
 import { createTestEnvelopeVault, maskKeyHint } from "./security/kms-vault.js";
 import { renderInviteMail, type InviteMail } from "./providers/mail.js";
 import type { ProductionDeps } from "./services/production.js";
-import { INVITES_PER_DAY, MemoryPapaStore, type CampaignRecord, type ChangeRequestRecord, type CreatedBatch, type RenderJobRecord } from "./store/repository.js";
+import { INVITES_PER_DAY, MemoryPapaStore, type CampaignRecord, type ChangeRequestRecord, type CreatedBatch, type CreativeRecord, type RenderJobRecord } from "./store/repository.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -1459,6 +1459,244 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(migration).toContain("ALTER TABLE change_requests FORCE ROW LEVEL SECURITY");
     expect(migration).toContain("FOREIGN KEY (org_id, creative_id) REFERENCES creatives (org_id, id) ON DELETE CASCADE");
     for (const kind of ChangeCategorySchema.options) expect(migration).toContain(`'${kind}'`);
+  });
+
+  it("gives a draft one refinement round, keeps the image before it, and makes the new image from the revised brief", async () => {
+    // Ways this can fail, written before the code:
+    // 1. A round starts with no fal key, no product photo, no image yet, on a final, or while an image is being made.
+    // 2. A second round is taken, or two requests at once both take the one round.
+    // 3. Words are given for an ad with no words; nothing is given; the scene is too short.
+    // 4. A change request of another ad, of another workspace, or one already done is named: the round must save nothing.
+    // 5. The new image is made from the old scene or words, or the revised words reach the image model.
+    // 6. The image before the round is deleted by the worker, or is missing from the workspace deletion.
+    // 7. A final is made with the brief's words and not the approved draft's revised words.
+    // 8. A Member's outsider, or a read-only AI, starts a round. An AI skips the house rules.
+    // 9. The round is missing from Activity, or Activity holds the revised words.
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const enqueued: Array<{ orgId: string; jobId: string; creativeId: string }> = [];
+    const refusedWords: string[] = [];
+    const production = {
+      store,
+      // The pixel step refuses a headline it cannot place. Here: one that holds "###".
+      invokePixels: async (payload: Record<string, unknown>) => {
+        const placeable = !String(payload.headline).includes("###");
+        if (!placeable) refusedWords.push(String(payload.headline));
+        return { ok: true, placeable };
+      },
+      enqueueRender: async (msg: { orgId: string; jobId: string; creativeId: string }) => {
+        enqueued.push(msg);
+      },
+      exportStorage: {
+        async writeArtifact() {},
+        async presignDownload(key: string) {
+          return `https://s3.example.test/${key}?sig=presigned`;
+        },
+        async deleteMediaKeys() {},
+      },
+    };
+    const app = createApp({
+      stage: "test",
+      region: "ap-southeast-2",
+      store,
+      enqueueRender: production.enqueueRender,
+      invokePixels: production.invokePixels,
+      exportStorage: production.exportStorage,
+      verifyToken: async (token) => ({ sub: `user-${token}`, scope: "papa/org" }),
+      resolveVerifiedEmail: async (token) => `${token}@example.test`,
+    });
+    type Body = { org: { id: string }; error: string; message: string; creative: CreativeRecord; job: { id: string }; url: string; mediaKey: string };
+    const call = async (method: string, path: string, token: string, body?: unknown) => {
+      const res = await app.request(`https://api.example.test${path}`, {
+        method,
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      return { status: res.status, body: (await res.json()) as Body };
+    };
+    const org = (await call("POST", "/v1/orgs", "a", { name: "Refine Studio", slug: "refine-studio" })).body.org;
+    const other = (await call("POST", "/v1/orgs", "b", { name: "Other Refine", slug: "other-refine" })).body.org;
+    const brand = await store.createBrand(org.id, "user-a", { name: "Cold Brew", slug: "cold-brew" });
+    const product = (await store.createProduct(org.id, "user-a", { brandId: brand.id, name: "Bottle", slug: "bottle", summary: "" }))!;
+    const briefInput = { brandId: brand.id, productId: product.id, treatment: "headline" as const, title: "Brief", headline: "Steeped 18 hours.", subline: "Poured over ice.", prompt: "A bottle on wet black stone", verifiedFactIds: [] };
+    const { batch, draft } = (await store.createBatch(org.id, "user-a", briefInput)) as CreatedBatch;
+    const wild = (await store.createBatch(org.id, "user-a", { ...briefInput, treatment: "wild", headline: undefined, subline: undefined, title: "Wild" })) as CreatedBatch;
+    const base = `/v1/orgs/${org.id}`;
+    const refine = (id: string, body: unknown, token = "a") => call("POST", `${base}/creatives/${id}/refine`, token, body);
+    const revised = { scene: "The bottle on pale sand in morning light", headline: "Brewed slow." , subline: "" };
+
+    // The worker, with a fake image model, fake storage and fake pixel steps.
+    const prompts: string[] = [];
+    const composed: Record<string, unknown>[] = [];
+    const deleted: string[] = [];
+    const worker = {
+      store,
+      falClient: {
+        async renderFourByFive(_key: string, req: { prompt: string; stage: "draft" | "final" }) {
+          prompts.push(req.prompt);
+          return { imageUrl: "https://cdn.example.test/x.png", width: 1024, height: 1280, stage: req.stage };
+        },
+      },
+      fetchImageBytes: async () => ({ bytes: new Uint8Array([137, 80, 78, 71]), contentType: "image/png" }),
+      uploadMedia: async () => {},
+      readMedia: async () => ({ bytes: new Uint8Array([137, 80, 78, 71]), contentType: "image/png" }),
+      deleteMedia: async (key: string) => {
+        deleted.push(key);
+      },
+      invokePixels: async (payload: Record<string, unknown>) => {
+        if (payload.action === "compose_s3") composed.push(payload);
+        return { ok: true, passes_product_lock: true, placeable: true, copy_exact: true };
+      },
+    };
+    const renderNext = async () => processRenderMessage(worker, enqueued.shift()!);
+    const read = async (id: string) => (await store.listCreatives(org.id)).find((c) => c.id === id)!;
+
+    // 1.
+    expect((await refine(draft.id, revised)).body.error).toBe("byok_key_missing");
+    await store.storeByokKey(org.id, "user-a", { provider: "fal", apiKey: "fal_key_1234567890" });
+    expect((await refine(draft.id, revised)).body.error).toBe("product_photo_missing");
+    const photo = (await store.createVisualReference(org.id, "user-a", { brandId: brand.id, productId: product.id, kind: "product_lock", label: "Bottle", contentType: "image/png" }))!;
+    await store.verifyVisualReference(org.id, "user-a", photo.id, { width: 1024, height: 1280, aspectRatio: "4:5", status: "verified" });
+    expect((await refine(draft.id, revised)).body.error).toBe("no_image");
+    expect((await call("POST", `${base}/creatives/${draft.id}/render`, "a")).status).toBe(202);
+    expect((await refine(draft.id, revised)).body.error).toBe("render_in_progress");
+    await renderNext();
+    const before = (await read(draft.id)).mediaKey!;
+    expect(prompts[0]).toContain("A bottle on wet black stone");
+    expect(composed[0]).toMatchObject({ headline: "Steeped 18 hours.", subline: "Poured over ice." });
+
+    // 3. and 8.
+    expect((await refine(draft.id, {})).status).toBe(400);
+    expect((await refine(draft.id, { scene: "short" })).status).toBe(400);
+    expect((await refine(draft.id, { headline: "x" })).status).toBe(400);
+    expect((await refine(draft.id, revised, "b")).status).toBe(403);
+    // Another workspace with its own key and photo still cannot reach this draft.
+    await store.storeByokKey(other.id, "user-b", { provider: "fal", apiKey: "fal_key_other_123456" });
+    const otherBrand = await store.createBrand(other.id, "user-b", { name: "Tea", slug: "tea" });
+    const otherProduct = (await store.createProduct(other.id, "user-b", { brandId: otherBrand.id, name: "Tin", slug: "tin", summary: "" }))!;
+    const otherPhoto = (await store.createVisualReference(other.id, "user-b", { brandId: otherBrand.id, productId: otherProduct.id, kind: "product_lock", label: "Tin", contentType: "image/png" }))!;
+    await store.verifyVisualReference(other.id, "user-b", otherPhoto.id, { width: 1024, height: 1280, aspectRatio: "4:5", status: "verified" });
+    const crossed = await call("POST", `/v1/orgs/${other.id}/creatives/${draft.id}/refine`, "b", revised);
+    expect([crossed.status, crossed.body.error]).toEqual([404, "not_found"]);
+    // Words the font cannot place are refused before the round is used.
+    const unplaceable = await refine(draft.id, { headline: "Brewed ### slow." });
+    expect([unplaceable.status, unplaceable.body.error, refusedWords]).toEqual([400, "copy_not_placeable", ["Brewed ### slow."]]);
+    expect((await call("GET", `${base}/creatives/${draft.id}/media?version=oldest`, "a")).status).toBe(400);
+    expect(await read(draft.id)).toMatchObject({ refinementRound: 0, refinedHeadline: null, mediaKey: before });
+
+    // 4. Points are asked, one is marked done. A round that names a wrong one saves nothing.
+    await store.setCreativeApproval(org.id, "user-a", draft.id, { approvalState: "changes_requested", changes: [{ category: "lighting" }, { category: "headline" }, { category: "colour" }] });
+    const points = await store.listChangeRequests(org.id, { creativeId: draft.id });
+    const [lighting, headline, colour] = ["lighting", "headline", "colour"].map((k) => points.find((r) => r.category === k)!);
+    await store.resolveChangeRequest(org.id, "user-a", colour!.id, "done");
+    for (const wrong of [colour!.id, randomUUID()]) {
+      const refused = await refine(draft.id, { ...revised, changeRequestIds: [lighting!.id, wrong] });
+      expect([refused.status, refused.body.error]).toEqual([400, "change_request_not_found"]);
+    }
+    expect(await read(draft.id)).toMatchObject({ refinementRound: 0, refinedScene: null, previousMediaKey: null, mediaKey: before });
+    expect((await store.listChangeRequests(org.id, { creativeId: draft.id })).filter((r) => r.status === "open").length).toBe(2);
+    expect(enqueued).toEqual([]);
+
+    // The round. Two requests at once: one takes it.
+    const both = await Promise.all([
+      refine(draft.id, { ...revised, changeRequestIds: [lighting!.id, headline!.id] }),
+      refine(draft.id, { ...revised, changeRequestIds: [lighting!.id, headline!.id] }),
+    ]);
+    expect(both.map((r) => r.status).sort()).toEqual([202, 409]);
+    expect(enqueued.length).toBe(1);
+    const round = both.find((r) => r.status === 202)!.body.creative;
+    // The ask for changes was on the earlier image. The round ends that decision.
+    expect(round).toMatchObject({ refinementRound: 1, refinedScene: revised.scene, refinedHeadline: "Brewed slow.", refinedSubline: "", previousMediaKey: before, productionState: "queued", approvalState: "pending", approvalNote: null });
+    expect((await store.listChangeRequests(org.id, { creativeId: draft.id })).map((r) => r.status)).toEqual(["done", "done", "done"]);
+
+    // While the new image is being made, no decision lands on the earlier one: it is about to go.
+    for (const approvalState of ["approved", "changes_requested", "rejected"]) {
+      const early = await call("POST", `${base}/creatives/${draft.id}/approval`, "a", { approvalState, reviewedMediaKey: before });
+      expect([early.status, early.body.error]).toEqual([409, "stale_image"]);
+    }
+
+    // 5. and 6. The new image comes from the revised scene and words. The image before it stays.
+    await renderNext();
+    // A copy: the store hands back its own record, which later steps change.
+    const after = { ...(await read(draft.id)) };
+    expect(after.mediaKey).not.toBe(before);
+    expect(after).toMatchObject({ previousMediaKey: before, approvalState: "pending", productionState: "review_ready" });
+    expect(prompts[1]).toContain("The bottle on pale sand in morning light");
+    expect(prompts[1]).not.toContain("wet black stone");
+    expect(prompts[1]).not.toContain("Brewed slow.");
+    expect(composed[1]!.headline).toBe("Brewed slow.");
+    expect(composed[1]!.subline).toBeUndefined();
+    expect(deleted).not.toContain(before);
+    const current = await call("GET", `${base}/creatives/${draft.id}/media`, "a");
+    const previous = await call("GET", `${base}/creatives/${draft.id}/media?version=previous`, "a");
+    expect([current.body.mediaKey, previous.body.mediaKey]).toEqual([after.mediaKey, before]);
+    expect((await call("GET", `${base}/creatives/${wild.draft.id}/media?version=previous`, "a")).status).toBe(404);
+    expect((await store.collectOrgMediaKeys(org.id)).sort()).toEqual(expect.arrayContaining([before, after.mediaKey!]));
+
+    // 2. The one round is used. A plain "make again" still works, keeps the revised brief and the image before the round.
+    const second = await refine(draft.id, { scene: "Another scene for the bottle" });
+    expect([second.status, second.body.error]).toEqual([409, "refinement_used"]);
+    expect((await call("POST", `${base}/creatives/${draft.id}/render`, "a")).status).toBe(202);
+    await renderNext();
+    expect(prompts[2]).toContain("pale sand");
+    expect(deleted).toContain(after.mediaKey);
+    expect(deleted).not.toContain(before);
+    expect((await read(draft.id)).previousMediaKey).toBe(before);
+
+    // 7. The final takes the approved draft's revised words. A final cannot be refined.
+    const shown = (await read(draft.id)).mediaKey!;
+    await store.setCreativeApproval(org.id, "user-a", draft.id, { approvalState: "approved", reviewedMediaKey: shown });
+    const promoted = await store.promoteToFinal(org.id, "user-a", draft.id);
+    expect(promoted.ok).toBe(true);
+    const finalId = promoted.ok ? promoted.finalCreative.id : "";
+    expect((await refine(finalId, revised)).body.error).toBe("not_draft");
+    expect((await call("POST", `${base}/creatives/${finalId}/render`, "a")).status).toBe(202);
+    await renderNext();
+    expect(composed.at(-1)).toMatchObject({ headline: "Brewed slow." });
+    expect(composed.at(-1)!.subline).toBeUndefined();
+    expect((await refine(finalId, revised)).body.error).toBe("not_draft");
+
+    // 3. An ad with no words takes a scene only.
+    expect((await call("POST", `${base}/creatives/${wild.draft.id}/render`, "a")).status).toBe(202);
+    await renderNext();
+    expect((await refine(wild.draft.id, { headline: "Words here" })).body.error).toBe("no_headline");
+    expect((await refine(wild.draft.id, { scene: "The bottle in a field of ice" })).status).toBe(202);
+    enqueued.length = 0;
+
+    // 8. Over MCP: the house rules first, no read-only AI, and the same one round.
+    const tool = async (name: string, args: Record<string, unknown>, scopeMode = "owner_equivalent") => {
+      const ctx = { orgId: org.id, actorSub: "agent-1", actorRole: "owner" as const, grantId: "grant-1", scopeMode, store, production: production as unknown as ProductionDeps };
+      const res = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, ctx);
+      const answer = res.body as { result?: { content: Array<{ text: string }> }; error?: { code: number; message: string } };
+      type Data = { rulesVersion: string; creative: CreativeRecord; mediaKey: string };
+      return { error: answer.error, data: answer.result ? (JSON.parse(answer.result.content[0]!.text) as Data) : undefined };
+    };
+    const { rulesVersion } = (await tool("rules_get", {})).data!;
+    const second2 = (await store.createBatch(org.id, "user-a", { ...briefInput, title: "For the AI" })) as CreatedBatch;
+    expect((await call("POST", `${base}/creatives/${second2.draft.id}/render`, "a")).status).toBe(202);
+    await renderNext();
+    const mcpArgs = { creativeId: second2.draft.id, scene: "The bottle on a cafe counter at noon" };
+    expect((await tool("creative_refine", mcpArgs)).error?.message).toMatch(/rules/i);
+    expect((await tool("creative_refine", { ...mcpArgs, rulesVersion }, "read_only")).error?.code).toBe(-32001);
+    expect((await tool("creative_refine", { creativeId: second2.draft.id, rulesVersion })).error?.code).toBe(-32602);
+    const viaMcp = (await tool("creative_refine", { ...mcpArgs, rulesVersion })).data!.creative;
+    expect(viaMcp).toMatchObject({ refinementRound: 1, refinedScene: mcpArgs.scene, refinedHeadline: null });
+    expect((await tool("creative_refine", { ...mcpArgs, rulesVersion })).error?.message).toMatch(/being made/);
+    await renderNext();
+    expect((await tool("creative_refine", { ...mcpArgs, rulesVersion })).error?.message).toMatch(/one included round/);
+    expect((await tool("creative_media_url", { creativeId: second2.draft.id, version: "previous" })).data!.mediaKey).toBe(viaMcp.previousMediaKey);
+    expect((await tool("creative_media_url", { creativeId: second2.draft.id, version: "first" })).error?.code).toBe(-32602);
+
+    // 9. Activity names what changed, never the words.
+    const rounds = (await store.listAuditEvents(org.id, 200)).filter((e) => e.action === "creative.refine");
+    expect(rounds.length).toBe(3);
+    expect(rounds.at(-1)!.metadata).toMatchObject({ actorSub: "user-a", changed: ["scene", "headline", "subline"], changeRequests: 2 });
+    expect(JSON.stringify(rounds)).not.toMatch(/pale sand|Brewed slow/);
+
+    // The database file: columns only, and at most one round.
+    const migration = readFileSync(new URL("./db/migrations/0011_refinement_round.sql", import.meta.url), "utf8");
+    expect(migration).toContain("CHECK (refinement_round BETWEEN 0 AND 1)");
+    expect(migration).toContain("ADD COLUMN IF NOT EXISTS previous_media_key text");
+    expect(batch.id).toBe(draft.batchId);
   });
 
   it("emails the invite, keeps the link when mail fails, and limits invites a day", async () => {

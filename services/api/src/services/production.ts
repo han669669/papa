@@ -1,9 +1,18 @@
 // Production steps that the web routes and the MCP tools both run. One place, so the two cannot drift.
 import { randomUUID } from "node:crypto";
-import type { CreateExportInput, CreateVisualReferenceInput } from "@papa/domain";
+import type { CreateExportInput, CreateVisualReferenceInput, RefineCreativeInput } from "@papa/domain";
 import type { ExportStorage } from "../app.js";
 import type { ParallelClient } from "../providers/parallel.js";
-import type { ExportRequestRecord, PapaStore, RenderJobRecord, VisualReferenceRecord } from "../store/repository.js";
+import {
+  briefOf,
+  refinedWords,
+  type CreativeRecord,
+  type ExportRequestRecord,
+  type PapaStore,
+  type RefineRefusal,
+  type RenderJobRecord,
+  type VisualReferenceRecord,
+} from "../store/repository.js";
 
 export const LINK_SECONDS = 300;
 
@@ -52,17 +61,88 @@ export async function queueRender(
   return { ok: true, job };
 }
 
-/** A short-lived link to the image, with the key that an approval must name. */
+const REFINE_REFUSED: Record<Exclude<RefineRefusal, "not_found">, [400 | 409, string]> = {
+  not_draft: [409, "Only a draft can be refined. Refine the draft, approve it, then make the final again."],
+  no_image: [409, "Make the image first. A round changes an image that exists."],
+  round_used: [409, "This draft has had its one included round."],
+  busy: [409, "This image is being made. Wait until it is ready or failed."],
+  no_headline: [400, "This kind of ad has no words. Change the scene."],
+  change_request_not_found: [400, "Name only open change requests of this ad."],
+};
+
+/**
+ * One refinement round on a draft. The same gates as a plain render (the workspace's own fal key, a verified
+ * product photo), then the round and its image job are saved together.
+ */
+export async function refineCreative(
+  deps: ProductionDeps,
+  orgId: string,
+  actorSub: string,
+  creativeId: string,
+  input: RefineCreativeInput,
+): Promise<Result<{ job: RenderJobRecord; creative: CreativeRecord }>> {
+  const { store } = deps;
+  if (!(await store.getDecryptedByokKey(orgId, "fal"))) {
+    return fail(400, "byok_key_missing", "Configure a fal.ai BYOK API key first.");
+  }
+  const target = await store.getCreativeWithBatch(orgId, creativeId);
+  if (!target) return fail(404, "not_found");
+  if (!(await store.getProductLockReference(orgId, target.batch.productId))) {
+    return fail(409, "product_photo_missing", "Add and verify a product photo first.");
+  }
+  // Ask before the round is used: words the font cannot draw or fit would waste it.
+  if (deps.invokePixels && (input.headline !== undefined || input.subline !== undefined)) {
+    const words = briefOf(
+      { ...target.creative, ...refinedWords(input) },
+      target.batch,
+    );
+    if (words.headline) {
+      let copy: Record<string, unknown>;
+      try {
+        copy = await deps.invokePixels({
+          action: "check_copy",
+          headline: words.headline,
+          ...(words.subline ? { subline: words.subline } : {}),
+        });
+      } catch {
+        return fail(503, "pixel_service_unavailable", "The words could not be checked. Try again.");
+      }
+      if (copy.placeable !== true) {
+        return fail(400, "copy_not_placeable", "The headline has a character or a word that cannot be placed. Change it.");
+      }
+    }
+  }
+  const refined = await store.refineCreative(orgId, actorSub, creativeId, input);
+  if (refined === "not_found") return fail(404, "not_found");
+  if (typeof refined === "string") {
+    const [status, message] = REFINE_REFUSED[refined];
+    return fail(status, refined === "round_used" ? "refinement_used" : refined === "busy" ? "render_in_progress" : refined, message);
+  }
+  if (deps.enqueueRender) {
+    try {
+      await deps.enqueueRender({ orgId, jobId: refined.job.id, creativeId });
+    } catch {
+      // The round is saved. "Make the image again" then makes it from the revised scene and words.
+      await store.failRenderJob(orgId, refined.job.id, creativeId, "Failed to enqueue render job.");
+      return fail(502, "queue_error", "The round is saved, but the image did not start. Make the image again.");
+    }
+  }
+  return { ok: true, ...refined };
+}
+
+/** A short-lived link to the image, with the key that an approval must name. "previous" is the image before the refinement round. */
 export async function creativeMedia(
   deps: ProductionDeps,
   orgId: string,
   creativeId: string,
+  version: "current" | "previous" = "current",
 ): Promise<Result<{ url: string; mediaKey: string; expiresInSeconds: number }>> {
   const found = await deps.store.getCreativeWithBatch(orgId, creativeId);
-  if (!found || !found.creative.mediaKey) return fail(404, "media_not_found");
+  const mediaKey = version === "previous" ? found?.creative.previousMediaKey : found?.creative.mediaKey;
+  if (!mediaKey) return fail(404, "media_not_found");
   if (!deps.exportStorage) return fail(503, "media_storage_not_configured");
-  const url = await deps.exportStorage.presignDownload(found.creative.mediaKey, LINK_SECONDS);
-  return { ok: true, url, mediaKey: found.creative.mediaKey, expiresInSeconds: LINK_SECONDS };
+  const url = await deps.exportStorage.presignDownload(mediaKey, LINK_SECONDS);
+  return { ok: true, url, mediaKey, expiresInSeconds: LINK_SECONDS };
 }
 
 const FORMAT_TYPES: Record<string, string> = { PNG: "image/png", JPEG: "image/jpeg", WEBP: "image/webp" };

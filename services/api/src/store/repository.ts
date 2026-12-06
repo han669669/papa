@@ -32,6 +32,8 @@ import {
   type QaDefect,
   type QaStatus,
   type RecordQaResultInput,
+  type RefineCreativeInput,
+  INCLUDED_REFINEMENT_ROUNDS,
   type SearchEntityType,
   type SearchQueryInput,
   type SetApprovalInput,
@@ -208,11 +210,39 @@ export interface CreativeRecord {
   approvalNote: string | null;
   qaStatus: QaStatus;
   qaDefects: QaDefect[];
+  /** The revised scene and words of this one ad, from its refinement round. Null means: use the brief. */
+  refinedScene: string | null;
+  refinedHeadline: string | null;
+  /** An empty string means the round removed the subline. */
+  refinedSubline: string | null;
+  refinementRound: number;
+  /** The image before the refinement round, kept to compare. */
+  previousMediaKey: string | null;
   createdAt: string;
   updatedAt: string;
 }
 
+/** Why a refinement round was refused. */
+export type RefineRefusal = "not_found" | "not_draft" | "no_image" | "round_used" | "busy" | "no_headline" | "change_request_not_found";
+
+/** The scene and words an ad is made from: its own revised ones first, then the brief. */
+export function briefOf(
+  creative: Pick<CreativeRecord, "refinedScene" | "refinedHeadline" | "refinedSubline">,
+  batch: Pick<CreativeBatchRecord, "prompt" | "headline" | "subline">,
+): { scene: string; headline: string | null; subline: string | null } {
+  return {
+    scene: creative.refinedScene ?? batch.prompt,
+    headline: creative.refinedHeadline ?? batch.headline,
+    subline: creative.refinedSubline === null ? batch.subline : creative.refinedSubline || null,
+  };
+}
+
+const NOT_REFINED = { refinedScene: null, refinedHeadline: null, refinedSubline: null, refinementRound: 0, previousMediaKey: null };
+
 const RENDER_STUCK_AFTER_MS = 15 * 60 * 1000;
+
+/** The same rule as renderIsRunning, for a statement: no decision lands while a new image is being made. */
+const NO_RENDER_RUNNING = sql`NOT (${creatives.productionState} = 'queued' AND ${creatives.updatedAt} > now() - interval '15 minutes')`;
 
 /** A queued render blocks a second one, so one image is paid for once. A job stuck for 15 minutes can be sent again. */
 function renderIsRunning(productionState: string, updatedAt: string | Date): boolean {
@@ -520,6 +550,55 @@ async function insertChangeRequests(
   });
 }
 
+/** Thrown inside the refinement transaction to undo it when a named change request does not fit. */
+class RefineRollback extends Error {}
+
+/** The reason a refinement round cannot start on this ad, or null when it can. */
+function refineRefusal(
+  creative: { stage: string; treatment: string; mediaKey: string | null; refinementRound: number; productionState: string; updatedAt: string },
+  input: RefineCreativeInput,
+): RefineRefusal | null {
+  if (creative.stage !== "draft") return "not_draft";
+  if (renderIsRunning(creative.productionState, creative.updatedAt)) return "busy";
+  if (!creative.mediaKey) return "no_image";
+  if (creative.refinementRound >= INCLUDED_REFINEMENT_ROUNDS) return "round_used";
+  if (creative.treatment !== "headline" && (input.headline !== undefined || input.subline !== undefined)) return "no_headline";
+  return null;
+}
+
+/** The words a round gives. A field the round does not name is left out. */
+export function refinedWords(input: Pick<RefineCreativeInput, "headline" | "subline">) {
+  return {
+    ...(input.headline !== undefined ? { refinedHeadline: input.headline } : {}),
+    ...(input.subline !== undefined ? { refinedSubline: input.subline } : {}),
+  };
+}
+
+/**
+ * What a refinement round writes on the ad. A field the round does not name keeps its value.
+ * The decision on the earlier image ends here: the new image needs its own.
+ */
+function refinedFields(creative: { mediaKey: string | null; refinementRound: number }, input: RefineCreativeInput) {
+  return {
+    ...(input.scene !== undefined ? { refinedScene: input.scene } : {}),
+    ...refinedWords(input),
+    refinementRound: creative.refinementRound + 1,
+    previousMediaKey: creative.mediaKey,
+    approvalState: "pending" as const,
+    approvalNote: null,
+  };
+}
+
+/** Activity names what the round changed, never the words themselves. */
+function refineAudit(actorSub: string, jobId: string, input: RefineCreativeInput) {
+  return {
+    actorSub,
+    jobId,
+    changed: (["scene", "headline", "subline"] as const).filter((field) => input[field] !== undefined),
+    changeRequests: new Set(input.changeRequestIds).size,
+  };
+}
+
 export interface PapaStore {
   getMembership(orgId: string, userSub: string): Promise<MembershipRecord | null>;
   listUserOrgs(userSub: string): Promise<OrgRecord[]>;
@@ -595,6 +674,16 @@ export interface PapaStore {
     creativeId: string,
   ): Promise<{ creative: CreativeRecord; batch: CreativeBatchRecord } | null>;
   queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | "busy" | null>;
+  /**
+   * One refinement round on a draft: saves the revised scene or words, keeps the image to compare, marks the named
+   * change requests done and queues the new image. All in one step, or nothing.
+   */
+  refineCreative(
+    orgId: string,
+    actorSub: string,
+    creativeId: string,
+    input: RefineCreativeInput,
+  ): Promise<{ job: RenderJobRecord; creative: CreativeRecord } | RefineRefusal>;
   claimRenderJob(orgId: string, jobId: string): Promise<boolean>;
   completeRenderJob(
     orgId: string,
@@ -603,7 +692,8 @@ export interface PapaStore {
     mediaKey: string,
     qaDefects: QaDefect[],
     qaStatus: QaStatus,
-  ): Promise<void>;
+    // Answers the image kept from before a refinement round, read in the same step, so the caller never deletes it.
+  ): Promise<{ previousMediaKey: string | null }>;
   failRenderJob(orgId: string, jobId: string, creativeId: string, reason: string): Promise<void>;
 
   listMembers(orgId: string): Promise<MembershipRecord[]>;
@@ -1020,6 +1110,7 @@ export class MemoryPapaStore implements PapaStore {
       approvalNote: null,
       qaStatus: "pending",
       qaDefects: [],
+      ...NOT_REFINED,
       createdAt: now,
       updatedAt: now,
     };
@@ -1080,6 +1171,8 @@ export class MemoryPapaStore implements PapaStore {
     const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
     if (!creative) return null;
     if (input.approvalState === "approved" && creative.mediaKey && creative.mediaKey !== input.reviewedMediaKey) return "stale";
+    // A new image is being made and will replace this one. A decision now would be on an image that goes away.
+    if (renderIsRunning(creative.productionState, creative.updatedAt)) return "stale";
     if (pointsAreStale(input, creative.mediaKey)) return "stale";
     creative.approvalState = input.approvalState;
     creative.approvalNote = input.note ?? null;
@@ -1186,6 +1279,7 @@ export class MemoryPapaStore implements PapaStore {
       approvalNote: source.approvalNote,
       qaStatus: "pass",
       qaDefects: [],
+      ...NOT_REFINED,
       createdAt: now,
       updatedAt: now,
     };
@@ -1228,6 +1322,29 @@ export class MemoryPapaStore implements PapaStore {
     return job;
   }
 
+  async refineCreative(
+    orgId: string,
+    actorSub: string,
+    creativeId: string,
+    input: RefineCreativeInput,
+  ): Promise<{ job: RenderJobRecord; creative: CreativeRecord } | RefineRefusal> {
+    const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
+    if (!creative) return "not_found";
+    const refusal = refineRefusal(creative, input);
+    if (refusal) return refusal;
+    const answered = this.changeRequestsList.filter(
+      (r) => r.orgId === orgId && r.creativeId === creativeId && r.status === "open" && input.changeRequestIds.includes(r.id),
+    );
+    if (answered.length !== new Set(input.changeRequestIds).size) return "change_request_not_found";
+    const now = new Date().toISOString();
+    Object.assign(creative, refinedFields(creative, input), { productionState: "queued", updatedAt: now });
+    for (const request of answered) Object.assign(request, { status: "done", resolvedAt: now, resolvedBy: actorSub });
+    const job: RenderJobRecord = { id: randomUUID(), orgId, kind: "render_creative", targetId: creativeId, status: "queued", createdAt: now };
+    this.jobsList.unshift(job);
+    this.logAudit(orgId, "creative.refine", "creative", creativeId, "ok", refineAudit(actorSub, job.id, input));
+    return { job, creative };
+  }
+
   async claimRenderJob(orgId: string, jobId: string): Promise<boolean> {
     const job = this.jobsList.find((j) => j.orgId === orgId && j.id === jobId);
     if (!job || job.status !== "queued") return false;
@@ -1242,7 +1359,7 @@ export class MemoryPapaStore implements PapaStore {
     mediaKey: string,
     qaDefects: QaDefect[],
     qaStatus: QaStatus,
-  ): Promise<void> {
+  ): Promise<{ previousMediaKey: string | null }> {
     const job = this.jobsList.find((j) => j.orgId === orgId && j.id === jobId);
     if (job) job.status = "completed";
     const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
@@ -1256,6 +1373,7 @@ export class MemoryPapaStore implements PapaStore {
       creative.updatedAt = new Date().toISOString();
     }
     this.logAudit(orgId, "creative.render_completed", "creative", creativeId, qaStatus, { jobId });
+    return { previousMediaKey: creative?.previousMediaKey ?? null };
   }
 
   async failRenderJob(orgId: string, jobId: string, creativeId: string, reason: string): Promise<void> {
@@ -1494,6 +1612,7 @@ export class MemoryPapaStore implements PapaStore {
     );
     if (!creative || !creative.mediaKey || creative.qaStatus !== "pass") return null;
     if (creative.mediaKey !== input.reviewedMediaKey) return "stale";
+    if (renderIsRunning(creative.productionState, creative.updatedAt)) return "stale";
     creative.approvalState = input.approvalState;
     creative.approvalNote = input.note ?? null;
     creative.updatedAt = new Date().toISOString();
@@ -1546,6 +1665,9 @@ export class MemoryPapaStore implements PapaStore {
     }
     for (const r of this.visualRefs) {
       if (r.orgId === orgId && r.mediaKey) keys.add(r.mediaKey);
+    }
+    for (const c of this.creativesList) {
+      if (c.orgId === orgId && c.previousMediaKey) keys.add(c.previousMediaKey);
     }
     // An image a change request names is removed when a new one replaces it. This covers a removal that failed.
     for (const r of this.changeRequestsList) {
@@ -2538,6 +2660,8 @@ export class PgPapaStore implements PapaStore {
             input.approvalState === "approved"
               ? sql`(${creatives.mediaKey} IS NULL OR ${creatives.mediaKey} = ${input.reviewedMediaKey ?? ""})`
               : undefined,
+            // A new image is being made and will replace this one: no decision lands meanwhile.
+            NO_RENDER_RUNNING,
             // Points that name an image version are saved only while the ad still shows that version.
             pointsOf(input).length > 0 && input.reviewedMediaKey !== undefined
               ? sql`${creatives.mediaKey} = ${input.reviewedMediaKey}`
@@ -2755,6 +2879,94 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
+  async refineCreative(
+    orgId: string,
+    actorSub: string,
+    creativeId: string,
+    input: RefineCreativeInput,
+  ): Promise<{ job: RenderJobRecord; creative: CreativeRecord } | RefineRefusal> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      // The row lock makes two requests for one ad run one after the other, so the one round is used once.
+      const [row] = await tx
+        .select()
+        .from(creatives)
+        .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)))
+        .limit(1)
+        .for("update");
+      if (!row) return "not_found";
+      const refusal = refineRefusal({ ...row, updatedAt: row.updatedAt.toISOString() }, input);
+      if (refusal) return refusal;
+      const ids = [...new Set(input.changeRequestIds)];
+      if (ids.length > 0) {
+        const answered = await tx
+          .update(changeRequests)
+          .set({ status: "done", resolvedAt: new Date(), resolvedBy: actorSub })
+          .where(
+            and(
+              eq(changeRequests.orgId, orgId),
+              eq(changeRequests.creativeId, creativeId),
+              eq(changeRequests.status, "open"),
+              inArray(changeRequests.id, ids),
+            ),
+          )
+          .returning({ id: changeRequests.id });
+        // A request of another ad, or one that is not open: nothing is saved.
+        if (answered.length !== ids.length) throw new RefineRollback();
+      }
+      const [jobRow] = await tx
+        .insert(jobs)
+        .values({
+          orgId,
+          kind: "render_creative",
+          targetId: creativeId,
+          idempotencyKey: `render:${creativeId}:${randomUUID()}`,
+          status: "queued",
+        })
+        .returning();
+      if (!jobRow) throw new Error("Failed to insert render job.");
+      const [updated] = await tx
+        .update(creatives)
+        .set({ ...refinedFields(row, input), productionState: "queued", updatedAt: new Date() })
+        .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)))
+        .returning();
+      if (!updated) throw new Error("Failed to update the refined creative.");
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "creative.refine",
+        targetType: "creative",
+        targetId: creativeId,
+        outcome: "ok",
+        metadata: refineAudit(actorSub, jobRow.id, input),
+      });
+      return {
+        job: {
+          id: jobRow.id,
+          orgId: jobRow.orgId,
+          kind: jobRow.kind,
+          targetId: jobRow.targetId,
+          status: jobRow.status,
+          createdAt: jobRow.createdAt.toISOString(),
+        },
+        creative: {
+          ...updated,
+          stage: updated.stage as CreativeStage,
+          treatment: updated.treatment as Treatment,
+          width: Number(updated.width),
+          height: Number(updated.height),
+          productionState: updated.productionState as ProductionState,
+          approvalState: updated.approvalState as ApprovalState,
+          qaStatus: updated.qaStatus as QaStatus,
+          qaDefects: updated.qaDefects as QaDefect[],
+          createdAt: updated.createdAt.toISOString(),
+          updatedAt: updated.updatedAt.toISOString(),
+        },
+      };
+    }).catch((err: unknown) => {
+      if (err instanceof RefineRollback) return "change_request_not_found" as const;
+      throw err;
+    });
+  }
+
   async queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | "busy" | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
       // The row lock makes two requests for one creative run one after the other, so only one job is made.
@@ -2826,14 +3038,14 @@ export class PgPapaStore implements PapaStore {
     mediaKey: string,
     qaDefects: QaDefect[],
     qaStatus: QaStatus,
-  ): Promise<void> {
-    await withTenantTx(this.db, orgId, async (tx) => {
+  ): Promise<{ previousMediaKey: string | null }> {
+    return withTenantTx(this.db, orgId, async (tx) => {
       const now = new Date();
       await tx
         .update(jobs)
         .set({ status: "completed", updatedAt: now })
         .where(and(eq(jobs.orgId, orgId), eq(jobs.id, jobId)));
-      await tx
+      const [updated] = await tx
         .update(creatives)
         .set({
           mediaKey,
@@ -2844,7 +3056,8 @@ export class PgPapaStore implements PapaStore {
           qaStatus,
           updatedAt: now,
         })
-        .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)));
+        .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)))
+        .returning({ previousMediaKey: creatives.previousMediaKey });
       await tx.insert(auditEvents).values({
         orgId,
         action: "creative.render_completed",
@@ -2853,6 +3066,7 @@ export class PgPapaStore implements PapaStore {
         outcome: qaStatus,
         metadata: { jobId },
       });
+      return { previousMediaKey: updated?.previousMediaKey ?? null };
     });
   }
 
@@ -3301,7 +3515,13 @@ export class PgPapaStore implements PapaStore {
         .update(creatives)
         .set({ approvalState: input.approvalState, approvalNote: input.note ?? null, updatedAt: new Date() })
         // The check and the write are one statement, so the client cannot decide on an image they did not see.
-        .where(and(inShare, sql`${creatives.mediaKey} = ${input.reviewedMediaKey ?? ""}`))
+        .where(
+          and(
+            inShare,
+            sql`${creatives.mediaKey} = ${input.reviewedMediaKey ?? ""}`,
+            NO_RENDER_RUNNING,
+          ),
+        )
         .returning();
       if (!updated) {
         const [exists] = await tx.select({ id: creatives.id }).from(creatives).where(inShare);
@@ -3434,7 +3654,7 @@ export class PgPapaStore implements PapaStore {
     return withTenantTx(this.db, orgId, async (tx) => {
       // Run sequentially: RDS Data API rejects concurrent statements on one transaction.
       const cRows = await tx
-        .select({ mediaKey: creatives.mediaKey })
+        .select({ mediaKey: creatives.mediaKey, previousMediaKey: creatives.previousMediaKey })
         .from(creatives)
         .where(eq(creatives.orgId, orgId));
       const eRows = await tx
@@ -3448,6 +3668,7 @@ export class PgPapaStore implements PapaStore {
       const keys = new Set<string>();
       for (const r of cRows) {
         if (r.mediaKey) keys.add(r.mediaKey);
+        if (r.previousMediaKey) keys.add(r.previousMediaKey);
       }
       for (const r of eRows) {
         if (r.artifactKey) keys.add(r.artifactKey);

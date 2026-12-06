@@ -1,5 +1,14 @@
 import type { ApprovalState, CampaignStatus, ChangeCategory, ChangePoint, ChangeRequestStatus, Look, ProductionState, QaStatus, TargetMarket, Treatment } from "@papa/domain";
 
+/** What a refinement round leaves on an ad. */
+export interface RefinedCreative {
+  refinementRound: number;
+  previousMediaKey: string | null;
+  refinedScene: string | null;
+  refinedHeadline: string | null;
+  refinedSubline: string | null;
+}
+
 /** One point a person asked to change on one ad. */
 export interface ChangeRequest {
   id: string;
@@ -309,7 +318,15 @@ export class PapaApiClient {
 
   listBatches(orgId: string) {
     return this.request<{
-      batches: Array<{ id: string; brandId: string; title: string; treatment: "wild" | "headline" }>;
+      batches: Array<{
+        id: string;
+        brandId: string;
+        title: string;
+        treatment: "wild" | "headline";
+        prompt: string;
+        headline: string | null;
+        subline: string | null;
+      }>;
     }>(`/v1/orgs/${orgId}/batches`);
   }
 
@@ -326,7 +343,7 @@ export class PapaApiClient {
         qaStatus: QaStatus;
         approvalState: ApprovalState;
         approvalNote?: string | null;
-      }>;
+      } & RefinedCreative>;
     }>(`/v1/orgs/${orgId}/creatives`);
   }
 
@@ -367,9 +384,22 @@ export class PapaApiClient {
     );
   }
 
-  getCreativeMedia(orgId: string, creativeId: string) {
+  /** "previous" is the image before the refinement round. */
+  getCreativeMedia(orgId: string, creativeId: string, version: "current" | "previous" = "current") {
     return this.request<{ url: string; mediaKey: string; expiresInSeconds: number }>(
-      `/v1/orgs/${orgId}/creatives/${creativeId}/media`,
+      `/v1/orgs/${orgId}/creatives/${creativeId}/media${version === "previous" ? "?version=previous" : ""}`,
+    );
+  }
+
+  /** One refinement round on a draft: the revised scene or words, and the open change requests it answers. */
+  refineCreative(
+    orgId: string,
+    creativeId: string,
+    input: { scene?: string; headline?: string; subline?: string; changeRequestIds: string[] },
+  ) {
+    return this.request<{ job: { id: string }; creative: { id: string; productionState: ProductionState } & RefinedCreative }>(
+      `/v1/orgs/${orgId}/creatives/${creativeId}/refine`,
+      { method: "POST", body: JSON.stringify(input) },
     );
   }
 

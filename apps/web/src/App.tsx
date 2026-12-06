@@ -52,6 +52,7 @@ import {
   type Campaign,
   type ChangeRequest,
   type MemberRole,
+  type RefinedCreative,
   PapaApiClient,
   readInviteToken,
   forgetInviteToken,
@@ -97,6 +98,11 @@ interface CreativeItem {
   approvalState: ApprovalState;
   /** What the reviewer asked to change. */
   approvalNote?: string | null;
+  /** How many refinement rounds the ad has had, and whether the image before the round is kept. */
+  refinementRound?: number;
+  hasPrevious?: boolean;
+  /** The ad's own revised scene and words. A field that is null uses the brief. */
+  refined?: { scene: string | null; headline: string | null; subline: string | null };
   apcaLc?: number;
   promoted?: boolean;
   subtitle?: string;
@@ -174,8 +180,24 @@ function memberNote(err: unknown, fallback: string): string {
 }
 
 /** Says what stops an image from being made, from the API's error code. */
+/** The refinement fields of an ad as the workspace holds them. */
+function refinedOf(c: RefinedCreative) {
+  return {
+    refinementRound: c.refinementRound,
+    hasPrevious: Boolean(c.previousMediaKey),
+    refined: { scene: c.refinedScene, headline: c.refinedHeadline, subline: c.refinedSubline },
+  };
+}
+
+type Brief = { prompt: string; headline: string | null; subline: string | null };
+const briefsOf = (batches: Array<{ id: string } & Brief>): Record<string, Brief> =>
+  Object.fromEntries(batches.map((b) => [b.id, { prompt: b.prompt, headline: b.headline, subline: b.subline }]));
+
 function renderBlockerNote(err: unknown): string {
   const code = err instanceof ApiRequestError ? err.code : undefined;
+  if (code === "refinement_used") return "This draft has had its one included round.";
+  if (code === "render_in_progress") return "This image is being made. Wait until it is ready.";
+  if (code === "copy_not_placeable") return "The headline has a character or a word that cannot be placed. Change it.";
   if (code === "product_photo_missing") return "Add and verify a product photo in Brands, then tap Make image.";
   if (code === "byok_key_missing") return "Add a fal.ai key in Settings, then tap Make image.";
   return "The image could not be started. Try again.";
@@ -225,6 +247,7 @@ const ACTIVITY_LABELS: Record<string, string> = {
   "creative.approved": "Approved",
   "creative.changes_requested": "Changes asked",
   "creative.approval": "Decision saved",
+  "creative.refine": "Refinement round started",
   "change_request.create": "Change points saved",
   "change_request.resolve": "Change point marked",
   "creative.promote_final": "Full-size ad made",
@@ -324,6 +347,20 @@ export function App() {
   const [askKinds, setAskKinds] = useState<ChangeCategory[]>([]);
   const [askNote, setAskNote] = useState("");
   const [askBusy, setAskBusy] = useState(false);
+  // The scene and words of each brief, and the refinement form of the open ad.
+  const [briefs, setBriefs] = useState<Record<string, Brief>>({});
+  const [refiningFor, setRefiningFor] = useState<string | null>(null);
+  const [refineScene, setRefineScene] = useState("");
+  const [refineHeadline, setRefineHeadline] = useState("");
+  const [refineSubline, setRefineSubline] = useState("");
+  // The scene and words when the form opened. A field that still equals its start is not sent.
+  const [refineStart, setRefineStart] = useState({ scene: "", headline: "", subline: "" });
+  const [refinePoints, setRefinePoints] = useState<string[]>([]);
+  const [refineBusy, setRefineBusy] = useState(false);
+  const refineInFlight = useRef(false);
+  // The image before the round, shown in place of the new one while "Before" is picked.
+  const [showPrevious, setShowPrevious] = useState(false);
+  const [previousUrls, setPreviousUrls] = useState<Record<string, string>>({});
   const askInFlight = useRef(false);
   const briefInFlight = useRef(false);
   const campaignAttempt = useRef<{ key: string; id: string } | null>(null);
@@ -634,8 +671,10 @@ export function App() {
               qaStatus: c.qaStatus,
               approvalState: c.approvalState,
               approvalNote: c.approvalNote,
+              ...refinedOf(c),
             })),
           );
+          setBriefs(briefsOf(batchRes.value.batches));
         }
         if (shareRes.status === "fulfilled") {
           setShares(
@@ -725,6 +764,135 @@ export function App() {
     setAskingFor(null);
     setAskKinds([]);
     setAskNote("");
+    setRefiningFor(null);
+    setShowPrevious(false);
+  }
+
+  /** Opens the refinement form with the ad's scene and words as they are now, and its open points picked. */
+  async function openRefine(c: CreativeItem) {
+    let brief = c.batchId ? briefs[c.batchId] : undefined;
+    if (!brief && c.batchId && liveConfig && accessToken && activeOrgId) {
+      const sid = authSessionRef.current;
+      try {
+        const res = await new PapaApiClient(liveConfig.apiUrl, accessToken).listBatches(activeOrgId);
+        if (authSessionRef.current !== sid) return;
+        const loaded = briefsOf(res.batches);
+        setBriefs(loaded);
+        brief = loaded[c.batchId];
+      } catch {
+        if (authSessionRef.current === sid) setAuthStatusNote("Couldn't load the brief. Try again.");
+        return;
+      }
+    }
+    const start = {
+      scene: (c.refined?.scene ?? brief?.prompt ?? "").trim(),
+      headline: (c.refined?.headline ?? brief?.headline ?? c.title).trim(),
+      subline: (c.refined?.subline ?? brief?.subline ?? c.subtitle ?? "").trim(),
+    };
+    setRefineStart(start);
+    setRefineScene(start.scene);
+    setRefineHeadline(start.headline);
+    setRefineSubline(start.subline);
+    setRefinePoints(changeRequests.filter((r) => r.creativeId === c.id && r.status === "open").map((r) => r.id));
+    setAskingFor(null);
+    setRefiningFor(c.id);
+  }
+
+  /** The fields of the form that differ from what the ad is made from now. Only these are sent. */
+  function refineChanges(c: CreativeItem) {
+    const scene = refineScene.trim();
+    const headline = refineHeadline.trim();
+    const subline = refineSubline.trim();
+    const words = c.treatment === "headline";
+    return {
+      ...(scene !== refineStart.scene ? { scene } : {}),
+      ...(words && headline !== refineStart.headline ? { headline } : {}),
+      ...(words && subline !== refineStart.subline ? { subline } : {}),
+    };
+  }
+
+  /** Something changed, a changed scene has 10 letters or more, and a changed headline has 2 or more. */
+  function refineReady(c: CreativeItem): boolean {
+    const changes = refineChanges(c);
+    return (
+      Object.keys(changes).length > 0 &&
+      (changes.scene === undefined || changes.scene.length >= 10) &&
+      (changes.headline === undefined || changes.headline.length >= 2)
+    );
+  }
+
+  async function handleRefine(c: CreativeItem) {
+    // One round at a time: a second tap must not ask for a second image.
+    if (refineInFlight.current || !refineReady(c)) return;
+    const changes = refineChanges(c);
+    const live = liveConfig && accessToken && activeOrgId ? new PapaApiClient(liveConfig.apiUrl, accessToken) : null;
+    const orgId = activeOrgId;
+    const sid = authSessionRef.current;
+    // The round is on the ad: the form closes, and the earlier image and its decision no longer count.
+    const settle = (fields: Partial<CreativeItem>) => {
+      setCreatives((prev) =>
+        prev.map((item) => (item.id === c.id ? { ...item, ...fields, approvalState: "pending", approvalNote: null } : item)),
+      );
+      setChangeRequests((prev) => prev.map((r) => (refinePoints.includes(r.id) ? { ...r, status: "done" } : r)));
+      setRefiningFor(null);
+      if (!live) return;
+      // Until the new image is drawn, there is none to decide on.
+      delete shownMediaKeysRef.current[c.id];
+      delete pendingMediaKeysRef.current[c.id];
+      setMediaUrls((prev) => {
+        const next = { ...prev };
+        delete next[c.id];
+        return next;
+      });
+    };
+    refineInFlight.current = true;
+    setRefineBusy(true);
+    try {
+      if (live && orgId) {
+        const res = await live.refineCreative(orgId, c.id, { ...changes, changeRequestIds: refinePoints });
+        if (authSessionRef.current !== sid) return;
+        settle({ ...refinedOf(res.creative), productionState: "queued" });
+      } else {
+        // The demo keeps no earlier image, so it offers no Before and After. Its preview shows the new words.
+        settle({
+          refinementRound: 1,
+          hasPrevious: false,
+          refined: { scene: changes.scene ?? null, headline: changes.headline ?? null, subline: changes.subline ?? null },
+          ...(changes.headline !== undefined ? { title: changes.headline } : {}),
+          ...(changes.subline !== undefined ? { subtitle: changes.subline } : {}),
+        });
+      }
+      setAuthStatusNote(null);
+      pushAudit("creative.refine", draftTitle(c.id));
+    } catch (err) {
+      if (authSessionRef.current !== sid) return;
+      if (err instanceof ApiRequestError && err.code === "queue_error") {
+        // The round is saved, but its image did not start. "Make the image again" makes it from the revised brief.
+        settle({ refinementRound: 1, hasPrevious: true, productionState: "failed" });
+        setAuthStatusNote("The round is saved, but the image did not start. Tap Make image.");
+        return;
+      }
+      setAuthStatusNote(renderBlockerNote(err));
+    } finally {
+      refineInFlight.current = false;
+      setRefineBusy(false);
+    }
+  }
+
+  /** Shows the image before the round, or the new one again. The link to the earlier image is read once. */
+  async function togglePrevious(c: CreativeItem, previous: boolean) {
+    if (previous && liveConfig && accessToken && activeOrgId && !previousUrls[c.id]) {
+      const sid = authSessionRef.current;
+      try {
+        const res = await new PapaApiClient(liveConfig.apiUrl, accessToken).getCreativeMedia(activeOrgId, c.id, "previous");
+        if (authSessionRef.current !== sid) return;
+        setPreviousUrls((prev) => ({ ...prev, [c.id]: res.url }));
+      } catch {
+        if (authSessionRef.current === sid) setAuthStatusNote("Couldn't load the earlier image. Try again.");
+        return;
+      }
+    }
+    setShowPrevious(previous);
   }
 
   function handleSignOut() {
@@ -755,6 +923,8 @@ export function App() {
     setBatches([]);
     setCampaigns([]);
     setChangeRequests([]);
+    setBriefs({});
+    setPreviousUrls({});
     closeAsk();
     campaignAttempt.current = null;
     setBatchCampaign("");
@@ -985,8 +1155,10 @@ export function App() {
           qaStatus: c.qaStatus,
           approvalState: c.approvalState,
           approvalNote: c.approvalNote,
+          ...refinedOf(c),
         })),
       );
+      setBriefs(briefsOf(batchRes.batches));
     } catch {
       if (authSessionRef.current === sid) setAuthStatusNote("Couldn't load drafts. Try again.");
     }
@@ -3490,7 +3662,13 @@ export function App() {
                 }}
               >
                 <div className="aspect-[4/5] w-full max-w-[380px] overflow-hidden rounded-lg border border-white/10">
-                  {!brokenMedia[lightboxCreative.id] && mediaUrls[lightboxCreative.id] ? (
+                  {showPrevious && previousUrls[lightboxCreative.id] ? (
+                    <img
+                      src={previousUrls[lightboxCreative.id]}
+                      alt={`${lightboxCreative.title}, before the refinement round`}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : !brokenMedia[lightboxCreative.id] && mediaUrls[lightboxCreative.id] ? (
                     <img
                       src={mediaUrls[lightboxCreative.id]}
                       alt={lightboxCreative.title}
@@ -3625,6 +3803,23 @@ export function App() {
                           </ul>
                         </section>
                       )}
+                      {c.hasPrevious && (
+                        <div role="group" aria-label="Compare with the image before the round" className="grid grid-cols-2 gap-1 rounded-full bg-secondary p-1 text-[13px]">
+                          {([["Before", true], ["After", false]] as const).map(([label, previous]) => (
+                            <button
+                              key={label}
+                              type="button"
+                              aria-pressed={showPrevious === previous}
+                              className={`inline-flex min-h-11 items-center justify-center rounded-full font-medium transition-colors ${
+                                showPrevious === previous ? "bg-background text-foreground" : "text-muted-foreground hover:text-foreground"
+                              }`}
+                              onClick={() => void togglePrevious(c, previous)}
+                            >
+                              <span className="centred-label">{label}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
                       </>
                     );
                   })()}
@@ -3636,16 +3831,98 @@ export function App() {
                     const hasImage = !isLiveConnected || (Boolean(mediaUrls[c.id]) && !brokenMedia[c.id]);
                     const making = c.productionState === "queued" || c.productionState === "generating";
                     const canFinal = c.stage === "draft" && !hasFinal(c) && canPromoteToFinal(c);
-                    const remake = isLiveConnected && !making && (
-                      <Button
-                        variant={hasImage ? "ghost" : "primary"}
-                        size="default"
-                        className="w-full"
-                        onClick={() => void handleQueueLiveRender(c.id)}
-                      >
-                        {hasImage ? "Make the image again" : "Make image"}
-                      </Button>
+                    const canRefine = c.stage === "draft" && hasImage && !making && (c.refinementRound ?? 0) === 0;
+                    const remake = (
+                      <>
+                        {canRefine && (
+                          <Button variant="ghost" size="default" className="w-full" onClick={() => void openRefine(c)}>
+                            Refine this draft
+                          </Button>
+                        )}
+                        {isLiveConnected && !making && (
+                          <Button
+                            variant={hasImage ? "ghost" : "primary"}
+                            size="default"
+                            className="w-full"
+                            onClick={() => void handleQueueLiveRender(c.id)}
+                          >
+                            {hasImage ? "Make the image again" : "Make image"}
+                          </Button>
+                        )}
+                      </>
                     );
+                    if (showPrevious && c.hasPrevious) {
+                      return (
+                        <p className="text-[13px] text-muted-foreground">
+                          This is the image before the round. Pick After to decide on the new one.
+                        </p>
+                      );
+                    }
+                    if (refiningFor === c.id) {
+                      const open = changeRequests.filter((r) => r.creativeId === c.id && r.status === "open");
+                      return (
+                        <form
+                          className="space-y-2.5"
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            void handleRefine(c);
+                          }}
+                        >
+                          <Label htmlFor="refine-scene" className="block text-[13px] text-muted-foreground">
+                            Scene
+                          </Label>
+                          <textarea
+                            id="refine-scene"
+                            value={refineScene}
+                            onChange={(event) => setRefineScene(event.target.value)}
+                            minLength={10}
+                            maxLength={2000}
+                            rows={4}
+                            required={refineStart.scene !== ""}
+                            className="block w-full rounded-2xl border border-border bg-background p-3 text-[16px] outline-none focus-visible:border-foreground"
+                          />
+                          {c.treatment === "headline" && (
+                            <>
+                              <Label htmlFor="refine-headline" className="block text-[13px] text-muted-foreground">
+                                Headline
+                              </Label>
+                              <Input id="refine-headline" value={refineHeadline} onChange={(event) => setRefineHeadline(event.target.value)} minLength={2} maxLength={120} required />
+                              <Label htmlFor="refine-subline" className="block text-[13px] text-muted-foreground">
+                                Subline
+                              </Label>
+                              <Input id="refine-subline" value={refineSubline} onChange={(event) => setRefineSubline(event.target.value)} maxLength={200} />
+                            </>
+                          )}
+                          {open.length > 0 && (
+                            <fieldset className="space-y-1 pt-1">
+                              <legend className="text-[13px] text-muted-foreground">This round answers</legend>
+                              {open.map((r) => (
+                                <label key={r.id} className="flex min-h-11 items-center gap-2.5 text-[13px]">
+                                  <input
+                                    type="checkbox"
+                                    className="size-4 accent-[#1F7A7E]"
+                                    checked={refinePoints.includes(r.id)}
+                                    onChange={(event) =>
+                                      setRefinePoints((prev) => (event.target.checked ? [...prev, r.id] : prev.filter((id) => id !== r.id)))
+                                    }
+                                  />
+                                  {changeKindLabel(r.category)}
+                                </label>
+                              ))}
+                            </fieldset>
+                          )}
+                          <p className="text-[12px] text-muted-foreground">One round per draft. The image now is kept to compare.</p>
+                          <div className="grid grid-cols-2 gap-2">
+                            <Button type="button" variant="secondary" size="default" onClick={() => setRefiningFor(null)}>
+                              Back
+                            </Button>
+                            <Button type="submit" variant="primary" size="default" disabled={refineBusy || !refineReady(c)}>
+                              Make it again
+                            </Button>
+                          </div>
+                        </form>
+                      );
+                    }
                     if (askingFor === c.id) {
                       return (
                         <form
