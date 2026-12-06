@@ -696,7 +696,25 @@ try {
       await post(`/agent-grants/${fullGrantId}/revoke`);
       return { liveSearch: Boolean(PARALLEL_KEY) };
     });
-  }
+
+    // Last of the image steps: it changes the draft, and one more image is made.
+    await afterDraft("refine: a draft gets one round, from the revised scene, and the image before it is kept", async () => {
+      const draftId = draft.id;
+      const read = async () => (await get(`/creatives?batchId=${batchId}`)).json.creatives.find((c) => c.id === draftId);
+      const before = (await read()).mediaKey;
+      const asked = await post(`/creatives/${draftId}/approval`, { approvalState: "changes_requested", reviewedMediaKey: before, changes: [{ category: "lighting", note: "E2E: softer light." }] });
+      expect(asked.status === 200, `ask for changes -> ${asked.status}`);
+      const point = (await get(`/change-requests?creativeId=${draftId}`)).json.changeRequests.find((r) => r.status === "open");
+      const round = { scene: "A dark glass bottle of cold brew coffee on pale stone in soft morning light, product centred in the lower half, empty pale space at the top.", changeRequestIds: [point.id] };
+      expect((await post(`/creatives/${draftId}/refine`, { scene: "short" })).status === 400, "a scene of 5 letters was taken");
+      const refined = await post(`/creatives/${draftId}/refine`, round);
+      expect(refined.status === 202 && refined.json.creative?.refinementRound === 1 && refined.json.creative.previousMediaKey === before, `refine -> ${refined.status} ${JSON.stringify(refined.json).slice(0, 300)}`);
+      let after;
+      for (let i = 0; i < 60; i += 1) {
+        await new Promise((r) => setTimeout(r, 5000));
+        after = await read();
+        if ((after.mediaKey && after.mediaKey !== before) || /fail/.test(after.productionState)) break;
+      }
 
   if (orgId) {
     await step("people: an invited person joins by link, a Member cannot invite, and one Owner stays", async () => {
@@ -792,6 +810,19 @@ try {
       expect((await call(guestToken, `${base}/brands`)).status === 200, "the person who came back cannot read brands");
       expect((await call(guestToken, `${base}/members/${joined.userSub}`, "DELETE")).status === 200, "a Member could not leave");
       expect((await call(guestToken, `${base}/brands`)).status === 403, "a person who left still reads the workspace");
+    });
+
+  }
+      expect(after.mediaKey && after.mediaKey !== before, `no new image after the round; state ${after.productionState}`);
+      expect(after.previousMediaKey === before && after.refinedScene === round.scene, "the round is not on the draft");
+      const [now, earlier] = await Promise.all([get(`/creatives/${draftId}/media`), get(`/creatives/${draftId}/media?version=previous`)]);
+      expect(now.json.mediaKey === after.mediaKey && earlier.json.mediaKey === before, "the two image links name the wrong images");
+      expect((await fetch(earlier.json.url)).ok, "the image before the round does not load");
+      const points = (await get(`/change-requests?creativeId=${draftId}`)).json.changeRequests;
+      expect(points.find((r) => r.id === point.id)?.status === "done", "the answered point is not marked done");
+      const second = await post(`/creatives/${draftId}/refine`, round);
+      expect(second.status === 409 && second.json.error === "refinement_used", `second round -> ${second.status} ${second.json.error}`);
+      expect((await get("/audit")).json.events.some((e) => e.action === "creative.refine" && e.targetId === draftId), "the round is not in Activity");
     });
   }
 
