@@ -563,10 +563,12 @@ function handler(event) {
       scopeName: "org",
       scopeDescription: "Organisation-scoped Papa. MCP access",
     });
-    // Named by the connector address: an MCP client asks for a token for this address (`resource`), and Cognito
+    // Its identifier is the connector address: an MCP client asks for a token for this address (`resource`), and Cognito
     // issues one only for scopes of the resource server with exactly that identifier.
     const mcpResourceServer = userPool.addResourceServer("McpResourceServer", {
       identifier: mcpResourceUrl,
+      // The name defaults to the identifier, and a name takes no ":" or "/".
+      userPoolResourceServerName: `papa-${props.stage}-mcp`,
       scopes: [mcpOrgScope],
     });
     // The settings every self-registered app gets. Redirect addresses come from the app's own document, not from here.
