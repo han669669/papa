@@ -567,6 +567,8 @@ function handler(event) {
     // issues one only for scopes of the resource server with exactly that identifier.
     const mcpResourceServer = userPool.addResourceServer("McpResourceServer", {
       identifier: mcpResourceUrl,
+      // The name defaults to the identifier, and a name takes no ":" or "/".
+      userPoolResourceServerName: `papa-${props.stage}-mcp`,
       scopes: [mcpOrgScope],
     });
     // The settings every self-registered app gets. Redirect addresses come from the app's own document, not from here.
