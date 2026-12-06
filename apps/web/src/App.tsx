@@ -799,7 +799,25 @@ export function App() {
           setBatchCampaign(made.campaign.id);
           setCampaignName("");
         } catch {
-          if (authSessionRef.current === sid) setAuthStatusNote("Couldn't save the campaign. Try again.");
+          // The answer may be lost after the campaign was saved. Read the list, so a second try uses that campaign
+          // and does not make it twice.
+          const listed = await api.listCampaigns(activeOrgId).catch(() => null);
+          if (authSessionRef.current !== sid) return;
+          const saved = listed?.campaigns.find(
+            (c) =>
+              c.productId === targetProduct.id &&
+              c.name === name &&
+              c.targetMarket === campaignMarket &&
+              c.status === "active",
+          );
+          if (listed) setCampaigns(listed.campaigns);
+          if (saved) {
+            setBatchCampaign(saved.id);
+            setCampaignName("");
+          }
+          setAuthStatusNote(
+            saved ? "The campaign is saved. Tap Make drafts again." : "Couldn't save the campaign. Try again.",
+          );
           return;
         }
       }
