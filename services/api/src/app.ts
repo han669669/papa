@@ -28,6 +28,7 @@ import {
   UpdateBrandInputSchema,
 } from "@papa/domain";
 import { handleMcpMessage } from "./mcp/server.js";
+import type { InviteMailer } from "./providers/mail.js";
 import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
 import { SlugConflictError, type PapaStore } from "./store/repository.js";
 import { createExport, creativeMedia, exportDownload, queueRender, research, type Failure, type ProductionDeps } from "./services/production.js";
@@ -66,6 +67,10 @@ export interface AppConfig {
   enqueueSearchIndex?: (orgId: string, options?: { purgeOrg?: boolean }) => Promise<void>;
   invokePixels?: (payload: Record<string, unknown>) => Promise<Record<string, unknown>>;
   exportStorage?: ExportStorage;
+  /** Sends the invite by email. Without it, the person who invites copies the link. */
+  sendInviteMail?: InviteMailer;
+  /** Address of the workspace app, with no slash at the end. The link in an invite email starts with it. */
+  webAppUrl?: string;
 }
 
 function buildVerifier(config: AppConfig): TokenVerifier {
@@ -90,6 +95,9 @@ function buildVerifier(config: AppConfig): TokenVerifier {
     }
   };
 }
+
+/** How a role reads in an invite email. */
+const ROLE_LABELS: Record<string, string> = { owner: "an Owner", admin: "an Admin", member: "a Member" };
 
 /** An access token carries no email. The sign-in service is the only authority on which email the person has proved. */
 function buildEmailResolver(config: AppConfig): (accessToken: string) => Promise<string | null> {
@@ -582,9 +590,30 @@ export function createApp(config: AppConfig) {
     if (!canManageRole(member.role, parsed.data.role)) return c.json({ error: "forbidden" }, 403);
     const created = await store!.createInvite(member.orgId, user.sub, parsed.data);
     if (created === "forbidden") return c.json({ error: "forbidden" }, 403);
+    if (created === "rate_limited") {
+      return c.json({ error: "rate_limited", message: "This workspace reached its invite limit for 24 hours. Try again later." }, 429);
+    }
+    const invitePath = `/invite/${created.rawToken}`;
+    // The link stays valid when the mail fails: the person who invites copies it.
+    let emailSent = false;
+    if (config.sendInviteMail && config.webAppUrl) {
+      // The invite is saved by now. A fault here must not lose the one-time link, so the mail falls back to a plain name.
+      const workspaceName = await store!
+        .listUserOrgs(user.sub)
+        .then((orgs) => orgs.find((o) => o.id === member.orgId)?.name ?? "")
+        .catch(() => "");
+      emailSent = await config
+        .sendInviteMail({
+          to: created.invite.email,
+          workspaceName,
+          roleLabel: ROLE_LABELS[created.invite.role] ?? "Member",
+          link: `${config.webAppUrl}${invitePath}`,
+        })
+        .catch(() => false);
+    }
     // The token is shown once. Only its hash is stored, and no cache may keep the answer.
     c.header("Cache-Control", "no-store");
-    return c.json({ invite: created.invite, token: created.rawToken, invitePath: `/invite/${created.rawToken}` }, 201);
+    return c.json({ invite: created.invite, token: created.rawToken, invitePath, emailSent }, 201);
   });
 
   app.delete("/v1/orgs/:orgId/invites/:inviteId", async (c) => {

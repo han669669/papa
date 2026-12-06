@@ -15,6 +15,7 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 - The real product photo goes to the image model. The headline and the logo are placed by code.
 - Research through Parallel. Images through fal.ai.
 - Client review links: approve, ask for changes, or view only. A decision names the picture version seen.
+- People: invites by link (one use, one confirmed email address, 7 days), roles Owner, Admin and Member, one Owner always. Live test 23 of 23 on 06-12-2026 (PR #63, PR #64). People are managed in the browser only; MCP has no tool for it yet.
 - Downloads: PNG, JPEG, and a ZIP of approved finals.
 - MCP server: tools for the workspace, briefs, images, research and downloads.
 - Sign-in, the custom domain, the marketing site and the workspace.
@@ -26,19 +27,18 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 
 | Item | State |
 |---|---|
-| Members, invites by link, roles (Owner, Admin, Member) | Merged and deployed (PR #63, 06-12-2026), migration `0008_org_invites.sql` applied by the deploy. Live test on that deploy: 22 of 23; the people step failed on a doubled "People" title in a Member's Settings. The pull request that carries this line fixes the title. Run `npm run test:e2e:live` after its deploy, then move this row to the done list. People are managed in the browser only; MCP has no tool for it yet. |
+| Invite emails through Amazon SES | In review. An invite is emailed from `han@heypapa.pro`; the link is still shown once to copy, and stays valid when the mail fails. Limit: 20 invites a workspace in any 24 hours. Bounced and complaining addresses are suppressed; alarms at a 5% bounce rate and a 0.25% complaint rate. The live test mails the Amazon SES test mailbox only. After the merge deploys: run `npm run test:e2e:live`, then send one real invite to `han@heypapa.pro` and read it. |
 
 ## Next, in this order
 
-1. Invite emails through Amazon SES, sent from `han@heypapa.pro`. AWS granted production access (04-12-2026). Build: send on invite create, `ses:SendEmail` for the API Lambda on this identity only, a limit on invites per workspace, and an alarm on bounces and complaints (both promised to AWS in the request). Until it is live, an invite is a link the inviter copies.
-2. MCP tools to upload the product photo and the logo.
-3. Campaigns, structured change requests and a refinement round.
-4. MCP: report a refused tool call as an `isError` tool result on every tool.
-5. Automatic MCP client registration, proven per client.
-6. Audit gaps: required MFA for Owner and Admin, 60-second signed links, fuller Activity, deletion and recovery, several finals per brief, export with uploads.
-7. Client reviewer as a signed-in role. Access to chosen brands only for a Member. Ownership transfer as its own flow.
-8. Narrow the CDK bootstrap and the deploy role before a production stage exists.
-9. Security and code-quality review of the whole codebase.
+1. MCP tools to upload the product photo and the logo.
+2. Campaigns, structured change requests and a refinement round.
+3. MCP: report a refused tool call as an `isError` tool result on every tool.
+4. Automatic MCP client registration, proven per client.
+5. Audit gaps: required MFA for Owner and Admin, 60-second signed links, fuller Activity, deletion and recovery, several finals per brief, export with uploads.
+6. Client reviewer as a signed-in role. Access to chosen brands only for a Member. Ownership transfer as its own flow.
+7. Narrow the CDK bootstrap and the deploy role before a production stage exists.
+8. Security and code-quality review of the whole codebase.
 
 Not yet proven: a restore from backup, and a real alarm from a real fault.
 

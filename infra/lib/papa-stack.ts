@@ -24,6 +24,7 @@ import * as rds from "aws-cdk-lib/aws-rds";
 import * as route53 from "aws-cdk-lib/aws-route53";
 import * as route53Targets from "aws-cdk-lib/aws-route53-targets";
 import * as s3 from "aws-cdk-lib/aws-s3";
+import * as ses from "aws-cdk-lib/aws-ses";
 import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
 import * as sns from "aws-cdk-lib/aws-sns";
 import * as ssm from "aws-cdk-lib/aws-ssm";
@@ -44,6 +45,8 @@ export interface PapaStackProps extends StackProps {
   enableOpenSearch?: boolean;
   /** Custom domain binding. Omit to serve from the CloudFront default domains only. */
   domain?: PapaDomainProps;
+  /** The verified Amazon SES domain and the address that invite emails come from. Omit to send no mail. */
+  mail?: { domain: string; fromAddress: string };
 }
 
 export interface PapaDomainProps {
@@ -495,6 +498,30 @@ function handler(event) {
       },
     });
 
+    // Invite emails. The function may send only from the one address. The API names this configuration set on
+    // each send and sends no mail without it; IAM has no condition that can require a set.
+    // The set keeps bounced and complaining addresses off later mail and needs TLS to the receiving server.
+    if (props.mail) {
+      const mailSet = new ses.ConfigurationSet(this, "MailConfigurationSet", {
+        reputationMetrics: true,
+        suppressionReasons: ses.SuppressionReasons.BOUNCES_AND_COMPLAINTS,
+        tlsPolicy: ses.ConfigurationSetTlsPolicy.REQUIRE,
+      });
+      apiFunction.addEnvironment("MAIL_FROM_ADDRESS", props.mail.fromAddress);
+      apiFunction.addEnvironment("MAIL_CONFIGURATION_SET", mailSet.configurationSetName);
+      apiFunction.addEnvironment("WEB_APP_URL", webPublicUrl);
+      apiFunction.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ["ses:SendEmail"],
+          resources: [
+            `arn:${this.partition}:ses:${this.region}:${this.account}:identity/${props.mail.domain}`,
+            `arn:${this.partition}:ses:${this.region}:${this.account}:configuration-set/${mailSet.configurationSetName}`,
+          ],
+          conditions: { StringEquals: { "ses:FromAddress": props.mail.fromAddress } },
+        }),
+      );
+    }
+
     grantDataApi(apiFunction);
     mediaBucket.grantReadWrite(apiFunction, "obj/*");
     mediaBucket.grantDelete(apiFunction, "obj/*");
@@ -786,6 +813,13 @@ function handler(event) {
     ] as const) {
       alarm(`${name}ErrorAlarm`, `The ${name} function failed 3 or more times in 5 minutes.`, fn.metricErrors(five), 3);
       alarm(`${name}ThrottleAlarm`, `The ${name} function was refused for lack of capacity.`, fn.metricThrottles(five));
+    }
+    if (props.mail) {
+      // Amazon pauses sending near a 10% bounce rate or a 0.5% complaint rate. These warn at half of that.
+      const reputation = (metricName: string) =>
+        new cloudwatch.Metric({ namespace: "AWS/SES", metricName, period: Duration.hours(1), statistic: "Maximum" });
+      alarm("MailBounceRateAlarm", "5% or more of sent email bounced.", reputation("Reputation.BounceRate"), 0.05);
+      alarm("MailComplaintRateAlarm", "0.25% or more of sent email was marked as spam.", reputation("Reputation.ComplaintRate"), 0.0025);
     }
     alarm(
       "RenderDlqAlarm",
