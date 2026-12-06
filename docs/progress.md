@@ -33,7 +33,7 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 
 | Item | State |
 |---|---|
-| MCP refusals | In review. A refused tool call answers a tool result with `isError`, the reason as text, and `structuredContent` `{ error, message }` where `error` is `forbidden`, `invalid_arguments`, `refused` or `unavailable`. A JSON-RPC error is kept for the protocol: a bad request, an unknown method, an unknown tool. A bad argument names the argument. A fault that throws stays an HTTP 500, so the API alarm still sees it. Not proven live until the merge deploys. |
+| MCP refusals | In review. A refused tool call answers a tool result with `isError`, the reason as text, and `structuredContent` `{ error, message }` where `error` is `forbidden`, `invalid_arguments`, `refused` or `unavailable` (a provider or storage outage; the call can be repeated). A JSON-RPC error is kept for the protocol: a bad request, an unknown method, an unknown tool. A bad argument names the argument. A fault that throws stays an HTTP 500, so the API alarm still sees it. Not proven live until the merge deploys. |
 
 ## Next, in this order
 

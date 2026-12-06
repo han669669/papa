@@ -1136,9 +1136,9 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     // No record is made when the caller may not write, or when no upload address can be given.
     expect((await tool("visual_reference_create", logo, ctx(org.id, "read_only"))).error?.code).toBe("forbidden");
     const noStorage = { ...production, exportStorage: undefined } as unknown as ProductionDeps;
-    expect((await tool("visual_reference_create", logo, ctx(org.id, "owner_equivalent", noStorage))).error?.code).toBe("refused");
+    expect((await tool("visual_reference_create", logo, ctx(org.id, "owner_equivalent", noStorage))).error?.code).toBe("unavailable");
     presignDown = true;
-    expect((await tool("visual_reference_create", logo)).error?.code).toBe("refused");
+    expect((await tool("visual_reference_create", logo)).error?.code).toBe("unavailable");
     presignDown = false;
     expect(await count()).toBe(0);
 
@@ -1156,9 +1156,9 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect((await tool("visual_reference_verify", { refId }, ctx(org.id, "read_only"))).error?.code).toBe("forbidden");
     expect((await tool("visual_reference_verify", { refId }, ctx(other.id, "owner_equivalent"))).error?.code).toBe("invalid_arguments");
     const noPixels = { ...production, invokePixels: undefined } as unknown as ProductionDeps;
-    expect((await tool("visual_reference_verify", { refId }, ctx(org.id, "owner_equivalent", noPixels))).error?.code).toBe("refused");
+    expect((await tool("visual_reference_verify", { refId }, ctx(org.id, "owner_equivalent", noPixels))).error?.code).toBe("unavailable");
     pixelsDown = true;
-    expect((await tool("visual_reference_verify", { refId })).error?.code).toBe("refused");
+    expect((await tool("visual_reference_verify", { refId })).error?.code).toBe("unavailable");
     pixelsDown = false;
     // A storage fault is not "no file": the caller must retry, not upload again.
     storageDown = true;
@@ -2010,7 +2010,15 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const theirs = await store.createBrand(other.id, "user-b", { name: "Theirs secretly", slug: "theirs" });
     const crossed = mcpAnswer(await call("product_create", { brandId: theirs.id, name: "Mine", slug: "mine" }));
     expect(crossed.error?.code).toBe("invalid_arguments");
+    expect(crossed.error?.message).toMatch(/not found/i);
     expect(crossed.error?.message).not.toMatch(/Theirs/);
+
+    // A rejected value is not repeated, in an enum either; the allowed values are named.
+    const badEnum = mcpAnswer(await call("campaign_create", { brandId: org.id, productId: org.id, name: "Spring", targetMarket: secret }));
+    expect(badEnum.error).toMatchObject({ code: "invalid_arguments", message: expect.stringMatching(/^targetMarket: must be one of: US, GB, AU, SG, other\.$/) });
+
+    // An unknown tool is a protocol fault with no store too.
+    expect(mcpAnswer(await call("no_such_tool", {}, "owner_equivalent", false)).rpcError?.code).toBe(-32602);
   });
 
 });
