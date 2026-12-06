@@ -373,15 +373,40 @@ try {
       draft = creatives[0];
     });
 
-    await step("make: draft renders to a 4:5 image in private storage", async () => {
-      const render = await post(`/creatives/${draft.id}/render`);
+    // A step that needs a sound draft. After a third refusal it is not run, so no further image is bought.
+    let wordsRefused = false;
+    const afterDraft = (name, fn) =>
+      step(name, async () => {
+        expect(!wordsRefused, "not run: the draft's words were refused");
+        return fn();
+      });
+
+    // Asks for one render and waits for its image. `before` is the image that the new one must replace.
+    const renderOnce = async (creativeId, before) => {
+      const render = await post(`/creatives/${creativeId}/render`);
       expect(render.status === 202, `render -> ${render.status} ${JSON.stringify(render.json).slice(0, 200)}`);
+      let creative;
       for (let i = 0; i < 60; i += 1) {
         await new Promise((r) => setTimeout(r, 5000));
-        draft = (await get(`/creatives?batchId=${batchId}`)).json.creatives.find((c) => c.id === draft.id);
-        if (draft.mediaKey || /fail/.test(draft.productionState)) break;
+        creative = (await get(`/creatives?batchId=${batchId}`)).json.creatives.find((c) => c.id === creativeId);
+        if ((creative.mediaKey && creative.mediaKey !== before) || /fail/.test(creative.productionState)) break;
       }
-      expect(draft.mediaKey, `no image; state ${draft.productionState}`);
+      return creative.mediaKey !== before ? creative : { ...creative, mediaKey: null };
+    };
+
+    await step("make: draft renders to a 4:5 image in private storage", async () => {
+      // The pixel step refuses to set words over a sharp edge in the scene, and a real scene sometimes has one.
+      // A person then makes the draft again, so the test does the same, three times at most. It must not go on
+      // with a refused draft: the final starts from the same scene and would be refused too.
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        draft = await renderOnce(draft.id, draft.mediaKey);
+        expect(draft.mediaKey, `no image; state ${draft.productionState}`);
+        const refused = (draft.qaDefects ?? []).filter((d) => d.severity === "critical" && /^COPY_/.test(d.code) && d.code !== "COPY_MISMATCH");
+        if (!refused.length) break;
+        console.log(`      draft render ${attempt} of 3: the words were refused (${refused.map((d) => d.code).join(", ")})`);
+        wordsRefused = attempt === 3;
+        expect(!wordsRefused, `three drafts in a row had their words refused: ${refused[0].message.slice(0, 300)}`);
+      }
       const media = await get(`/creatives/${draft.id}/media`);
       expect(media.status === 200, `media -> ${media.status}`);
       const img = await fetch(media.json.url);
@@ -396,14 +421,14 @@ try {
       expect(direct.status === 403, `unsigned storage address -> ${direct.status}`);
     });
 
-    await step("make: a draft that fails checks cannot become a final", async () => {
+    await afterDraft("make: a draft that fails checks cannot become a final", async () => {
       const qa = await post(`/creatives/${draft.id}/qa`, { defects: [{ code: "E2E_BLOCK", severity: "critical", message: "Made-up blocking defect." }] });
       expect(qa.status === 200 && qa.json.creative.qaStatus === "fail", `qa -> ${qa.status}`);
       const promote = await post(`/creatives/${draft.id}/promote-final`);
       expect(promote.status >= 400, `promote with failed checks -> ${promote.status}`);
     });
 
-    await step("make: checks pass, approve, make the final", async () => {
+    await afterDraft("make: checks pass, approve, make the final", async () => {
       const qa = await post(`/creatives/${draft.id}/qa`, { defects: [], apcaLc: 75 });
       expect(qa.json.creative?.qaStatus === "pass", `qa -> ${qa.status}`);
       const early = await post(`/creatives/${draft.id}/promote-final`);
@@ -421,22 +446,16 @@ try {
       finalId = promote.json.creative.id;
     });
 
-    await step("export: a pack with no finished final is refused", async () => {
+    await afterDraft("export: a pack with no finished final is refused", async () => {
       const exp = await post("/exports", { scope: "batch_pack", batchId });
       expect(exp.status === 409, `export with no final image -> ${exp.status}`);
     });
 
-    await step("make: the final renders at 1536 x 1920", async () => {
-      const render = await post(`/creatives/${finalId}/render`);
-      expect(render.status === 202, `render -> ${render.status} ${JSON.stringify(render.json).slice(0, 200)}`);
-      let final;
-      for (let i = 0; i < 60; i += 1) {
-        await new Promise((r) => setTimeout(r, 5000));
-        final = (await get(`/creatives?batchId=${batchId}`)).json.creatives.find((c) => c.id === finalId);
-        if (final.mediaKey || /fail/.test(final.productionState)) break;
-      }
+    await afterDraft("make: the final renders at 1536 x 1920", async () => {
+      // The final starts from the draft's scene, so a clean draft is what makes it pass. One render, no retry.
+      const final = await renderOnce(finalId);
       expect(final.mediaKey, `no final image; state ${final.productionState}`);
-      expect(final.qaStatus !== "fail", `the final failed Papa's own checks: ${JSON.stringify(final.qaDefects ?? final.defects ?? null).slice(0, 400)}`);
+      expect(final.qaStatus !== "fail", `the final failed Papa's own checks: ${JSON.stringify(final.qaDefects ?? null).slice(0, 400)}`);
       const media = await get(`/creatives/${finalId}/media`);
       const bytes = Buffer.from(await (await fetch(media.json.url)).arrayBuffer());
       const [w, h] = [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
@@ -444,12 +463,12 @@ try {
       writeFileSync("e2e-live-final.png", bytes);
     });
 
-    await step("export: a final that nobody approved stays out of the pack", async () => {
+    await afterDraft("export: a final that nobody approved stays out of the pack", async () => {
       const exp = await post("/exports", { scope: "batch_pack", batchId });
       expect(exp.status === 409, `export with an unapproved final -> ${exp.status}`);
     });
 
-    await step("review: a view-only link shows the ads and refuses a decision", async () => {
+    await afterDraft("review: a view-only link shows the ads and refuses a decision", async () => {
       const share = await post("/shares", { batchId, label: "E2E view only", canApprove: false });
       expect(share.status === 201 && share.json.share.canApprove === false, `view-only share -> ${share.status}`);
       const link = `${API}${share.json.reviewPath}`;
@@ -477,7 +496,7 @@ try {
       expect((await post(`/shares/${share.json.share.id}/revoke`)).status === 200, "view-only link did not switch off");
     });
 
-    await step("review: a client sees the ads on the link, approves the final, and the link revokes", async () => {
+    await afterDraft("review: a client sees the ads on the link, approves the final, and the link revokes", async () => {
       const share = await post("/shares", { batchId, label: "E2E client review" });
       expect(share.status === 201, `share -> ${share.status}`);
       const link = `${API}${share.json.reviewPath}`;
@@ -526,7 +545,7 @@ try {
       expect(late.status === 404, `decision on a revoked link -> ${late.status}`);
     });
 
-    await step("export: pack is a ZIP with the PNG, the JPEG and the manifest", async () => {
+    await afterDraft("export: pack is a ZIP with the PNG, the JPEG and the manifest", async () => {
       const exp = await post("/exports", { scope: "batch_pack", batchId });
       expect(exp.status === 201 && exp.json.downloadUrl, `export -> ${exp.status} ${JSON.stringify(exp.json).slice(0, 200)}`);
       const file = await fetch(exp.json.downloadUrl);
@@ -612,7 +631,7 @@ try {
       expect(listed.data?.references?.some((r) => r.id === good.id && r.status === "verified"), "the uploaded logo is not listed");
     });
 
-    await step("mcp: a full client downloads the pack, and no key comes back", async () => {
+    await afterDraft("mcp: a full client downloads the pack, and no key comes back", async () => {
       const made = await tool("export_create", { scope: "batch_pack", batchId });
       expect(made.data?.downloadUrl, `export_create -> ${made.error}`);
       const again = await tool("export_download_url", { exportId: made.data.export.id });
