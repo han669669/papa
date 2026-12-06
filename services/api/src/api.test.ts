@@ -2031,7 +2031,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     //  6. a token with no client matches any active grant
     //  7. a Member's app keeps full access through an owner-level grant
     //  8. the metadata still names a scope Cognito refuses for this address
-    const CLAUDE = "https://claude.ai/oauth/mcp-oauth-client-metadata";
+    const CLAUDE = "https://claude.ai/oauth/claude-code-client-metadata";
     const HERE = "https://api.example.test/mcp";
     const store = new MemoryPapaStore(createTestEnvelopeVault());
     const mine = await store.createOrg("user-a", "a@example.test", { name: "Mine", slug: "mine" });

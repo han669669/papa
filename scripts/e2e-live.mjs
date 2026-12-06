@@ -220,17 +220,20 @@ try {
     const verifier = b64url(randomBytes(32));
     const challenge = b64url(createHash("sha256").update(verifier).digest());
     const state = b64url(randomBytes(8));
+    let callback;
+    // Keep only the first redirect with a state: the browser then asks the same server for /favicon.ico.
+    const server = createServer((req, res) => {
+      const hit = new URL(req.url, "http://localhost");
+      if (!callback && hit.searchParams.has("state")) callback = hit;
+      res.end("ok");
+    });
+    // No port in the address: take a free one, as an app with a loopback redirect does.
+    await new Promise((resolve, reject) => server.once("error", reject).listen(Number(new URL(redirect).port), "127.0.0.1", resolve));
+    if (!new URL(redirect).port) redirect = `http://localhost:${server.address().port}/callback`;
     const url = `${COGNITO}/oauth2/authorize?${new URLSearchParams({
       response_type: "code", client_id: clientId, redirect_uri: redirect, scope,
       state, code_challenge: challenge, code_challenge_method: "S256", ...(resource ? { resource } : {}),
     })}`;
-    let callback;
-    // Keep only the first redirect with a state: the browser then asks the same server for /favicon.ico.
-    const server = createServer((req, res) => {
-      const hit = new URL(req.url, redirect);
-      if (!callback && hit.searchParams.has("state")) callback = hit;
-      res.end("ok");
-    }).listen(Number(new URL(redirect).port), "127.0.0.1");
     const extPage = await context.newPage();
     try {
       await extPage.goto(url);
@@ -328,7 +331,7 @@ try {
     expect(conf.client_id_metadata_document_supported === true, "the sign-in service does not announce self-registration");
     const meta = await (await fetch(`${API}/.well-known/oauth-protected-resource`)).json();
     const scope = meta.scopes_supported.join(" ");
-    const token = await authorise({ clientId: SELF_REGISTERED_APP, redirect: "http://localhost:8977/callback", scope, resource: meta.resource });
+    const token = await authorise({ clientId: SELF_REGISTERED_APP, redirect: "http://localhost/callback", scope, resource: meta.resource });
     const claims = jwtClaims(token);
     expect(claims.client_id === SELF_REGISTERED_APP, `token client is ${claims.client_id}`);
     expect(claims.aud === `${API}/mcp`, `token audience is ${claims.aud}`);
@@ -342,11 +345,15 @@ try {
     expect(res.status === 200, `after connect -> ${res.status}`);
     expect(JSON.parse(res.json.result.content[0].text).orgId === orgId, "the app did not land in the workspace that connected it");
     // A link that is not on the list is refused by the sign-in service itself.
-    const stranger = await fetch(`${COGNITO}/oauth2/authorize?${new URLSearchParams({
-      response_type: "code", client_id: "https://example.com/oauth/client.json", redirect_uri: "http://localhost:8977/callback",
-      scope, state: "s", code_challenge: b64url(randomBytes(32)), code_challenge_method: "S256",
+    // Same request, only the link differs: the listed link is sent on to the sign-in page, the other is not.
+    const ask = (clientId) => fetch(`${COGNITO}/oauth2/authorize?${new URLSearchParams({
+      response_type: "code", client_id: clientId, redirect_uri: "http://localhost/callback",
+      scope, state: "s", code_challenge: b64url(randomBytes(32)), code_challenge_method: "S256", resource: meta.resource,
     })}`, { redirect: "manual" });
-    expect(!(stranger.headers.get("location") ?? "").startsWith("http://localhost"), "a link that is not on the list was accepted");
+    const toSignIn = (res) => res.status === 302 && new URL(res.headers.get("location"), COGNITO).pathname === "/login";
+    expect(toSignIn(await ask(SELF_REGISTERED_APP)), "the listed link was not sent to the sign-in page");
+    const stranger = await ask("https://example.com/oauth/client.json");
+    expect(!toSignIn(stranger) && !(stranger.headers.get("location") ?? "").startsWith("http://localhost"), `a link that is not on the list was accepted (${stranger.status})`);
     const revoke = await rest(webToken, `/v1/orgs/${orgId}/agent-grants/${(await connect.json()).grant.id}/revoke`, { method: "POST" });
     expect(revoke.status < 300 && (await call()).status === 403, "revoke did not stop the app");
     return { client: SELF_REGISTERED_APP, audience: claims.aud };

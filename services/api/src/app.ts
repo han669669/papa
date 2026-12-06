@@ -53,9 +53,6 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 /** `audience` is set when the client asked for a token for one address (OAuth resource binding). */
 export type VerifiedToken = { sub: string; email?: string; scope?: string; clientId?: string; audience?: string };
 
-/** A person is in a few workspaces. This bounds the reads for a token that names none. */
-const MAX_WORKSPACES_TO_MATCH = 20;
-
 /** The scope the web app's token carries. A self-registered AI app carries `<connector address>/org` instead. */
 const WORKSPACE_SCOPE = "papa/org";
 const hasOrgScope = (scope: string) => scope.split(" ").some((s) => s === WORKSPACE_SCOPE || /^https:\/\/[^\s]+\/mcp\/org$/.test(s));
@@ -181,9 +178,15 @@ function buildGrantAuthorizer(config: AppConfig): OrgGrantAuthorizer {
     if (requestedOrgId !== undefined) return UUID_RE.test(requestedOrgId) ? grantIn(claims, requestedOrgId) : null;
     // A real AI app cannot name a workspace: it sends only its token. Use the one workspace of this person
     // that has connected this app. With none, or more than one, refuse: Papa. never guesses a workspace.
-    const orgs = await store.listUserOrgs(claims.sub);
-    const grants = (await Promise.all(orgs.slice(0, MAX_WORKSPACES_TO_MATCH).map((org) => grantIn(claims, org.id)))).filter((g) => g !== null);
-    return grants.length === 1 ? grants[0]! : null;
+    // Every workspace is read until a second match: stopping early at a limit could hide that second match.
+    let only: Awaited<ReturnType<typeof grantIn>> = null;
+    for (const org of await store.listUserOrgs(claims.sub)) {
+      const grant = await grantIn(claims, org.id);
+      if (!grant) continue;
+      if (only) return null;
+      only = grant;
+    }
+    return only;
   };
 }
 
