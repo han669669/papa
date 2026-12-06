@@ -6,7 +6,7 @@
 //
 //   PAPA_E2E_STACK=PapaDevStack AWS_PROFILE=... node scripts/e2e-live.mjs
 import { execFileSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { chromium } from "playwright";
@@ -338,9 +338,15 @@ try {
   await step("make: a campaign names its market, and an archived campaign takes no brief", async () => {
     const unknown = await post("/campaigns", { brandId, productId, name: "E2E Summer", targetMarket: "FR" });
     expect(unknown.status === 400, `unknown market -> ${unknown.status}`);
-    const made = await post("/campaigns", { brandId, productId, name: "E2E Summer", targetMarket: "SG" });
+    const wanted = { id: randomUUID(), brandId, productId, name: "E2E Summer", targetMarket: "SG" };
+    const made = await post("/campaigns", wanted);
     expect(made.status === 201 && made.json.campaign?.targetMarket === "SG", `campaign -> ${made.status} ${JSON.stringify(made.json).slice(0, 200)}`);
     campaignId = made.json.campaign.id;
+    // The same request again, as after a lost answer, makes no second campaign.
+    const again = await post("/campaigns", wanted);
+    expect(again.status === 201 && again.json.campaign?.id === campaignId, `same request again -> ${again.status}`);
+    const count = (await get("/campaigns")).json.campaigns?.filter((c) => c.name === "E2E Summer").length;
+    expect(count === 1, `the same request twice made ${count} campaigns`);
     const brief = { brandId, productId, treatment: "wild", title: "E2E archived", prompt: "A bottle on wet black stone", campaignId };
     let active;
     try {

@@ -1232,7 +1232,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       productId: otherProduct.id,
       name: "Tea time",
       targetMarket: "GB",
-    }))!;
+    })) as CampaignRecord;
 
     // 4.
     expect((await call("GET", `${base}/campaigns`, "b")).status).toBe(403);
@@ -1248,7 +1248,8 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const twice = await call("POST", `${base}/campaigns`, "a", { ...input, id: twiceId, name: "Sent twice" });
     expect([once.status, twice.status, twice.body.campaign.id]).toEqual([201, 201, twiceId]);
     expect((await store.listCampaigns(org.id)).filter((c) => c.name === "Sent twice").length).toBe(1);
-    expect((await call("POST", `${base}/campaigns`, "a", { ...input, id: otherCampaign.id })).status).toBe(404);
+    const taken = await call("POST", `${base}/campaigns`, "a", { ...input, id: otherCampaign.id });
+    expect([taken.status, taken.body.error]).toEqual([409, "campaign_id_taken"]);
     expect((await store.listCampaigns(other.id)).map((c) => c.name)).toEqual(["Tea time"]);
 
     // 2 and 3.

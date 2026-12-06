@@ -467,7 +467,7 @@ export interface PapaStore {
 
   listCampaigns(orgId: string, brandId?: string): Promise<CampaignRecord[]>;
   /** Null when the product is not a product of the brand in this workspace. */
-  createCampaign(orgId: string, actorSub: string, input: CreateCampaignInput): Promise<CampaignRecord | null>;
+  createCampaign(orgId: string, actorSub: string, input: CreateCampaignInput): Promise<CampaignRecord | null | "campaign_id_taken">;
   updateCampaign(
     orgId: string,
     actorSub: string,
@@ -828,7 +828,7 @@ export class MemoryPapaStore implements PapaStore {
     return this.campaignsList.filter((c) => c.orgId === orgId && (!brandId || c.brandId === brandId));
   }
 
-  async createCampaign(orgId: string, actorSub: string, input: CreateCampaignInput): Promise<CampaignRecord | null> {
+  async createCampaign(orgId: string, actorSub: string, input: CreateCampaignInput): Promise<CampaignRecord | null | "campaign_id_taken"> {
     const product = this.products.find(
       (p) => p.orgId === orgId && p.id === input.productId && p.brandId === input.brandId,
     );
@@ -836,7 +836,7 @@ export class MemoryPapaStore implements PapaStore {
     if (input.id) {
       const sameId = this.campaignsList.find((c) => c.id === input.id);
       // The request came again. An id of another workspace, or of another product, is not answered.
-      if (sameId) return sameId.orgId === orgId && sameId.productId === input.productId ? sameId : null;
+      if (sameId) return sameId.orgId === orgId && sameId.productId === input.productId ? sameId : "campaign_id_taken";
     }
     const now = new Date().toISOString();
     const campaign: CampaignRecord = { ...input, id: input.id ?? randomUUID(), orgId, status: "active", createdAt: now, updatedAt: now };
@@ -2085,7 +2085,7 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async createCampaign(orgId: string, actorSub: string, input: CreateCampaignInput): Promise<CampaignRecord | null> {
+  async createCampaign(orgId: string, actorSub: string, input: CreateCampaignInput): Promise<CampaignRecord | null | "campaign_id_taken"> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const prod = await tx
         .select({ id: brandProducts.id })
@@ -2101,13 +2101,13 @@ export class PgPapaStore implements PapaStore {
       if (prod.length === 0) return null;
       const [row] = await tx.insert(campaigns).values({ orgId, ...input }).onConflictDoNothing({ target: campaigns.id }).returning();
       if (!row) {
-        // The id is taken: the request came again. An id of another workspace is not seen here, so it answers null.
+        // The id is taken: the request came again. An id of another workspace is not seen here, so it is refused.
         const [again] = await tx
           .select()
           .from(campaigns)
           .where(and(eq(campaigns.orgId, orgId), eq(campaigns.id, input.id ?? ""), eq(campaigns.productId, input.productId)))
           .limit(1);
-        return again ? campaignOf(again) : null;
+        return again ? campaignOf(again) : "campaign_id_taken";
       }
       await tx.insert(auditEvents).values({
         orgId,

@@ -532,6 +532,9 @@ export function createApp(config: AppConfig) {
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     const campaign = await store!.createCampaign(member.orgId, user.sub, parsed.data);
     if (!campaign) return c.json({ error: "product_not_found" }, 404);
+    if (campaign === "campaign_id_taken") {
+      return c.json({ error: "campaign_id_taken", message: "That id is in use. Send the request with a new id." }, 409);
+    }
     return c.json({ campaign }, 201);
   });
 

@@ -735,6 +735,7 @@ export function App() {
     setBatchProductId("");
     setBatches([]);
     setCampaigns([]);
+    campaignAttempt.current = null;
     setBatchCampaign("");
     setCampaignName("");
     setSelectedBatchId("");
@@ -804,8 +805,18 @@ export function App() {
           setCampaigns((prev) => [made.campaign, ...prev.filter((c) => c.id !== made.campaign.id)]);
           setBatchCampaign(made.campaign.id);
           setCampaignName("");
-        } catch {
-          if (authSessionRef.current === sid) setAuthStatusNote("Couldn't save the campaign. Try again.");
+        } catch (err) {
+          if (authSessionRef.current !== sid) return;
+          // An id in use cannot be this campaign: the next try sends a new one.
+          if (err instanceof ApiRequestError && err.code === "campaign_id_taken") campaignAttempt.current = null;
+          // The answer may be lost after the campaign was saved. The next try sends the same id, so it is not made twice.
+          setAuthStatusNote("Couldn't confirm the campaign. Tap Make drafts again; it is not made twice.");
+          void api
+            .listCampaigns(activeOrgId)
+            .then((listed) => {
+              if (authSessionRef.current === sid) setCampaigns(listed.campaigns);
+            })
+            .catch(() => undefined);
           return;
         }
       }

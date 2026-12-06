@@ -645,6 +645,7 @@ export async function handleMcpMessage(
       if (!parsed.success) return rpcError(id, -32602, parsed.error.issues[0]?.message ?? "Invalid arguments.");
       const campaign = await ctx.store.createCampaign(ctx.orgId, ctx.actorSub, parsed.data);
       if (!campaign) return rpcError(id, -32602, "Brand or product not found in active organisation.");
+      if (campaign === "campaign_id_taken") return rpcError(id, -32602, "That id is in use. Call again with a new id, or with none.");
       return textResult(id, { campaign });
     }
     if (name === "campaign_update") {
