@@ -56,6 +56,8 @@ export interface ExportStorage {
   writeArtifact(key: string, body: Uint8Array, contentType: string): Promise<void>;
   presignDownload(key: string, expiresInSeconds?: number): Promise<string>;
   presignUpload?(key: string, contentType: string, expiresInSeconds?: number): Promise<string>;
+  /** Copies an uploaded file to a new key that no upload address can write to. Throws when nothing was uploaded. */
+  sealUpload?(fromKey: string, toKey: string): Promise<void>;
   deleteMediaKeys(keys: string[]): Promise<void>;
 }
 

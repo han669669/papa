@@ -384,7 +384,7 @@ const MCP_TOOLS = [
   {
     name: "visual_reference_verify",
     description:
-      "Check an uploaded image after the PUT to its uploadUrl. Papa reads the real bytes: a sound PNG, JPEG or WebP becomes verified and can be used in ads; anything else is rejected and removed.",
+      "Check an uploaded image after the PUT to its uploadUrl. Papa reads the real bytes: a sound PNG, JPEG or WebP of the declared contentType becomes verified and can be used in ads; anything else is rejected and removed. An image is checked once: to replace it, start a new upload.",
     inputSchema: {
       type: "object",
       properties: { refId: { type: "string" } },
@@ -715,7 +715,11 @@ export async function handleMcpMessage(
       if (!parsed.success) return rpcError(id, -32602, parsed.error.issues[0]?.message ?? "Invalid arguments.");
       if (!ctx.production) return rpcError(id, -32603, "Production is not configured.");
       const made = await createReference(ctx.production, ctx.orgId, ctx.actorSub, parsed.data);
-      if (!made.ok) return rpcError(id, -32602, "Brand or product not found in active organisation.");
+      if (!made.ok) {
+        return made.status === 404
+          ? rpcError(id, -32602, "Brand or product not found in active organisation.")
+          : rpcError(id, -32603, made.message ?? made.error);
+      }
       return textResult(id, { reference: made.reference, uploadUrl: made.uploadUrl, expiresInSeconds: made.expiresInSeconds });
     }
     if (name === "visual_reference_verify") {
@@ -725,9 +729,8 @@ export async function handleMcpMessage(
       if (!ctx.production) return rpcError(id, -32603, "Production is not configured.");
       const verified = await verifyReference(ctx.production, ctx.orgId, ctx.actorSub, refId);
       if (!verified.ok) {
-        return verified.status === 404
-          ? rpcError(id, -32602, "Visual reference not found in active organisation.")
-          : rpcError(id, -32603, verified.message ?? verified.error);
+        if (verified.status === 404) return rpcError(id, -32602, "Visual reference not found in active organisation.");
+        return rpcError(id, verified.status === 409 ? -32602 : -32603, verified.message ?? verified.error);
       }
       return textResult(id, { reference: verified.reference });
     }

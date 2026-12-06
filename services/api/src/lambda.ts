@@ -1,5 +1,5 @@
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
-import { DeleteObjectsCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { CopyObjectCommand, DeleteObjectsCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
 import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
@@ -130,6 +130,17 @@ const app = createApp({
                 ContentType: contentType,
               }),
               { expiresIn: expiresInSeconds },
+            );
+          },
+          async sealUpload(fromKey, toKey) {
+            await s3.send(
+              new CopyObjectCommand({
+                Bucket: mediaBucketName,
+                CopySource: `${mediaBucketName}/${fromKey}`,
+                Key: toKey,
+                ServerSideEncryption: "aws:kms",
+                SSEKMSKeyId: byokKmsKeyArn,
+              }),
             );
           },
           async deleteMediaKeys(keys) {

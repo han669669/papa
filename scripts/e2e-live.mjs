@@ -599,10 +599,12 @@ try {
         expect(put.ok, `upload -> ${put.status}`);
         return (await tool("visual_reference_verify", { refId: made.data.reference.id })).data?.reference;
       };
-      const good = await upload("E2E logo by MCP", readFileSync(new URL("./fixtures/e2e-product.png", import.meta.url)));
+      const good = await upload("E2E logo by MCP", readFileSync(new URL("./fixtures/e2e-logo.png", import.meta.url)));
       expect(good?.status === "verified" && good.width > 0, `a real image was not verified: ${good?.status}`);
       const bad = await upload("E2E not an image", Buffer.from("<script>alert(1)</script> not a PNG"));
       expect(bad?.status === "rejected", `a file that is not an image was not rejected: ${bad?.status}`);
+      const again = await tool("visual_reference_verify", { refId: good.id });
+      expect(again.error && !again.data, "an image was checked a second time");
       const listed = await tool("visual_references_list", { brandId });
       expect(listed.data?.references?.some((r) => r.id === good.id && r.status === "verified"), "the uploaded logo is not listed");
     });
