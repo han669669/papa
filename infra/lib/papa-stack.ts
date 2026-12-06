@@ -563,7 +563,7 @@ function handler(event) {
       scopeName: "org",
       scopeDescription: "Organisation-scoped Papa. MCP access",
     });
-    // Named by the connector address: an MCP client asks for a token for this address (`resource`), and Cognito
+    // Its identifier is the connector address: an MCP client asks for a token for this address (`resource`), and Cognito
     // issues one only for scopes of the resource server with exactly that identifier.
     const mcpResourceServer = userPool.addResourceServer("McpResourceServer", {
       identifier: mcpResourceUrl,
