@@ -290,11 +290,15 @@ try {
     expect(res.status === 200 && res.json?.result && !res.json.result.isError, `brands_list -> ${res.status}`);
   });
 
-  await step("mcp: read-only client cannot write", async () => {
+  await step("mcp: a read-only client cannot write, and the refusal is a tool error", async () => {
     const res = await mcp(extToken, orgId, {
       jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "brand_create", arguments: { name: "E2E should not exist" } },
     });
-    expect(Boolean(res.json?.error) || res.json?.result?.isError === true, "write was not refused");
+    const refusal = res.json?.result;
+    expect(!res.json?.error && refusal?.isError === true, "the refusal is not an isError tool result");
+    expect(refusal.structuredContent?.error === "forbidden" && refusal.content?.[0]?.text === refusal.structuredContent.message, `refusal -> ${JSON.stringify(refusal).slice(0, 200)}`);
+    const unknown = await mcp(extToken, orgId, { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "no_such_tool", arguments: {} } });
+    expect(unknown.json?.error?.code === -32602 && !unknown.json.result, "an unknown tool is not a protocol error");
     const brands = await mcp(extToken, orgId, { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "brands_list", arguments: {} } });
     expect(!JSON.stringify(brands.json).includes("E2E should not exist"), "brand was created");
   });
@@ -600,8 +604,12 @@ try {
     // An AI client does the same production steps through MCP as a person does in the workspace.
     const tool = async (name, args = {}) => {
       const res = await mcp(extToken, orgId, { jsonrpc: "2.0", id: 20, method: "tools/call", params: { name, arguments: args } });
-      const text = res.json?.result?.content?.[0]?.text;
-      return { error: res.json?.error?.message, data: text ? JSON.parse(text) : null };
+      const result = res.json?.result;
+      // A refusal is an isError tool result. A JSON-RPC error here is a fault of the protocol and fails the step.
+      if (res.json?.error) throw new Error(`${name} -> JSON-RPC error ${res.json.error.code}: ${res.json.error.message}`);
+      if (result?.isError) return { error: result.structuredContent?.message ?? result.content?.[0]?.text, code: result.structuredContent?.error, data: null };
+      const text = result?.content?.[0]?.text;
+      return { data: text ? JSON.parse(text) : null };
     };
     let fullGrantId;
 
