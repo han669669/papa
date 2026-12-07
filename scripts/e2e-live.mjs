@@ -1178,7 +1178,8 @@ try {
       await guestPage.waitForURL((u) => u.hostname.endsWith("amazoncognito.com"), { timeout: 30000 });
       await fillHostedUi(guestPage, guest);
       await guestPage.waitForURL((u) => u.origin === new URL(WEB).origin && !u.pathname.startsWith("/auth/callback"), { timeout: 45000 });
-      await guestPage.getByText("Live", { exact: true }).first().waitFor({ timeout: 30000 });
+      // A phone has no "Live" label: the Sign out button says the person is in.
+      await guestPage.getByRole("button", { name: "Sign out", exact: true }).waitFor({ timeout: 30000 });
 
       let people = [];
       for (let i = 0; i < 15 && people.length < 2; i += 1) {
