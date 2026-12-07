@@ -840,7 +840,8 @@ export class MemoryPapaStore implements PapaStore {
   }
 
   async finishMfaRecovery(userSub: string): Promise<void> {
-    this.recoveryCodes.delete(userSub);
+    // Only the list the spent code came from. A new list made in the same moment has no spent code and stays.
+    if ([...(this.recoveryCodes.get(userSub)?.values() ?? [])].some((used) => used)) this.recoveryCodes.delete(userSub);
     for (const org of await this.listUserOrgs(userSub)) this.logAudit(org.id, "mfa.recovery_code_used", "member", userSub, "ok", { actorSub: userSub });
   }
 
@@ -2039,7 +2040,13 @@ export class PgPapaStore implements PapaStore {
   async finishMfaRecovery(userSub: string): Promise<void> {
     await this.db.transaction(async (tx) => {
       await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
-      await tx.delete(mfaRecoveryCodes).where(eq(mfaRecoveryCodes.userSub, userSub));
+      // Only the list the spent code came from. A new list made in the same moment has no spent code, so the
+      // inner query finds nothing and the new list stays.
+      await tx.execute(sql`
+        DELETE FROM mfa_recovery_codes
+        WHERE user_sub = ${userSub}
+          AND created_at <= (SELECT max(created_at) FROM mfa_recovery_codes WHERE user_sub = ${userSub} AND used_at IS NOT NULL)
+      `);
       await this.auditInEachOrg(tx, userSub, "mfa.recovery_code_used");
     });
   }

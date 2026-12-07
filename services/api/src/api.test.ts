@@ -2332,6 +2332,10 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(await remaining("owner")).toBe(0);
     // Another address has its own count.
     expect((await recover("x@example.test", theirs[0]!)).status).toBe(200);
+    // A new list made in the same moment as the end of a recovery has no spent code: it stays.
+    await store.replaceMfaRecoveryCodes("member", ["new-list"]);
+    await store.finishMfaRecovery("member");
+    expect(await store.countMfaRecoveryCodes("member")).toBe(1);
     expect((await recover("x@example.test", theirs[0]!)).status).toBe(400);
   });
 

@@ -44,7 +44,7 @@ export function RecoverPage() {
           {done ? (
             <>
               <h1 className="text-2xl font-semibold tracking-tight text-foreground">Your authenticator app is off</h1>
-              <p className="mt-2 text-sm text-muted-foreground">Sign in with your password. Papa. then asks you to set up a new app and gives you new codes. Your old codes no longer work.</p>
+              <p className="mt-2 text-sm text-muted-foreground">Sign in with your password. Your old codes no longer work. An Owner or Admin sets up a new app next and gets new codes.</p>
               <Button className="mt-6" asChild>
                 <a href="/">Sign in</a>
               </Button>
