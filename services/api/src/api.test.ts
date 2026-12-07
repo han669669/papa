@@ -983,11 +983,12 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(await seen()).toEqual(whole);
 
     // 7. An ad that is being made stays, and so does the product it belongs to.
-    await store.queueRenderJob(org.id, sub, canBrief.draft.id);
+    const running = (await store.queueRenderJob(org.id, sub, canBrief.draft.id)) as RenderJobRecord;
     expect((await call("DELETE", `${base}/creatives/${canBrief.draft.id}`, "owner")).body.error).toBe("busy");
     const busy = await call("DELETE", `${base}/products/${product2.id}`, "owner");
     expect([busy.status, busy.body.error]).toEqual([409, "busy"]);
-    await image(canBrief.draft.id, "media/can-2.png");
+    await store.claimRenderJob(org.id, running.id);
+    await store.completeRenderJob(org.id, running.id, canBrief.draft.id, "media/can-2.png", [], "pass");
 
     // 1 and 3. A Member deletes one ad. It is gone from every read, and comes back whole.
     const adGone = await call("DELETE", `${base}/creatives/${canBrief.draft.id}`, "member");
@@ -1062,13 +1063,22 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       vi.useRealTimers();
     }
 
+    const actions = (await store.listAuditEvents(org.id, 200)).map((e) => e.action);
+    expect(actions).toEqual(expect.arrayContaining(["brand.delete", "brand.restore", "product.delete", "product.restore", "creative.delete", "creative.restore"]));
+
     // 8. The files of a deleted item go with the workspace.
     await call("DELETE", `${base}/brands/${brand.id}`, "owner");
     expect(await seen()).toMatchObject({ brands: ["Oat Bar"], ads: 0 });
-    expect(await store.collectOrgMediaKeys(org.id)).toEqual(expect.arrayContaining(["media/bottle.png"]));
-
-    const actions = (await store.listAuditEvents(org.id, 200)).map((e) => e.action);
-    expect(actions).toEqual(expect.arrayContaining(["brand.delete", "brand.restore", "product.delete", "product.restore", "creative.delete", "creative.restore"]));
+    expect((await call("DELETE", base, "owner", { confirmSlug: "bin-studio" })).status).toBe(200);
+    const withOrg: string[] = [];
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + ORG_KEEP_DAYS * 24 * 3600_000 + 60_000);
+      expect(await removeExpiredOrgs({ store, deleteMediaKeys: async (keys) => void withOrg.push(...keys) })).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(withOrg).toContain("media/bottle.png");
 
     // The database file: one figure for the days, a rule that hides, and a removal rule that only reads.
     const sqlFile = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "db/migrations/0017_item_recovery.sql"), "utf8");

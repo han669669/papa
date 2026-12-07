@@ -1,15 +1,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { removalDay } from "@/components/ClosedWorkspace";
-
-export interface DeletedItem {
-  id: string;
-  kind: "brand" | "product" | "creative";
-  itemId: string;
-  label: string;
-  deletedAt: string;
-  removeAfter: string;
-}
+import type { DeletedItem } from "@/lib/api-client";
 
 const KIND_LABEL: Record<DeletedItem["kind"], string> = { brand: "Brand", product: "Product", creative: "Ad" };
 
@@ -107,7 +99,13 @@ function DeletedRow(props: { item: DeletedItem; onRestore: (item: DeletedItem) =
 }
 
 /** The Settings list of brands, products and ads deleted in the last 30 days. */
-export function RecentlyDeleted(props: { items: DeletedItem[]; canRestore: (item: DeletedItem) => boolean; onRestore: (item: DeletedItem) => Promise<void> }) {
+export function RecentlyDeleted(props: {
+  /** `null` while the list loads, "failed" when it could not be read. */
+  items: DeletedItem[] | "failed" | null;
+  canRestore: (item: DeletedItem) => boolean;
+  onRestore: (item: DeletedItem) => Promise<void>;
+  onRetry: () => void;
+}) {
   return (
     <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-5">
       <div>
@@ -117,7 +115,18 @@ export function RecentlyDeleted(props: { items: DeletedItem[]; canRestore: (item
         </p>
       </div>
       <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card">
-        {props.items.length === 0 ? (
+        {props.items === null ? (
+          <p className="p-4 text-[13px] text-muted-foreground">Loading.</p>
+        ) : props.items === "failed" ? (
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 p-3.5">
+            <p className="text-[13px] text-muted-foreground" role="status">
+              The list did not load.
+            </p>
+            <Button variant="secondary" onClick={props.onRetry}>
+              Try again
+            </Button>
+          </div>
+        ) : props.items.length === 0 ? (
           <p className="p-4 text-[13px] text-muted-foreground">Nothing was deleted in the last 30 days.</p>
         ) : (
           props.items.map((item) =>
@@ -137,6 +146,9 @@ export function RecentlyDeleted(props: { items: DeletedItem[]; canRestore: (item
           )
         )}
       </div>
+      {Array.isArray(props.items) && props.items.length >= 200 && (
+        <p className="text-[13px] text-muted-foreground">These are the newest 200. Older ones show as you restore these.</p>
+      )}
     </div>
   );
 }

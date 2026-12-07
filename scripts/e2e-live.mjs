@@ -1151,7 +1151,8 @@ try {
       ]
         .map((yes) => (yes ? "1" : "0"))
         .join("");
-    expect((await seen()) === "11111", `before a delete the brand shows as ${await seen()}`);
+    const whole = await seen();
+    expect(whole === "11111", `before a delete the brand shows as ${whole}`);
     const del = async (kind, id) => {
       const res = await post(`/${kind}/${id}`, undefined, "DELETE");
       expect(res.status === 200 && res.json.deleted?.id, `delete ${kind} -> ${res.status} ${res.json.error ?? ""}`);
@@ -1169,11 +1170,13 @@ try {
       const entry = await del(kind, id);
       const days = (Date.parse(entry.removeAfter) - Date.parse(entry.deletedAt)) / 86_400_000;
       expect(days === 30, `a deleted item is kept ${days} days`);
-      expect((await seen()) === hidden, `after a delete in ${kind} the brand shows as ${await seen()}, not ${hidden}`);
+      const after = await seen();
+      expect(after === hidden, `after a delete in ${kind} the brand shows as ${after}, not ${hidden}`);
       expect((await binned()).some((d) => d.id === entry.id), `the deleted item of ${kind} is not in the list`);
       expect((await post(`/${kind}/${id}`, undefined, "DELETE")).status === 404, `${kind}: a deleted item was deleted again`);
       expect((await restore(entry)).status === 200, `${kind}: the restore failed`);
-      expect((await seen()) === "11111", `after a restore in ${kind} the brand shows as ${await seen()}`);
+      const back = await seen();
+      expect(back === "11111", `after a restore in ${kind} the brand shows as ${back}`);
       expect((await restore(entry)).status === 404, `${kind}: an item was restored twice`);
     }
     // A product does not come back under a deleted brand.
@@ -1198,9 +1201,15 @@ try {
     const kept = [["brands", binBrand], ["creative_batches", batchId], ["creatives", adId]];
     const rows = (table, id) =>
       inDb("app.org_id", orgId, `SELECT count(*) FROM ${table} WHERE id = :id::uuid`, [["id", id]], [["app.show_binned", "on"]])[0][0].longValue;
-    for (const [table, id] of kept) expect(rows(table, id) === 1, `before the removal ${table} holds ${rows(table, id)} row(s) of the deleted brand`);
+    const count = (want, when) => {
+      for (const [table, id] of kept) {
+        const found = rows(table, id);
+        expect(found === want, `${when} the removal ${table} holds ${found} row(s) of the deleted brand`);
+      }
+    };
+    count(1, "before");
     removal();
-    for (const [table, id] of kept) expect(rows(table, id) === 0, `the removal left ${rows(table, id)} row(s) in ${table}`);
+    count(0, "after");
     expect((await get("/brands")).json.brands?.some((b) => b.id === brandId), "the removal took a brand that was not deleted");
     return { hidden: "brand, product, brief, ad, review link", restored: 3, removedForGood: 2 };
   });

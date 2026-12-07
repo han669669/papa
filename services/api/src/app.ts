@@ -903,12 +903,9 @@ export function createApp(config: AppConfig) {
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
     const deletedId = c.req.param("deletedId");
     if (!UUID_RE.test(deletedId)) return c.json({ error: "not_found" }, 404);
-    const entry = (await store!.listDeletedItems(member.orgId)).find((item) => item.id === deletedId);
-    if (!entry) return c.json({ error: "not_found" }, 404);
-    if (!mayDelete(member.role, entry.kind)) return c.json({ error: "forbidden" }, 403);
-    const res = await store!.restoreItem(member.orgId, user.sub, deletedId);
-    if (!res.ok) return c.json({ error: res.reason }, res.reason === "not_found" ? 404 : 409);
-    if (entry.kind !== "creative" && config.enqueueSearchIndex) {
+    const res = await store!.restoreItem(member.orgId, user.sub, deletedId, (kind) => mayDelete(member.role, kind));
+    if (!res.ok) return c.json({ error: res.reason }, res.reason === "not_found" ? 404 : res.reason === "forbidden" ? 403 : 409);
+    if (res.restored.kind !== "creative" && config.enqueueSearchIndex) {
       await config.enqueueSearchIndex(member.orgId).catch(() => {});
     }
     return c.json({ restored: res.restored });

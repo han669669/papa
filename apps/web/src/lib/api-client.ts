@@ -1,7 +1,6 @@
 import type { ApprovalState, CampaignStatus, ChangeCategory, ChangePoint, ChangeRequestStatus, Look, ProductionState, QaStatus, TargetMarket, Treatment } from "@papa/domain";
 
 /** What a refinement round leaves on an ad. */
-import type { DeletedItem } from "@/components/DeletedItems";
 export interface RefinedCreative {
   refinementRound: number;
   previousMediaKey: string | null;
@@ -241,6 +240,16 @@ export async function completeCognitoPkceCallback(config: LiveAuthConfig): Promi
   sessionStorage.setItem(TOKEN_STORAGE_KEY, payload.access_token);
   markSignedIn(payload.access_token);
   return payload.access_token;
+}
+
+/** One deleted brand, product or ad, as the list of deleted items names it. */
+export interface DeletedItem {
+  id: string;
+  kind: "brand" | "product" | "creative";
+  itemId: string;
+  label: string;
+  deletedAt: string;
+  removeAfter: string;
 }
 
 export class ApiRequestError extends Error {

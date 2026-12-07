@@ -92,7 +92,6 @@ export interface ClosedOrgRecord {
   removeAfter: string;
 }
 
-/** A closed workspace is kept this long, then removed for good. The row rule in migration 0016 names the same days. */
 /** What a person can delete by itself: a brand, a product or an ad. */
 export const DELETABLE_KINDS = ["brand", "product", "creative"] as const;
 export type DeletableKind = (typeof DELETABLE_KINDS)[number];
@@ -110,8 +109,9 @@ export interface DeletedItemRecord {
 export type DeleteItemResult = { ok: true; deleted: DeletedItemRecord } | { ok: false; reason: "not_found" | "busy" };
 export type RestoreItemResult =
   | { ok: true; restored: DeletedItemRecord }
-  | { ok: false; reason: "not_found" | "parent_deleted" | "final_exists" };
+  | { ok: false; reason: "not_found" | "forbidden" | "parent_deleted" | "final_exists" };
 
+/** A closed workspace is kept this long, then removed for good. The row rule in migration 0016 names the same days. */
 export const ORG_KEEP_DAYS = 30;
 const ORG_KEEP_MS = ORG_KEEP_DAYS * 24 * 60 * 60 * 1000;
 
@@ -507,6 +507,9 @@ function generateShareToken(): string {
   return `papa_sh_${randomBytes(24).toString("base64url")}`;
 }
 
+/** Thrown inside a delete so the transaction keeps nothing: an image of one of the ads is being made. */
+class ItemBusyError extends Error {}
+
 export class SlugConflictError extends Error {
   constructor(slug: string) {
     super(`Organisation slug already exists: ${slug}`);
@@ -865,7 +868,13 @@ export interface PapaStore {
    * Brings one deleted item back, with all that went with it, inside its 30 days.
    * "parent_deleted": the brand or brief it belongs to is deleted. "final_exists": its brief has a new final.
    */
-  restoreItem(orgId: string, actorSub: string, deletedId: string): Promise<RestoreItemResult>;
+  /** `mayRestore` says whether the actor may restore an item of that kind; a no answers "forbidden". */
+  restoreItem(
+    orgId: string,
+    actorSub: string,
+    deletedId: string,
+    mayRestore: (kind: DeletableKind) => boolean,
+  ): Promise<RestoreItemResult>;
   /** The deleted items older than 30 days, of every workspace, oldest first. At most 50 a call. */
   listDeletedItemsPastKeep(): Promise<Array<{ orgId: string; deletedId: string }>>;
   /** Every stored file of one deleted item. */
@@ -912,9 +921,7 @@ export interface PapaStore {
   searchWorkspace(orgId: string, input: SearchQueryInput): Promise<SearchHit[]>;
 }
 
-/**
- * In-memory tenant-scoped store for deterministic unit & HTTP/MCP E2E tests.
- */
+/** The rows one delete takes with it, as the in-memory store keeps them. */
 interface BinRows {
   brands: BrandRecord[];
   products: ProductRecord[];
@@ -973,6 +980,9 @@ function mediaKeysOf(rows: {
   return [...keys];
 }
 
+/**
+ * In-memory tenant-scoped store for deterministic unit & HTTP/MCP E2E tests.
+ */
 export class MemoryPapaStore implements PapaStore {
   private orgs = new Map<string, Omit<OrgRecord, "role">>();
   /** The closed workspaces, with the moment each was closed. */
@@ -2170,10 +2180,16 @@ export class MemoryPapaStore implements PapaStore {
       .map(deletedItemRecord);
   }
 
-  async restoreItem(orgId: string, actorSub: string, deletedId: string): Promise<RestoreItemResult> {
+  async restoreItem(
+    orgId: string,
+    actorSub: string,
+    deletedId: string,
+    mayRestore: (kind: DeletableKind) => boolean,
+  ): Promise<RestoreItemResult> {
     const bin = this.bins.get(deletedId);
     // After its 30 days an item belongs to the daily removal, which may have taken its files already.
     if (!bin || bin.orgId !== orgId || bin.deletedAt <= Date.now() - ORG_KEEP_MS) return { ok: false, reason: "not_found" };
+    if (!mayRestore(bin.kind)) return { ok: false, reason: "forbidden" };
     const { rows } = bin;
     if (bin.kind === "product" && !this.brands.some((b) => b.orgId === orgId && b.id === rows.products[0]?.brandId)) {
       return { ok: false, reason: "parent_deleted" };
@@ -2822,7 +2838,8 @@ export class PgPapaStore implements PapaStore {
         .select({ id: brands.id })
         .from(brands)
         .where(and(eq(brands.orgId, orgId), eq(brands.id, input.brandId)))
-        .limit(1);
+        .limit(1)
+        .for("share");
       if (!brandRows[0]) return null;
       const [row] = await tx
         .insert(brandProducts)
@@ -2871,14 +2888,16 @@ export class PgPapaStore implements PapaStore {
         .select({ id: brands.id })
         .from(brands)
         .where(and(eq(brands.orgId, orgId), eq(brands.id, input.brandId)))
-        .limit(1);
+        .limit(1)
+        .for("share");
       if (!brandRows[0]) return null;
       if (input.productId) {
         const prodRows = await tx
           .select({ id: brandProducts.id })
           .from(brandProducts)
           .where(and(eq(brandProducts.orgId, orgId), eq(brandProducts.brandId, input.brandId), eq(brandProducts.id, input.productId)))
-          .limit(1);
+          .limit(1)
+        .for("share");
         if (!prodRows[0]) return null;
       }
       const verified = Boolean(input.verified && input.sourceUrl);
@@ -3179,7 +3198,8 @@ export class PgPapaStore implements PapaStore {
             eq(brandProducts.brandId, input.brandId),
           ),
         )
-        .limit(1);
+        .limit(1)
+        .for("share");
       if (prod.length === 0) return null;
       const [row] = await tx.insert(campaigns).values({ orgId, ...input }).onConflictDoNothing({ target: campaigns.id }).returning();
       if (!row) {
@@ -3245,7 +3265,8 @@ export class PgPapaStore implements PapaStore {
             eq(brandProducts.brandId, input.brandId),
           ),
         )
-        .limit(1);
+        .limit(1)
+        .for("share");
       if (prod.length === 0) return null;
 
       if (input.campaignId) {
@@ -4164,7 +4185,8 @@ export class PgPapaStore implements PapaStore {
         .select({ id: creativeBatches.id })
         .from(creativeBatches)
         .where(and(eq(creativeBatches.orgId, orgId), eq(creativeBatches.id, input.batchId)))
-        .limit(1);
+        .limit(1)
+        .for("share");
       if (!batch) return null;
       const rawToken = generateShareToken();
       const expiresAt = new Date(Date.now() + input.expiresInHours * 3600_000);
@@ -4504,7 +4526,8 @@ export class PgPapaStore implements PapaStore {
           .select({ id: creativeBatches.id })
           .from(creativeBatches)
           .where(and(eq(creativeBatches.orgId, orgId), eq(creativeBatches.id, input.batchId)))
-          .limit(1);
+          .limit(1)
+        .for("share");
         if (!batch) return null;
         scopedBatchId = batch.id;
       }
@@ -4680,7 +4703,7 @@ export class PgPapaStore implements PapaStore {
   }
 
   async deleteItem(orgId: string, actorSub: string, kind: DeletableKind, itemId: string): Promise<DeleteItemResult> {
-    return withTenantTx(this.db, orgId, async (tx) => {
+    return withTenantTx(this.db, orgId, async (tx): Promise<DeleteItemResult> => {
       // A row with a bin_id is shown to no query. This step must see the rows it marks: see 0017_item_recovery.sql.
       await tx.execute(sql`SELECT set_config('app.show_binned', 'on', true)`);
       let label: string;
@@ -4715,13 +4738,25 @@ export class PgPapaStore implements PapaStore {
         isNull(creatives.binId),
         kind === "creative" ? eq(creatives.id, itemId) : inArray(creatives.batchId, itsBatches),
       );
+      // Each insert under a brand, product or brief first locks that parent FOR SHARE. So these locks wait for
+      // an insert that is under way, and a later insert finds its parent deleted. Each statement below then
+      // sees every row that was committed before it.
+      if (kind === "brand") {
+        await tx
+          .select({ id: brandProducts.id })
+          .from(brandProducts)
+          .where(and(eq(brandProducts.orgId, orgId), eq(brandProducts.brandId, itemId), isNull(brandProducts.binId)))
+          .for("update");
+      }
+      if (kind !== "creative") {
+        await tx
+          .select({ id: creativeBatches.id })
+          .from(creativeBatches)
+          .where(and(eq(creativeBatches.orgId, orgId), eq(owner, itemId), isNull(creativeBatches.binId)))
+          .for("update");
+      }
       // The row lock makes a render request for one of these ads wait, so it finds the ad deleted.
-      const ads = await tx
-        .select({ id: creatives.id, productionState: creatives.productionState, updatedAt: creatives.updatedAt })
-        .from(creatives)
-        .where(itsAds)
-        .for("update");
-      if (ads.some((ad) => renderIsRunning(ad.productionState, ad.updatedAt))) return { ok: false, reason: "busy" };
+      await tx.select({ id: creatives.id }).from(creatives).where(itsAds).for("update");
 
       const [bin] = await tx.insert(deletedItems).values({ orgId, kind, itemId, label, deletedBy: actorSub }).returning();
       if (!bin) throw new Error("Failed to record the deleted item.");
@@ -4729,9 +4764,16 @@ export class PgPapaStore implements PapaStore {
       const mark = { binId };
       // Run sequentially: RDS Data API rejects concurrent statements on one transaction.
       // The ads and their points first, while the briefs can still be told from the briefs of an earlier delete.
+      // Marked by the rule, not by the ids locked above: a final made while this delete waited is taken too.
+      const ads = await tx
+        .update(creatives)
+        .set(mark)
+        .where(itsAds)
+        .returning({ id: creatives.id, productionState: creatives.productionState, updatedAt: creatives.updatedAt });
+      // An image under way would arrive for nothing. Nothing of this delete is kept.
+      if (ads.some((ad) => renderIsRunning(ad.productionState, ad.updatedAt))) throw new ItemBusyError();
       const adIds = ads.map((ad) => ad.id);
       if (adIds.length > 0) {
-        await tx.update(creatives).set(mark).where(and(eq(creatives.orgId, orgId), inArray(creatives.id, adIds)));
         await tx
           .update(changeRequests)
           .set(mark)
@@ -4787,6 +4829,9 @@ export class PgPapaStore implements PapaStore {
         metadata: { actorSub },
       });
       return { ok: true, deleted: deletedItemRecord(bin) };
+    }).catch((err: unknown) => {
+      if (err instanceof ItemBusyError) return { ok: false, reason: "busy" } satisfies DeleteItemResult;
+      throw err;
     });
   }
 
@@ -4802,7 +4847,12 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async restoreItem(orgId: string, actorSub: string, deletedId: string): Promise<RestoreItemResult> {
+  async restoreItem(
+    orgId: string,
+    actorSub: string,
+    deletedId: string,
+    mayRestore: (kind: DeletableKind) => boolean,
+  ): Promise<RestoreItemResult> {
     return withTenantTx(this.db, orgId, async (tx) => {
       await tx.execute(sql`SELECT set_config('app.show_binned', 'on', true)`);
       // The entry goes first, in one statement with the 30-day check: of two restores at once, one finds no
@@ -4818,10 +4868,11 @@ export class PgPapaStore implements PapaStore {
         )
         .returning();
       if (!bin) return { ok: false, reason: "not_found" };
-      const refuse = async (reason: "parent_deleted" | "final_exists"): Promise<RestoreItemResult> => {
+      const refuse = async (reason: "forbidden" | "parent_deleted" | "final_exists"): Promise<RestoreItemResult> => {
         await tx.insert(deletedItems).values(bin);
         return { ok: false, reason };
       };
+      if (!mayRestore(bin.kind as DeletableKind)) return refuse("forbidden");
       if (bin.kind === "product") {
         const [parent] = await tx
           .select({ id: brands.id })
@@ -5048,7 +5099,8 @@ export class PgPapaStore implements PapaStore {
         .select({ id: brands.id })
         .from(brands)
         .where(and(eq(brands.orgId, orgId), eq(brands.id, input.brandId)))
-        .limit(1);
+        .limit(1)
+        .for("share");
       if (!brand) return null;
       if (input.productId) {
         const [prod] = await tx
@@ -5061,7 +5113,8 @@ export class PgPapaStore implements PapaStore {
               eq(brandProducts.id, input.productId),
             ),
           )
-          .limit(1);
+          .limit(1)
+        .for("share");
         if (!prod) return null;
       }
       const mediaKey = `obj/${randomUUID()}.${extForContentType(input.contentType)}`;

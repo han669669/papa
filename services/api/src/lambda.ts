@@ -178,12 +178,14 @@ const config: Parameters<typeof createApp>[0] = {
             const safeKeys = keys.filter((k) => /^obj\/[a-f0-9-]+\.(png|jpg|jpeg|webp|json|zip)$/.test(k));
             for (let i = 0; i < safeKeys.length; i += 1000) {
               const chunk = safeKeys.slice(i, i + 1000);
-              await s3.send(
+              const res = await s3.send(
                 new DeleteObjectsCommand({
                   Bucket: mediaBucketName,
                   Delete: { Objects: chunk.map((Key) => ({ Key })), Quiet: true },
                 }),
               );
+              // A fulfilled call can still name files it did not delete. The caller keeps its records and tries again.
+              if (res.Errors?.length) throw new Error(`media_delete_failed ${res.Errors.length} ${res.Errors[0]?.Code ?? ""}`);
             }
           },
         }
@@ -209,8 +211,9 @@ export const handler: typeof http = async (event, context) => {
     const [items, orgs] = runs;
     if (items.status === "fulfilled") console.log(`deleted_items_removed ${items.value}`);
     if (orgs.status === "fulfilled") console.log(`closed_workspaces_removed ${orgs.value}`);
-    const fault = runs.find((run) => run.status === "rejected");
-    if (fault) throw fault.reason;
+    const faults = runs.flatMap((run) => (run.status === "rejected" ? [run.reason as unknown] : []));
+    if (faults.length > 1) throw new AggregateError(faults, faults.map((fault) => String(fault)).join("; "));
+    if (faults.length === 1) throw faults[0];
     return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
   }
   return http(event, context);

@@ -46,7 +46,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SyntheticAdPreview } from "@/components/SyntheticAdPreview";
 import { ClosedWorkspace, ClosedWorkspaceRow, type ClosedOrg } from "@/components/ClosedWorkspace";
-import { DeleteAsk, RecentlyDeleted, type DeletedItem } from "@/components/DeletedItems";
+import { DeleteAsk, RecentlyDeleted } from "@/components/DeletedItems";
 import { ConnectApp } from "@/components/ConnectApp";
 import { clearMfaSetupAsked, MfaSetup, mfaSetupAsked } from "@/components/MfaSetup";
 import { ChangeKindPicker, changeKindLabel, changePoints } from "@/components/ChangeKinds";
@@ -59,6 +59,7 @@ import {
   hasInviteToken,
   type Campaign,
   type ChangeRequest,
+  type DeletedItem,
   type MemberRole,
   type RefinedCreative,
   PapaApiClient,
@@ -482,7 +483,8 @@ export function App() {
   const [closedOrgs, setClosedOrgs] = useState<ClosedOrg[]>([]);
   const [deleteAsked, setDeleteAsked] = useState(false);
   const [deleteNote, setDeleteNote] = useState<string | null>(null);
-  const [deletedItems, setDeletedItems] = useState<DeletedItem[]>([]);
+  const [deletedItems, setDeletedItems] = useState<DeletedItem[] | "failed" | null>(null);
+  const [deletedItemsTry, setDeletedItemsTry] = useState(0);
   const [authStatusNote, setAuthStatusNote] = useState<string | null>(() =>
     liveConfig && !getStoredAccessToken() && hasInviteToken()
       ? "You have an invite. Sign in or sign up with the invited email address to join."
@@ -673,8 +675,6 @@ export function App() {
               setMembers(res.members);
               setInvites(res.invites);
               setYourRole(res.yourRole);
-              // The list is short and rarely read, so a fault leaves it empty; Settings loads it again with the page.
-              void api.listDeletedItems(firstOrgId).then((bin) => !isStale() && setDeletedItems(bin.deleted), () => {});
               if (res.yourRole !== "owner" && res.yourRole !== "admin") return;
               // A busy stage gets two more tries.
               const readApp = (triesLeft: number): Promise<void> =>
@@ -1998,6 +1998,21 @@ export function App() {
   const shownInviteRole: MemberRole = canManage(yourRole, inviteRole) ? inviteRole : "member";
 
   const signedInManager = Boolean(liveConfig && accessToken && (yourRole === "owner" || yourRole === "admin"));
+  const mayEditItems = yourRole === "owner" || yourRole === "admin" || yourRole === "member";
+
+  // The list of deleted items is read each time Settings opens, so it is never older than the screen.
+  useEffect(() => {
+    if (tab !== "settings" || !liveConfig || !accessToken || !activeOrgId || !mayEditItems) return;
+    let stale = false;
+    setDeletedItems(null);
+    new PapaApiClient(liveConfig.apiUrl, accessToken).listDeletedItems(activeOrgId).then(
+      (bin) => !stale && setDeletedItems(bin.deleted),
+      () => !stale && setDeletedItems("failed"),
+    );
+    return () => {
+      stale = true;
+    };
+  }, [tab, liveConfig, accessToken, activeOrgId, mayEditItems, deletedItemsTry]);
 
   // After each of these the page loads again, so every list comes from the server as it now is.
   async function handleDeleteWorkspace() {
@@ -3891,11 +3906,12 @@ export function App() {
                 ))}
               </div>
             </div>
-            {liveConfig && accessToken && activeOrgId && (
+            {liveConfig && accessToken && activeOrgId && mayEditItems && (
               <RecentlyDeleted
                 items={deletedItems}
                 canRestore={(item) => item.kind === "creative" || yourRole === "owner" || yourRole === "admin"}
                 onRestore={handleRestoreItem}
+                onRetry={() => setDeletedItemsTry((n) => n + 1)}
               />
             )}
             {liveConfig && accessToken && activeOrgId && (yourRole === "owner" || closedOrgs.length > 0) && (
@@ -4360,7 +4376,7 @@ export function App() {
                     );
                   })()}
 
-                  {isLiveConnected && lightboxCreative.productionState !== "queued" && lightboxCreative.productionState !== "generating" && (
+                  {isLiveConnected && (
                     <DeleteAsk
                       key={lightboxCreative.id}
                       label="Delete this ad"
