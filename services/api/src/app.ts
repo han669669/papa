@@ -103,8 +103,8 @@ export interface AppConfig {
   resolveVerifiedEmail?: (accessToken: string) => Promise<string | null>;
   authorizeOrgGrant?: OrgGrantAuthorizer;
   /**
-   * Says whether a person has a second sign-in step on. With it, an Owner or Admin without one is refused in
-   * every workspace route and in MCP. Without it (a local run with no user pool) nobody is asked.
+   * Says whether a person has a second sign-in step on. With it, an Owner or Admin without one is refused the
+   * sensitive acts (a provider key, an AI app, people, the end of the workspace) and every call of an AI app. Without it (a local run with no user pool) nobody is asked.
    */
   hasMfa?: MfaChecker;
   /** Lets a person with a recovery code switch a lost authenticator app off. */
@@ -176,7 +176,8 @@ function buildEmailResolver(config: AppConfig): (accessToken: string) => Promise
 
 /**
  * Throws when the role needs a second sign-in step and the person has none, or has it with no recovery code left.
- * A fault of the checker also throws.
+ * A fault of the checker also throws. Called for the sensitive acts and for every call of an AI app, not for the
+ * everyday workspace.
  */
 async function requireMfaFor(config: AppConfig, role: OrgRole, userSub: string): Promise<void> {
   if (!config.hasMfa || !roleRequiresMfa(role)) return;
@@ -376,9 +377,15 @@ export function createApp(config: AppConfig) {
   async function requireOrgMember(orgId: string, userSub: string) {
     if (!store || !UUID_RE.test(orgId)) return null;
     const membership = await store.getMembership(orgId, userSub);
-    // Every workspace route reads the membership here, so this one check covers them all.
-    if (membership?.status === "active") await requireMfaFor(config, membership.role, userSub);
     return membership;
+  }
+
+  /**
+   * The acts that cost money or let another in: a provider key, an AI app, people and the end of the workspace.
+   * An Owner or Admin needs the authenticator app for these only, so a new workspace opens with no set-up.
+   */
+  async function requireSecondStep(member: { role: OrgRole }, userSub: string): Promise<void> {
+    await requireMfaFor(config, member.role, userSub);
   }
 
   app.get("/v1/orgs", async (c) => {
@@ -392,7 +399,12 @@ export function createApp(config: AppConfig) {
     const user = await requireUser(c.req.header("authorization"));
     if (!user) return c.json({ error: "unauthorized" }, 401);
     if (!store) return c.json({ error: "service_unavailable" }, 503);
-    return c.json({ remaining: await store.countMfaRecoveryCodes(user.sub) });
+    // `on` lets the web app ask for the set-up before the person types a key or an invite, not after.
+    const remaining = await store.countMfaRecoveryCodes(user.sub);
+    // No code left is also what a person looks like just after a recovery: do not trust a kept "yes" then.
+    if (remaining === 0) config.hasMfa?.forget?.(user.sub);
+    const on = config.hasMfa ? await config.hasMfa(user.sub) : true;
+    return c.json({ remaining, on });
   });
 
   // Makes ten new codes and ends the old ones. The codes are in this one answer and nowhere else after it.
@@ -568,6 +580,7 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
+    await requireSecondStep(member, user.sub);
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     const parsed = StoreByokKeyInputSchema.safeParse({
       provider: c.req.param("provider"),
@@ -583,6 +596,7 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
+    await requireSecondStep(member, user.sub);
     const parsed = ProviderNameSchema.safeParse(c.req.param("provider"));
     if (!parsed.success) return c.json({ error: "invalid_provider" }, 400);
     const deleted = await store!.deleteByokKey(member.orgId, user.sub, parsed.data);
@@ -602,6 +616,7 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
+    await requireSecondStep(member, user.sub);
     const parsed = CreateAgentGrantInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     const grant = await store!.createAgentGrant(member.orgId, user.sub, parsed.data);
@@ -615,6 +630,7 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
+    await requireSecondStep(member, user.sub);
     if (!config.oauth) return c.json({ error: "service_unavailable" }, 503);
     const parsed = ApproveAgentInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
@@ -870,6 +886,7 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
+    await requireSecondStep(member, user.sub);
     const parsed = CreateInviteInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     if (!canManageRole(member.role, parsed.data.role)) return c.json({ error: "forbidden" }, 403);
@@ -922,6 +939,7 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
+    await requireSecondStep(member, user.sub);
     const targetSub = c.req.param("userSub");
     if (!USER_SUB_RE.test(targetSub)) return c.json({ error: "not_found" }, 404);
     const parsed = SetMemberRoleInputSchema.safeParse(await c.req.json().catch(() => null));
@@ -944,6 +962,7 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member) return c.json({ error: "forbidden" }, 403);
+    if (c.req.param("userSub") !== user.sub) await requireSecondStep(member, user.sub);
     const targetSub = c.req.param("userSub");
     if (!USER_SUB_RE.test(targetSub)) return c.json({ error: "not_found" }, 404);
     // Any member may leave. Removing another person needs a role above theirs.
@@ -1132,6 +1151,7 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || member.role !== "owner") return c.json({ error: "forbidden" }, 403);
+    await requireSecondStep(member, user.sub);
     const parsed = DeleteOrgInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     const mediaKeys = config.exportStorage ? await store!.collectOrgMediaKeys(member.orgId) : [];

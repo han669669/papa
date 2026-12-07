@@ -55,7 +55,7 @@ export async function recoverLostAuthenticator(config: LiveAuthConfig, email: st
 /** The refusal an Owner or Admin gets with no authenticator app, and the event the app hears for it. */
 export const MFA_REQUIRED = "mfa_required";
 export const MFA_REQUIRED_EVENT = "papa:mfa-required";
-/** The app is on but no recovery code is left: the person makes new ones before the workspace opens. */
+/** The app is on but no recovery code is left: the person makes new ones before the next sensitive act. */
 export const RECOVERY_CODES_REQUIRED = "recovery_codes_required";
 export const RECOVERY_CODES_REQUIRED_EVENT = "papa:recovery-codes-required";
 
@@ -661,9 +661,9 @@ export class PapaApiClient {
     }>(`/v1/orgs/${orgId}/search?${qs.toString()}`);
   }
 
-  /** How many recovery codes the signed-in person can still use. */
+  /** How many recovery codes the signed-in person can still use, and whether their authenticator app is on. */
   countRecoveryCodes() {
-    return this.request<{ remaining: number }>("/v1/mfa/recovery-codes");
+    return this.request<{ remaining: number; on: boolean }>("/v1/mfa/recovery-codes");
   }
 
   /** Makes ten new recovery codes and ends the old ones. They are shown once. */

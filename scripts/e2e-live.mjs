@@ -140,6 +140,18 @@ const consoleErrors = [];
 // judges every failed response instead, so those lines are left out here.
 const bareStatus = (m) => /the server responded with a status of \d{3}/.test(m.text());
 page.on("console", (m) => m.type() === "error" && !bareStatus(m) && consoleErrors.push(m.text().slice(0, 200)));
+/** Settings, then the one row that stands in for the key and invite forms. Returns the heading of the set-up screen. */
+async function openAppSetup(page) {
+  const heading = page.getByRole("heading", { name: "Add an authenticator app" });
+  await page.getByRole("button", { name: "Settings", exact: true }).first().click();
+  await page.getByRole("button", { name: "Add app", exact: true }).first().click({ timeout: 30000 });
+  for (let i = 0; i < 90 && !(await heading.isVisible().catch(() => false)); i += 1) {
+    if (i > 4 && new URL(page.url()).hostname.endsWith("amazoncognito.com") && (await page.locator('input[name="username"]:visible').count())) await fillHostedUi(page);
+    await page.waitForTimeout(500);
+  }
+  return heading;
+}
+
 // Before the authenticator app and its codes exist, the API refuses an Owner by design.
 // A page load can drop a body before it is read, so the steps also say when the Owner is expected to be refused.
 const MFA_REFUSALS = new Set(["mfa_required", "recovery_codes_required"]);
@@ -198,21 +210,31 @@ try {
     return { pkce: authUrl.searchParams.get("code_challenge_method") ?? "see authorize redirect" };
   });
 
-  await step("web owner: the workspace stays shut until an authenticator app is set up, then sign-in asks for its code", async () => {
-    // The everyday token cannot change the sign-in, so the app asks once for one that can.
-    const heading = page.getByRole("heading", { name: "Add a second sign-in step" });
-    for (let i = 0; i < 90 && !(await heading.isVisible().catch(() => false)); i += 1) {
-      if (i > 4 && new URL(page.url()).hostname.endsWith("amazoncognito.com") && (await page.locator('input[name="username"]:visible').count())) await fillHostedUi(page);
-      await page.waitForTimeout(500);
+  await step("web owner: a new workspace opens with no set-up; a key, an AI app and people wait for an authenticator app, then sign-in asks for its code", async () => {
+    const first = await page.evaluate(() => sessionStorage.getItem("papa.auth.access_token"));
+    let mine;
+    for (let i = 0; i < 30 && !mine; i += 1) {
+      mine = (await (await rest(first, "/v1/orgs")).json()).orgs?.[0]?.id;
+      if (!mine) await page.waitForTimeout(1000);
     }
+    expect(mine, "a new Owner has no workspace");
+    const open = await rest(first, `/v1/orgs/${mine}/brands`);
+    expect(open.status === 200, `a new Owner with no app cannot read the workspace -> ${open.status}`);
+    expect(!(await page.getByRole("heading", { name: "Add an authenticator app" }).isVisible().catch(() => false)), "sign-up asks for an authenticator app");
+    for (const [method, path, body] of [
+      ["PUT", "/byok/fal", { apiKey: "not-a-real-key-0123456789" }],
+      ["POST", "/invites", { email: simulated("e2e-nobody"), role: "member" }],
+      ["POST", "/agent-grants/approve", { request: "x", scopeMode: "read_only" }],
+    ]) {
+      const shut = await rest(first, `/v1/orgs/${mine}${path}`, { method, body: JSON.stringify(body) });
+      expect(shut.status === 403 && (await shut.json()).error === "mfa_required", `an Owner with no app: ${method} ${path} -> ${shut.status}`);
+    }
+    // Settings asks before the person types: the forms give way to one row. The everyday token cannot change the
+    // sign-in, so the app asks once for one that can.
+    const heading = await openAppSetup(page);
     await heading.waitFor({ timeout: 5000 });
     const token = await page.evaluate(() => sessionStorage.getItem("papa.auth.access_token"));
-    const orgs = await rest(token, "/v1/orgs");
-    const mine = (await orgs.json()).orgs?.[0]?.id;
-    expect(orgs.status === 200 && mine, `an Owner with no app cannot list workspaces -> ${orgs.status}`);
     expect(jwtClaims(token).scope.split(" ").includes("aws.cognito.signin.user.admin"), "the set-up token cannot change the sign-in");
-    const shut = await rest(token, `/v1/orgs/${mine}/brands`);
-    expect(shut.status === 403 && (await shut.json()).error === "mfa_required", `an Owner with no app reads the workspace -> ${shut.status}`);
     await page.getByText("Cannot scan? Type this key").click();
     const secret = (await page.getByTestId("mfa-secret").innerText()).trim();
     expect(/^[A-Z2-7]{16,}$/.test(secret), "the set-up screen shows no key");
@@ -235,7 +257,7 @@ try {
     ownerRefused = false;
     await page.getByText("Live", { exact: true }).first().waitFor({ timeout: 45000 });
     ownerSecret = secret;
-    expect((await rest(token, `/v1/orgs/${mine}/brands`)).status === 200, "the workspace stays shut after set-up");
+    expect((await rest(token, `/v1/orgs/${mine}/brands`)).status === 200, "the workspace is shut after set-up");
     // A new browser has no session with the sign-in service, so the service must ask for the code.
     const fresh = await browser.newContext();
     try {
@@ -283,20 +305,17 @@ try {
     // The app is off, so the Owner is refused again. A "yes" may be kept for a minute by a warm function.
     let shut;
     for (let i = 0; i < 40; i += 1) {
-      shut = await rest(token, `/v1/orgs/${mine}/brands`);
+      shut = await rest(token, `/v1/orgs/${mine}/byok/fal`, { method: "PUT", body: "{}" });
       if (shut.status === 403) break;
       await new Promise((r) => setTimeout(r, 2000));
     }
-    expect(shut.status === 403 && (await shut.json()).error === "mfa_required", `after recovery the Owner still reads the workspace -> ${shut.status}`);
+    expect(shut.status === 403 && (await shut.json()).error === "mfa_required", `after recovery the Owner still stores a key -> ${shut.status}`);
+    expect((await rest(token, `/v1/orgs/${mine}/brands`)).status === 200, "after recovery the everyday workspace is shut");
 
     // The web app shows the set-up screen again. The person sets up a new app there and gets new codes.
     ownerSecret = null;
     await page.reload();
-    const heading = page.getByRole("heading", { name: "Add a second sign-in step" });
-    for (let i = 0; i < 90 && !(await heading.isVisible().catch(() => false)); i += 1) {
-      if (i > 4 && new URL(page.url()).hostname.endsWith("amazoncognito.com") && (await page.locator('input[name="username"]:visible').count())) await fillHostedUi(page);
-      await page.waitForTimeout(500);
-    }
+    const heading = await openAppSetup(page);
     await heading.waitFor({ timeout: 5000 }).catch(async () => {
       // Name the screen by its headings only: the body may hold recovery codes.
       const seen = (await page.getByRole("heading").allInnerTexts().catch(() => [])).join(" / ").slice(0, 200);

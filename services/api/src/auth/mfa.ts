@@ -11,10 +11,10 @@ export type MfaChecker = ((userSub: string) => Promise<boolean>) & {
   forget?: (userSub: string) => void;
 };
 
-/** An Owner or Admin acts in a workspace with no second sign-in step. The API answers 403 `mfa_required`. */
+/** An Owner or Admin tries a sensitive act with no second sign-in step. The API answers 403 `mfa_required`. */
 export class MfaRequiredError extends Error {
   constructor() {
-    super("Set up an authenticator app before you use this workspace as an Owner or Admin.");
+    super("Add an authenticator app in the Papa. web app first. An Owner or Admin needs it for keys, AI apps and people.");
   }
 }
 
