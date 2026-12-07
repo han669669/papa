@@ -862,6 +862,52 @@ function handler(event) {
     dataKey.grantEncryptDecrypt(searchIndexer);
     searchIndexer.addEventSource(new lambdaEvents.SqsEventSource(searchIndexQueue, { batchSize: 5 }));
 
+    // 11. A new password forgets the devices a person proved from their inbox (services/api/src/password-reset.ts).
+    // The sign-in service gives its post-confirmation step 5 seconds, and the database may be asleep, so that call
+    // only queues the person. The queue then calls the same function, which forgets the devices, with retries.
+    const passwordResetDlq = new sqs.Queue(this, "PasswordResetDlq", {
+      encryption: sqs.QueueEncryption.KMS,
+      encryptionMasterKey: dataKey,
+      enforceSSL: true,
+      retentionPeriod: Duration.days(14),
+      removalPolicy,
+    });
+    const passwordResetQueue = new sqs.Queue(this, "PasswordResetQueue", {
+      encryption: sqs.QueueEncryption.KMS,
+      encryptionMasterKey: dataKey,
+      enforceSSL: true,
+      visibilityTimeout: Duration.minutes(2),
+      deadLetterQueue: { queue: passwordResetDlq, maxReceiveCount: 5 },
+      removalPolicy,
+    });
+    const passwordResetFunction = new lambdaNode.NodejsFunction(this, "PasswordResetFunction", {
+      entry: path.join(REPO_ROOT, "services/api/src/password-reset.ts"),
+      depsLockFilePath: path.join(REPO_ROOT, "package-lock.json"),
+      runtime: lambda.Runtime.NODEJS_26_X,
+      architecture: lambda.Architecture.ARM_64,
+      memorySize: 256,
+      timeout: Duration.seconds(60),
+      logGroup: new logs.LogGroup(this, "PasswordResetLogs", { retention: logRetention, removalPolicy }),
+      environment: {
+        PAPA_STAGE: props.stage,
+        DB_CLUSTER_ARN: dbClusterArn,
+        DB_SECRET_ARN: dbSecretArn,
+        DB_NAME: "papa",
+        BYOK_KMS_KEY_ARN: dataKey.keyArn,
+        PASSWORD_RESET_QUEUE_URL: passwordResetQueue.queueUrl,
+      },
+      bundling: {
+        format: lambdaNode.OutputFormat.ESM,
+        target: "node22",
+        mainFields: ["module", "main"],
+        sourceMap: true,
+      },
+    });
+    grantDataApi(passwordResetFunction);
+    passwordResetQueue.grantSendMessages(passwordResetFunction);
+    passwordResetFunction.addEventSource(new lambdaEvents.SqsEventSource(passwordResetQueue, { batchSize: 1 }));
+    userPool.addTrigger(cognito.UserPoolOperation.POST_CONFIRMATION, passwordResetFunction);
+
     // Database migrations on a11-dev (docs/deploy.md). The express cluster takes IAM sign-in only, so the owner
     // cannot use the Data API. This function signs in as the owner with an IAM token and applies each new file in
     // services/api/src/db/migrations once. The trigger runs it whenever its bundle changes (a new file changes it),
@@ -957,6 +1003,7 @@ function handler(event) {
       ["RenderWorker", renderWorker],
       ["Pixel", pixelFunction],
       ["SearchIndexer", searchIndexer],
+      ["PasswordReset", passwordResetFunction],
     ] as const) {
       alarm(`${name}ErrorAlarm`, `The ${name} function failed 3 or more times in 5 minutes.`, fn.metricErrors(five), 3);
       alarm(`${name}ThrottleAlarm`, `The ${name} function was refused for lack of capacity.`, fn.metricThrottles(five));
@@ -972,6 +1019,11 @@ function handler(event) {
       "RenderDlqAlarm",
       "An image job failed all its retries and is in the dead-letter queue.",
       renderDlq.metricApproximateNumberOfMessagesVisible({ period: Duration.minutes(5), statistic: "Maximum" }),
+    );
+    alarm(
+      "PasswordResetDlqAlarm",
+      "A new password did not forget a person's remembered devices: the message failed all its retries.",
+      passwordResetDlq.metricApproximateNumberOfMessagesVisible({ period: Duration.minutes(5), statistic: "Maximum" }),
     );
     alarm(
       "SearchIndexDlqAlarm",
@@ -1085,6 +1137,7 @@ function handler(event) {
     new CfnOutput(this, "DbSecretArn", { value: dbSecretArn });
     new CfnOutput(this, "MediaBucketName", { value: mediaBucket.bucketName });
     new CfnOutput(this, "PixelFunctionName", { value: pixelFunction.functionName });
+    new CfnOutput(this, "PasswordResetFunctionName", { value: passwordResetFunction.functionName });
     new CfnOutput(this, "RenderQueueUrl", { value: renderQueue.queueUrl });
   }
 }
