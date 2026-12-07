@@ -426,7 +426,8 @@ export function createApp(config: AppConfig) {
     const user = await requireUser(c.req.header("authorization"));
     if (!user) return c.json({ error: "unauthorized" }, 401);
     if (!store) return c.json({ error: "service_unavailable" }, 503);
-    return c.json({ orgs: await store.listUserOrgs(user.sub) });
+    // `closed`: the workspaces this Owner deleted in the last 30 days, which can still be opened again.
+    return c.json({ orgs: await store.listUserOrgs(user.sub), closed: await store.listClosedOrgs(user.sub) });
   });
 
   // The inbox proof needs the mail, the person's address and the address of the web app. See `sendMfaMail`.
@@ -1356,17 +1357,44 @@ export function createApp(config: AppConfig) {
     await requireSecondStep(member, user.sub, c.req.header("x-papa-device"));
     const parsed = DeleteOrgInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
-    const mediaKeys = config.exportStorage ? await store!.collectOrgMediaKeys(member.orgId) : [];
-    const res = await store!.deleteOrg(member.orgId, user.sub, parsed.data.confirmSlug);
+    // Closed, not removed: the workspace and its files are kept for 30 days, and an Owner can open it again.
+    const res = await store!.closeOrg(member.orgId, user.sub, parsed.data.confirmSlug);
+    if (!res.ok && res.reason === "forbidden") return c.json({ error: "forbidden" }, 403);
+    if (!res.ok) return c.json({ error: "confirm_slug_mismatch", message: res.reason }, 400);
+    return c.json({ ok: true, closedOrgId: member.orgId, removeAfter: res.removeAfter });
+  });
+
+  app.post("/v1/orgs/:orgId/restore", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const orgId = c.req.param("orgId");
+    if (!store || !UUID_RE.test(orgId)) return c.json({ error: "forbidden" }, 403);
+    // The store checks that this person is an Owner of this closed workspace. Any other case reads the same.
+    if (!(await store.restoreOrg(orgId, user.sub))) return c.json({ error: "forbidden" }, 403);
+    return c.json({ ok: true, restoredOrgId: orgId });
+  });
+
+  // Removes a closed workspace for good, before its 30 days end.
+  app.delete("/v1/orgs/:orgId/closed", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const orgId = c.req.param("orgId");
+    if (!store || !UUID_RE.test(orgId)) return c.json({ error: "forbidden" }, 403);
+    if (!(await store.listClosedOrgs(user.sub)).some((org) => org.id === orgId)) return c.json({ error: "forbidden" }, 403);
+    await requireSecondStep({ role: "owner" }, user.sub, c.req.header("x-papa-device"));
+    const parsed = DeleteOrgInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const mediaKeys = config.exportStorage ? await store.collectOrgMediaKeys(orgId) : [];
+    const res = await store.deleteOrg(orgId, user.sub, parsed.data.confirmSlug);
     if (!res.ok && res.reason === "forbidden") return c.json({ error: "forbidden" }, 403);
     if (!res.ok) return c.json({ error: "confirm_slug_mismatch", message: res.reason }, 400);
     if (config.exportStorage && mediaKeys.length > 0) {
       await config.exportStorage.deleteMediaKeys(mediaKeys).catch(() => {});
     }
     if (config.enqueueSearchIndex) {
-      await config.enqueueSearchIndex(member.orgId, { purgeOrg: true }).catch(() => {});
+      await config.enqueueSearchIndex(orgId, { purgeOrg: true }).catch(() => {});
     }
-    return c.json({ ok: true, deletedOrgId: member.orgId, deletedMediaCount: mediaKeys.length });
+    return c.json({ ok: true, deletedOrgId: orgId, deletedMediaCount: mediaKeys.length });
   });
 
   // Visual Reference Library & Product-Lock uploads
