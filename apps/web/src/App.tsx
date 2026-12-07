@@ -70,6 +70,9 @@ import {
   endCognitoSession,
 } from "./lib/api-client.js";
 
+/** The public site. The logo opens it for a signed-out visitor. */
+const SITE_URL = ((import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_PAPA_SITE_URL ?? "").trim() || "https://heypapa.pro";
+
 type TabId = "studio" | "brands" | "shares" | "settings";
 type StudioFilter = "all" | "ready" | "approved" | "finals";
 
@@ -2218,10 +2221,12 @@ export function App() {
       <header className="sticky top-0 z-30 bg-[#0B0C0B] text-[#FBFAF7]">
         <div className="relative mx-auto flex min-h-16 max-w-[1320px] flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 sm:px-8">
           <div className="flex min-w-0 flex-1 basis-0 items-center gap-3 md:flex-none md:basis-auto">
+            {/* Signed out, the logo goes home to the site, as a visitor expects. Signed in, it stays in the workspace. */}
             <a
-              href="/"
-              aria-label="Papa. Studio"
+              href={accessToken ? "/" : SITE_URL}
+              aria-label={accessToken ? "Papa. Studio" : "Papa. home"}
               onClick={(e) => {
+                if (!accessToken) return;
                 e.preventDefault();
                 setTab("studio");
               }}

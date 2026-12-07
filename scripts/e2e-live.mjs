@@ -241,6 +241,9 @@ try {
     await page.goto(WEB, { waitUntil: "networkidle" });
     await page.getByRole("button", { name: "Sign in", exact: true }).waitFor({ timeout: 20000 });
     expect(await page.getByText("Demo", { exact: true }).first().isVisible(), "Demo indicator missing");
+    // Signed out, the logo goes home to the site, not to this sample again.
+    const home = await page.getByRole("link", { name: "Papa. home", exact: true }).getAttribute("href");
+    expect(home !== null && /^https:\/\//.test(home) && new URL(home).origin !== new URL(WEB).origin, `the logo opens ${home}`);
   });
 
   await step("web: /sign-in, the site's Sign in link, opens the sign-in page with no sample workspace", async () => {
