@@ -19,7 +19,7 @@ Plus Jakarta Sans (geometric sans-serif).
 ## Files
 
 - `wordmark/`: one-line `Papa.` SVG and PNG wordmarks (white/transparent, ink/transparent, on dark, on light).
-- `icons/`: stacked `Pa / pa.` square icons (1024px PNG and SVG, dark and light), rounded icon, `favicon.svg`, `apple-touch-icon.png`.
+- `icons/`: one-line `Papa.` square icons (1024px PNG and SVG, dark and light), rounded icon, `favicon.svg`, `apple-touch-icon.png`.
 - `stripe/`: `stripe-icon-512.png` (512x512) and wide transparent logos for light and dark headers.
 - `linkedin/`: 400x400 dark and light company logos; 1128x191 dark and light cover banners (`backup/` holds the sample-ads variants).
 - `x/`: 400x400 dark and light profile icons; 1500x500 dark and light headers (`backup/` holds the sample-ads variants).
