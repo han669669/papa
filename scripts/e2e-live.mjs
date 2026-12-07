@@ -1109,7 +1109,6 @@ try {
       const final = JSON.parse(text).creatives.find((c) => c.id === finalId);
       expect(final?.imageUrl && final.imageVersion, "the link shows no image for the final");
       expect((await fetch(final.imageUrl)).ok, "the image on the link does not load");
-      const linkMadeAt = Date.now();
       const decide = (path, body) =>
         fetch(`${link}/creatives/${path}/decision`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
       const unseen = await decide(finalId, { decision: "approved", imageVersion: "0".repeat(32) });
@@ -1133,24 +1132,35 @@ try {
       // A link for a browser lasts 60 seconds. After that the old link is refused, and the page asks for a new
       // one by itself when its image fails, as on a phone that wakes a tab it left open.
       const firstSrc = await page.locator("img").first().getAttribute("src");
-      await page.waitForTimeout(Math.max(0, 66000 - (Date.now() - linkMadeAt)));
+      await page.waitForTimeout(66000);
       const oldLink = await fetch(final.imageUrl);
       expect(oldLink.status === 403, `a link older than 60 seconds still works -> ${oldLink.status}`);
+      // The page asks for the very same link again, and storage itself refuses it. A watched address is
+      // never answered from the browser's cache.
+      let refusedByStorage = 0;
+      await page.route(firstSrc, async (route) => {
+        const answer = await route.fetch();
+        if (answer.status() === 403) refusedByStorage += 1;
+        await route.fulfill({ response: answer });
+      });
       await page.locator("img").first().evaluate((img) => {
-        img.src = `${img.src}&again=1`;
+        const same = img.src;
+        img.removeAttribute("src");
+        img.src = same;
       });
       await page.waitForFunction(
         (old) => {
           const img = document.querySelector("img");
-          return Boolean(img && !img.src.startsWith(old) && img.complete && img.naturalWidth > 0);
+          return Boolean(img && img.src !== old && img.complete && img.naturalWidth > 0);
         },
         firstSrc,
         { timeout: 20000 },
       );
       // The refusal of the old link is the one console error this step makes on purpose.
+      expect(refusedByStorage > 0, "storage did not refuse the old link in the page");
+      await page.unroute(firstSrc);
       const refused = errors.findIndex((text) => text.includes("403"));
-      expect(refused >= 0, "the old link was not refused in the page");
-      errors.splice(refused, 1);
+      if (refused >= 0) errors.splice(refused, 1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "the review page scrolls sideways");
       await page.screenshot({ path: "e2e-live-review.png" });
       for (let i = 0; i < 4; i += 1) {

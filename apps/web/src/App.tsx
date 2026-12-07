@@ -366,6 +366,8 @@ export function App() {
   const pendingMediaKeysRef = useRef<Record<string, { url: string; mediaKey: string }>>({});
   // When each image link was handed out. A link lasts 60 seconds; one that fails after that is asked for again.
   const mediaIssuedAtRef = useRef<Record<string, number>>({});
+  // Images that are getting a new link now. The contact sheet and the open ad can report one failure twice.
+  const mediaRefreshingRef = useRef<Set<string>>(new Set());
   const [showNewDraft, setShowNewDraft] = useState(false);
   const [batchPreset, setBatchPreset] = useState<"focused" | "standard" | "expanded">("standard");
   const [batchLook, setBatchLook] = useState<Look>("warm_studio");
@@ -999,13 +1001,19 @@ export function App() {
   }
 
   async function handlePreviousError(creativeId: string, failedUrl: string) {
-    if (linkRanOut(failedUrl) && (await loadPrevious(creativeId))) return;
-    setShowPrevious(false);
+    // A link that failed while it was still good is a real fault, and stays in view as one.
+    if (!linkRanOut(failedUrl) || mediaRefreshingRef.current.has(`previous:${creativeId}`)) return;
+    mediaRefreshingRef.current.add(`previous:${creativeId}`);
+    const loaded = await loadPrevious(creativeId);
+    mediaRefreshingRef.current.delete(`previous:${creativeId}`);
+    if (!loaded) setShowPrevious(false);
   }
 
   function handleMediaError(creativeId: string, failedUrl: string) {
     if (linkRanOut(failedUrl)) {
-      void loadMedia(creativeId);
+      if (mediaRefreshingRef.current.has(creativeId)) return;
+      mediaRefreshingRef.current.add(creativeId);
+      void loadMedia(creativeId).finally(() => mediaRefreshingRef.current.delete(creativeId));
       return;
     }
     setBrokenMedia((prev) => ({ ...prev, [creativeId]: true }));

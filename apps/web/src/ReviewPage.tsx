@@ -59,14 +59,17 @@ export function ReviewPage({ token }: { token: string }) {
   const rowRef = useRef<HTMLDivElement>(null);
   // When the image links were handed out. They last 60 seconds; an image that fails after that gets new links.
   const linksAt = useRef(0);
+  const refreshing = useRef(false);
 
   const load = useCallback(async () => {
     if (!apiUrl) return;
+    // Counted from before the request, so a slow answer never makes an old link look new.
+    const askedAt = Date.now();
     try {
       const res = await fetch(`${apiUrl}/r/${encodeURIComponent(token)}`, { referrerPolicy: "no-referrer" });
       if (!res.ok) return setMissing(true);
       const data = (await res.json()) as ReviewView;
-      linksAt.current = Date.now();
+      linksAt.current = askedAt;
       setView({ ...data, creatives: data.creatives.filter((ad) => ad.imageUrl) });
     } catch {
       setMessage("Could not load. Check your connection, then reload.");
@@ -210,7 +213,12 @@ export function ReviewPage({ token }: { token: string }) {
               draggable={false}
               onLoad={() => setLoaded((prev) => new Set(prev).add(`${item.id}:${item.imageVersion}`))}
               onError={() => {
-                if (Date.now() - linksAt.current > 55_000) void load();
+                // Images that run out together ask once, not once each.
+                if (refreshing.current || Date.now() - linksAt.current <= 55_000) return;
+                refreshing.current = true;
+                void load().finally(() => {
+                  refreshing.current = false;
+                });
               }}
               className="aspect-[4/5] w-full rounded-2xl bg-[#ECE9E2] object-cover"
             />
