@@ -145,7 +145,9 @@ async function openAppSetup(page) {
   const heading = page.getByRole("heading", { name: "Add an authenticator app" });
   await page.getByRole("button", { name: "Settings", exact: true }).first().click();
   await page.getByRole("button", { name: "Add app", exact: true }).first().click({ timeout: 30000 });
-  for (let i = 0; i < 90 && !(await heading.isVisible().catch(() => false)); i += 1) {
+  // The heading shows for a moment before the round trip to the sign-in service, so wait for the key, which shows only after it.
+  const ready = page.getByText("Cannot scan? Type this key");
+  for (let i = 0; i < 90 && !(await ready.isVisible().catch(() => false)); i += 1) {
     if (i > 4 && new URL(page.url()).hostname.endsWith("amazoncognito.com") && (await page.locator('input[name="username"]:visible').count())) await fillHostedUi(page);
     await page.waitForTimeout(500);
   }
@@ -242,7 +244,8 @@ try {
     await page.locator("#mfa-code").fill(totp(secret) === "000000" ? "000001" : "000000");
     await page.getByRole("button", { name: "Turn it on", exact: true }).click();
     await page.getByText("That code did not match. Try the next one.").waitFor({ timeout: 15000 });
-    expect((await rest(token, `/v1/orgs/${mine}/brands`)).status === 403, "a wrong code opened the workspace");
+    const still = await rest(token, `/v1/orgs/${mine}/byok/fal`, { method: "PUT", body: JSON.stringify({ apiKey: "not-a-real-key-0123456789" }) });
+    expect(still.status === 403 && (await still.json()).error === "mfa_required", `a wrong code let the Owner store a key -> ${still.status}`);
     lastCode = totp(secret);
     await page.locator("#mfa-code").fill(lastCode);
     await page.getByRole("button", { name: "Turn it on", exact: true }).click();
