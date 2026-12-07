@@ -43,7 +43,7 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 1. Audit gaps: 60-second signed links, fuller Activity, deletion and recovery, several finals per brief, export with uploads.
 2. Client reviewer as a signed-in role. Access to chosen brands only for a Member. Ownership transfer as its own flow.
 3. Narrow the CDK bootstrap and the deploy role before a production stage exists.
-4. Security and code-quality review of the whole codebase. It includes same-workspace foreign keys (`(org_id, id)`) on the older tenant tables; campaigns have them, and elsewhere the store checks and the row rules keep a link inside one workspace.
+4. Security and code-quality review of the whole codebase. It includes same-workspace foreign keys (`(org_id, id)`) on the older tenant tables; campaigns have them, and elsewhere the store checks and the row rules keep a link inside one workspace. It also includes a separate function for the lost-phone route, so the main API function does not hold `AdminSetUserMFAPreference`.
 
 Open decisions and follow-ups:
 
