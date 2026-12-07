@@ -1,4 +1,9 @@
-import { AdminGetUserCommand, CognitoIdentityProviderClient } from "@aws-sdk/client-cognito-identity-provider";
+import { createHash, randomInt } from "node:crypto";
+import {
+  AdminGetUserCommand,
+  AdminSetUserMFAPreferenceCommand,
+  CognitoIdentityProviderClient,
+} from "@aws-sdk/client-cognito-identity-provider";
 
 /** Answers whether the person has a second sign-in step switched on. Throws when the sign-in service cannot say. */
 export type MfaChecker = (userSub: string) => Promise<boolean>;
@@ -47,4 +52,55 @@ export function createCognitoMfaChecker(opts: {
     }
     return on;
   };
+}
+
+/** What the "lost your phone" form needs from the sign-in service. */
+export interface MfaRecovery {
+  /** The person's id for this sign-in address, or null when nobody has it. */
+  findUserSub(email: string): Promise<string | null>;
+  /** Switches the person's authenticator app off. Their password stays as it is. */
+  switchOff(userSub: string): Promise<void>;
+}
+
+export function createCognitoMfaRecovery(opts: { region: string; userPoolId: string }): MfaRecovery {
+  const client = new CognitoIdentityProviderClient({ region: opts.region });
+  return {
+    async findUserSub(email) {
+      try {
+        const user = await client.send(new AdminGetUserCommand({ UserPoolId: opts.userPoolId, Username: email }));
+        return user.UserAttributes?.find((a) => a.Name === "sub")?.Value ?? null;
+      } catch (err) {
+        if (err instanceof Error && err.name === "UserNotFoundException") return null;
+        throw err;
+      }
+    },
+    async switchOff(userSub) {
+      await client.send(
+        new AdminSetUserMFAPreferenceCommand({
+          UserPoolId: opts.userPoolId,
+          Username: userSub,
+          SoftwareTokenMfaSettings: { Enabled: false, PreferredMfa: false },
+        }),
+      );
+    },
+  };
+}
+
+export const RECOVERY_CODE_COUNT = 10;
+/** No 0, 1, I, L, O or U: a code is typed from paper. */
+const CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/** Ten codes of 10 characters (about 49 bits each), shown as XXXXX-XXXXX. */
+export function newRecoveryCodes(): string[] {
+  return Array.from({ length: RECOVERY_CODE_COUNT }, () => {
+    let code = "";
+    for (let i = 0; i < 10; i += 1) code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
+    return `${code.slice(0, 5)}-${code.slice(5)}`;
+  });
+}
+
+/** The stored form of a code. A code of one person never matches the row of another. */
+export function hashRecoveryCode(userSub: string, code: string): string {
+  const typed = code.toUpperCase().replace(/[^0-9A-Z]/g, "");
+  return createHash("sha256").update(`${userSub}:${typed}`).digest("hex");
 }

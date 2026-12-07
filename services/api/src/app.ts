@@ -34,7 +34,7 @@ import {
   StoreByokKeyInputSchema,
   UpdateBrandInputSchema,
 } from "@papa/domain";
-import { MfaRequiredError, type MfaChecker } from "./auth/mfa.js";
+import { hashRecoveryCode, MfaRequiredError, newRecoveryCodes, type MfaChecker, type MfaRecovery } from "./auth/mfa.js";
 import { handleMcpMessage } from "./mcp/server.js";
 import type { InviteMailer } from "./providers/mail.js";
 import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
@@ -105,6 +105,8 @@ export interface AppConfig {
    * every workspace route and in MCP. Without it (a local run with no user pool) nobody is asked.
    */
   hasMfa?: MfaChecker;
+  /** Lets a person with a recovery code switch a lost authenticator app off. */
+  mfaRecovery?: MfaRecovery;
   store?: PapaStore;
   parallelClient?: ParallelClient;
   enqueueRender?: (msg: { orgId: string; jobId: string; creativeId: string }) => Promise<void>;
@@ -357,6 +359,55 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     if (!store) return c.json({ error: "service_unavailable" }, 503);
     return c.json({ orgs: await store.listUserOrgs(user.sub) });
+  });
+
+  app.get("/v1/mfa/recovery-codes", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    if (!store) return c.json({ error: "service_unavailable" }, 503);
+    return c.json({ remaining: await store.countMfaRecoveryCodes(user.sub) });
+  });
+
+  // Makes ten new codes and ends the old ones. The codes are in this one answer and nowhere else after it.
+  app.post("/v1/mfa/recovery-codes", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    if (!store || !config.hasMfa) return c.json({ error: "service_unavailable" }, 503);
+    if (!(await config.hasMfa(user.sub))) {
+      return c.json({ error: "mfa_not_on", message: "Set up an authenticator app first." }, 409);
+    }
+    const codes = newRecoveryCodes();
+    await store.replaceMfaRecoveryCodes(user.sub, codes.map((code) => hashRecoveryCode(user.sub, code)));
+    return c.json({ codes });
+  });
+
+  // No sign-in: the person cannot sign in without the app they lost. A code only switches the app off;
+  // the password is still needed, and an Owner or Admin must set up a new app before a workspace opens.
+  app.post("/v1/mfa/recover", async (c) => {
+    if (!store || !config.mfaRecovery) return c.json({ error: "service_unavailable" }, 503);
+    const body = (await c.req.json().catch(() => null)) as { email?: unknown; code?: unknown } | null;
+    const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+    const code = typeof body?.code === "string" ? body.code : "";
+    if (!email || email.length > 320 || !email.includes("@") || !code || code.length > 64) {
+      return c.json({ error: "invalid_request", message: "Give the email and one recovery code." }, 400);
+    }
+    const emailHash = createHash("sha256").update(email).digest("hex");
+    if (!(await store.allowMfaRecoveryAttempt(emailHash))) {
+      return c.json({ error: "rate_limited", message: "Too many tries. Try again in an hour." }, 429);
+    }
+    // One answer for an unknown address, a wrong code and a used code: the form must not say which.
+    const refused = () => c.json({ error: "recovery_refused", message: "That email and code do not match." }, 400);
+    const userSub = await config.mfaRecovery.findUserSub(email);
+    if (!userSub) return refused();
+    const codeHash = hashRecoveryCode(userSub, code);
+    if (!(await store.useMfaRecoveryCode(userSub, codeHash))) return refused();
+    try {
+      await config.mfaRecovery.switchOff(userSub);
+    } catch (err) {
+      await store.restoreMfaRecoveryCode(userSub, codeHash);
+      throw err;
+    }
+    return c.json({ ok: true });
   });
 
   app.post("/v1/orgs", async (c) => {

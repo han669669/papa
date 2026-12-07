@@ -35,8 +35,8 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 
 | Item | State |
 |---|---|
-| Required MFA for Owner and Admin | In review. An Owner or Admin with no authenticator app is refused in every workspace route and in MCP (`mfa_required`), and the web app shows the set-up screen. A Member is not asked. The user pool keeps MFA optional; the API reads the person's own setting (`services/api/src/auth/mfa.ts`). Open: no backup codes, so a lost phone is reset by han in Cognito. Not proven live until the merge deploys. |
-| Client registration: proof inside the real apps | Waits for han. He connects Claude Code (then Claude, Visual Studio Code and Visual Studio Code Insiders) to a11-dev and reports the result. No client document found yet for ChatGPT, Cursor and Devin. The sign-in page has the Cognito default style; a Papa. style is not built. |
+| Required MFA for Owner and Admin, with recovery codes | In review (one pull request; MFA does not merge without the codes). An Owner or Admin with no authenticator app is refused in every workspace route and in MCP (`mfa_required`), and the web app shows the set-up screen. A Member is not asked. The user pool keeps MFA optional; the API reads the person's own setting (`services/api/src/auth/mfa.ts`). Set-up ends with 10 one-time recovery codes, shown once; only their hashes are stored (`mfa_recovery_codes`). A person who lost the phone types the email and one code at `/recover` (no sign-in): the app is switched off, the password is still needed, and an Owner or Admin sets up a new app before a workspace opens. 5 tries an hour for one address; each use is in Activity. An Owner or Admin with no code left gets new ones before the workspace opens. Not proven live until the merge deploys. |
+| Client registration: proof inside the real apps | Waits for han. He connects Claude Code (then Claude, Visual Studio Code and Visual Studio Code Insiders) to a11-dev and reports the result. No client document found yet for ChatGPT, Cursor and Devin. The sign-in page has the Cognito default style; a Papa. style is not built. Next after MFA: read the official documents of each app the site shows (Claude desktop, web and Code; ChatGPT web and desktop; Grok; Devin desktop and web) for how it adds a custom MCP server and signs in, test each on a11-dev, and report per app: works, needs a change, or cannot. Only Claude has script proof today. If an app cannot work, propose to the owner to take its logo off the site. |
 
 ## Next, in this order
 
@@ -44,6 +44,11 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 2. Client reviewer as a signed-in role. Access to chosen brands only for a Member. Ownership transfer as its own flow.
 3. Narrow the CDK bootstrap and the deploy role before a production stage exists.
 4. Security and code-quality review of the whole codebase. It includes same-workspace foreign keys (`(org_id, id)`) on the older tenant tables; campaigns have them, and elsewhere the store checks and the row rules keep a link inside one workspace.
+
+Open decisions and follow-ups:
+
+- An Owner or Admin with no phone and no recovery code left stays locked out. The owner does not want to be the recovery desk (07-12-2026). Propose a rule to him (for example a reset by another Owner of the same workspace) before you build one.
+- When the brand list fails to load, the workspace shows sample data with no error. Older than the MFA change.
 
 Not yet proven: a restore from backup, and a real alarm from a real fault.
 
@@ -63,6 +68,9 @@ Buying media. Publishing to ad accounts. Claims invented by Papa. A generic imag
 - Never deploy a11-dev from a branch. Only the workflow deploys, from `main`.
 - a11-dev keeps 1 day of database backups. Production is set to 35 days.
 - The AWS account runs 1,000 Lambda requests at a time (AWS raised the limit, 06-12-2026).
+- Sign-in rules live in two places. Cognito holds the password and the authenticator app; Papa. holds the role rule and the recovery codes. The web app's everyday token cannot change sign-in settings: only the set-up screen asks for the scope `aws.cognito.signin.user.admin`. An MCP client never gets it.
+- A rule that locks a person out needs its way back in the same pull request. The owner must never be the one who judges a recovery request.
+- The live test's Owner sets up an authenticator app in the run. A new live-test sign-in of the Owner must give a code (`fillHostedUi` does this).
 - Code review is cubic (cubic.dev). It reviews each pull request by itself. Public repositories have 80,000 lines a month.
 - cubic's free plan does not review a pull request that a bot opens. Devin opens pull requests under the owner's GitHub account (Devin setting "Pull request author: User", owner, 06-12-2026). If a pull request shows a bot as its author, open a new one under the owner's account.
 - If cubic does not start by itself, comment `@cubic-dev-ai review this pull request` on the pull request.

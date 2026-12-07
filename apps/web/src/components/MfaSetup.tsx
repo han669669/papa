@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import qrcode from "qrcode-generator";
 import { Logo } from "@/components/Logo";
 import { Button } from "@/components/ui/button";
@@ -38,9 +38,33 @@ async function signInService(token: string, action: string, body: Record<string,
  * An Owner or Admin sets up an authenticator app here before the workspace opens.
  * Three calls to the sign-in service: get a secret, prove a code from it, switch the second step on.
  */
-export function MfaSetup(props: { accessToken: string; onDone: () => void; onSignInAgain: () => void; onSignOut: () => void }) {
-  const { accessToken } = props;
-  const canSetUp = (claimsOf(accessToken).scope ?? "").split(" ").includes(SIGN_IN_SETTINGS_SCOPE);
+export function MfaSetup(props: {
+  accessToken: string;
+  /** Makes ten new recovery codes. The old ones stop working. */
+  makeCodes: () => Promise<string[]>;
+  /** The authenticator app is on already: show new recovery codes only. */
+  codesOnly?: boolean;
+  onDone: () => void;
+  onSignInAgain: () => void;
+  onSignOut: () => void;
+}) {
+  const { accessToken, makeCodes, codesOnly = false } = props;
+  const [codes, setCodes] = useState<string[] | null>(null);
+  const [codesFailed, setCodesFailed] = useState(false);
+  const [showCodes, setShowCodes] = useState(codesOnly);
+  const loadCodes = useCallback(() => {
+    setCodesFailed(false);
+    makeCodes()
+      .then(setCodes)
+      .catch(() => setCodesFailed(true));
+  }, [makeCodes]);
+  const codesAsked = useRef(false);
+  useEffect(() => {
+    if (!showCodes || codesAsked.current) return;
+    codesAsked.current = true;
+    loadCodes();
+  }, [showCodes, loadCodes]);
+  const canSetUp = codesOnly || (claimsOf(accessToken).scope ?? "").split(" ").includes(SIGN_IN_SETTINGS_SCOPE);
   const [secret, setSecret] = useState<string | null>(null);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -60,7 +84,7 @@ export function MfaSetup(props: { accessToken: string; onDone: () => void; onSig
   }, [redirecting, onSignInAgain]);
 
   useEffect(() => {
-    if (!canSetUp || asked.current) return;
+    if (!canSetUp || codesOnly || asked.current) return;
     asked.current = true;
     signInService(accessToken, "AssociateSoftwareToken", {})
       .then((res) => (res.ok && res.secret ? setSecret(res.secret) : setFailed(true)))
@@ -104,7 +128,7 @@ export function MfaSetup(props: { accessToken: string; onDone: () => void; onSig
         return;
       }
       sessionStorage.removeItem(ASKED_KEY);
-      props.onDone();
+      setShowCodes(true);
     } catch {
       setNote("No connection. Try again.");
     } finally {
@@ -122,7 +146,7 @@ export function MfaSetup(props: { accessToken: string; onDone: () => void; onSig
       </header>
       <div className="flex flex-1 flex-col rounded-t-[28px] bg-background">
         <main className="mx-auto w-full max-w-[440px] flex-1 px-4 py-10 sm:py-14">
-          {!redirecting && (
+          {!redirecting && !showCodes && (
             <>
               <h1 className="text-2xl font-semibold tracking-tight text-foreground">Add a second sign-in step</h1>
               <p className="mt-2 text-sm text-muted-foreground">
@@ -131,7 +155,9 @@ export function MfaSetup(props: { accessToken: string; onDone: () => void; onSig
             </>
           )}
 
-          {redirecting ? (
+          {showCodes ? (
+            <RecoveryCodes codes={codes} failed={codesFailed} onRetry={loadCodes} onDone={props.onDone} />
+          ) : redirecting ? (
             <p className="text-sm text-muted-foreground">One moment</p>
           ) : !canSetUp || failed ? (
             <div className="mt-8">
@@ -191,13 +217,69 @@ export function MfaSetup(props: { accessToken: string; onDone: () => void; onSig
               <Button type="submit" disabled={busy || !secret || code.length !== 6} className="self-start">
                 {busy ? "Checking" : "Turn it on"}
               </Button>
-              <p className="text-sm text-muted-foreground">
-                Papa. asks for a code each time you sign in. Lost the phone? Email han@heypapa.pro.
-              </p>
+              <p className="text-sm text-muted-foreground">Papa. asks for a code each time you sign in. Next: your recovery codes.</p>
             </form>
           )}
         </main>
       </div>
+    </div>
+  );
+}
+
+/** Ten one-time codes, shown once. A person who loses the phone types one on the "Lost your phone?" page. */
+function RecoveryCodes(props: { codes: string[] | null; failed: boolean; onRetry: () => void; onDone: () => void }) {
+  const { codes } = props;
+  const [copied, setCopied] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const text = (codes ?? []).join("\n");
+  return (
+    <div>
+      <h1 className="text-2xl font-semibold tracking-tight text-foreground">Save your recovery codes</h1>
+      <p className="mt-2 text-sm text-muted-foreground">
+        If you lose your phone, one of these gets you back in. Each works once. Papa. cannot show them again.
+      </p>
+      {props.failed ? (
+        <div className="mt-8">
+          <p role="alert" className="text-sm text-destructive">
+            The codes did not load.
+          </p>
+          <Button className="mt-4" onClick={props.onRetry}>
+            Try again
+          </Button>
+        </div>
+      ) : !codes ? (
+        <p className="mt-8 text-sm text-muted-foreground">Loading</p>
+      ) : (
+        <>
+          <ul className="mt-6 grid grid-cols-2 gap-x-6 gap-y-2 rounded-xl bg-muted px-4 py-4 font-mono text-sm text-foreground" data-testid="recovery-codes">
+            {codes.map((code) => (
+              <li key={code}>{code}</li>
+            ))}
+          </ul>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <Button
+              variant="secondary"
+              onClick={() => {
+                void navigator.clipboard.writeText(text).then(() => setCopied(true));
+              }}
+            >
+              {copied ? "Copied" : "Copy"}
+            </Button>
+            <Button variant="secondary" asChild>
+              <a href={`data:text/plain;charset=utf-8,${encodeURIComponent(`Papa. recovery codes\n\n${text}\n`)}`} download="papa-recovery-codes.txt">
+                Download
+              </a>
+            </Button>
+          </div>
+          <label className="mt-6 flex min-h-11 cursor-pointer items-center gap-3 text-sm text-foreground">
+            <input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} className="h-5 w-5 accent-[#1F7A7E]" />
+            I saved these codes
+          </label>
+          <Button className="mt-4" disabled={!saved} onClick={props.onDone}>
+            Open the workspace
+          </Button>
+        </>
+      )}
     </div>
   );
 }

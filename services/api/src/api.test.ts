@@ -2231,4 +2231,90 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(reads).toBe(0);
   });
 
+  it("lets a person with a recovery code switch a lost authenticator app off, once per code", async () => {
+    // Ways this could fail, written before the code:
+    //  1. codes are made for a person with no authenticator app (codes with nothing to recover)
+    //  2. a code works twice, or old codes still work after new ones are made
+    //  3. a code of one person works for another person's address
+    //  4. the answer tells an unknown address from a wrong code
+    //  5. guesses are not limited, or the limit of one address locks another
+    //  6. a fault while switching off burns the code
+    //  7. a code opens a workspace by itself (it must only switch the app off)
+    //  8. an outside AI app's token makes or counts codes
+    //  9. the use of a code is missing from Activity
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const org = await store.createOrg("owner", "o@example.test", { name: "Mine", slug: "mine" });
+    const on = new Set<string>(["owner", "other"]);
+    const subs: Record<string, string> = { "o@example.test": "owner", "x@example.test": "other" };
+    let failSwitchOff = false;
+    const app = createApp({
+      stage: "test",
+      region: "ap-southeast-2",
+      store,
+      webClientId: "web",
+      verifyToken: async (t) => {
+        const [sub, via] = t.split(":");
+        return { sub: sub!, scope: "papa/org", clientId: via === "ai" ? "https://ai.example.test/client" : "web" };
+      },
+      hasMfa: async (sub) => on.has(sub),
+      mfaRecovery: {
+        findUserSub: async (email) => subs[email] ?? null,
+        switchOff: async (sub) => {
+          if (failSwitchOff) throw new Error("sign-in service is down");
+          on.delete(sub);
+        },
+      },
+    });
+    const make = (who: string) => app.request("/v1/mfa/recovery-codes", { method: "POST", headers: { authorization: `Bearer ${who}` } });
+    const recover = (email: string, code: string) =>
+      app.request("/v1/mfa/recover", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, code }) });
+    const remaining = async (who: string) =>
+      ((await (await app.request("/v1/mfa/recovery-codes", { headers: { authorization: `Bearer ${who}` } })).json()) as { remaining: number }).remaining;
+
+    expect((await make("member")).status).toBe(409);
+    expect((await make("owner:ai")).status).toBe(401);
+    const first = ((await (await make("owner")).json()) as { codes: string[] }).codes;
+    expect(first).toHaveLength(10);
+    expect(new Set(first).size).toBe(10);
+    for (const code of first) expect(code).toMatch(/^[2-9A-HJKMNP-TV-Z]{5}-[2-9A-HJKMNP-TV-Z]{5}$/);
+    const codes = ((await (await make("owner")).json()) as { codes: string[] }).codes;
+    expect(await remaining("owner")).toBe(10);
+    const theirs = ((await (await make("other")).json()) as { codes: string[] }).codes;
+
+    // Unknown address, wrong code, old code and another person's code: one answer, nothing switched off.
+    const answers = await Promise.all([
+      recover("nobody@example.test", codes[0]!),
+      recover("o@example.test", "AAAAA-AAAAA"),
+      recover("o@example.test", first[0]!),
+      recover("o@example.test", theirs[0]!),
+    ]);
+    const bodies = await Promise.all(answers.map((r) => r.text()));
+    expect(answers.map((r) => r.status)).toEqual([400, 400, 400, 400]);
+    expect(new Set(bodies).size).toBe(1);
+    expect(on.has("owner")).toBe(true);
+
+    // A fault while switching off gives the code back.
+    failSwitchOff = true;
+    expect((await recover("o@example.test", codes[0]!)).status).toBe(500);
+    expect(await remaining("owner")).toBe(10);
+    failSwitchOff = false;
+
+    // Typed in lower case with no dash: the code works, once.
+    const ok = await recover("O@Example.test ", codes[0]!.toLowerCase().replace("-", ""));
+    expect(ok.status).toBe(200);
+    expect(on.has("owner")).toBe(false);
+    expect(await remaining("owner")).toBe(9);
+    // The code switched the app off and nothing else: the Owner is refused until a new app is set up.
+    expect((await app.request(`/v1/orgs/${org.id}/brands`, { headers: { authorization: "Bearer owner" } })).status).toBe(403);
+    expect((await store.listAuditEvents(org.id)).map((e) => e.action)).toContain("mfa.recovery_code_used");
+
+    // The fifth try of the hour was the good one. The next is refused, even with a good code.
+    const sixth = await recover("o@example.test", codes[1]!);
+    expect(sixth.status).toBe(429);
+    expect(await remaining("owner")).toBe(9);
+    // Another address has its own count.
+    expect((await recover("x@example.test", theirs[0]!)).status).toBe(200);
+    expect((await recover("x@example.test", theirs[0]!)).status).toBe(400);
+  });
+
 });

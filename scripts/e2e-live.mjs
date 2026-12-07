@@ -111,6 +111,7 @@ async function fillHostedUi(page, as = { email, password }) {
 
 /** The secret of the test Owner's authenticator app, once it is set up. */
 let ownerSecret = null;
+let recoveryCodes = [];
 let lastCode = null;
 /** RFC 6238: the 6-digit code an authenticator app shows for this secret now. */
 function totp(secret, at = Date.now()) {
@@ -198,6 +199,14 @@ try {
     lastCode = totp(secret);
     await page.locator("#mfa-code").fill(lastCode);
     await page.getByRole("button", { name: "Turn it on", exact: true }).click();
+    // Ten recovery codes, shown once. The workspace opens only after the person says they saved them.
+    await page.getByRole("heading", { name: "Save your recovery codes" }).waitFor({ timeout: 30000 });
+    await page.getByTestId("recovery-codes").waitFor({ timeout: 30000 });
+    recoveryCodes = await page.getByTestId("recovery-codes").locator("li").allInnerTexts();
+    expect(recoveryCodes.length === 10 && new Set(recoveryCodes).size === 10, `not ten codes: ${recoveryCodes.length}`);
+    expect(await page.getByRole("button", { name: "Open the workspace", exact: true }).isDisabled(), "the workspace opens before the codes are saved");
+    await page.getByText("I saved these codes").click();
+    await page.getByRole("button", { name: "Open the workspace", exact: true }).click();
     await page.getByText("Live", { exact: true }).first().waitFor({ timeout: 45000 });
     ownerSecret = secret;
     expect((await rest(token, `/v1/orgs/${mine}/brands`)).status === 200, "the workspace stays shut after set-up");
@@ -217,6 +226,64 @@ try {
       await fresh.close();
     }
     return { codeAskedAtSignIn: true };
+  });
+
+  await step("web owner: a recovery code switches a lost authenticator app off once, and the workspace asks for a new app", async () => {
+    const token = await page.evaluate(() => sessionStorage.getItem("papa.auth.access_token"));
+    const mine = (await (await rest(token, "/v1/orgs")).json()).orgs[0].id;
+    const recover = (body) => fetch(`${API}/v1/mfa/recover`, { method: "POST", headers: { "content-type": "application/json", origin: new URL(WEB).origin }, body: JSON.stringify(body) });
+    const wrong = await recover({ email, code: "AAAAA-AAAAA" });
+    const unknown = await recover({ email: simulated("e2e-nobody"), code: recoveryCodes[0] });
+    expect(wrong.status === 400 && unknown.status === 400, `a wrong code -> ${wrong.status}, an unknown address -> ${unknown.status}`);
+    expect((await wrong.text()) === (await unknown.text()), "the answer tells an unknown address from a wrong code");
+    expect((await rest(token, `/v1/orgs/${mine}/brands`)).status === 200, "a refused code changed the sign-in");
+
+    // The page a person with no phone uses: no sign-in.
+    const lost = await browser.newContext();
+    try {
+      const p = await lost.newPage();
+      await p.goto(`${WEB}/recover`);
+      await p.locator("#recover-email").fill(email);
+      await p.locator("#recover-code").fill(recoveryCodes[0].toLowerCase());
+      await p.getByRole("button", { name: "Switch it off", exact: true }).click();
+      await p.getByRole("heading", { name: "Your authenticator app is off" }).waitFor({ timeout: 30000 });
+    } finally {
+      await lost.close();
+    }
+    expect((await recover({ email, code: recoveryCodes[0] })).status === 400, "a recovery code worked twice");
+    const left = await rest(token, "/v1/mfa/recovery-codes");
+    expect((await left.json()).remaining === 9, "the used code still counts");
+    // The app is off, so the Owner is refused again. A "yes" may be kept for a minute by a warm function.
+    let shut;
+    for (let i = 0; i < 40; i += 1) {
+      shut = await rest(token, `/v1/orgs/${mine}/brands`);
+      if (shut.status === 403) break;
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    expect(shut.status === 403 && (await shut.json()).error === "mfa_required", `after recovery the Owner still reads the workspace -> ${shut.status}`);
+
+    // Set up a new app, as the set-up screen does, so the rest of the run can sign in.
+    const idp = async (action, body) => {
+      const res = await fetch(`${new URL(jwtClaims(token).iss).origin}/`, {
+        method: "POST",
+        headers: { "content-type": "application/x-amz-json-1.1", "x-amz-target": `AWSCognitoIdentityProviderService.${action}` },
+        body: JSON.stringify({ AccessToken: token, ...body }),
+      });
+      expect(res.ok, `${action} -> ${res.status}`);
+      return res.json();
+    };
+    ownerSecret = null;
+    const { SecretCode } = await idp("AssociateSoftwareToken", {});
+    lastCode = totp(SecretCode);
+    await idp("VerifySoftwareToken", { UserCode: lastCode });
+    await idp("SetUserMFAPreference", { SoftwareTokenMfaSettings: { Enabled: true, PreferredMfa: true } });
+    ownerSecret = SecretCode;
+    expect((await rest(token, `/v1/orgs/${mine}/brands`)).status === 200, "the workspace stays shut after a new app");
+    const activity = JSON.stringify(await (await rest(token, `/v1/orgs/${mine}/audit`)).json());
+    expect(activity.includes("mfa.recovery_code_used") && activity.includes("mfa.recovery_codes_made"), "Activity does not name the recovery code");
+    await page.reload();
+    await page.getByText("Live", { exact: true }).first().waitFor({ timeout: 45000 });
+    return { codesLeft: 9 };
   });
 
   await step("web: session token is a Cognito access token with the org scope", async () => {

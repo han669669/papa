@@ -42,6 +42,16 @@ export interface LiveAuthConfig {
   clientId: string;
 }
 
+/** Switches a lost authenticator app off with one recovery code. Needs no sign-in. Answers the HTTP status. */
+export async function recoverLostAuthenticator(config: LiveAuthConfig, email: string, code: string): Promise<number> {
+  const res = await fetch(`${config.apiUrl}/v1/mfa/recover`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email, code }),
+  });
+  return res.status;
+}
+
 /** The refusal an Owner or Admin gets with no authenticator app, and the event the app hears for it. */
 export const MFA_REQUIRED = "mfa_required";
 export const MFA_REQUIRED_EVENT = "papa:mfa-required";
@@ -608,6 +618,16 @@ export class PapaApiClient {
       }>;
       engine: string;
     }>(`/v1/orgs/${orgId}/search?${qs.toString()}`);
+  }
+
+  /** How many recovery codes the signed-in person can still use. */
+  countRecoveryCodes() {
+    return this.request<{ remaining: number }>("/v1/mfa/recovery-codes");
+  }
+
+  /** Makes ten new recovery codes and ends the old ones. They are shown once. */
+  makeRecoveryCodes() {
+    return this.request<{ codes: string[] }>("/v1/mfa/recovery-codes", { method: "POST" });
   }
 
   listMembers(orgId: string) {

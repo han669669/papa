@@ -541,9 +541,13 @@ function handler(event) {
       );
     }
 
-    // Reads whether a person has a second sign-in step on, for the Owner and Admin rule. Read only, this pool only.
+    // Reads whether a person has a second sign-in step on, for the Owner and Admin rule, and switches a lost
+    // authenticator app off for a person with a recovery code. This pool only.
     apiFunction.addToRolePolicy(
-      new iam.PolicyStatement({ actions: ["cognito-idp:AdminGetUser"], resources: [userPool.userPoolArn] }),
+      new iam.PolicyStatement({
+        actions: ["cognito-idp:AdminGetUser", "cognito-idp:AdminSetUserMFAPreference"],
+        resources: [userPool.userPoolArn],
+      }),
     );
 
     grantDataApi(apiFunction);

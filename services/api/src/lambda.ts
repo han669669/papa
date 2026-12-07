@@ -5,7 +5,7 @@ import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { handle } from "hono/aws-lambda";
 import { createApp } from "./app.js";
-import { createCognitoMfaChecker } from "./auth/mfa.js";
+import { createCognitoMfaChecker, createCognitoMfaRecovery } from "./auth/mfa.js";
 import { createSesInviteMailer } from "./providers/mail.js";
 import { createDataApiDb } from "./db/rls.js";
 import { createAwsKmsVault } from "./security/kms-vault.js";
@@ -49,6 +49,9 @@ const app = createApp({
   cognitoDomainUrl: process.env.COGNITO_DOMAIN_URL,
   hasMfa: process.env.COGNITO_USER_POOL_ID
     ? createCognitoMfaChecker({ region, userPoolId: process.env.COGNITO_USER_POOL_ID })
+    : undefined,
+  mfaRecovery: process.env.COGNITO_USER_POOL_ID
+    ? createCognitoMfaRecovery({ region, userPoolId: process.env.COGNITO_USER_POOL_ID })
     : undefined,
   store,
   webAppUrl,

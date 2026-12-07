@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { and, asc, desc, eq, gt, ilike, inArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, ilike, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import {
   canPromoteToFinal,
   deriveQaStatus,
@@ -60,6 +60,8 @@ import {
   orgMemberships,
   providerCredentials,
   searchOutbox,
+  mfaRecoveryAttempts,
+  mfaRecoveryCodes,
   orgInvites,
   shareLinks,
   visualReferences,
@@ -440,6 +442,10 @@ function filterHits(docs: SearchHit[], input: SearchQueryInput): SearchHit[] {
     .slice(0, input.limit);
 }
 
+/** Tries of the "lost your phone" form for one address in one hour. */
+export const MFA_RECOVERY_TRIES = 5;
+const MFA_RECOVERY_WINDOW_MS = 60 * 60 * 1000;
+
 function hashShareToken(rawToken: string): string {
   return createHash("sha256").update(rawToken, "utf8").digest("hex");
 }
@@ -602,6 +608,16 @@ function refineAudit(actorSub: string, jobId: string, input: RefineCreativeInput
 export interface PapaStore {
   getMembership(orgId: string, userSub: string): Promise<MembershipRecord | null>;
   listUserOrgs(userSub: string): Promise<OrgRecord[]>;
+  /** Replaces all recovery codes of the person with these hashes. */
+  replaceMfaRecoveryCodes(userSub: string, codeHashes: string[]): Promise<void>;
+  /** How many codes the person can still use. */
+  countMfaRecoveryCodes(userSub: string): Promise<number>;
+  /** Spends one code. True once per code, even when two requests race. Recorded in each workspace of the person. */
+  useMfaRecoveryCode(userSub: string, codeHash: string): Promise<boolean>;
+  /** Gives a spent code back, when the step after it failed. */
+  restoreMfaRecoveryCode(userSub: string, codeHash: string): Promise<void>;
+  /** Records one try for this address. False when the address has had its tries for the hour. */
+  allowMfaRecoveryAttempt(emailHash: string): Promise<boolean>;
   createOrg(ownerSub: string, ownerEmail: string, input: CreateOrgInput): Promise<OrgRecord>;
 
   listBrands(orgId: string): Promise<BrandRecord[]>;
@@ -798,6 +814,39 @@ export class MemoryPapaStore implements PapaStore {
   private audits: AuditEventRecord[] = [];
 
   constructor(private readonly vault: KmsEnvelopeVault) {}
+
+  private recoveryCodes = new Map<string, Map<string, boolean>>();
+  private recoveryAttempts = new Map<string, number[]>();
+
+  async replaceMfaRecoveryCodes(userSub: string, codeHashes: string[]): Promise<void> {
+    this.recoveryCodes.set(userSub, new Map(codeHashes.map((h) => [h, false])));
+    for (const org of await this.listUserOrgs(userSub)) this.logAudit(org.id, "mfa.recovery_codes_made", "member", userSub, "ok", { actorSub: userSub });
+  }
+
+  async countMfaRecoveryCodes(userSub: string): Promise<number> {
+    return [...(this.recoveryCodes.get(userSub)?.values() ?? [])].filter((used) => !used).length;
+  }
+
+  async useMfaRecoveryCode(userSub: string, codeHash: string): Promise<boolean> {
+    const codes = this.recoveryCodes.get(userSub);
+    if (codes?.get(codeHash) !== false) return false;
+    codes.set(codeHash, true);
+    for (const org of await this.listUserOrgs(userSub)) this.logAudit(org.id, "mfa.recovery_code_used", "member", userSub, "ok", { actorSub: userSub });
+    return true;
+  }
+
+  async restoreMfaRecoveryCode(userSub: string, codeHash: string): Promise<void> {
+    const codes = this.recoveryCodes.get(userSub);
+    if (codes?.has(codeHash)) codes.set(codeHash, false);
+  }
+
+  async allowMfaRecoveryAttempt(emailHash: string): Promise<boolean> {
+    const now = Date.now();
+    const recent = (this.recoveryAttempts.get(emailHash) ?? []).filter((at) => at > now - MFA_RECOVERY_WINDOW_MS);
+    if (recent.length >= MFA_RECOVERY_TRIES) return false;
+    this.recoveryAttempts.set(emailHash, [...recent, now]);
+    return true;
+  }
 
   private logAudit(orgId: string, action: string, targetType: string, targetId: string, outcome: string, metadata: Record<string, unknown> = {}) {
     this.audits.unshift({
@@ -1930,6 +1979,81 @@ export class PgPapaStore implements PapaStore {
         role: row.role as OrgRole,
         status: row.status,
       };
+    });
+  }
+
+  /** One entry in Activity of each workspace the person is in. The person has no workspace of their own. */
+  private async auditInEachOrg(tx: Parameters<Parameters<PapaDb["transaction"]>[0]>[0], userSub: string, action: string) {
+    const orgs = await tx
+      .select({ orgId: orgMemberships.orgId })
+      .from(orgMemberships)
+      .where(and(eq(orgMemberships.userSub, userSub), eq(orgMemberships.status, "active")));
+    for (const { orgId } of orgs) {
+      await tx.execute(sql`SELECT set_config('app.org_id', ${orgId}, true)`);
+      await tx.insert(auditEvents).values({ orgId, action, targetType: "member", targetId: userSub, outcome: "ok", metadata: { actorSub: userSub } });
+    }
+  }
+
+  async replaceMfaRecoveryCodes(userSub: string, codeHashes: string[]): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
+      await tx.delete(mfaRecoveryCodes).where(eq(mfaRecoveryCodes.userSub, userSub));
+      if (codeHashes.length > 0) await tx.insert(mfaRecoveryCodes).values(codeHashes.map((codeHash) => ({ userSub, codeHash })));
+      await this.auditInEachOrg(tx, userSub, "mfa.recovery_codes_made");
+    });
+  }
+
+  async countMfaRecoveryCodes(userSub: string): Promise<number> {
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
+      const rows = await tx
+        .select({ codeHash: mfaRecoveryCodes.codeHash })
+        .from(mfaRecoveryCodes)
+        .where(and(eq(mfaRecoveryCodes.userSub, userSub), isNull(mfaRecoveryCodes.usedAt)));
+      return rows.length;
+    });
+  }
+
+  async useMfaRecoveryCode(userSub: string, codeHash: string): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
+      // The check and the write are one statement, so a code works once even when two requests race.
+      const spent = await tx
+        .update(mfaRecoveryCodes)
+        .set({ usedAt: new Date() })
+        .where(and(eq(mfaRecoveryCodes.userSub, userSub), eq(mfaRecoveryCodes.codeHash, codeHash), isNull(mfaRecoveryCodes.usedAt)))
+        .returning({ codeHash: mfaRecoveryCodes.codeHash });
+      if (spent.length === 0) return false;
+      await this.auditInEachOrg(tx, userSub, "mfa.recovery_code_used");
+      return true;
+    });
+  }
+
+  async restoreMfaRecoveryCode(userSub: string, codeHash: string): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
+      await tx
+        .update(mfaRecoveryCodes)
+        .set({ usedAt: null })
+        .where(and(eq(mfaRecoveryCodes.userSub, userSub), eq(mfaRecoveryCodes.codeHash, codeHash)));
+    });
+  }
+
+  async allowMfaRecoveryAttempt(emailHash: string): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.recovery_email_hash', ${emailHash}, true)`);
+      // Tries for one address run one after the other, so two at the same moment cannot both be the last one.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`mfa-recovery:${emailHash}`}, 0))`);
+      const since = new Date(Date.now() - MFA_RECOVERY_WINDOW_MS);
+      await tx.delete(mfaRecoveryAttempts).where(and(eq(mfaRecoveryAttempts.emailHash, emailHash), lt(mfaRecoveryAttempts.attemptedAt, since)));
+      const recent = await tx
+        .select({ at: mfaRecoveryAttempts.attemptedAt })
+        .from(mfaRecoveryAttempts)
+        .where(eq(mfaRecoveryAttempts.emailHash, emailHash))
+        .limit(MFA_RECOVERY_TRIES);
+      if (recent.length >= MFA_RECOVERY_TRIES) return false;
+      await tx.insert(mfaRecoveryAttempts).values({ emailHash });
+      return true;
     });
   }
 
