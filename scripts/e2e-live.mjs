@@ -241,6 +241,36 @@ try {
     await page.goto(WEB, { waitUntil: "networkidle" });
     await page.getByRole("button", { name: "Sign in", exact: true }).waitFor({ timeout: 20000 });
     expect(await page.getByText("Demo", { exact: true }).first().isVisible(), "Demo indicator missing");
+    // Signed out, the logo goes home to the site, not to this sample again.
+    const home = await page.getByRole("link", { name: "Papa. home", exact: true }).getAttribute("href");
+    expect(home !== null && /^https:\/\//.test(home) && new URL(home).origin !== new URL(WEB).origin, `the logo opens ${home}`);
+  });
+
+  await step("web: /sign-in, the site's Sign in link, opens the sign-in page with no sample workspace", async () => {
+    const ctx = await browser.newContext();
+    try {
+      // The workspace's top bar is watched from the first moment of each page, so a short flash is seen too.
+      let sampleShown = false;
+      await ctx.exposeBinding("papaSawWorkspace", () => void (sampleShown = true));
+      await ctx.addInitScript((webOrigin) => {
+        if (window.location.origin !== webOrigin) return;
+        const look = () => document.querySelector("header") && window.papaSawWorkspace();
+        new window.MutationObserver(look).observe(document, { childList: true, subtree: true });
+        look();
+      }, new URL(WEB).origin);
+      const p = await ctx.newPage();
+      // First the watch itself is proved: the plain address does show the sample workspace.
+      await p.goto(WEB);
+      await p.getByText("Demo", { exact: true }).first().waitFor({ timeout: 30000 });
+      expect(sampleShown, "the watch missed the sample workspace on the plain address");
+      sampleShown = false;
+      await p.goto(`${WEB}/sign-in`);
+      await p.waitForURL((u) => u.hostname.endsWith("amazoncognito.com"), { timeout: 30000 });
+      await p.waitForTimeout(500);
+      expect(!sampleShown, "the sample workspace showed before the sign-in page");
+    } finally {
+      await ctx.close();
+    }
   });
 
   await step("web: Cognito hosted sign-in returns to /auth/callback and goes live", async () => {
