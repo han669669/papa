@@ -178,12 +178,12 @@ export function NotMePage() {
         <main className="mx-auto w-full max-w-[440px] flex-1 px-4 py-10 sm:py-14">
           {done ? (
             <>
-              <h1 className="text-2xl font-semibold tracking-tight text-foreground">The app is off and every device is signed out</h1>
+              <h1 className="text-2xl font-semibold tracking-tight text-foreground">The authenticator app is off</h1>
               <p className="mt-2 text-sm text-muted-foreground">
                 {done.newPasswordAsked
                   ? "Your old password no longer works. Sign in, and set a new one with the code we email you."
                   : "Set a new password now: on the sign-in page, choose Forgot your password."}{" "}
-                Then look at Activity in Settings for anything you did not do.
+                Every other device is signed out within the hour. Then look at Activity in Settings for anything you did not do.
               </p>
               <Button className="mt-6" asChild>
                 <a href="/">Sign in</a>
