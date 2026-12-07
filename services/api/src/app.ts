@@ -415,8 +415,9 @@ export function createApp(config: AppConfig) {
     }
     // This instance stops trusting its kept "yes" now. Another warm instance may keep one for up to a minute.
     config.hasMfa?.forget?.(userSub);
-    // Activity names the use only once the app is off. A fault here must not hide that it is off.
-    await store.noteMfaRecoveryCodeUsed(userSub).catch((err: unknown) => console.error(err));
+    // The other codes end here, so the old paper list cannot switch the new app off; the person gets new codes
+    // with the new app. Activity names the use only once the app is off. A fault here must not hide that it is off.
+    await store.finishMfaRecovery(userSub).catch((err: unknown) => console.error(err));
     return c.json({ ok: true });
   });
 

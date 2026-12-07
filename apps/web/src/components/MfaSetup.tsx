@@ -271,8 +271,14 @@ function RecoveryCodes(props: { codes: string[] | null; failed: boolean; onRetry
               variant="secondary"
               onClick={() => {
                 navigator.clipboard.writeText(text).then(
-                  () => setCopied(true),
-                  () => setCopyFailed(true),
+                  () => {
+                    setCopied(true);
+                    setCopyFailed(false);
+                  },
+                  () => {
+                    setCopied(false);
+                    setCopyFailed(true);
+                  },
                 );
               }}
             >

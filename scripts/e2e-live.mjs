@@ -252,7 +252,7 @@ try {
     }
     expect((await recover({ email, code: recoveryCodes[0] })).status === 400, "a recovery code worked twice");
     const left = await rest(token, "/v1/mfa/recovery-codes");
-    expect((await left.json()).remaining === 9, "the used code still counts");
+    expect((await left.json()).remaining === 0, "the other codes of the old list still work");
     // The app is off, so the Owner is refused again. A "yes" may be kept for a minute by a warm function.
     let shut;
     for (let i = 0; i < 40; i += 1) {
@@ -288,7 +288,7 @@ try {
     expect((await rest(now, `/v1/orgs/${mine}/brands`)).status === 200, "the workspace does not open after a new app");
     const activity = JSON.stringify(await (await rest(now, `/v1/orgs/${mine}/audit`)).json());
     expect(activity.includes("mfa.recovery_code_used") && activity.includes("mfa.recovery_codes_made"), "Activity does not name the recovery code");
-    return { codesLeft: 9 };
+    return { codesAfterNewApp: fresh.length };
   });
 
   await step("web: session token is a Cognito access token with the org scope", async () => {

@@ -612,12 +612,15 @@ export interface PapaStore {
   replaceMfaRecoveryCodes(userSub: string, codeHashes: string[]): Promise<void>;
   /** How many codes the person can still use. */
   countMfaRecoveryCodes(userSub: string): Promise<number>;
-  /** Spends one code. True once per code, even when two requests race. Recorded in each workspace of the person. */
+  /** Spends one code. True once per code, even when two requests race. */
   useMfaRecoveryCode(userSub: string, codeHash: string): Promise<boolean>;
   /** Gives a spent code back, when the step after it failed. */
   restoreMfaRecoveryCode(userSub: string, codeHash: string): Promise<void>;
-  /** Writes "Recovery code used" to Activity of each workspace the person is in. Call it once the app is off. */
-  noteMfaRecoveryCodeUsed(userSub: string): Promise<void>;
+  /**
+   * Call it once the app is off. Ends the person's other codes (the paper list must not switch a new app off)
+   * and writes "Recovery code used" to Activity of each workspace the person is in.
+   */
+  finishMfaRecovery(userSub: string): Promise<void>;
   /** Records one try for this address. False when the address has had its tries for the hour. */
   allowMfaRecoveryAttempt(emailHash: string): Promise<boolean>;
   createOrg(ownerSub: string, ownerEmail: string, input: CreateOrgInput): Promise<OrgRecord>;
@@ -836,7 +839,8 @@ export class MemoryPapaStore implements PapaStore {
     return true;
   }
 
-  async noteMfaRecoveryCodeUsed(userSub: string): Promise<void> {
+  async finishMfaRecovery(userSub: string): Promise<void> {
+    this.recoveryCodes.delete(userSub);
     for (const org of await this.listUserOrgs(userSub)) this.logAudit(org.id, "mfa.recovery_code_used", "member", userSub, "ok", { actorSub: userSub });
   }
 
@@ -2032,9 +2036,10 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async noteMfaRecoveryCodeUsed(userSub: string): Promise<void> {
+  async finishMfaRecovery(userSub: string): Promise<void> {
     await this.db.transaction(async (tx) => {
       await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
+      await tx.delete(mfaRecoveryCodes).where(eq(mfaRecoveryCodes.userSub, userSub));
       await this.auditInEachOrg(tx, userSub, "mfa.recovery_code_used");
     });
   }

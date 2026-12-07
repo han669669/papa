@@ -2321,7 +2321,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const ok = await recover("O@Example.test ", codes[0]!.toLowerCase().replaceAll("-", ""));
     expect(ok.status).toBe(200);
     expect(on.has("owner")).toBe(false);
-    expect(await remaining("owner")).toBe(9);
+    expect(await remaining("owner")).toBe(0);
     // The code switched the app off and nothing else: the Owner is refused until a new app is set up.
     expect((await app.request(`/v1/orgs/${org.id}/brands`, { headers: { authorization: "Bearer owner" } })).status).toBe(403);
     expect((await store.listAuditEvents(org.id)).map((e) => e.action)).toContain("mfa.recovery_code_used");
@@ -2329,7 +2329,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     // The fifth try of the hour was the good one. The next is refused, even with a good code.
     const sixth = await recover("o@example.test", codes[1]!);
     expect(sixth.status).toBe(429);
-    expect(await remaining("owner")).toBe(9);
+    expect(await remaining("owner")).toBe(0);
     // Another address has its own count.
     expect((await recover("x@example.test", theirs[0]!)).status).toBe(200);
     expect((await recover("x@example.test", theirs[0]!)).status).toBe(400);
