@@ -14,7 +14,10 @@ import {
   type VisualReferenceRecord,
 } from "../store/repository.js";
 
-export const LINK_SECONDS = 300;
+/** A browser asks for a link and uses it at once, so its link is short. */
+export const BROWSER_LINK_SECONDS = 60;
+/** An AI app often fetches a link a step later, after it has thought. */
+export const AGENT_LINK_SECONDS = 300;
 
 export interface ProductionDeps {
   store: PapaStore;
@@ -135,14 +138,15 @@ export async function creativeMedia(
   deps: ProductionDeps,
   orgId: string,
   creativeId: string,
-  version: "current" | "previous" = "current",
+  version: "current" | "previous",
+  linkSeconds: number,
 ): Promise<Result<{ url: string; mediaKey: string; expiresInSeconds: number }>> {
   const found = await deps.store.getCreativeWithBatch(orgId, creativeId);
   const mediaKey = version === "previous" ? found?.creative.previousMediaKey : found?.creative.mediaKey;
   if (!mediaKey) return fail(404, "media_not_found");
   if (!deps.exportStorage) return fail(503, "media_storage_not_configured");
-  const url = await deps.exportStorage.presignDownload(mediaKey, LINK_SECONDS);
-  return { ok: true, url, mediaKey, expiresInSeconds: LINK_SECONDS };
+  const url = await deps.exportStorage.presignDownload(mediaKey, linkSeconds);
+  return { ok: true, url, mediaKey, expiresInSeconds: linkSeconds };
 }
 
 const FORMAT_TYPES: Record<string, string> = { PNG: "image/png", JPEG: "image/jpeg", WEBP: "image/webp" };
@@ -243,6 +247,7 @@ export async function createExport(
   orgId: string,
   actorSub: string,
   input: CreateExportInput,
+  linkSeconds: number,
 ): Promise<Result<{ export: ExportRequestRecord; downloadUrl: string | null }>> {
   const { store, exportStorage } = deps;
   // A pack holds finished images. Refuse before a record is made when there are none.
@@ -276,7 +281,7 @@ export async function createExport(
     } else {
       await exportStorage.writeArtifact(exp.artifactKey, new TextEncoder().encode(manifest), "application/json");
     }
-    downloadUrl = await exportStorage.presignDownload(exp.artifactKey, LINK_SECONDS);
+    downloadUrl = await exportStorage.presignDownload(exp.artifactKey, linkSeconds);
   }
   return { ok: true, export: exp, downloadUrl };
 }
@@ -285,14 +290,15 @@ export async function exportDownload(
   deps: ProductionDeps,
   orgId: string,
   exportId: string,
+  linkSeconds: number,
 ): Promise<Result<{ downloadUrl: string; expiresInSeconds: number }>> {
   const exp = await deps.store.getExport(orgId, exportId);
   if (!exp || !exp.artifactKey) return fail(404, "export_not_found");
   if (!deps.exportStorage) return fail(503, "export_storage_not_configured");
   return {
     ok: true,
-    downloadUrl: await deps.exportStorage.presignDownload(exp.artifactKey, LINK_SECONDS),
-    expiresInSeconds: LINK_SECONDS,
+    downloadUrl: await deps.exportStorage.presignDownload(exp.artifactKey, linkSeconds),
+    expiresInSeconds: linkSeconds,
   };
 }
 
