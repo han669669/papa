@@ -185,7 +185,10 @@ const config: Parameters<typeof createApp>[0] = {
                 }),
               );
               // A fulfilled call can still name files it did not delete. The caller keeps its records and tries again.
-              if (res.Errors?.length) throw new Error(`media_delete_failed ${res.Errors.length} ${res.Errors[0]?.Code ?? ""}`);
+              if (res.Errors?.length) {
+                const first = res.Errors[0];
+                throw new Error(`media_delete_failed ${res.Errors.length} ${first?.Code ?? ""} ${first?.Key ?? ""}`);
+              }
             }
           },
         }

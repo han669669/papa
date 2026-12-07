@@ -485,6 +485,7 @@ export function App() {
   const [deleteNote, setDeleteNote] = useState<string | null>(null);
   const [deletedItems, setDeletedItems] = useState<DeletedItem[] | "failed" | null>(null);
   const [deletedItemsTry, setDeletedItemsTry] = useState(0);
+  const [deletedItemsTruncated, setDeletedItemsTruncated] = useState(false);
   const [authStatusNote, setAuthStatusNote] = useState<string | null>(() =>
     liveConfig && !getStoredAccessToken() && hasInviteToken()
       ? "You have an invite. Sign in or sign up with the invited email address to join."
@@ -2006,7 +2007,11 @@ export function App() {
     let stale = false;
     setDeletedItems(null);
     new PapaApiClient(liveConfig.apiUrl, accessToken).listDeletedItems(activeOrgId).then(
-      (bin) => !stale && setDeletedItems(bin.deleted),
+      (bin) => {
+        if (stale) return;
+        setDeletedItems(bin.deleted);
+        setDeletedItemsTruncated(bin.truncated);
+      },
       () => !stale && setDeletedItems("failed"),
     );
     return () => {
@@ -3911,6 +3916,7 @@ export function App() {
                 items={deletedItems}
                 canRestore={(item) => item.kind === "creative" || yourRole === "owner" || yourRole === "admin"}
                 onRestore={handleRestoreItem}
+                truncated={deletedItemsTruncated}
                 onRetry={() => setDeletedItemsTry((n) => n + 1)}
               />
             )}
@@ -4376,7 +4382,7 @@ export function App() {
                     );
                   })()}
 
-                  {isLiveConnected && (
+                  {isLiveConnected && mayEditItems && (
                     <DeleteAsk
                       key={lightboxCreative.id}
                       label="Delete this ad"

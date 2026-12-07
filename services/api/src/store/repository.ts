@@ -93,6 +93,9 @@ export interface ClosedOrgRecord {
 }
 
 /** What a person can delete by itself: a brand, a product or an ad. */
+/** The list of deleted items shows this many, newest first. A store may answer one more, which says there are more. */
+export const DELETED_LIST_MAX = 200;
+
 export const DELETABLE_KINDS = ["brand", "product", "creative"] as const;
 export type DeletableKind = (typeof DELETABLE_KINDS)[number];
 
@@ -4723,7 +4726,7 @@ export class PgPapaStore implements PapaStore {
           .from(table)
           .where(and(eq(table.orgId, orgId), eq(table.id, itemId), isNull(table.binId)))
           .limit(1)
-          .for("update");
+          .for("no key update");
         if (!item) return { ok: false, reason: "not_found" };
         label = item.name;
       }
@@ -4740,23 +4743,24 @@ export class PgPapaStore implements PapaStore {
       );
       // Each insert under a brand, product or brief first locks that parent FOR SHARE. So these locks wait for
       // an insert that is under way, and a later insert finds its parent deleted. Each statement below then
-      // sees every row that was committed before it.
+      // sees every row that was committed before it. NO KEY UPDATE, not UPDATE: the foreign-key check of such
+      // an insert passes it, so an insert that holds one parent never waits here for another (no deadlock).
       if (kind === "brand") {
         await tx
           .select({ id: brandProducts.id })
           .from(brandProducts)
           .where(and(eq(brandProducts.orgId, orgId), eq(brandProducts.brandId, itemId), isNull(brandProducts.binId)))
-          .for("update");
+          .for("no key update");
       }
       if (kind !== "creative") {
         await tx
           .select({ id: creativeBatches.id })
           .from(creativeBatches)
           .where(and(eq(creativeBatches.orgId, orgId), eq(owner, itemId), isNull(creativeBatches.binId)))
-          .for("update");
+          .for("no key update");
       }
       // The row lock makes a render request for one of these ads wait, so it finds the ad deleted.
-      await tx.select({ id: creatives.id }).from(creatives).where(itsAds).for("update");
+      await tx.select({ id: creatives.id }).from(creatives).where(itsAds).for("no key update");
 
       const [bin] = await tx.insert(deletedItems).values({ orgId, kind, itemId, label, deletedBy: actorSub }).returning();
       if (!bin) throw new Error("Failed to record the deleted item.");
@@ -4842,7 +4846,7 @@ export class PgPapaStore implements PapaStore {
         .from(deletedItems)
         .where(and(eq(deletedItems.orgId, orgId), sql`${deletedItems.deletedAt} > now() - make_interval(days => ${ORG_KEEP_DAYS}::int)`))
         .orderBy(desc(deletedItems.deletedAt))
-        .limit(200);
+        .limit(DELETED_LIST_MAX + 1);
       return rows.map(deletedItemRecord);
     });
   }
@@ -4855,24 +4859,23 @@ export class PgPapaStore implements PapaStore {
   ): Promise<RestoreItemResult> {
     return withTenantTx(this.db, orgId, async (tx) => {
       await tx.execute(sql`SELECT set_config('app.show_binned', 'on', true)`);
+      const entry = and(
+        eq(deletedItems.orgId, orgId),
+        eq(deletedItems.id, deletedId),
+        sql`${deletedItems.deletedAt} > now() - make_interval(days => ${ORG_KEEP_DAYS}::int)`,
+      );
+      // A plain read for the role rule: a refused person never locks or rewrites the entry.
+      const [asked] = await tx.select({ kind: deletedItems.kind }).from(deletedItems).where(entry).limit(1);
+      if (!asked) return { ok: false, reason: "not_found" };
+      if (!mayRestore(asked.kind as DeletableKind)) return { ok: false, reason: "forbidden" };
       // The entry goes first, in one statement with the 30-day check: of two restores at once, one finds no
       // entry, and an item past its 30 days stays with the daily removal. A refusal below puts it back.
-      const [bin] = await tx
-        .delete(deletedItems)
-        .where(
-          and(
-            eq(deletedItems.orgId, orgId),
-            eq(deletedItems.id, deletedId),
-            sql`${deletedItems.deletedAt} > now() - make_interval(days => ${ORG_KEEP_DAYS}::int)`,
-          ),
-        )
-        .returning();
+      const [bin] = await tx.delete(deletedItems).where(entry).returning();
       if (!bin) return { ok: false, reason: "not_found" };
-      const refuse = async (reason: "forbidden" | "parent_deleted" | "final_exists"): Promise<RestoreItemResult> => {
+      const refuse = async (reason: "parent_deleted" | "final_exists"): Promise<RestoreItemResult> => {
         await tx.insert(deletedItems).values(bin);
         return { ok: false, reason };
       };
-      if (!mayRestore(bin.kind as DeletableKind)) return refuse("forbidden");
       if (bin.kind === "product") {
         const [parent] = await tx
           .select({ id: brands.id })

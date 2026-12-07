@@ -59,7 +59,7 @@ import { appLinkOf, appOfRequest, mountOAuthLayer, type OAuthLayerConfig } from 
 import { handleMcpMessage } from "./mcp/server.js";
 import type { InviteMailer, MfaMailer } from "./providers/mail.js";
 import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
-import { SlugConflictError, type DeletableKind, type PapaStore } from "./store/repository.js";
+import { DELETED_LIST_MAX, SlugConflictError, type DeletableKind, type PapaStore } from "./store/repository.js";
 import {
   BROWSER_LINK_SECONDS,
   createExport,
@@ -893,7 +893,8 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
-    return c.json({ deleted: await store!.listDeletedItems(member.orgId) });
+    const found = await store!.listDeletedItems(member.orgId);
+    return c.json({ deleted: found.slice(0, DELETED_LIST_MAX), truncated: found.length > DELETED_LIST_MAX });
   });
 
   app.post("/v1/orgs/:orgId/deleted/:deletedId/restore", async (c) => {

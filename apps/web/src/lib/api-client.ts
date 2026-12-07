@@ -424,7 +424,7 @@ export class PapaApiClient {
   }
 
   listDeletedItems(orgId: string) {
-    return this.request<{ deleted: DeletedItem[] }>(`/v1/orgs/${orgId}/deleted`);
+    return this.request<{ deleted: DeletedItem[]; truncated: boolean }>(`/v1/orgs/${orgId}/deleted`);
   }
 
   restoreDeletedItem(orgId: string, deletedId: string) {

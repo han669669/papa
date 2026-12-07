@@ -102,6 +102,8 @@ function DeletedRow(props: { item: DeletedItem; onRestore: (item: DeletedItem) =
 export function RecentlyDeleted(props: {
   /** `null` while the list loads, "failed" when it could not be read. */
   items: DeletedItem[] | "failed" | null;
+  /** The workspace holds more deleted items than the list shows. */
+  truncated: boolean;
   canRestore: (item: DeletedItem) => boolean;
   onRestore: (item: DeletedItem) => Promise<void>;
   onRetry: () => void;
@@ -146,8 +148,8 @@ export function RecentlyDeleted(props: {
           )
         )}
       </div>
-      {Array.isArray(props.items) && props.items.length >= 200 && (
-        <p className="text-[13px] text-muted-foreground">These are the newest 200. Older ones show as you restore these.</p>
+      {props.truncated && Array.isArray(props.items) && (
+        <p className="text-[13px] text-muted-foreground">These are the newest {props.items.length}. Older ones show as you restore these.</p>
       )}
     </div>
   );
