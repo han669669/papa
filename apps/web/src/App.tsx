@@ -349,6 +349,9 @@ function AddAppFirst({ what, onAdd }: { what: string; onAdd: () => void }) {
 }
 
 /** The page opens signed in, or on the way back from the sign-in page: it must not show the sample workspace first. */
+const DEMO_BRANDS: BrandItem[] = [{ id: "b-1", name: "Kopi Lab", slug: "kopi-lab" }];
+const DEMO_AUDITS: AuditItem[] = [{ id: "a-1", action: "Workspace ready", target: "Demo", at: "Just now" }];
+
 const STARTS_SIGNED_IN = Boolean(readLiveAuthConfig() && (getStoredAccessToken() || window.location.pathname.startsWith("/auth/callback")));
 
 export function App() {
@@ -416,7 +419,7 @@ export function App() {
   }, []);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const [brands, setBrands] = useState<BrandItem[]>(STARTS_SIGNED_IN ? [] : [{ id: "b-1", name: "Kopi Lab", slug: "kopi-lab" }]);
+  const [brands, setBrands] = useState<BrandItem[]>(STARTS_SIGNED_IN ? [] : DEMO_BRANDS);
   const [activeBrandId, setActiveBrandId] = useState<string>(STARTS_SIGNED_IN ? "" : "b-1");
   const [products, setProducts] = useState<ProductItem[]>([
     {
@@ -457,7 +460,7 @@ export function App() {
       status: "active",
     },
   ]);
-  const [audits, setAudits] = useState<AuditItem[]>(STARTS_SIGNED_IN ? [] : [{ id: "a-1", action: "Workspace ready", target: "Demo", at: "Just now" }]);
+  const [audits, setAudits] = useState<AuditItem[]>(STARTS_SIGNED_IN ? [] : DEMO_AUDITS);
   const [shares, setShares] = useState<ShareItem[]>([]);
   const [shareLabel, setShareLabel] = useState("");
   const [shareViewOnly, setShareViewOnly] = useState(false);
@@ -570,12 +573,24 @@ export function App() {
     let cancelled = false;
     const sessionId = ++authSessionRef.current;
     const isStale = () => cancelled || authSessionRef.current !== sessionId || !getStoredAccessToken();
+    // The page opened as signed in and held the sample back; with no sign-in after all, the visitor gets it.
+    const showDemo = () => {
+      if (!STARTS_SIGNED_IN) return;
+      setBrands(DEMO_BRANDS);
+      setActiveBrandId(DEMO_BRANDS[0].id);
+      setCreatives(DEMO_CREATIVES);
+      setAudits(DEMO_AUDITS);
+    };
     void (async () => {
       try {
         const token = await completeCognitoPkceCallback(liveConfig);
         if (cancelled || authSessionRef.current !== sessionId) return;
         setAccessToken(token);
-        if (!token) return;
+        if (!token) {
+          // The sign-in page sent the person back with no sign-in: they are a visitor again.
+          if (!cancelled) showDemo();
+          return;
+        }
         const api = new PapaApiClient(liveConfig.apiUrl, token);
         let joinedOrgId: string | undefined;
         const inviteToken = readInviteToken();
@@ -814,6 +829,7 @@ export function App() {
           setAccessToken(null);
           setActiveOrgId(null);
           setAuthStatusNote("You were signed out. Sign in again.");
+          showDemo();
         }
       } finally {
         if (!cancelled) setFirstLoad(false);
