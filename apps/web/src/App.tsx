@@ -31,6 +31,7 @@ import { Dropdown } from "@/components/Dropdown";
 import { Badge } from "@/components/ui/badge";
 import { Banner, BannerDescription, BannerTitle } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -41,6 +42,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
+import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SyntheticAdPreview } from "@/components/SyntheticAdPreview";
 import { ConnectApp } from "@/components/ConnectApp";
@@ -3084,14 +3086,23 @@ export function App() {
                               ]}
                             />
                           </div>
-                          <div className="min-w-0">
+                          <div className="flex min-w-0 items-center gap-2.5">
                             <input
                               ref={refFileInputRef}
+                              id="ref-file"
                               type="file"
                               accept="image/png,image/jpeg,image/webp"
                               onChange={(e) => setRefFile(e.target.files?.[0] ?? null)}
-                              className="block w-full min-w-0 text-[11px] text-muted-foreground file:mr-2 file:rounded-md file:border file:border-border file:bg-secondary file:px-2 file:py-1.5 file:text-[11px] file:font-medium"
+                              className="sr-only"
+                              tabIndex={-1}
+                              aria-hidden="true"
                             />
+                            <Button type="button" variant="secondary" size="default" className="shrink-0" onClick={() => refFileInputRef.current?.click()}>
+                              Choose image
+                            </Button>
+                            <span className="min-w-0 truncate text-[12px] text-muted-foreground" aria-live="polite">
+                              {refFile ? refFile.name : "PNG, JPEG or WebP"}
+                            </span>
                           </div>
                           <div className="flex justify-end sm:col-span-2">
                             <Button type="submit" variant="primary" size="default">
@@ -3231,12 +3242,7 @@ export function App() {
                   </Button>
                 </form>
                 <label className="flex min-h-11 cursor-pointer items-center gap-2.5 text-[13px]">
-                  <input
-                    type="checkbox"
-                    checked={shareViewOnly}
-                    onChange={(e) => setShareViewOnly(e.target.checked)}
-                    className="size-4 shrink-0 accent-foreground"
-                  />
+                  <Checkbox checked={shareViewOnly} onCheckedChange={setShareViewOnly} className="size-5" />
                   View only. The client cannot decide.
                 </label>
 
@@ -3987,7 +3993,7 @@ export function App() {
                           <Label htmlFor="refine-scene" className="block text-[13px] text-muted-foreground">
                             Scene
                           </Label>
-                          <textarea
+                          <Textarea
                             id="refine-scene"
                             value={refineScene}
                             onChange={(event) => setRefineScene(event.target.value)}
@@ -3995,7 +4001,7 @@ export function App() {
                             maxLength={2000}
                             rows={4}
                             required={refineStart.scene !== ""}
-                            className="block w-full rounded-2xl border border-border bg-background p-3 text-[16px] outline-none focus-visible:border-foreground"
+                            className="block max-h-none min-h-24 rounded-md border-input px-3 py-2 text-base leading-6 shadow-xs transition-[color,box-shadow] hover:bg-transparent focus:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm md:leading-5"
                           />
                           {c.treatment === "headline" && (
                             <>
@@ -4013,14 +4019,11 @@ export function App() {
                             <fieldset className="space-y-1 pt-1">
                               <legend className="text-[13px] text-muted-foreground">This round answers</legend>
                               {open.map((r) => (
-                                <label key={r.id} className="flex min-h-11 items-center gap-2.5 text-[13px]">
-                                  <input
-                                    type="checkbox"
-                                    className="size-4 accent-[#1F7A7E]"
+                                <label key={r.id} className="flex min-h-11 cursor-pointer items-center gap-2.5 text-[13px]">
+                                  <Checkbox
+                                    className="size-5"
                                     checked={refinePoints.includes(r.id)}
-                                    onChange={(event) =>
-                                      setRefinePoints((prev) => (event.target.checked ? [...prev, r.id] : prev.filter((id) => id !== r.id)))
-                                    }
+                                    onCheckedChange={(on) => setRefinePoints((prev) => (on ? [...prev, r.id] : prev.filter((id) => id !== r.id)))}
                                   />
                                   {changeKindLabel(r.category)}
                                 </label>
@@ -4053,14 +4056,14 @@ export function App() {
                           <Label htmlFor="ask-note" className="block pt-1 text-[13px] text-muted-foreground">
                             What should change?
                           </Label>
-                          <textarea
+                          <Textarea
                             id="ask-note"
                             value={askNote}
                             onChange={(event) => setAskNote(event.target.value)}
                             maxLength={500}
                             rows={3}
                             required={askKinds.length === 0}
-                            className="block w-full rounded-2xl border border-border bg-background p-3 text-[16px] outline-none focus-visible:border-foreground"
+                            className="block max-h-none min-h-24 rounded-md border-input px-3 py-2 text-base leading-6 shadow-xs transition-[color,box-shadow] hover:bg-transparent focus:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm md:leading-5"
                           />
                           <div className="grid grid-cols-2 gap-2">
                             <Button type="button" variant="secondary" size="default" onClick={closeAsk}>
