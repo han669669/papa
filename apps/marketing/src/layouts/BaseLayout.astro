@@ -128,15 +128,19 @@ const footerGroups = [
             <a
               href={signInUrl}
               class:list={[
-                "hidden h-11 items-center px-3 text-[14px] transition-colors sm:inline-flex xl:h-9",
+                "when-signed-out hidden h-11 items-center px-3 text-[14px] transition-colors sm:inline-flex xl:h-9",
                 darkHero ? "text-[#FBFAF7]/60 hover:text-[#FBFAF7]" : "text-[#6B6D66] hover:text-[#191B19]",
               ]}
             >
-              <span class="centred-label when-signed-out">Sign in</span><span class="centred-label when-signed-in">Open workspace</span>
+              <span class="centred-label">Sign in</span>
             </a>
             {/* Owner's style choice (04-12-2026): 36px on wide desktop (xl:!h-9). Do not raise it to 44px. */}
-            <a href="/pricing" class:list={["btn !h-11 !px-4 !text-[15px] xl:!h-9 xl:!px-3.5 xl:!text-[14px]", darkHero ? "btn-chalk" : "btn-ink"]}>
+            <a href="/pricing" class:list={["when-signed-out btn !h-11 !px-4 !text-[15px] xl:!h-9 xl:!px-3.5 xl:!text-[14px]", darkHero ? "btn-chalk" : "btn-ink"]}>
               <span class="centred-label">Get started</span>
+            </a>
+            {/* Signed in, one action is left: the workspace, in the place and the look of "Get started" (owner, 07-12-2026). */}
+            <a href={signInUrl} class:list={["when-signed-in btn !h-11 !px-4 !text-[15px] xl:!h-9 xl:!px-3.5 xl:!text-[14px]", darkHero ? "btn-chalk" : "btn-ink"]}>
+              <span class="centred-label">Open workspace</span>
             </a>
 
             <div class="xl:hidden" data-menu>

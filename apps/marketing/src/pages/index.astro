@@ -9,6 +9,7 @@ import { sample, sampleNote, samples, type SampleImage } from "../data/samples";
 const rollWords = ["snacks", "coffee", "skincare", "cakes", "vitamins", "drinks", "serums"];
 
 const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "https://app.heypapa.pro";
+const signInUrl = `${workspaceUrl.replace(/\/$/, "")}/sign-in`;
 
 const fan = [
   { image: "irvins-once-you-start", cls: "-rotate-[14deg] translate-y-[22%]" },
@@ -103,7 +104,8 @@ const brandCount = new Set(samples.map((s) => s.brand)).size;
         Your brand. Your creative judgement. Production-ready ads.
       </p>
       <div class="mt-8 flex flex-wrap items-center justify-center gap-2">
-        <a href="/pricing" class="btn btn-aqua"><span class="centred-label">Get started</span></a>
+        <a href="/pricing" class="when-signed-out btn btn-aqua"><span class="centred-label">Get started</span></a>
+        <a href={signInUrl} class="when-signed-in btn btn-aqua"><span class="centred-label">Open workspace</span></a>
         <a href={workspaceUrl} class="btn btn-line-dark"><span class="centred-label">Try the demo</span></a>
       </div>
     </div>
@@ -248,7 +250,8 @@ const brandCount = new Set(samples.map((s) => s.brand)).size;
       <section class="pb-28 pt-4 text-center sm:pb-36">
         <Logo class="mx-auto block h-11 w-auto text-[#191B19]" />
         <h2 class="display mt-8">See it with your own product.</h2>
-        <a href="/pricing" class="btn btn-ink mt-7"><span class="centred-label">Get started</span></a>
+        <a href="/pricing" class="when-signed-out btn btn-ink mt-7"><span class="centred-label">Get started</span></a>
+        <a href={signInUrl} class="when-signed-in btn btn-ink mt-7"><span class="centred-label">Open workspace</span></a>
       </section>
     </div>
   </div>

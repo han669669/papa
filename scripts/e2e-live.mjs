@@ -303,6 +303,7 @@ try {
       await p.goto(SITE);
       await top("Open workspace").waitFor({ timeout: 30000 });
       expect(!(await top("Sign in").isVisible()), "a signed-in person saw Sign in");
+      expect(!(await top("Get started").isVisible()), "a signed-in person saw Get started in the top bar");
       // The same link, in the same tab, opens the workspace with no second sign-in.
       await top("Open workspace").click();
       await p.getByRole("button", { name: "Sign out", exact: true }).waitFor({ timeout: 45000 });
@@ -311,6 +312,7 @@ try {
       await p.goto(SITE);
       await top("Sign in").waitFor({ timeout: 30000 });
       expect(!(await top("Open workspace").isVisible()), "Open workspace stayed after Sign out");
+      expect(await top("Get started").isVisible(), "Get started did not come back after Sign out");
       return { markSeconds: Math.round(mark.expires - Date.now() / 1000) };
     } finally {
       await ctx.close();
