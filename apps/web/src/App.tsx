@@ -2229,6 +2229,8 @@ export function App() {
               href={liveConfig && !accessToken ? SITE_URL : "/"}
               aria-label={liveConfig && !accessToken ? "Papa. home" : "Papa. Studio"}
               onClick={(e) => {
+                // A click with a key held or another mouse button is the browser's: a new tab, a new window.
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
                 if (liveConfig && !accessToken) return;
                 e.preventDefault();
                 setTab("studio");

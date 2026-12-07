@@ -42,7 +42,7 @@ const footerGroups = [
       { href: "/changelog", label: "Changelog" },
       { href: "/status", label: "Status" },
       { href: "/contact", label: "Contact" },
-      { href: signInUrl, label: "Sign in" },
+      { href: signInUrl, label: "Sign in", signedInLabel: "Open workspace" },
     ],
   },
   {
@@ -65,6 +65,11 @@ const footerGroups = [
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>{title}</title>
+    <script is:inline>
+      // The workspace leaves the mark papa_signed_in=1 for a person who is signed in there. With it, each "Sign in"
+      // reads "Open workspace" from the first paint. The mark holds no sign-in data and opens nothing by itself.
+      if (/(?:^|; )papa_signed_in=1(?:;|$)/.test(document.cookie)) document.documentElement.classList.add("signed-in");
+    </script>
     <meta name="description" content={description} />
     <meta name="theme-color" content={darkHero ? "#0B0C0B" : "#FBFAF7"} />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
@@ -127,7 +132,7 @@ const footerGroups = [
                 darkHero ? "text-[#FBFAF7]/60 hover:text-[#FBFAF7]" : "text-[#6B6D66] hover:text-[#191B19]",
               ]}
             >
-              <span class="centred-label">Sign in</span>
+              <span class="centred-label when-signed-out">Sign in</span><span class="centred-label when-signed-in">Open workspace</span>
             </a>
             {/* Owner's style choice (04-12-2026): 36px on wide desktop (xl:!h-9). Do not raise it to 44px. */}
             <a href="/pricing" class:list={["btn !h-11 !px-4 !text-[15px] xl:!h-9 xl:!px-3.5 xl:!text-[14px]", darkHero ? "btn-chalk" : "btn-ink"]}>
@@ -170,7 +175,7 @@ const footerGroups = [
                   </a>
                 ))}
                 <div class="mx-4 my-1.5 border-t border-current/10"></div>
-                <a href={signInUrl} class="flex min-h-12 items-center rounded-2xl px-4 text-[17px] hover:bg-current/5 active:bg-current/10"><span class="centred-label">Sign in</span></a>
+                <a href={signInUrl} class="flex min-h-12 items-center rounded-2xl px-4 text-[17px] hover:bg-current/5 active:bg-current/10"><span class="centred-label when-signed-out">Sign in</span><span class="centred-label when-signed-in">Open workspace</span></a>
               </div>
             </div>
           </div>
@@ -205,7 +210,7 @@ const footerGroups = [
                 <p class="text-[13px] text-[#D7D2C9]/50">{group.title}</p>
                 <ul class="mt-1.5">
                   {group.links.map((link) => (
-                    <li><a href={link.href} class="flex min-h-11 items-center transition-colors hover:text-white lg:min-h-9">{link.label}</a></li>
+                    <li><a href={link.href} class="flex min-h-11 items-center transition-colors hover:text-white lg:min-h-9">{"signedInLabel" in link ? <Fragment><span class="when-signed-out">{link.label}</span><span class="when-signed-in">{link.signedInLabel}</span></Fragment> : link.label}</a></li>
                   ))}
                 </ul>
               </div>

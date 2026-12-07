@@ -205,3 +205,8 @@ a, button, summary { -webkit-tap-highlight-color: transparent; touch-action: man
   .menu-icon path, .btn { transition: none; }
   .menu-panel:not([hidden]) { animation: none; }
 }
+
+/* One of the two labels of a "Sign in" link shows: "Open workspace" for a person the workspace marked as signed in
+   (BaseLayout.astro), "Sign in" for everybody else and with no JavaScript. */
+html:not(.signed-in) .when-signed-in,
+html.signed-in .when-signed-out { display: none; }

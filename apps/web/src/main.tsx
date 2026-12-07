@@ -3,7 +3,14 @@ import { createRoot } from "react-dom/client";
 import "./styles.css";
 import { App } from "./App.js";
 import { EmailCodeDialog } from "./components/EmailCodeDialog.js";
-import { getStoredAccessToken, readLiveAuthConfig, rememberConnectRequest, rememberInviteToken, startCognitoPkceLogin } from "./lib/api-client.js";
+import {
+  getStoredAccessToken,
+  readLiveAuthConfig,
+  refreshSignedInMark,
+  rememberConnectRequest,
+  rememberInviteToken,
+  startCognitoPkceLogin
+} from "./lib/api-client.js";
 import { NotMePage, RecoverPage } from "./RecoverPage.js";
 import { ReviewPage } from "./ReviewPage.js";
 
@@ -28,6 +35,7 @@ if (/^\/connect\/?$/.test(window.location.pathname)) {
 // "Sign in" on the site opens /sign-in: a signed-out person goes straight to the sign-in page, not to the sample
 // workspace. A person who is signed in already just gets the workspace.
 const liveAuth = readLiveAuthConfig();
+if (liveAuth) refreshSignedInMark();
 const goesToSignIn = /^\/sign-in\/?$/.test(window.location.pathname) && liveAuth !== null && !getStoredAccessToken();
 if (/^\/sign-in\/?$/.test(window.location.pathname)) window.history.replaceState(null, "", "/");
 if (goesToSignIn && liveAuth) {
