@@ -35,6 +35,7 @@ import {
   UpdateBrandInputSchema,
 } from "@papa/domain";
 import { hashRecoveryCode, MfaRequiredError, newRecoveryCodes, RecoveryCodesRequiredError, type MfaChecker, type MfaRecovery } from "./auth/mfa.js";
+import { appLinkOf, mountOAuthLayer, type OAuthLayerConfig } from "./auth/oauth.js";
 import { handleMcpMessage } from "./mcp/server.js";
 import type { InviteMailer } from "./providers/mail.js";
 import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
@@ -107,6 +108,11 @@ export interface AppConfig {
   hasMfa?: MfaChecker;
   /** Lets a person with a recovery code switch a lost authenticator app off. */
   mfaRecovery?: MfaRecovery;
+  /**
+   * The sign-in layer for AI apps. With it, the connector names Papa. as its sign-in service. Without it (a local
+   * run) the connector names the sign-in service itself.
+   */
+  oauth?: OAuthLayerConfig;
   store?: PapaStore;
   parallelClient?: ParallelClient;
   enqueueRender?: (msg: { orgId: string; jobId: string; creativeId: string }) => Promise<void>;
@@ -275,11 +281,13 @@ export function createApp(config: AppConfig) {
     const origin = new URL(c.req.url).origin;
     return c.json({
       resource: `${origin}/mcp`,
-      authorization_servers: config.cognitoIssuer ? [config.cognitoIssuer] : [],
+      authorization_servers: config.oauth ? [origin] : config.cognitoIssuer ? [config.cognitoIssuer] : [],
       scopes_supported: ["openid", "email", `${origin}/mcp/org`],
       bearer_methods_supported: ["header"],
     });
   });
+
+  if (config.oauth) mountOAuthLayer(app, config.oauth);
 
   app.get("/mcp", (c) => {
     c.header("Allow", "POST");
@@ -307,7 +315,13 @@ export function createApp(config: AppConfig) {
     }
 
     const requestedOrgId = c.req.header("x-papa-org-id");
-    const grant = await authorizeOrgGrant(verified, requestedOrgId);
+    // An app that came through the sign-in layer is a client of the user pool. An Owner connects the app's link.
+    // When the list cannot be read, the client keeps its own id: it then matches no link an Owner connected.
+    const clientId = await appLinkOf(config.oauth, verified.clientId).catch((err: unknown) => {
+      console.error(err);
+      return verified.clientId;
+    });
+    const grant = await authorizeOrgGrant({ ...verified, clientId }, requestedOrgId);
     if (!grant) {
       return c.json(
         { error: "forbidden", message: "Active organisation membership and agent grant required." },

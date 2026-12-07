@@ -46,12 +46,28 @@ const REPO_ROOT = path.resolve(__dirname, "../..");
  * a token for the connector address with the link as its client, and a refresh. Proof inside the app itself comes
  * after (docs/progress.md); a listed app still reaches nothing until an Owner connects it.
  * No wildcard: a wide pattern accepts apps nobody checked.
+ * This is the older path, straight to Cognito. It stays until the sign-in layer (MCP_APPS) is proven live.
  */
 const MCP_CLIENT_LINKS = [
   "https://claude.ai/oauth/claude-code-client-metadata",
   "https://claude.ai/oauth/mcp-oauth-client-metadata",
   "https://vscode.dev/oauth/client-metadata.json",
   "https://insiders.vscode.dev/oauth/client-metadata.json",
+];
+
+/**
+ * The AI apps that may sign in through Papa.'s sign-in layer (services/api/src/auth/oauth.ts), each by the exact
+ * link of its own client document. Each gets a client of its own in the user pool, so a token says which app it is
+ * and an Owner connects each app apart. The layer reads the app's return addresses from its document at the link.
+ * Add an app only when its document is public at a fixed link. No wildcard, and no open registration.
+ */
+const MCP_APPS: Array<{ id: string; link: string }> = [
+  { id: "ClaudeCode", link: "https://claude.ai/oauth/claude-code-client-metadata" },
+  { id: "Claude", link: "https://claude.ai/oauth/mcp-oauth-client-metadata" },
+  { id: "VsCode", link: "https://vscode.dev/oauth/client-metadata.json" },
+  { id: "VsCodeInsiders", link: "https://insiders.vscode.dev/oauth/client-metadata.json" },
+  { id: "ChatGpt", link: "https://chatgpt.com/oauth/client.json" },
+  { id: "Devin", link: "https://api.devin.ai/mcp/oauth/client-metadata.json" },
 ];
 
 export interface PapaStackProps extends StackProps {
@@ -550,6 +566,18 @@ function handler(event) {
       }),
     );
 
+    // The sign-in layer for AI apps reads its list of apps from one parameter (written in step 6c).
+    const mcpAppClientsParameterName = `/papa/${props.stage}/mcp/app-clients`;
+    apiFunction.addEnvironment("MCP_APP_CLIENTS_PARAMETER", mcpAppClientsParameterName);
+    apiFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["ssm:GetParameter"],
+        resources: [
+          this.formatArn({ service: "ssm", resource: "parameter", resourceName: mcpAppClientsParameterName.slice(1) }),
+        ],
+      }),
+    );
+
     grantDataApi(apiFunction);
     mediaBucket.grantReadWrite(apiFunction, "obj/*");
     mediaBucket.grantDelete(apiFunction, "obj/*");
@@ -611,6 +639,40 @@ function handler(event) {
       });
       branding.node.addDependency(userPoolDomain);
     }
+    // 6c. The sign-in layer: one public client per AI app. Each returns to the API, never to the app: the API
+    // checks the app's own return address and adds the issuer (RFC 9207), which Cognito does not send.
+    const mcpAppClients: Record<string, string> = {};
+    for (const mcpApp of MCP_APPS) {
+      const client = userPool.addClient(`McpApp${mcpApp.id}Client`, {
+        generateSecret: false,
+        authFlows: {},
+        oAuth: {
+          flows: { authorizationCodeGrant: true },
+          scopes: [
+            cognito.OAuthScope.OPENID,
+            cognito.OAuthScope.EMAIL,
+            cognito.OAuthScope.resourceServer(mcpResourceServer, mcpOrgScope),
+          ],
+          callbackUrls: [`${httpApi.apiEndpoint}/oauth/callback`],
+        },
+      });
+      // Without a style of its own, the sign-in page of a client shows "Login pages unavailable".
+      const branding = new cognito.CfnManagedLoginBranding(this, `McpApp${mcpApp.id}LoginBranding`, {
+        userPoolId: userPool.userPoolId,
+        clientId: client.userPoolClientId,
+        useCognitoProvidedValues: true,
+      });
+      branding.node.addDependency(userPoolDomain);
+      mcpAppClients[mcpApp.link] = client.userPoolClientId;
+    }
+    // The API reads the list from this parameter. It cannot be a setting of the function: the clients name the
+    // API's address, and the API's address exists only after the function does.
+    new ssm.StringParameter(this, "McpAppClientsParameter", {
+      parameterName: mcpAppClientsParameterName,
+      description: `Papa (${props.stage}) AI apps of the sign-in layer: client document link to user pool client`,
+      stringValue: this.toJsonString(mcpAppClients),
+    });
+
     // No L2 construct yet. One policy holds up to five links; see MCP_CLIENT_LINKS for when a link is added.
     new CfnResource(this, "McpClientLinks", {
       type: "AWS::Cognito::CIMDPolicy",

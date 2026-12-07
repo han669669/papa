@@ -379,23 +379,29 @@ try {
   });
 
   let issuer;
+  let layer;
   await step("mcp: protected-resource metadata points at a reachable authorisation server", async () => {
     const meta = await (await fetch(`${API}/.well-known/oauth-protected-resource`)).json();
     expect(meta.resource === `${API}/mcp`, "resource mismatch");
     issuer = meta.authorization_servers?.[0];
     expect(issuer, "no authorisation server listed");
-    const oidc = await fetch(`${issuer}/.well-known/openid-configuration`);
-    expect(oidc.status === 200, `openid-configuration -> ${oidc.status}`);
-    const conf = await oidc.json();
-    return {
-      authorization_endpoint: Boolean(conf.authorization_endpoint),
-      registration_endpoint: conf.registration_endpoint ?? null,
-      client_id_metadata_document_supported: conf.client_id_metadata_document_supported ?? null,
-    };
+    // Papa. is the sign-in service an AI app sees: it sends the person on to the user pool and adds the issuer.
+    expect(issuer === API, "the connector does not name Papa. as its sign-in service");
+    const found = await fetch(`${issuer}/.well-known/oauth-authorization-server`);
+    expect(found.status === 200, `oauth-authorization-server -> ${found.status}`);
+    const conf = await found.json();
+    expect(conf.issuer === API, "the issuer is not the address it was read from");
+    expect(conf.authorization_response_iss_parameter_supported === true && conf.client_id_metadata_document_supported === true, "the fields ChatGPT and Devin look for are missing");
+    expect(JSON.stringify(conf.token_endpoint_auth_methods_supported) === '["none"]' && JSON.stringify(conf.code_challenge_methods_supported) === '["S256"]', "token step settings differ");
+    expect(conf.registration_endpoint === undefined, "open registration is on");
+    layer = { authorize: conf.authorization_endpoint, token: conf.token_endpoint };
+    return { issuer: "the API address", registration_endpoint: null, iss: true };
   });
 
   // What a real outside client does: code + PKCE in a browser, a loopback address for the redirect, no secret.
-  const authorise = async ({ clientId, redirect, scope, resource }) => {
+  // `via` is the sign-in layer of Papa.; without it the app talks to the user pool itself (the older path).
+  const authorise = async ({ clientId, redirect, scope, resource, via }) => {
+    const at = via ?? { authorize: `${COGNITO}/oauth2/authorize`, token: `${COGNITO}/oauth2/token` };
     const verifier = b64url(randomBytes(32));
     const challenge = b64url(createHash("sha256").update(verifier).digest());
     const state = b64url(randomBytes(8));
@@ -409,7 +415,7 @@ try {
     // No port in the address: take a free one, as an app with a loopback redirect does.
     await new Promise((resolve, reject) => server.once("error", reject).listen(Number(new URL(redirect).port), "127.0.0.1", resolve));
     if (!new URL(redirect).port) redirect = `http://localhost:${server.address().port}/callback`;
-    const url = `${COGNITO}/oauth2/authorize?${new URLSearchParams({
+    const url = `${at.authorize}?${new URLSearchParams({
       response_type: "code", client_id: clientId, redirect_uri: redirect, scope,
       state, code_challenge: challenge, code_challenge_method: "S256", ...(resource ? { resource } : {}),
     })}`;
@@ -427,7 +433,17 @@ try {
     }
     expect(callback.searchParams.get("state") === state, "state mismatch");
     expect(callback.searchParams.has("code"), `authorise -> ${callback.searchParams.get("error")}: ${callback.searchParams.get("error_description")}`);
-    const tokenRes = await fetch(`${COGNITO}/oauth2/token`, {
+    // The layer says who it is on the way back (RFC 9207). The user pool does not.
+    if (via) expect(callback.searchParams.get("iss") === API, `issuer on the way back is ${callback.searchParams.get("iss")}`);
+    const exchange = { grant_type: "authorization_code", client_id: clientId, code: callback.searchParams.get("code"), redirect_uri: redirect, code_verifier: verifier };
+    if (via) {
+      const wrong = await fetch(at.token, {
+        method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ ...exchange, code_verifier: b64url(randomBytes(32)) }),
+      });
+      expect(wrong.status === 400 && (await wrong.json()).error === "invalid_grant", "a wrong code verifier was not refused");
+    }
+    const tokenRes = await fetch(at.token, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
@@ -436,7 +452,18 @@ try {
       }),
     });
     expect(tokenRes.status === 200, `token endpoint -> ${tokenRes.status}`);
-    return (await tokenRes.json()).access_token;
+    const tokens = await tokenRes.json();
+    if (via) {
+      expect(tokens.id_token === undefined, "the layer handed out an ID token");
+      const again = await fetch(at.token, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(exchange) });
+      expect(again.status === 400, `a code worked twice (${again.status})`);
+      const fresh = await fetch(at.token, {
+        method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ grant_type: "refresh_token", client_id: clientId, refresh_token: tokens.refresh_token }),
+      });
+      expect(fresh.status === 200 && jwtClaims((await fresh.json()).access_token).aud === `${API}/mcp`, `refresh -> ${fresh.status}`);
+    }
+    return tokens.access_token;
   };
 
   await step("mcp: outside client completes OAuth code + PKCE and gets its own token", async () => {
@@ -506,7 +533,7 @@ try {
 
   // An AI app that registers itself: it names itself by the link of its own document, and nobody made it an app client.
   await step("mcp: an AI app that names itself by link signs in, waits for the Owner, then works with no workspace header", async () => {
-    const conf = await (await fetch(`${issuer}/.well-known/openid-configuration`)).json();
+    const conf = await (await fetch(`https://cognito-idp.${REGION}.amazonaws.com/${POOL}/.well-known/openid-configuration`)).json();
     expect(conf.client_id_metadata_document_supported === true, "the sign-in service does not announce self-registration");
     const meta = await (await fetch(`${API}/.well-known/oauth-protected-resource`)).json();
     const scope = meta.scopes_supported.join(" ");
@@ -536,6 +563,56 @@ try {
     const revoke = await rest(webToken, `/v1/orgs/${orgId}/agent-grants/${(await connect.json()).grant.id}/revoke`, { method: "POST" });
     expect(revoke.status < 300 && (await call()).status === 403, "revoke did not stop the app");
     return { client: SELF_REGISTERED_APP, audience: claims.aud };
+  });
+
+  // The same app through Papa.'s own sign-in layer, which is what the connector now names. ChatGPT and Devin need it:
+  // they connect by themselves only when the sign-in service says who it is on the way back.
+  await step("mcp: an AI app signs in through Papa.'s sign-in layer, waits for the Owner, then works", async () => {
+    const meta = await (await fetch(`${API}/.well-known/oauth-protected-resource`)).json();
+    const scope = meta.scopes_supported.join(" ");
+    expect(layer, "the sign-in layer was not read from its metadata");
+    const token = await authorise({ clientId: SELF_REGISTERED_APP, redirect: "http://localhost/callback", scope, resource: meta.resource, via: layer });
+    const claims = jwtClaims(token);
+    expect(claims.aud === `${API}/mcp`, `token audience is ${claims.aud}`);
+    expect(claims.scope.split(" ").includes(`${API}/mcp/org`), `token scope is ${claims.scope}`);
+    const call = () => mcp(token, undefined, { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "workspace_ping", arguments: {} } });
+    expect((await call()).status === 403, "an app nobody connected was let in");
+    expect((await rest(token, "/v1/orgs")).status === 401, "an app token opened the workspace API");
+    // The Owner connects the app's link, as for every app. The pool client behind it is never named.
+    const connect = await rest(webToken, `/v1/orgs/${orgId}/agent-grants`, {
+      method: "POST", body: JSON.stringify({ clientIdUrl: SELF_REGISTERED_APP, scopeMode: "read_only" }),
+    });
+    expect(connect.status === 201, `connect -> ${connect.status}`);
+    const res = await call();
+    expect(res.status === 200 && JSON.parse(res.json.result.content[0].text).orgId === orgId, `after connect -> ${res.status}`);
+    // An app that is not on the list, and a return address that is not the app's own, get a refusal and no redirect.
+    const ask = (params) => fetch(`${layer.authorize}?${new URLSearchParams({
+      response_type: "code", client_id: SELF_REGISTERED_APP, redirect_uri: "http://localhost/callback", scope, state: "s",
+      code_challenge: b64url(createHash("sha256").update("v").digest()), code_challenge_method: "S256", resource: meta.resource, ...params,
+    })}`, { redirect: "manual" });
+    for (const params of [{ client_id: "https://example.com/oauth/client.json" }, { redirect_uri: "https://example.com/callback" }]) {
+      const refused = await ask(params);
+      expect(refused.status === 400 && !refused.headers.get("location"), `not refused: ${JSON.stringify(params)} -> ${refused.status}`);
+    }
+    // A request for another address than the connector is answered at the app, with the issuer.
+    const other = new URL((await ask({ resource: "https://example.com/mcp" })).headers.get("location"));
+    expect(other.searchParams.get("error") === "invalid_target" && other.searchParams.get("iss") === API, "a token for another address was not refused");
+    // The apps ChatGPT and Devin name themselves as are on the list: each is sent on to the sign-in page.
+    const listed = {};
+    for (const [name, link, redirect] of [
+      ["ChatGPT", "https://chatgpt.com/oauth/client.json", "https://chatgpt.com/connector_platform_oauth_redirect"],
+      ["Devin", "https://api.devin.ai/mcp/oauth/client-metadata.json", "https://api.devin.ai/mcp/oauth/document-callback"],
+    ]) {
+      const sent = await ask({ client_id: link, redirect_uri: redirect });
+      const to = sent.status === 302 ? new URL(sent.headers.get("location")) : undefined;
+      expect(to?.origin === new URL(COGNITO).origin && to.pathname === "/oauth2/authorize", `${name} was not sent to the sign-in service (${sent.status})`);
+      const page = await fetch(to, { redirect: "manual" });
+      expect(page.status === 302 && new URL(page.headers.get("location"), COGNITO).pathname === "/login", `the sign-in service refused ${name} (${page.status})`);
+      listed[name] = true;
+    }
+    const revoke = await rest(webToken, `/v1/orgs/${orgId}/agent-grants/${(await connect.json()).grant.id}/revoke`, { method: "POST" });
+    expect(revoke.status < 300 && (await call()).status === 403, "revoke did not stop the app");
+    return { issuer: "sent", audience: "the connector", listed };
   });
 
   // Free steps: they make records only, so they run in every run.

@@ -6,6 +6,8 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { handle } from "hono/aws-lambda";
 import { createApp } from "./app.js";
 import { createCognitoMfaChecker, createCognitoMfaRecovery } from "./auth/mfa.js";
+import { createKmsOAuthSealer } from "./auth/oauth.js";
+import { createAppClientReader } from "./auth/app-clients.js";
 import { createSesInviteMailer } from "./providers/mail.js";
 import { createDataApiDb } from "./db/rls.js";
 import { createAwsKmsVault } from "./security/kms-vault.js";
@@ -24,6 +26,8 @@ const pixelFunctionName = process.env.PIXEL_FUNCTION_NAME;
 const mailFromAddress = process.env.MAIL_FROM_ADDRESS;
 const mailConfigurationSet = process.env.MAIL_CONFIGURATION_SET;
 const webAppUrl = process.env.WEB_APP_URL;
+const mcpAppClientsParameter = process.env.MCP_APP_CLIENTS_PARAMETER;
+const cognitoDomainUrl = process.env.COGNITO_DOMAIN_URL;
 
 const sfn = renderStateMachineArn ? new SFNClient({ region }) : undefined;
 const sqs = renderQueueUrl || searchIndexQueueUrl ? new SQSClient({ region }) : undefined;
@@ -53,6 +57,14 @@ const app = createApp({
   mfaRecovery: process.env.COGNITO_USER_POOL_ID
     ? createCognitoMfaRecovery({ region, userPoolId: process.env.COGNITO_USER_POOL_ID })
     : undefined,
+  oauth:
+    mcpAppClientsParameter && cognitoDomainUrl && byokKmsKeyArn
+      ? {
+          signInUrl: cognitoDomainUrl,
+          appClients: createAppClientReader({ region, parameterName: mcpAppClientsParameter }),
+          sealer: createKmsOAuthSealer({ keyArn: byokKmsKeyArn, region }),
+        }
+      : undefined,
   store,
   webAppUrl,
   sendInviteMail:

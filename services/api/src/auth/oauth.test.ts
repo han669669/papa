@@ -1,0 +1,433 @@
+import { createHash, randomBytes } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import { createApp } from "../app.js";
+import { createTestEnvelopeVault } from "../security/kms-vault.js";
+import { MemoryPapaStore } from "../store/repository.js";
+import { createTestOAuthSealer, type OAuthLayerConfig } from "./oauth.js";
+
+/*
+ * The sign-in layer stands between an AI app and the sign-in service. The ways it could fail, each with a test below:
+ *  1. It names another issuer than the one it answers as, or leaves `iss` off an answer (mix-up attack).
+ *  2. It sends a person to the sign-in page for an app that is not on the list.
+ *  3. It sends a code to an address the app's own document does not hold (open redirect, code theft).
+ *  4. It trusts a document that names another app than the link it was read from.
+ *  5. It accepts a request with no S256 code check, or a token request with the wrong code verifier.
+ *  6. It gives a token for another address than the connector.
+ *  7. It accepts a forged, changed, expired or wrong-kind sealed value (the state of step 1 used as a code).
+ *  8. It finishes a sign-in in a browser that did not start it.
+ *  9. It lets a code be used with another app, or another return address, than the one it was made for.
+ * 10. It hands out more than the app needs (the ID token), or lets a token answer be cached.
+ * 11. It lets an app refresh with a client it does not own, or reach the sign-in service as an unknown app.
+ * 12. A token of an app on this path does not carry the link an Owner connected, so the Owner's choice is lost.
+ */
+
+const API = "https://api.example.test";
+const SIGN_IN = "https://sign-in.example.test";
+const CHATGPT = "https://chatgpt.com/oauth/client.json";
+const CLAUDE_CODE = "https://claude.ai/oauth/claude-code-client-metadata";
+const CHATGPT_REDIRECT = "https://chatgpt.com/connector_platform_oauth_redirect";
+const DOCS: Record<string, unknown> = {
+  [CHATGPT]: { client_id: CHATGPT, redirect_uris: [CHATGPT_REDIRECT], token_endpoint_auth_method: "private_key_jwt" },
+  [CLAUDE_CODE]: { client_id: CLAUDE_CODE, redirect_uris: ["http://localhost/callback", "http://127.0.0.1/callback"] },
+  "https://liar.example.test/client.json": { client_id: CHATGPT, redirect_uris: ["https://liar.example.test/cb"] },
+};
+const APP_CLIENTS = { [CHATGPT]: "pool-client-chatgpt", [CLAUDE_CODE]: "pool-client-claude-code", "https://liar.example.test/client.json": "pool-client-liar" };
+
+const s256 = (v: string) => createHash("sha256").update(v).digest("base64url");
+
+function setup(over: Partial<OAuthLayerConfig> = {}) {
+  let clock = 1_800_000_000_000;
+  const tokenCalls: URLSearchParams[] = [];
+  const documentReads: string[] = [];
+  let tokenAnswer: { status: number; body: unknown } = {
+    status: 200,
+    body: { access_token: "access-1", id_token: "id-1", refresh_token: "refresh-1", token_type: "Bearer", expires_in: 3600 },
+  };
+  const fetchStub = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url === `${SIGN_IN}/oauth2/token`) {
+      tokenCalls.push(new URLSearchParams(String(init?.body)));
+      return new Response(JSON.stringify(tokenAnswer.body), { status: tokenAnswer.status, headers: { "content-type": "application/json" } });
+    }
+    documentReads.push(url);
+    if (!(url in DOCS)) return new Response("not found", { status: 404 });
+    return new Response(JSON.stringify(DOCS[url]), { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  const oauth: OAuthLayerConfig = {
+    signInUrl: SIGN_IN,
+    appClients: async () => APP_CLIENTS,
+    sealer: createTestOAuthSealer(),
+    fetch: fetchStub,
+    now: () => clock,
+    ...over,
+  };
+  const store = new MemoryPapaStore(createTestEnvelopeVault());
+  const app = createApp({
+    stage: "test",
+    region: "ap-southeast-2",
+    store,
+    oauth,
+    verifyToken: async (token) =>
+      token === "layer-token"
+        ? { sub: "user-owner", scope: `${API}/mcp/org`, clientId: "pool-client-chatgpt", audience: `${API}/mcp` }
+        : token === "web-token"
+          ? { sub: "user-owner", scope: "papa/org" }
+          : null,
+  });
+  const verifier = randomBytes(32).toString("base64url");
+  const ask = (params: Record<string, string | undefined> = {}) => {
+    const query = new URLSearchParams();
+    const all: Record<string, string | undefined> = {
+      response_type: "code", client_id: CHATGPT, redirect_uri: CHATGPT_REDIRECT, state: "app-state",
+      code_challenge: s256(verifier), code_challenge_method: "S256", resource: `${API}/mcp`, scope: `openid email ${API}/mcp/org`,
+      ...params,
+    };
+    for (const [k, v] of Object.entries(all)) if (v !== undefined) query.set(k, v);
+    return app.request(`${API}/oauth/authorize?${query}`);
+  };
+  /** Starts a sign-in and comes back from the sign-in service, as one browser does. */
+  const signIn = async (params: Record<string, string | undefined> = {}, back: Record<string, string> = { code: "pool-code-1" }) => {
+    const start = await ask(params);
+    expect(start.status).toBe(302);
+    const toSignIn = new URL(start.headers.get("location")!);
+    const cookie = start.headers.get("set-cookie")!.split(";")[0]!;
+    const done = await app.request(`${API}/oauth/callback?${new URLSearchParams({ state: toSignIn.searchParams.get("state")!, ...back })}`, { headers: { cookie } });
+    return { toSignIn, cookie, done, toApp: done.status === 302 ? new URL(done.headers.get("location")!) : undefined };
+  };
+  const token = (body: Record<string, string>) =>
+    app.request(`${API}/oauth/token`, {
+      method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(body).toString(),
+    });
+  return {
+    app, store, ask, signIn, token, verifier, tokenCalls, documentReads,
+    tick: (ms: number) => { clock += ms; },
+    answerToken: (status: number, body: unknown) => { tokenAnswer = { status, body }; },
+  };
+}
+
+describe("the sign-in layer for AI apps", () => {
+  it("names itself as the sign-in service of the connector, with the fields ChatGPT and Devin look for (1)", async () => {
+    const { app } = setup();
+    const resource = (await (await app.request(`${API}/.well-known/oauth-protected-resource`)).json()) as { authorization_servers: string[]; resource: string };
+    expect(resource.authorization_servers).toEqual([API]);
+    expect(resource.resource).toBe(`${API}/mcp`);
+    const meta = (await (await app.request(`${API}/.well-known/oauth-authorization-server`)).json()) as Record<string, unknown>;
+    expect(meta).toMatchObject({
+      issuer: API,
+      authorization_endpoint: `${API}/oauth/authorize`,
+      token_endpoint: `${API}/oauth/token`,
+      response_types_supported: ["code"],
+      grant_types_supported: ["authorization_code", "refresh_token"],
+      code_challenge_methods_supported: ["S256"],
+      token_endpoint_auth_methods_supported: ["none"],
+      client_id_metadata_document_supported: true,
+      authorization_response_iss_parameter_supported: true,
+    });
+    // Open registration stays off.
+    expect(meta.registration_endpoint).toBeUndefined();
+  });
+
+  it("without the layer, the connector still names the sign-in service itself", async () => {
+    const app = createApp({ stage: "test", region: "ap-southeast-2", cognitoIssuer: "https://issuer.example.test/pool" });
+    const resource = (await (await app.request(`${API}/.well-known/oauth-protected-resource`)).json()) as { authorization_servers: string[] };
+    expect(resource.authorization_servers).toEqual(["https://issuer.example.test/pool"]);
+    expect((await app.request(`${API}/.well-known/oauth-authorization-server`)).status).toBe(404);
+    expect((await app.request(`${API}/oauth/authorize?client_id=${encodeURIComponent(CHATGPT)}`)).status).toBe(404);
+  });
+
+  it("sends a listed app to the sign-in page as its own pool client, with a code check of its own (2, 5, 6)", async () => {
+    const { ask, verifier } = setup();
+    const res = await ask();
+    expect(res.status).toBe(302);
+    const to = new URL(res.headers.get("location")!);
+    expect(`${to.origin}${to.pathname}`).toBe(`${SIGN_IN}/oauth2/authorize`);
+    expect(to.searchParams.get("client_id")).toBe("pool-client-chatgpt");
+    expect(to.searchParams.get("redirect_uri")).toBe(`${API}/oauth/callback`);
+    expect(to.searchParams.get("resource")).toBe(`${API}/mcp`);
+    expect(to.searchParams.get("scope")).toBe(`openid email ${API}/mcp/org`);
+    expect(to.searchParams.get("code_challenge_method")).toBe("S256");
+    // The app's own challenge never leaves Papa.: only Papa. can check the app's verifier.
+    expect(to.searchParams.get("code_challenge")).not.toBe(s256(verifier));
+    expect(to.searchParams.get("state")).not.toContain("app-state");
+    const cookie = res.headers.get("set-cookie")!;
+    expect(cookie).toMatch(/^__Host-papa_oauth_[A-Za-z0-9_-]+=/);
+    for (const flag of ["Secure", "HttpOnly", "SameSite=Lax", "Path=/"]) expect(cookie).toContain(flag);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("refuses an app that is not on the list and never reads its document (2, 11)", async () => {
+    const { ask, documentReads } = setup();
+    const res = await ask({ client_id: "https://evil.example.test/client.json", redirect_uri: "https://evil.example.test/cb" });
+    expect(res.status).toBe(400);
+    expect(res.headers.get("location")).toBeNull();
+    expect(documentReads).toEqual([]);
+    expect((await ask({ client_id: undefined })).status).toBe(400);
+    // The pool's own client id is not a way in either.
+    expect((await ask({ client_id: "pool-client-chatgpt" })).status).toBe(400);
+  });
+
+  it("refuses a return address the app's own document does not hold, with no redirect (3)", async () => {
+    const { ask } = setup();
+    for (const redirect of [
+      "https://evil.example.test/cb",
+      `${CHATGPT_REDIRECT}/extra`,
+      `${CHATGPT_REDIRECT}?x=1`,
+      "https://chatgpt.com.evil.example.test/connector_platform_oauth_redirect",
+      "http://localhost/callback",
+      undefined,
+    ]) {
+      const res = await ask({ redirect_uri: redirect });
+      expect(res.status, String(redirect)).toBe(400);
+      expect(res.headers.get("location")).toBeNull();
+    }
+  });
+
+  it("lets an app on this computer use any port, and nothing else about the address may differ (3)", async () => {
+    const { ask } = setup();
+    expect((await ask({ client_id: CLAUDE_CODE, redirect_uri: "http://localhost:53124/callback" })).status).toBe(302);
+    expect((await ask({ client_id: CLAUDE_CODE, redirect_uri: "http://127.0.0.1:8123/callback" })).status).toBe(302);
+    for (const redirect of [
+      "http://localhost:53124/other",
+      "https://localhost:53124/callback",
+      "http://localhost.evil.example.test:53124/callback",
+      "http://localhost:53124/callback?next=https://evil.example.test",
+      "http://user@localhost:53124/callback",
+      "http://[::1]:53124/callback",
+    ]) {
+      expect((await ask({ client_id: CLAUDE_CODE, redirect_uri: redirect })).status, redirect).toBe(400);
+    }
+  });
+
+  it("refuses a document that names another app than its own link (4)", async () => {
+    const { ask } = setup();
+    const res = await ask({ client_id: "https://liar.example.test/client.json", redirect_uri: "https://liar.example.test/cb" });
+    expect(res.status).toBe(400);
+    expect(res.headers.get("location")).toBeNull();
+  });
+
+  it("answers a bad request of a known app at the app's own address, with the state and the issuer (1, 5, 6)", async () => {
+    const { ask } = setup();
+    const cases: Array<[Record<string, string | undefined>, string]> = [
+      [{ response_type: "token" }, "unsupported_response_type"],
+      [{ code_challenge: undefined }, "invalid_request"],
+      [{ code_challenge_method: "plain" }, "invalid_request"],
+      [{ code_challenge_method: undefined }, "invalid_request"],
+      [{ code_challenge: "short" }, "invalid_request"],
+      [{ resource: "https://other.example.test/mcp" }, "invalid_target"],
+      [{ scope: "openid aws.cognito.signin.user.admin" }, "invalid_scope"],
+      [{ scope: "papa/org" }, "invalid_scope"],
+      // A token without the connector's scope would open nothing, so the app hears of it now.
+      [{ scope: "openid" }, "invalid_scope"],
+      [{ state: "s".repeat(2049) }, "invalid_request"],
+    ];
+    for (const [params, error] of cases) {
+      const res = await ask(params);
+      expect(res.status, error).toBe(302);
+      const to = new URL(res.headers.get("location")!);
+      expect(`${to.origin}${to.pathname}`).toBe(CHATGPT_REDIRECT);
+      expect(to.searchParams.get("error")).toBe(error);
+      expect(to.searchParams.get("iss")).toBe(API);
+      if (!("state" in params)) expect(to.searchParams.get("state")).toBe("app-state");
+      expect(to.searchParams.get("code")).toBeNull();
+    }
+  });
+
+  it("returns to the app with a code, the app's state and the issuer after sign-in (1)", async () => {
+    const { signIn } = setup();
+    const { toApp, done } = await signIn();
+    expect(`${toApp!.origin}${toApp!.pathname}`).toBe(CHATGPT_REDIRECT);
+    expect(toApp!.searchParams.get("state")).toBe("app-state");
+    expect(toApp!.searchParams.get("iss")).toBe(API);
+    const code = toApp!.searchParams.get("code")!;
+    // The code of the sign-in service is sealed inside: the app never holds it.
+    expect(code).not.toContain("pool-code-1");
+    expect([...toApp!.searchParams.keys()].sort()).toEqual(["code", "iss", "state"]);
+    expect(done.headers.get("set-cookie")).toMatch(/^__Host-papa_oauth_[A-Za-z0-9_-]+=;.*Max-Age=0/);
+    expect(done.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("tells the app when the sign-in service returns with neither a code nor a refusal", async () => {
+    const { toApp } = await setup().signIn({}, {});
+    expect(toApp!.searchParams.get("error")).toBe("server_error");
+    expect(toApp!.searchParams.get("state")).toBe("app-state");
+    expect(toApp!.searchParams.get("iss")).toBe(API);
+  });
+
+  it("asks the sign-in service for the scopes the app asked for, and for all of them when it names none", async () => {
+    const { ask } = setup();
+    const sent = async (scope: string | undefined) => new URL((await ask({ scope })).headers.get("location")!).searchParams.get("scope");
+    expect(await sent(`${API}/mcp/org`)).toBe(`${API}/mcp/org`);
+    expect(await sent(undefined)).toBe(`openid email ${API}/mcp/org`);
+  });
+
+  it("refuses a return address too long to seal, and an oversized app document", async () => {
+    const { ask } = setup();
+    expect((await ask({ client_id: CLAUDE_CODE, redirect_uri: `http://localhost:1/callback${"a".repeat(1100)}` })).status).toBe(400);
+    const big = setup({ fetch: (async () => new Response("{}", { status: 200, headers: { "content-length": "70000" } })) as typeof fetch });
+    expect((await big.ask()).status).toBe(400);
+  });
+
+  it("keeps the port an app on this computer asked for", async () => {
+    const { signIn } = setup();
+    const { toApp } = await signIn({ client_id: CLAUDE_CODE, redirect_uri: "http://localhost:53124/callback" });
+    expect(toApp!.origin).toBe("http://localhost:53124");
+    expect(toApp!.searchParams.get("iss")).toBe(API);
+  });
+
+  it("passes a refusal of the sign-in service on to the app, with the issuer and no code (1)", async () => {
+    const { signIn } = setup();
+    const { toApp } = await signIn({}, { error: "access_denied", error_description: "secret detail from the pool" });
+    expect(toApp!.searchParams.get("error")).toBe("access_denied");
+    expect(toApp!.searchParams.get("state")).toBe("app-state");
+    expect(toApp!.searchParams.get("iss")).toBe(API);
+    expect(toApp!.searchParams.get("code")).toBeNull();
+    expect(toApp!.toString()).not.toContain("secret detail");
+    // An error name Papa. does not know becomes a plain one.
+    const odd = await setup().signIn({}, { error: "<script>alert(1)</script>" });
+    expect(odd.toApp!.searchParams.get("error")).toBe("server_error");
+  });
+
+  it("refuses to finish a sign-in in a browser that did not start it, or with a changed or old state (7, 8)", async () => {
+    const t = setup();
+    const start = await t.ask();
+    const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+    const cookie = start.headers.get("set-cookie")!.split(";")[0]!;
+    const back = (s: string, c?: string) => t.app.request(`${API}/oauth/callback?${new URLSearchParams({ state: s, code: "pool-code-1" })}`, c ? { headers: { cookie: c } } : {});
+    for (const res of [
+      await back(state),
+      await back(state, `${cookie.split("=")[0]}=wrong`),
+      await back(`${state.slice(0, -4)}AAAA`, cookie),
+      await back("not-a-state", cookie),
+      await t.app.request(`${API}/oauth/callback?code=pool-code-1`, { headers: { cookie } }),
+    ]) {
+      expect(res.status).toBe(400);
+      expect(res.headers.get("location")).toBeNull();
+    }
+    // Another browser that started its own sign-in cannot finish this one.
+    const other = await t.ask();
+    expect((await back(state, other.headers.get("set-cookie")!.split(";")[0]!)).status).toBe(400);
+    t.tick(10 * 60_000 + 1);
+    expect((await back(state, cookie)).status).toBe(400);
+  });
+
+  it("gives the tokens only for the right code verifier, app and return address (5, 9, 10)", async () => {
+    const t = setup();
+    const { toApp, toSignIn } = await t.signIn();
+    const code = toApp!.searchParams.get("code")!;
+    const good = { grant_type: "authorization_code", code, client_id: CHATGPT, redirect_uri: CHATGPT_REDIRECT, code_verifier: t.verifier, resource: `${API}/mcp` };
+    for (const [bad, error] of [
+      [{ code_verifier: randomBytes(32).toString("base64url") }, "invalid_grant"],
+      [{ code_verifier: "" }, "invalid_grant"],
+      [{ client_id: CLAUDE_CODE }, "invalid_grant"],
+      [{ client_id: "https://evil.example.test/client.json" }, "invalid_client"],
+      [{ client_id: "pool-client-chatgpt" }, "invalid_client"],
+      [{ redirect_uri: "https://evil.example.test/cb" }, "invalid_grant"],
+      [{ resource: "https://other.example.test/mcp" }, "invalid_target"],
+      [{ code: `${code.slice(0, -4)}AAAA` }, "invalid_grant"],
+      [{ code: "pool-code-1" }, "invalid_grant"],
+      // The sealed state of the first step is not a code.
+      [{ code: toSignIn.searchParams.get("state")! }, "invalid_grant"],
+      [{ grant_type: "client_credentials" }, "unsupported_grant_type"],
+    ] as Array<[Record<string, string>, string]>) {
+      const res = await t.token({ ...good, ...bad });
+      expect(res.status, JSON.stringify(bad)).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe(error);
+    }
+    // No refused request reached the sign-in service.
+    expect(t.tokenCalls).toEqual([]);
+
+    const res = await t.token(good);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body).toEqual({ access_token: "access-1", refresh_token: "refresh-1", token_type: "Bearer", expires_in: 3600 });
+    // What Papa. sent to the sign-in service: its own client, return address and verifier, and the real code.
+    const sent = t.tokenCalls[0]!;
+    expect(sent.get("grant_type")).toBe("authorization_code");
+    expect(sent.get("client_id")).toBe("pool-client-chatgpt");
+    expect(sent.get("code")).toBe("pool-code-1");
+    expect(sent.get("redirect_uri")).toBe(`${API}/oauth/callback`);
+    expect(s256(sent.get("code_verifier")!)).toBe(toSignIn.searchParams.get("code_challenge"));
+    expect(sent.get("code_verifier")).not.toBe(t.verifier);
+  });
+
+  it("refuses an old code, and a code the sign-in service has seen before (7)", async () => {
+    const t = setup();
+    const first = await t.signIn();
+    const good = { grant_type: "authorization_code", code: first.toApp!.searchParams.get("code")!, client_id: CHATGPT, redirect_uri: CHATGPT_REDIRECT, code_verifier: t.verifier };
+    expect((await t.token(good)).status).toBe(200);
+    // The sign-in service accepts a code once. Its refusal of a second use reaches the app as a refusal.
+    t.answerToken(400, { error: "invalid_grant", error_description: "detail from the pool" });
+    const replay = await t.token(good);
+    expect(replay.status).toBe(400);
+    expect(await replay.json()).toEqual({ error: "invalid_grant" });
+    // A fault of the sign-in service is not the app's fault.
+    t.answerToken(500, { message: "boom" });
+    expect((await t.token(good)).status).toBe(502);
+    t.answerToken(200, { access_token: "access-1", token_type: "Bearer", expires_in: 3600 });
+    t.tick(2 * 60_000 + 1);
+    const old = await t.token(good);
+    expect(old.status).toBe(400);
+    expect(t.tokenCalls.length).toBe(3);
+  });
+
+  it("refreshes only as an app on the list, as that app's own pool client (11)", async () => {
+    const t = setup();
+    t.answerToken(200, { access_token: "access-2", id_token: "id-2", token_type: "Bearer", expires_in: 3600 });
+    const res = await t.token({ grant_type: "refresh_token", refresh_token: "refresh-1", client_id: CHATGPT });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ access_token: "access-2", token_type: "Bearer", expires_in: 3600 });
+    expect(Object.fromEntries(t.tokenCalls[0]!)).toEqual({ grant_type: "refresh_token", refresh_token: "refresh-1", client_id: "pool-client-chatgpt" });
+    for (const body of [
+      { grant_type: "refresh_token", refresh_token: "refresh-1", client_id: "https://evil.example.test/client.json" },
+      { grant_type: "refresh_token", refresh_token: "refresh-1", client_id: "pool-client-chatgpt" },
+      { grant_type: "refresh_token", refresh_token: "refresh-1" },
+    ] as Array<Record<string, string>>) {
+      const refused = await t.token(body);
+      expect(refused.status).toBe(400);
+      expect(((await refused.json()) as { error: string }).error).toBe("invalid_client");
+    }
+    expect((await t.token({ grant_type: "refresh_token", client_id: CHATGPT })).status).toBe(400);
+    expect(t.tokenCalls.length).toBe(1);
+    expect((await t.app.request(`${API}/oauth/token`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status).toBe(400);
+  });
+
+  it("reads an app's document once and keeps it for a short time only", async () => {
+    const t = setup();
+    await t.ask();
+    await t.ask();
+    expect(t.documentReads).toEqual([CHATGPT]);
+    t.tick(5 * 60_000 + 1);
+    await t.ask();
+    expect(t.documentReads).toEqual([CHATGPT, CHATGPT]);
+  });
+
+  it("refuses when the app's document cannot be read, and does not keep that answer", async () => {
+    let fail = true;
+    const flaky = setup({
+      fetch: (async (input: string | URL | Request) => {
+        if (fail) throw new Error("network down");
+        return new Response(JSON.stringify(DOCS[String(input)]), { status: 200 });
+      }) as typeof fetch,
+    });
+    expect((await flaky.ask()).status).toBe(503);
+    fail = false;
+    expect((await flaky.ask()).status).toBe(302);
+  });
+
+  it("a token of an app on this path counts as the link the Owner connected (12)", async () => {
+    const t = setup();
+    const org = await t.store.createOrg("user-owner", "owner@example.test", { name: "Acme", slug: "acme" });
+    const call = () =>
+      t.app.request(`${API}/mcp`, {
+        method: "POST", headers: { "content-type": "application/json", authorization: "Bearer layer-token" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "workspace_ping", arguments: {} } }),
+      });
+    expect((await call()).status).toBe(403);
+    // Connecting the pool's own client id does nothing: an Owner connects the app's link.
+    const grant = await t.store.createAgentGrant(org.id, "user-owner", { clientIdUrl: CHATGPT, scopeMode: "read_only" });
+    expect((await call()).status).toBe(200);
+    await t.store.revokeAgentGrant(org.id, "user-owner", grant.id);
+    expect((await call()).status).toBe(403);
+  });
+});
