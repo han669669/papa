@@ -165,15 +165,22 @@ function asPerson(userSub, statement, parameters) {
 }
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
+// Who mails a test person: Papa. itself, and the sign-in service for a new password.
+const PAPA_SENDER = "han@heypapa.pro";
+const SIGN_IN_SENDER = "no-reply@verificationemail.com";
+const papaHomes = () => [WEB, outputs.WebPublicUrl].filter(Boolean).map((u) => new URL(u).origin);
 const isCodeMail = (subject) => /^\d{6} is your Papa\. code$/.test(subject);
 /**
  * The six digits Papa. mailed to the owner. Read from the real mail when there is a mailbox; if not, or if the
  * mail does not come, the test puts `spare` in the person's row (`purpose` is "act" or "inbox") and says so.
  */
 async function mailedCode(what, sub, purpose, spare) {
-  const mail = await inbox.next(email, what, isCodeMail);
+  const mail = await inbox.next(email, PAPA_SENDER, isCodeMail);
   const code = mail?.subject.slice(0, 6);
-  if (code && mail.text.includes(`Your Papa. code is ${code}.`)) return code;
+  if (code && mail.text.includes(`Your Papa. code is ${code}.`)) {
+    inbox.fromMail(what);
+    return code;
+  }
   inbox.fellBack(what);
   asPerson(sub, "UPDATE mfa_inbox_codes SET code_hash = :hash, tries = 0 WHERE user_sub = :sub", [["hash", sha256(`${purpose}:${sub}:${spare}`)], ["sub", sub]]);
   return spare;
@@ -197,11 +204,13 @@ async function passInboxCode(page, token) {
   expect(none.status === 403 && (await none.json()).error === "inbox_code_required", `recovery codes with no inbox code -> ${none.status}`);
   const wrong = await make({ inboxCode: "not-a-code" });
   expect(wrong.status === 403 && (await wrong.json()).error === "inbox_code_wrong", `recovery codes with a guessed inbox code -> ${wrong.status}`);
-  const mail = await inbox.next(email, "the code before recovery codes", isCodeMail);
+  const mail = await inbox.next(email, PAPA_SENDER, isCodeMail);
   let code = mail?.subject.slice(0, 6);
   if (code && mail.text.includes(`Your Papa. code is ${code}.`)) {
-    // The same mail carries the "This was not me" link. Only a link of the expected shape is kept.
-    notMeLink = /\/not-me#([0-9a-f-]{36}\.[A-Za-z0-9_-]{20,})\s/.exec(`${mail.text}\n`)?.[1] ?? null;
+    inbox.fromMail("the code before recovery codes");
+    // The same mail carries the "This was not me" link. Only a link of the expected shape, on a Papa. address, is kept.
+    const found = /(https:\/\/[^\s/]+)\/not-me#([0-9a-f-]{36}\.[A-Za-z0-9_-]{20,})\s/.exec(`${mail.text}\n`);
+    notMeLink = found && papaHomes().includes(found[1]) ? found[2] : null;
   } else {
     inbox.fellBack("the code before recovery codes");
     code = String(randomBytes(4).readUInt32BE() % 1000000).padStart(6, "0");
@@ -453,9 +462,10 @@ try {
       await inbox.skipOld(email);
       const client = ["--client-id", outputs.WebClientId, "--username", email];
       aws("cognito-idp", "forgot-password", ...client);
-      const mail = await inbox.next(email, "Forgot your password?", (subject) => !isCodeMail(subject));
-      const code = /code[^\d]{0,60}\b(\d{6})\b/.exec(mail?.text ?? "")?.[1];
+      const mail = await inbox.next(email, SIGN_IN_SENDER);
+      const code = /\bThe verification code to your new account is (\d{6})\b/.exec(mail?.text ?? "")?.[1];
       if (!code) return false;
+      inbox.fromMail("Forgot your password?");
       execFileSync("aws", ["cognito-idp", "confirm-forgot-password", ...client, "--confirmation-code", code, "--password", password, "--region", REGION]);
       return true;
     };
@@ -1397,11 +1407,11 @@ try {
       expect(invite.json.emailSent === true, "the invite email was not sent");
       if (inbox.mode === "agentmail") {
         // The mail a person gets holds the same link, on a Papa. address, and names the role.
-        const mail = await inbox.next(guest.email, "the invite mail", (subject) => /^Join .+ on Papa\.$/.test(subject));
+        const mail = await inbox.next(guest.email, PAPA_SENDER, (subject) => /^Join .+ on Papa\.$/.test(subject));
         if (mail) {
+          inbox.fromMail("the invite mail");
           const link = /https:\/\/[^\s]+\/invite\/papa_inv_[A-Za-z0-9_-]+/.exec(mail.text)?.[0] ?? "";
-          const homes = [WEB, outputs.WebPublicUrl].filter(Boolean).map((u) => new URL(u).origin);
-          expect(link && homes.includes(new URL(link).origin) && new URL(link).pathname === invite.json.invitePath, "the invite mail holds another link");
+          expect(link && papaHomes().includes(new URL(link).origin) && new URL(link).pathname === invite.json.invitePath, "the invite mail holds another link");
           expect(mail.text.includes("as a Member."), "the invite mail does not name the role");
         } else inbox.fellBack("the invite mail");
       }
@@ -1522,7 +1532,7 @@ try {
     // The link from the real mail, when the test read one. If not, the test puts its own in the person's row.
     const mailed = notMeLink?.startsWith(`${sub}.`) ? notMeLink : null;
     const link = mailed ?? made;
-    if (mailed) inbox.read.push({ what: "the This was not me link", from: "mail" });
+    if (mailed) inbox.fromMail("the This was not me link");
     else {
       inbox.fellBack("the This was not me link");
       asPerson(sub, "INSERT INTO mfa_undo_links (user_sub, token_hash, expires_at) VALUES (:sub, :hash, now() + interval '5 minutes')", [["sub", sub], ["hash", sha256(link)]]);
