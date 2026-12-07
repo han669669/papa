@@ -31,7 +31,8 @@ const liveAuth = readLiveAuthConfig();
 const goesToSignIn = /^\/sign-in\/?$/.test(window.location.pathname) && liveAuth !== null && !getStoredAccessToken();
 if (/^\/sign-in\/?$/.test(window.location.pathname)) window.history.replaceState(null, "", "/");
 if (goesToSignIn && liveAuth) {
-  // If the sign-in page cannot be opened, the workspace shows with its own Sign in button.
+  // If the sign-in cannot start (no Web Crypto, no browser storage), the workspace shows with its own Sign in button.
+  // An unreachable sign-in page shows the browser's own error page.
   void startCognitoPkceLogin(liveAuth).catch(() => window.location.reload());
   // Back from the sign-in page can bring this empty page back from the browser's memory: load the workspace then.
   window.addEventListener("pageshow", (event) => {
