@@ -961,7 +961,7 @@ function handler(event) {
       new triggers.Trigger(this, "MigrateTrigger", {
         handler: migrateFunction,
         executeOnHandlerChange: true,
-        executeBefore: [apiFunction, renderWorker, searchIndexer],
+        executeBefore: [apiFunction, renderWorker, searchIndexer, passwordResetFunction],
         timeout: Duration.minutes(3),
       });
     }

@@ -408,7 +408,8 @@ try {
       const payload = JSON.stringify({ triggerSource, request: { userAttributes: { sub } } });
       try {
         const res = aws("lambda", "invoke", "--function-name", resetFn, "--cli-binary-format", "raw-in-base64-out", "--payload", payload, out);
-        expect(!res.FunctionError, `the new-password function failed at ${triggerSource}`);
+        const why = res.FunctionError ? (JSON.parse(readFileSync(out, "utf8") || "{}").errorMessage ?? res.FunctionError) : "";
+        expect(!res.FunctionError, `the new-password function failed at ${triggerSource}: ${why}`);
       } finally {
         rmSync(out, { force: true });
       }
