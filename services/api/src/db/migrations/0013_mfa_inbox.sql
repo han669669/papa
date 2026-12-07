@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS mfa_inbox_codes (
   code_hash text NOT NULL,
   expires_at timestamptz NOT NULL,
   tries integer NOT NULL DEFAULT 0,
+  used boolean NOT NULL DEFAULT false,
   sends integer NOT NULL DEFAULT 1,
   window_start timestamptz NOT NULL DEFAULT now()
 );
@@ -32,6 +33,8 @@ CREATE TABLE IF NOT EXISTS mfa_undo_links (
   token_hash text NOT NULL,
   expires_at timestamptz NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
+  -- Set while one request works through the link, so two at one moment do not both run.
+  claimed_at timestamptz,
   PRIMARY KEY (user_sub, token_hash)
 );
 
@@ -43,6 +46,6 @@ CREATE POLICY mfa_undo_links_owner ON mfa_undo_links
   USING (user_sub = NULLIF(current_setting('app.user_sub', true), ''))
   WITH CHECK (user_sub = NULLIF(current_setting('app.user_sub', true), ''));
 
-GRANT SELECT, INSERT, DELETE ON mfa_undo_links TO papa_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON mfa_undo_links TO papa_app;
 
 COMMIT;

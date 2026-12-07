@@ -141,7 +141,6 @@ const consoleErrors = [];
 // judges every failed response instead, so those lines are left out here.
 const bareStatus = (m) => /the server responded with a status of \d{3}/.test(m.text());
 page.on("console", (m) => m.type() === "error" && !bareStatus(m) && consoleErrors.push(m.text().slice(0, 200)));
-/** Settings, then the one row that stands in for the key and invite forms. Returns the heading of the set-up screen. */
 // The test cannot read an inbox. It proves that Papa. hands the mail to the mail service, then, as the database
 // owner, puts a code or a link of its own in the person's row. Papa. keeps only hashes, so it cannot read theirs.
 function asPerson(userSub, statement, parameters) {
@@ -174,7 +173,7 @@ async function passInboxCode(page, token) {
   const make = (body) => rest(token, "/v1/mfa/recovery-codes", { method: "POST", body: JSON.stringify(body) });
   const none = await make({});
   expect(none.status === 403 && (await none.json()).error === "inbox_code_required", `recovery codes with no inbox code -> ${none.status}`);
-  const wrong = await make({ inboxCode: "000000" });
+  const wrong = await make({ inboxCode: "not-a-code" });
   expect(wrong.status === 403 && (await wrong.json()).error === "inbox_code_wrong", `recovery codes with a guessed inbox code -> ${wrong.status}`);
   const code = String(randomBytes(4).readUInt32BE() % 1000000).padStart(6, "0");
   asPerson(sub, "UPDATE mfa_inbox_codes SET code_hash = :hash, tries = 0 WHERE user_sub = :sub", [["hash", sha256(`inbox:${sub}:${code}`)], ["sub", sub]]);
@@ -182,6 +181,7 @@ async function passInboxCode(page, token) {
   await page.getByRole("button", { name: "Show my recovery codes", exact: true }).click();
 }
 
+/** Settings, then the one row that stands in for the key and invite forms. Returns the heading of the set-up screen. */
 async function openAppSetup(page) {
   const heading = page.getByRole("heading", { name: "Add an authenticator app" });
   await page.getByRole("button", { name: "Settings", exact: true }).first().click();

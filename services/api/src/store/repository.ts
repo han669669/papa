@@ -450,6 +450,8 @@ const MFA_RECOVERY_WINDOW_MS = 60 * 60 * 1000;
 /** An inbox code lasts this long, allows this many tries, and this many are sent to one person in an hour. */
 const MFA_INBOX_CODE_TTL_MS = 10 * 60 * 1000;
 export const MFA_INBOX_CODE_TRIES = 5;
+/** A link that one request works through is held from the next for this long. A request that died gives it back by then. */
+const MFA_UNDO_CLAIM_MS = 60_000;
 export const MFA_INBOX_CODE_SENDS = 5;
 
 function hashShareToken(rawToken: string): string {
@@ -638,7 +640,9 @@ export interface PapaStore {
   /** Keeps a "This was not me" link, by its hash, for this long. */
   addMfaUndoLink(userSub: string, tokenHash: string, ttlMs: number): Promise<void>;
   /** Whether this link of this person is still good. It does not use the link up. */
-  hasMfaUndoLink(userSub: string, tokenHash: string): Promise<boolean>;
+  claimMfaUndoLink(userSub: string, tokenHash: string): Promise<boolean>;
+  /** Gives a claimed link back after a fault, so the person can use it again at once. */
+  releaseMfaUndoLink(userSub: string, tokenHash: string): Promise<void>;
   /**
    * Call it once the app is off through a link. Ends the person's recovery codes, inbox code and links, and
    * writes "Authenticator app switched off by email link" to Activity of each workspace the person is in.
@@ -890,8 +894,19 @@ export class MemoryPapaStore implements PapaStore {
     this.undoLinks.set(userSub, links);
   }
 
-  async hasMfaUndoLink(userSub: string, tokenHash: string): Promise<boolean> {
-    return (this.undoLinks.get(userSub)?.get(tokenHash) ?? 0) > Date.now();
+  private undoClaims = new Map<string, number>();
+
+  async claimMfaUndoLink(userSub: string, tokenHash: string): Promise<boolean> {
+    const now = Date.now();
+    if ((this.undoLinks.get(userSub)?.get(tokenHash) ?? 0) <= now) return false;
+    const key = `${userSub}:${tokenHash}`;
+    if ((this.undoClaims.get(key) ?? 0) > now - MFA_UNDO_CLAIM_MS) return false;
+    this.undoClaims.set(key, now);
+    return true;
+  }
+
+  async releaseMfaUndoLink(userSub: string, tokenHash: string): Promise<void> {
+    this.undoClaims.delete(`${userSub}:${tokenHash}`);
   }
 
   async finishMfaUndo(userSub: string): Promise<void> {
@@ -2170,6 +2185,7 @@ export class PgPapaStore implements PapaStore {
         codeHash,
         expiresAt: new Date(now + MFA_INBOX_CODE_TTL_MS),
         tries: 0,
+        used: false,
         sends: inWindow ? old.sends + 1 : 1,
         windowStart: inWindow ? old.windowStart : new Date(now),
       };
@@ -2181,12 +2197,12 @@ export class PgPapaStore implements PapaStore {
 
   async useMfaInboxCode(userSub: string, codeHash: string): Promise<boolean> {
     return this.withInboxCode(userSub, async (tx, row) => {
-      if (!row || row.expiresAt.getTime() <= Date.now() || row.tries >= MFA_INBOX_CODE_TRIES) return false;
+      if (!row || row.used || row.expiresAt.getTime() <= Date.now() || row.tries >= MFA_INBOX_CODE_TRIES) return false;
       const right = row.codeHash === codeHash;
       // The right code ends here, so it works once. A wrong one costs a try.
       await tx
         .update(mfaInboxCodes)
-        .set(right ? { expiresAt: new Date(0) } : { tries: row.tries + 1 })
+        .set(right ? { used: true } : { tries: row.tries + 1 })
         .where(eq(mfaInboxCodes.userSub, userSub));
       return right;
     });
@@ -2197,7 +2213,7 @@ export class PgPapaStore implements PapaStore {
       await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
       await tx
         .update(mfaInboxCodes)
-        .set({ expiresAt: new Date(Date.now() + MFA_INBOX_CODE_TTL_MS) })
+        .set({ used: false })
         .where(and(eq(mfaInboxCodes.userSub, userSub), eq(mfaInboxCodes.codeHash, codeHash)));
     });
   }
@@ -2210,14 +2226,31 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async hasMfaUndoLink(userSub: string, tokenHash: string): Promise<boolean> {
+  async claimMfaUndoLink(userSub: string, tokenHash: string): Promise<boolean> {
     return this.db.transaction(async (tx) => {
       await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
+      const now = new Date();
+      // One statement: of two requests at one moment, only one finds the link unclaimed.
       const rows = await tx
-        .select({ tokenHash: mfaUndoLinks.tokenHash })
-        .from(mfaUndoLinks)
-        .where(and(eq(mfaUndoLinks.userSub, userSub), eq(mfaUndoLinks.tokenHash, tokenHash), gte(mfaUndoLinks.expiresAt, new Date())));
+        .update(mfaUndoLinks)
+        .set({ claimedAt: now })
+        .where(
+          and(
+            eq(mfaUndoLinks.userSub, userSub),
+            eq(mfaUndoLinks.tokenHash, tokenHash),
+            gte(mfaUndoLinks.expiresAt, now),
+            or(isNull(mfaUndoLinks.claimedAt), lt(mfaUndoLinks.claimedAt, new Date(now.getTime() - MFA_UNDO_CLAIM_MS))),
+          ),
+        )
+        .returning({ tokenHash: mfaUndoLinks.tokenHash });
       return rows.length > 0;
+    });
+  }
+
+  async releaseMfaUndoLink(userSub: string, tokenHash: string): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
+      await tx.update(mfaUndoLinks).set({ claimedAt: null }).where(and(eq(mfaUndoLinks.userSub, userSub), eq(mfaUndoLinks.tokenHash, tokenHash)));
     });
   }
 

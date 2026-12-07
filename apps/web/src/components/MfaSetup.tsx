@@ -82,7 +82,7 @@ export function MfaSetup(props: {
     setInbox("sending");
     sendInboxCode().then(
       () => setInbox("sent"),
-      (err: unknown) => setInbox(err instanceof ApiRequestError && err.status === 429 ? "too_many" : "failed"),
+      (err: unknown) => setInbox(err instanceof ApiRequestError && err.code === "rate_limited" ? "too_many" : "failed"),
     );
   }, [sendInboxCode]);
   const loadCodes = useCallback(() => {
@@ -292,7 +292,9 @@ function InboxCode(props: {
           setNote(
             err instanceof ApiRequestError && err.code === "inbox_code_wrong"
               ? "That code did not match or is too old. Send a new one."
-              : "No connection. Try again.",
+              : err instanceof ApiRequestError
+                ? "That did not work. Try again."
+                : "No connection. Try again.",
           );
         });
       }}
@@ -333,7 +335,15 @@ function InboxCode(props: {
         <Button type="submit" disabled={busy || code.length !== 6}>
           {busy ? "Checking" : "Show my recovery codes"}
         </Button>
-        <Button type="button" variant="secondary" disabled={props.state === "sending" || props.state === "too_many"} onClick={props.onSendAgain}>
+        <Button type="button" variant="secondary" 
+          disabled={props.state === "sending" || props.state === "too_many"}
+          onClick={() => {
+            // The new code ends the old one, so the old digits would only cost a try.
+            setCode("");
+            setNote(null);
+            props.onSendAgain();
+          }}
+        >
           Send again
         </Button>
       </div>

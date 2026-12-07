@@ -319,6 +319,7 @@ export const mfaInboxCodes = pgTable("mfa_inbox_codes", {
   codeHash: text("code_hash").notNull(),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   tries: integer("tries").notNull().default(0),
+  used: boolean("used").notNull().default(false),
   sends: integer("sends").notNull().default(1),
   windowStart: timestamp("window_start", { withTimezone: true }).defaultNow().notNull(),
 });
@@ -331,6 +332,7 @@ export const mfaUndoLinks = pgTable(
     tokenHash: text("token_hash").notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
   },
   (t) => [primaryKey({ columns: [t.userSub, t.tokenHash] })],
 );

@@ -1719,6 +1719,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       region: "ap-southeast-2",
       store,
       webAppUrl: "https://app.example.test",
+      undoLinkAnswerMs: 0,
       sendInviteMail: async (mail) => {
         if (!mailWorks) throw new Error("mail service down");
         sent.push(mail);
@@ -2371,6 +2372,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       store,
       webClientId: "web",
       webAppUrl: "https://app.example.test",
+      undoLinkAnswerMs: 0,
       verifyToken: async (t) => ({ sub: t, scope: "papa/org", clientId: "web" }),
       hasMfa: async (sub) => on.has(sub),
       mfaRecovery: {
@@ -2469,7 +2471,8 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(lockedOut).toEqual([]);
 
     // 7. The link: app off, every sign-in ended, a new password asked, the codes gone, Activity says so. Once.
-    const used = await undo(ownerLink);
+    const [used, twin] = await Promise.all([undo(ownerLink), undo(ownerLink)]);
+    expect(twin.status).toBe(400);
     expect(await used.json()).toEqual({ ok: true, newPasswordAsked: true });
     expect(on.has("owner")).toBe(false);
     expect(lockedOut).toEqual(["owner"]);

@@ -44,6 +44,7 @@ import {
   newUndoToken,
   readUndoToken,
   RecoveryCodesRequiredError,
+  UNDO_LINK_ANSWER_MS,
   UNDO_LINK_ASKED_TTL_MS,
   UNDO_LINK_TTL_MS,
   type MfaChecker,
@@ -141,6 +142,8 @@ export interface AppConfig {
    * ask for one, so it makes the codes without it.
    */
   sendMfaMail?: MfaMailer;
+  /** For tests: the least time the lost-phone link form takes to answer. */
+  undoLinkAnswerMs?: number;
   /** Address of the workspace app, with no slash at the end. The link in an invite email starts with it. */
   webAppUrl?: string;
 }
@@ -510,16 +513,24 @@ export function createApp(config: AppConfig) {
     if (!email || email.length > 320 || !email.includes("@")) {
       return c.json({ error: "invalid_request", message: "Give the email." }, 400);
     }
-    if (!(await store.allowMfaRecoveryAttempt(createHash("sha256").update(email).digest("hex")))) {
+    // Its own count: a stranger who fills this form must not use up the person's tries with a recovery code.
+    if (!(await store.allowMfaRecoveryAttempt(createHash("sha256").update(`undo-link:${email}`).digest("hex")))) {
       return c.json({ error: "rate_limited", message: "Too many tries. Try again in an hour." }, 429);
     }
-    const userSub = await config.mfaRecovery.findUserSub(email);
-    if (userSub) {
-      config.hasMfa.forget?.(userSub);
-      if ((await config.hasMfa(userSub)) && (await store.countMfaRecoveryCodes(userSub)) === 0) {
-        await inbox.mailLink(userSub, "undo_link", UNDO_LINK_ASKED_TTL_MS).catch((err: unknown) => console.error(err));
+    const answerAt = Date.now() + (config.undoLinkAnswerMs ?? UNDO_LINK_ANSWER_MS);
+    try {
+      const userSub = await config.mfaRecovery.findUserSub(email);
+      if (userSub) {
+        config.hasMfa.forget?.(userSub);
+        if ((await config.hasMfa(userSub)) && (await store.countMfaRecoveryCodes(userSub)) === 0) {
+          await inbox.mailLink(userSub, "undo_link", UNDO_LINK_ASKED_TTL_MS);
+        }
       }
+    } catch (err) {
+      // One answer for every address, a fault included.
+      console.error("mfa_undo_link_failed", err instanceof Error ? err.name : "unknown");
     }
+    await new Promise((done) => setTimeout(done, Math.max(0, answerAt - Date.now())));
     return c.json({ ok: true });
   });
 
@@ -528,15 +539,22 @@ export function createApp(config: AppConfig) {
     if (!store || !config.mfaRecovery) return c.json({ error: "service_unavailable" }, 503);
     const body = (await c.req.json().catch(() => null)) as { token?: unknown } | null;
     const link = typeof body?.token === "string" ? readUndoToken(body.token) : null;
-    if (!link || !(await store.hasMfaUndoLink(link.userSub, link.tokenHash))) {
+    // Claimed in one statement, so two requests at one moment do not both run.
+    if (!link || !(await store.claimMfaUndoLink(link.userSub, link.tokenHash))) {
       return c.json({ error: "link_refused", message: "This link is used or too old." }, 400);
     }
-    // Each step can run twice with no harm, and the link ends only after them: a fault leaves the link good.
-    await config.mfaRecovery.switchOff(link.userSub);
-    config.hasMfa?.forget?.(link.userSub);
-    const newPasswordAsked = await config.mfaRecovery.lockOutStrangers(link.userSub);
-    await store.finishMfaUndo(link.userSub);
-    return c.json({ ok: true, newPasswordAsked });
+    try {
+      // The password and the sign-ins first, the app last: a fault never leaves the old password good with no app.
+      // Each step can run twice with no harm, and the link ends only after them.
+      const newPasswordAsked = await config.mfaRecovery.lockOutStrangers(link.userSub);
+      await config.mfaRecovery.switchOff(link.userSub);
+      config.hasMfa?.forget?.(link.userSub);
+      await store.finishMfaUndo(link.userSub);
+      return c.json({ ok: true, newPasswordAsked });
+    } catch (err) {
+      await store.releaseMfaUndoLink(link.userSub, link.tokenHash).catch(() => undefined);
+      throw err;
+    }
   });
 
   // No sign-in: the person cannot sign in without the app they lost. A code only switches the app off;

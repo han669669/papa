@@ -74,7 +74,12 @@ export function renderMfaMail(mail: MfaMail): { subject: string; text: string; h
     mail.kind === "undo_link"
       ? "If that was you, open this link. It switches the app off, signs every device out and asks for a new password. It works for 1 hour."
       : "Not you? Open this link. It switches the app off, signs every device out and asks for a new password. It works for 7 days.";
-  const quiet = mail.kind === "undo_link" ? "If it was not you, ignore this email. Nothing changes." : "If it was you, do nothing.";
+  const quiet =
+    mail.kind === "undo_link"
+      ? "If it was not you, ignore this email. Nothing changes."
+      : mail.kind === "inbox_code"
+        ? "If it was you, type the code in Papa. and leave the link alone."
+        : "If it was you, do nothing.";
   const text = [...lead, "", act, mail.link, "", quiet].join("\n");
   const html = [
     '<div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;font-size:16px;line-height:1.5;color:#191B19">',

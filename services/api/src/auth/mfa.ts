@@ -110,15 +110,19 @@ export function createCognitoMfaRecovery(opts: { region: string; userPoolId: str
       return user.UserAttributes?.find((a) => a.Name === "email")?.Value ?? null;
     },
     async lockOutStrangers(userSub) {
-      await client.send(new AdminUserGlobalSignOutCommand({ UserPoolId: opts.userPoolId, Username: userSub }));
+      // The password first: a sign-in made with the old one after the sign-out would stay.
+      let asked = true;
       try {
         await client.send(new AdminResetUserPasswordCommand({ UserPoolId: opts.userPoolId, Username: userSub }));
-        return true;
       } catch (err) {
-        // For example an address that was never confirmed. The app is off and every sign-in is ended by now.
-        console.error("mfa_password_reset_failed", err instanceof Error ? err.name : "unknown");
-        return false;
+        // Only the fault that no retry repairs: the sign-in service has no confirmed address to send a code to.
+        // Any other fault is thrown, so the link stays good and nothing is half done.
+        if (!(err instanceof Error) || err.name !== "InvalidParameterException") throw err;
+        console.error("mfa_password_reset_refused", err.name);
+        asked = false;
       }
+      await client.send(new AdminUserGlobalSignOutCommand({ UserPoolId: opts.userPoolId, Username: userSub }));
+      return asked;
     },
   };
 }
@@ -151,6 +155,8 @@ export function hashInboxCode(userSub: string, code: string): string {
 /** A "This was not me" link lasts this long after a set-up, and this long when asked for on the lost-phone page. */
 export const UNDO_LINK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const UNDO_LINK_ASKED_TTL_MS = 60 * 60 * 1000;
+/** The lost-phone form answers no sooner than this, so the time it takes does not tell a known address from an unknown one. */
+export const UNDO_LINK_ANSWER_MS = 1500;
 
 /** The secret part of a link: the person's id, a dot, and 32 random bytes. Only its hash is stored. */
 export function newUndoToken(userSub: string): string {
