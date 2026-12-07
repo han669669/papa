@@ -602,7 +602,7 @@ function handler(event) {
           apigwv2.CorsHttpMethod.DELETE,
           apigwv2.CorsHttpMethod.OPTIONS,
         ],
-        allowHeaders: ["authorization", "content-type", "x-papa-org-id"],
+        allowHeaders: ["authorization", "content-type", "x-papa-org-id", "x-papa-device"],
       },
       defaultIntegration: new integrations.HttpLambdaIntegration("ApiIntegration", apiFunction),
     });

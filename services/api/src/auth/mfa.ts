@@ -13,14 +13,14 @@ export type MfaChecker = ((userSub: string) => Promise<boolean>) & {
   forget?: (userSub: string) => void;
 };
 
-/** An Owner or Admin tries a sensitive act with no second sign-in step. The API answers 403 `mfa_required`. */
-export class MfaRequiredError extends Error {
+/** An Owner or Admin with no authenticator app must prove this device from their inbox first. */
+export class EmailCodeRequiredError extends Error {
   constructor() {
-    super("Add an authenticator app in the Papa. web app first. An Owner or Admin needs it for keys, AI apps and people.");
+    super("Type the code we sent to your email, then try again. If you are an AI app, ask the person to do this in Papa.");
+    this.name = "EmailCodeRequiredError";
   }
 }
 
-/** The app is on but the person has no recovery code left. The API answers 403 `recovery_codes_required`. */
 export class RecoveryCodesRequiredError extends Error {
   constructor() {
     super("Make new recovery codes in the Papa. web app before you use this workspace as an Owner or Admin.");
@@ -150,6 +150,26 @@ export function newInboxCode(): string {
 
 export function hashInboxCode(userSub: string, code: string): string {
   return createHash("sha256").update(`inbox:${userSub}:${code.replace(/\D/g, "")}`).digest("hex");
+}
+
+/** The stored form of a code for a sensitive act. It never matches the code of an authenticator set-up. */
+export function hashActCode(userSub: string, code: string): string {
+  return createHash("sha256").update(`act:${userSub}:${code.replace(/\D/g, "")}`).digest("hex");
+}
+
+/** A proved device is remembered this long, and a person keeps at most this many. */
+export const TRUSTED_DEVICE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const TRUSTED_DEVICE_MAX = 10;
+
+/** The secret a proved device keeps: 32 random bytes. Only its hash is stored. */
+export function newDeviceToken(): string {
+  return randomBytes(32).toString("base64url");
+}
+
+/** The stored form of a device's secret, or null when it is not one of ours. A secret of one person never matches the row of another. */
+export function hashDeviceToken(userSub: string, token: string | undefined): string | null {
+  if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
+  return createHash("sha256").update(`device:${userSub}:${token}`).digest("hex");
 }
 
 /** A "This was not me" link lasts this long after a set-up, and this long when asked for on the lost-phone page. */

@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { canPromoteToFinal, OUTPUT_TARGETS } from "@papa/domain";
-import { createCognitoMfaChecker } from "./auth/mfa.js";
+import { createCognitoMfaChecker, hashDeviceToken, hashInboxCode, hashRecoveryCode, newUndoToken, readUndoToken } from "./auth/mfa.js";
 import { createApp, type VerifiedToken } from "./app.js";
 import { withTenantTx, type PapaDb } from "./db/rls.js";
 import { handleMcpMessage } from "./mcp/server.js";
@@ -2165,11 +2165,11 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       for (const [method, path, body] of sensitive) {
         const res = await send(who, method, path, body);
         expect(res.status, `${who} ${method} ${path}`).toBe(403);
-        expect(((await res.json()) as { error: string }).error, `${who} ${method} ${path}`).toBe("mfa_required");
+        expect(((await res.json()) as { error: string }).error, `${who} ${method} ${path}`).toBe("email_code_required");
       }
     }
     const end = await send("owner", "DELETE", "", { confirmSlug: "mine" });
-    expect(((await end.json()) as { error: string }).error).toBe("mfa_required");
+    expect(((await end.json()) as { error: string }).error).toBe("email_code_required");
     expect(await store.listByokKeys(org.id)).toHaveLength(0);
     expect((await store.listAgentGrants(org.id)).filter((g) => g.status === "active")).toHaveLength(1);
     expect(await store.listInvites(org.id)).toHaveLength(0);
@@ -2191,9 +2191,8 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     // An Admin may leave with no set-up.
     expect((await send("admin", "DELETE", "/members/admin")).status).toBe(200);
     await add(org.id, "admin", "admin");
-    const viaAi = await mcp("owner");
-    expect(viaAi.status).toBe(403);
-    expect(((await viaAi.json()) as { error: string }).error).toBe("mfa_required");
+    // An AI app the person allowed needs nothing more: the device was proved at "Allow".
+    expect((await mcp("owner")).status).toBe(200);
 
     expect((await brands("member")).status).toBe(200);
     expect((await brands("reviewer")).status).toBe(200);
@@ -2343,9 +2342,144 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(res.status).toBe(200);
     const refused = await sensitive(b);
     expect(refused.status).toBe(403);
-    expect(((await refused.json()) as { error: string }).error).toBe("mfa_required");
+    expect(((await refused.json()) as { error: string }).error).toBe("email_code_required");
     expect((await make(b)).status).toBe(409);
     expect(await store.countMfaRecoveryCodes("owner")).toBe(0);
+  });
+
+  it("asks an Owner with no authenticator app for a code from the inbox, once per device, for 30 days", async () => {
+    // Ways this can fail, written before the code:
+    //  1. a sensitive act runs with no code, a wrong code, an old code, or a code of another person
+    //  2. the code works twice, or still works after five wrong tries
+    //  3. more than five codes are mailed to one person in an hour
+    //  4. the code is in an answer of the API, so a stranger with the password reads it with no inbox
+    //  5. a device is still good after 30 days
+    //  6. the device of one person opens the account of another
+    //  7. a made-up or empty device value is taken as proved
+    //  8. the code of an authenticator set-up proves a device, or the other way round
+    //  9. "This was not me" or "forget my devices" leaves a device good
+    // 10. the server keeps the device's secret itself, not its hash
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const org = await store.createOrg("owner", "o@example.test", { name: "Mine", slug: "mine" });
+    await store.addMembershipForTest({ orgId: org.id, userSub: "other", email: "x@example.test", role: "admin", status: "active" } as MembershipRecord);
+    const emails: Record<string, string> = { owner: "o@example.test", other: "x@example.test" };
+    const mails: MfaMail[] = [];
+    const app = createApp({
+      stage: "test",
+      region: "ap-southeast-2",
+      store,
+      webClientId: "web",
+      webAppUrl: "https://app.example.test",
+      verifyToken: async (t) => ({ sub: t, scope: "papa/org", clientId: "web" }),
+      hasMfa: async () => false,
+      mfaRecovery: {
+        findUserSub: async (email) => Object.entries(emails).find(([, e]) => e === email)?.[0] ?? null,
+        switchOff: async () => undefined,
+        findEmail: async (sub) => emails[sub] ?? null,
+        lockOutStrangers: async () => true,
+      },
+      sendMfaMail: async (mail) => {
+        mails.push(mail);
+        return true;
+      },
+    });
+    const call = (method: string, path: string, who: string, body?: unknown, device?: string) =>
+      app.request(path, {
+        method,
+        headers: { "content-type": "application/json", authorization: `Bearer ${who}`, ...(device === undefined ? {} : { "x-papa-device": device }) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    const errorOf = async (res: Response) => ((await res.json()) as { error?: string }).error;
+    // A bad body: 400 once the person is let through, so the probe writes nothing.
+    const act = (who: string, device?: string) => call("PUT", `/v1/orgs/${org.id}/byok/fal`, who, {}, device);
+    const ask = (who: string) => call("POST", "/v1/security/email-code", who);
+    const verify = (who: string, code: string) => call("POST", "/v1/security/email-code/verify", who, { code });
+    const lastCode = () => {
+      const mail = mails.at(-1)!;
+      if (mail.kind !== "act_code") throw new Error("the last mail has no code");
+      return mail.code;
+    };
+    const deviceOf = async (res: Response) => ((await res.json()) as { deviceToken: string }).deviceToken;
+
+    // 1 and 7. No device, an empty one and a made-up one.
+    for (const device of [undefined, "", "x", "A".repeat(43)]) expect(await errorOf(await act("owner", device))).toBe("email_code_required");
+    expect(await errorOf(await verify("owner", "000000"))).toBe("email_code_wrong");
+
+    // 4. The answer does not hold the code.
+    const asked = await ask("owner");
+    expect(await asked.text()).toBe('{"sent":true}');
+    expect(mails[0]).toMatchObject({ kind: "act_code", to: "o@example.test" });
+    const first = lastCode();
+
+    // 1. Another person's code does not fit, and a wrong code does not.
+    await ask("other");
+    expect(await errorOf(await verify("owner", lastCode() === first ? "x" : lastCode()))).toBe("email_code_wrong");
+    expect(await errorOf(await verify("owner", first === "111111" ? "222222" : "111111"))).toBe("email_code_wrong");
+    // 8. The code of this act does not make recovery codes, and a set-up code does not prove a device.
+    expect(await store.useMfaInboxCode("owner", hashInboxCode("owner", first))).toBe(false);
+
+    // The right code proves the device, and the act goes on.
+    const proved = await verify("owner", first);
+    expect(proved.status).toBe(200);
+    const device = await deviceOf(proved);
+    expect(device).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect((await act("owner", device)).status).toBe(400);
+    // 10. Only the hash is kept.
+    expect(await store.hasTrustedDevice("owner", device)).toBe(false);
+    // 2. The code works once.
+    expect(await errorOf(await verify("owner", first))).toBe("email_code_wrong");
+    // 6. The device of one person does not open another person's account.
+    expect(await errorOf(await act("other", device))).toBe("email_code_required");
+
+    // 2. Five wrong tries end the code.
+    await ask("owner");
+    const dead = lastCode();
+    for (let i = 0; i < 5; i += 1) await verify("owner", dead === "111111" ? "222222" : "111111");
+    expect(await errorOf(await verify("owner", dead))).toBe("email_code_wrong");
+
+    // 1. An old code.
+    await ask("owner");
+    const old = lastCode();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 10 * 60_000 + 1000);
+      expect(await errorOf(await verify("owner", old))).toBe("email_code_wrong");
+      // 5. The device is good on day 29 and not after day 30.
+      vi.setSystemTime(Date.now() + 29 * 24 * 3600_000);
+      expect((await act("owner", device)).status).toBe(400);
+      vi.setSystemTime(Date.now() + 24 * 3600_000);
+      expect(await errorOf(await act("owner", device))).toBe("email_code_required");
+
+      // 3. Five codes in an hour, not six.
+      for (let i = 0; i < 5; i += 1) expect((await ask("owner")).status).toBe(200);
+      expect((await ask("owner")).status).toBe(429);
+
+      // 9. "Forget my devices" ends each of them.
+      const again = await deviceOf(await verify("owner", lastCode()));
+      expect((await act("owner", again)).status).toBe(400);
+      expect((await call("DELETE", "/v1/security/devices", "owner")).status).toBe(200);
+      expect(await errorOf(await act("owner", again))).toBe("email_code_required");
+    } finally {
+      vi.useRealTimers();
+    }
+    expect((await store.listAuditEvents(org.id)).map((e) => e.action)).toEqual(expect.arrayContaining(["security.device_remembered", "security.devices_forgotten"]));
+
+    // 9. "This was not me" and a used recovery code end each device. The code row is the person's own.
+    for (const end of ["undo", "recover"] as const) {
+      await store.addTrustedDevice("owner", hashDeviceToken("owner", "B".repeat(43))!, 60_000, 10);
+      expect((await act("owner", "B".repeat(43))).status).toBe(400);
+      if (end === "undo") {
+        const token = newUndoToken("owner");
+        await store.addMfaUndoLink("owner", readUndoToken(token)!.tokenHash, 60_000);
+        expect((await call("POST", "/v1/mfa/undo", "owner", { token })).status).toBe(200);
+      } else {
+        await store.replaceMfaRecoveryCodes("owner", [hashRecoveryCode("owner", "AAAA-AAAA-AAAA-AAAA")]);
+        emails.owner = "o@example.test";
+        expect((await call("POST", "/v1/mfa/recover", "owner", { email: "o@example.test", code: "AAAA-AAAA-AAAA-AAAA" })).status).toBe(200);
+      }
+      expect(await errorOf(await act("owner", "B".repeat(43))), end).toBe("email_code_required");
+    }
+    expect(await store.listByokKeys(org.id)).toHaveLength(0);
   });
 
   it("asks for a code from the inbox before the first recovery codes, and a link from that inbox switches the app off", async () => {
@@ -2404,7 +2538,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       if (mail.kind !== "inbox_code") throw new Error("the last mail has no code");
       return mail.code;
     };
-    const tokenOf = (mail: MfaMail) => mail.link.split("#")[1]!;
+    const tokenOf = (mail: MfaMail) => (mail.kind === "act_code" ? "" : mail.link.split("#")[1]!);
     const storeKey = () => app.request(`/v1/orgs/${org.id}/byok/fal`, { method: "PUT", headers: { authorization: "Bearer owner", "content-type": "application/json" }, body: "{}" });
 
     // 1. No code, a wrong code: no recovery codes, so the sensitive acts stay shut.
@@ -2418,7 +2552,8 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(await asked.text()).toBe('{"sent":true}');
     expect(mails).toHaveLength(1);
     expect(mails[0]).toMatchObject({ kind: "inbox_code", to: "o@example.test" });
-    expect(mails[0]!.link).toMatch(/^https:\/\/app\.example\.test\/not-me#owner\.[A-Za-z0-9_-]{43}$/);
+    expect(`#${tokenOf(mails[0]!)}`).toMatch(/^#owner\.[A-Za-z0-9_-]{43}$/);
+    expect(JSON.stringify(mails[0])).toContain("https://app.example.test/not-me#owner.");
 
     // 1. Another person's code does not fit.
     await ask("other");
@@ -2481,7 +2616,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(await errorOf(await undo(ownerLink))).toBe("link_refused");
     // The earlier links of that set-up ended with it.
     expect(await errorOf(await undo(tokenOf(mails[0]!)))).toBe("link_refused");
-    expect(await errorOf(await storeKey())).toBe("mfa_required");
+    expect(await errorOf(await storeKey())).toBe("email_code_required");
 
     // 5. A recovery code ends the links of the lost app, so they cannot switch the next app off.
     on.add("owner");

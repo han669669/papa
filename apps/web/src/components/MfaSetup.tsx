@@ -53,8 +53,7 @@ async function signInService(token: string, action: string, body: Record<string,
 }
 
 /**
- * An Owner or Admin sets up an authenticator app here, the first time they store a key, connect an AI app or
- * invite a person.
+ * A person turns the authenticator app on here, from Settings. It is a choice: nothing else asks for it.
  * Three calls to the sign-in service: get a secret, prove a code from it, switch the second step on.
  */
 export function MfaSetup(props: {
@@ -192,7 +191,7 @@ export function MfaSetup(props: {
             <>
               <h1 className="text-2xl font-semibold tracking-tight text-foreground">Add an authenticator app</h1>
               <p className="mt-2 text-sm text-muted-foreground">
-                One minute, once. It guards your keys, your AI apps and your people.
+                Your choice. A code from your phone at each sign-in, for extra safety.
               </p>
             </>
           )}

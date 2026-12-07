@@ -181,11 +181,11 @@ async function passInboxCode(page, token) {
   await page.getByRole("button", { name: "Show my recovery codes", exact: true }).click();
 }
 
-/** Settings, then the one row that stands in for the key and invite forms. Returns the heading of the set-up screen. */
+/** Settings, then the one row that offers the authenticator app. Returns the heading of the set-up screen. */
 async function openAppSetup(page) {
   const heading = page.getByRole("heading", { name: "Add an authenticator app" });
   await page.getByRole("button", { name: "Settings", exact: true }).first().click();
-  await page.getByRole("button", { name: "Add app", exact: true }).first().click({ timeout: 30000 });
+  await page.getByRole("button", { name: "Turn on", exact: true }).first().click({ timeout: 30000 });
   // The heading shows for a moment before the round trip to the sign-in service, so wait for the key, which shows only after it.
   const ready = page.getByText("Cannot scan? Type this key");
   for (let i = 0; i < 90 && !(await ready.isVisible().catch(() => false)); i += 1) {
@@ -195,9 +195,9 @@ async function openAppSetup(page) {
   return heading;
 }
 
-// Before the authenticator app and its codes exist, the API refuses an Owner by design.
+// On a device the Owner has not proved from the inbox, the API refuses the sensitive acts by design.
 // A page load can drop a body before it is read, so the steps also say when the Owner is expected to be refused.
-const MFA_REFUSALS = new Set(["mfa_required", "recovery_codes_required", "inbox_code_required"]);
+const MFA_REFUSALS = new Set(["email_code_required", "email_code_wrong", "recovery_codes_required", "inbox_code_required"]);
 let ownerRefused = true;
 const responseChecks = [];
 page.on("response", (r) => responseChecks.push(judgeResponse(r)));
@@ -253,7 +253,7 @@ try {
     return { pkce: authUrl.searchParams.get("code_challenge_method") ?? "see authorize redirect" };
   });
 
-  await step("web owner: a new workspace opens with no set-up; a key, an AI app and people wait for an authenticator app, then sign-in asks for its code", async () => {
+  await step("web owner: a new workspace opens with no set-up; a key, an AI app and people wait for a code from the inbox, once per device; the authenticator app is a choice", async () => {
     const first = await page.evaluate(() => sessionStorage.getItem("papa.auth.access_token"));
     let mine;
     for (let i = 0; i < 30 && !mine; i += 1) {
@@ -270,10 +270,56 @@ try {
       ["POST", "/agent-grants/approve", { request: "x", scopeMode: "read_only" }],
     ]) {
       const shut = await rest(first, `/v1/orgs/${mine}${path}`, { method, body: JSON.stringify(body) });
-      expect(shut.status === 403 && (await shut.json()).error === "mfa_required", `an Owner with no app: ${method} ${path} -> ${shut.status}`);
+      expect(shut.status === 403 && (await shut.json()).error === "email_code_required", `an Owner on a new device: ${method} ${path} -> ${shut.status}`);
     }
-    // Settings asks before the person types: the forms give way to one row. The everyday token cannot change the
-    // sign-in, so the app asks once for one that can.
+    // The forms are open. The first sensitive act asks for six digits from the inbox, then goes on by itself.
+    const sub = jwtClaims(first).sub;
+    const guess = await rest(first, "/v1/security/email-code/verify", { method: "POST", body: JSON.stringify({ code: "000000" }) });
+    expect(guess.status === 403 && (await guess.json()).error === "email_code_wrong", `a code nobody asked for -> ${guess.status}`);
+    await page.getByRole("button", { name: "Settings", exact: true }).first().click();
+    const invited = simulated("e2e-nobody");
+    await page.getByLabel("Email address to invite").fill(invited);
+    ownerRefused = true;
+    await page.getByLabel("Email address to invite").press("Enter");
+    await page.getByText("We sent 6 digits to your email.").waitFor({ timeout: 30000 });
+    const size = page.viewportSize();
+    for (const width of [320, 390, 768, 1024, 1440]) {
+      await page.setViewportSize({ width, height: 800 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `the email code box scrolls sideways at ${width}px`);
+    }
+    if (size) await page.setViewportSize(size);
+    const actCode = String(randomBytes(4).readUInt32BE() % 1000000).padStart(6, "0");
+    await page.locator("#email-code").fill(actCode === "000000" ? "000001" : "000000");
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await page.getByText("That code did not match or is too old.").waitFor({ timeout: 15000 });
+    // The test cannot read the inbox: it puts its own code in the person's row, as in `passInboxCode`.
+    asPerson(sub, "UPDATE mfa_inbox_codes SET code_hash = :hash, tries = 0 WHERE user_sub = :sub", [["hash", sha256(`act:${sub}:${actCode}`)], ["sub", sub]]);
+    await page.locator("#email-code").fill(actCode);
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    // The invite the person started goes on with no second click.
+    let invite;
+    for (let i = 0; i < 30 && !invite; i += 1) {
+      await page.waitForTimeout(1000);
+      const device = await page.evaluate(() => localStorage.getItem("papa_device"));
+      if (!device) continue;
+      invite = (await (await rest(first, `/v1/orgs/${mine}/members`)).json()).invites?.find((x) => x.email === invited);
+    }
+    expect(invite, "the invite did not go on after the code");
+    const device = await page.evaluate(() => localStorage.getItem("papa_device"));
+    const withDevice = (value) => rest(first, `/v1/orgs/${mine}/byok/fal`, { method: "PUT", body: "{}", headers: { "x-papa-device": value } });
+    expect((await withDevice(device)).status === 400, "a proved device is still asked for a code");
+    expect((await withDevice(`${device.slice(0, -1)}${device.endsWith("A") ? "B" : "A"}`)).status === 403, "a made-up device is let through");
+    expect((await rest(first, `/v1/orgs/${mine}/byok/fal`, { method: "PUT", body: "{}" })).status === 403, "no device is let through");
+    const again = await rest(first, "/v1/security/email-code/verify", { method: "POST", body: JSON.stringify({ code: actCode }) });
+    expect(again.status === 403, `the code worked twice -> ${again.status}`);
+    expect((await rest(first, `/v1/orgs/${mine}/invites/${invite.id}`, { method: "DELETE" })).status === 200, "the test invite stays");
+    // "Forget devices" ends it, and a second code proves the device again.
+    expect((await rest(first, "/v1/security/devices", { method: "DELETE" })).status === 200, "devices are not forgotten");
+    expect((await withDevice(device)).status === 403, "a forgotten device is let through");
+
+    // The authenticator app is a choice, in Settings. The everyday token cannot change the sign-in, so the app
+    // asks once for one that can.
+    await page.reload();
     const heading = await openAppSetup(page);
     await heading.waitFor({ timeout: 5000 });
     const token = await page.evaluate(() => sessionStorage.getItem("papa.auth.access_token"));
@@ -286,7 +332,7 @@ try {
     await page.getByRole("button", { name: "Turn it on", exact: true }).click();
     await page.getByText("That code did not match. Try the next one.").waitFor({ timeout: 15000 });
     const still = await rest(token, `/v1/orgs/${mine}/byok/fal`, { method: "PUT", body: JSON.stringify({ apiKey: "not-a-real-key-0123456789" }) });
-    expect(still.status === 403 && (await still.json()).error === "mfa_required", `a wrong code let the Owner store a key -> ${still.status}`);
+    expect(still.status === 403 && (await still.json()).error === "email_code_required", `a wrong code let the Owner store a key -> ${still.status}`);
     lastCode = totp(secret);
     await page.locator("#mfa-code").fill(lastCode);
     await page.getByRole("button", { name: "Turn it on", exact: true }).click();
@@ -321,7 +367,7 @@ try {
     return { codeAskedAtSignIn: true };
   });
 
-  await step("web owner: a recovery code switches a lost authenticator app off once, and the workspace asks for a new app and new codes", async () => {
+  await step("web owner: a recovery code switches a lost authenticator app off once; a new app from Settings gets new codes", async () => {
     const token = await page.evaluate(() => sessionStorage.getItem("papa.auth.access_token"));
     const mine = (await (await rest(token, "/v1/orgs")).json()).orgs[0].id;
     const recover = (body) => fetch(`${API}/v1/mfa/recover`, { method: "POST", headers: { "content-type": "application/json", origin: new URL(WEB).origin }, body: JSON.stringify(body) });
@@ -347,17 +393,17 @@ try {
     expect((await recover({ email, code: recoveryCodes[0] })).status === 400, "a recovery code worked twice");
     const left = await rest(token, "/v1/mfa/recovery-codes");
     expect((await left.json()).remaining === 0, "the other codes of the old list still work");
-    // The app is off, so the Owner is refused again. A "yes" may be kept for a minute by a warm function.
+    // The app is off, so the Owner is asked for a code from the inbox again. A "yes" may be kept for a minute by a warm function.
     let shut;
     for (let i = 0; i < 40; i += 1) {
       shut = await rest(token, `/v1/orgs/${mine}/byok/fal`, { method: "PUT", body: "{}" });
       if (shut.status === 403) break;
       await new Promise((r) => setTimeout(r, 2000));
     }
-    expect(shut.status === 403 && (await shut.json()).error === "mfa_required", `after recovery the Owner still stores a key -> ${shut.status}`);
+    expect(shut.status === 403 && (await shut.json()).error === "email_code_required", `after recovery the Owner still stores a key -> ${shut.status}`);
     expect((await rest(token, `/v1/orgs/${mine}/brands`)).status === 200, "after recovery the everyday workspace is shut");
 
-    // The web app shows the set-up screen again. The person sets up a new app there and gets new codes.
+    // Nothing asks for a new app. The person turns one on in Settings and gets new codes.
     ownerSecret = null;
     await page.reload();
     const heading = await openAppSetup(page);

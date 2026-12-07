@@ -38,7 +38,12 @@ import {
 import {
   hashInboxCode,
   hashRecoveryCode,
-  MfaRequiredError,
+  EmailCodeRequiredError,
+  hashActCode,
+  hashDeviceToken,
+  newDeviceToken,
+  TRUSTED_DEVICE_MAX,
+  TRUSTED_DEVICE_TTL_MS,
   newInboxCode,
   newRecoveryCodes,
   newUndoToken,
@@ -197,21 +202,21 @@ function buildEmailResolver(config: AppConfig): (accessToken: string) => Promise
 }
 
 /**
- * Throws when the role needs a second sign-in step and the person has none, or has it with no recovery code left.
- * A fault of the checker also throws. Called for the sensitive acts and for every call of an AI app, not for the
- * everyday workspace.
+ * For a person whose authenticator app is on: throws when no recovery code is left. A fault of the checker also
+ * throws. Called for the sensitive acts and for every call of an AI app, not for the everyday workspace.
+ * False when the app turns out to be off: the person is then one with no app.
  */
-async function requireMfaFor(config: AppConfig, role: OrgRole, userSub: string): Promise<void> {
-  if (!config.hasMfa || !roleRequiresMfa(role)) return;
-  if (!(await config.hasMfa(userSub))) throw new MfaRequiredError();
+async function requireRecoveryCodes(config: AppConfig, userSub: string): Promise<boolean> {
+  if (!config.hasMfa) return true;
   // A person with the app on and no code left would have no way back after a lost phone.
   if (config.store && (await config.store.countMfaRecoveryCodes(userSub)) === 0) {
     // A recovery ends every code, so "no code" is also what a person looks like just after one. A warm instance
     // may still keep their old "yes": read the setting again, so the app that was switched off counts as off at once.
     config.hasMfa.forget?.(userSub);
-    if (!(await config.hasMfa(userSub))) throw new MfaRequiredError();
+    if (!(await config.hasMfa(userSub))) return false;
     throw new RecoveryCodesRequiredError();
   }
+  return true;
 }
 
 function buildGrantAuthorizer(config: AppConfig): OrgGrantAuthorizer {
@@ -228,7 +233,8 @@ function buildGrantAuthorizer(config: AppConfig): OrgGrantAuthorizer {
     if (!membership || membership.status !== "active") return null;
     const grant = await store.findActiveAgentGrant(orgId, claims.clientId);
     if (!grant) return null;
-    await requireMfaFor(config, membership.role, claims.sub);
+    // The person proved their device when they allowed this app. An authenticator app, when on, still needs its codes.
+    if (config.hasMfa && roleRequiresMfa(membership.role) && (await config.hasMfa(claims.sub))) await requireRecoveryCodes(config, claims.sub);
     // Never allow a read-only org member (e.g. client_reviewer) to escalate via an owner_equivalent grant.
     const effectiveScope = canEditWorkspaceEntities(membership.role) ? grant.scopeMode : "read_only";
     return { orgId, grantId: grant.id, scopeMode: effectiveScope, role: membership.role };
@@ -280,7 +286,7 @@ export function createApp(config: AppConfig) {
   const failure = (f: Failure) => ({ error: f.error, ...(f.message ? { message: f.message } : {}) });
 
   app.onError((err, c) => {
-    if (err instanceof MfaRequiredError) return c.json({ error: "mfa_required", message: err.message }, 403);
+    if (err instanceof EmailCodeRequiredError) return c.json({ error: "email_code_required", message: err.message }, 403);
     if (err instanceof RecoveryCodesRequiredError) return c.json({ error: "recovery_codes_required", message: err.message }, 403);
     if (err instanceof HTTPException) return err.getResponse();
     console.error(err);
@@ -404,10 +410,15 @@ export function createApp(config: AppConfig) {
 
   /**
    * The acts that cost money or let another in: a provider key, an AI app, people and the end of the workspace.
-   * An Owner or Admin needs the authenticator app for these only, so a new workspace opens with no set-up.
+   * An Owner or Admin proves the device for these only, so a new workspace opens with no set-up.
    */
-  async function requireSecondStep(member: { role: OrgRole }, userSub: string): Promise<void> {
-    await requireMfaFor(config, member.role, userSub);
+  async function requireSecondStep(member: { role: OrgRole }, userSub: string, device: string | undefined): Promise<void> {
+    if (!config.hasMfa || !roleRequiresMfa(member.role)) return;
+    // A person who turned the authenticator app on gave its code at sign-in. They need a way back, too.
+    if ((await config.hasMfa(userSub)) && (await requireRecoveryCodes(config, userSub))) return;
+    // No app: this device must be one the person proved with a code from their inbox, in the last 30 days.
+    const tokenHash = hashDeviceToken(userSub, device);
+    if (!store || !tokenHash || !(await store.hasTrustedDevice(userSub, tokenHash))) throw new EmailCodeRequiredError();
   }
 
   app.get("/v1/orgs", async (c) => {
@@ -421,6 +432,11 @@ export function createApp(config: AppConfig) {
   const inbox =
     store && config.sendMfaMail && config.mfaRecovery && config.webAppUrl
       ? {
+          /** Mails six digits for a sensitive act. False when the mail did not go out. */
+          async mailActCode(userSub: string, code: string): Promise<boolean> {
+            const to = await config.mfaRecovery!.findEmail(userSub);
+            return to ? config.sendMfaMail!({ kind: "act_code", to, code }) : false;
+          },
           /** Makes a "This was not me" link and mails it. False when the mail did not go out. */
           async mailLink(userSub: string, kind: "inbox_code" | "app_added" | "undo_link", ttlMs: number, code = ""): Promise<boolean> {
             const to = await config.mfaRecovery!.findEmail(userSub);
@@ -503,6 +519,52 @@ export function createApp(config: AppConfig) {
     return c.json({ sent: true });
   });
 
+  // Sends six digits before a sensitive act on a device the person has not proved.
+  app.post("/v1/security/email-code", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    if (!store || !inbox) return c.json({ error: "service_unavailable" }, 503);
+    const code = newInboxCode();
+    if (!(await store.issueMfaInboxCode(user.sub, hashActCode(user.sub, code)))) {
+      return c.json({ error: "rate_limited", message: "Too many codes. Try again in an hour." }, 429);
+    }
+    if (!(await inbox.mailActCode(user.sub, code))) {
+      return c.json({ error: "mail_failed", message: "We could not send the email. Try again." }, 502);
+    }
+    return c.json({ sent: true });
+  });
+
+  // Takes the six digits and answers the secret this device keeps for 30 days. It is in this one answer only.
+  app.post("/v1/security/email-code/verify", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    if (!store) return c.json({ error: "service_unavailable" }, 503);
+    const body = (await c.req.json().catch(() => null)) as { code?: unknown } | null;
+    const typed = typeof body?.code === "string" && body.code.length <= 32 ? body.code : "";
+    const actHash = typed ? hashActCode(user.sub, typed) : "";
+    if (!actHash || !(await store.useMfaInboxCode(user.sub, actHash))) {
+      return c.json({ error: "email_code_wrong", message: "That code did not match or is too old. Ask for a new one." }, 403);
+    }
+    const deviceToken = newDeviceToken();
+    try {
+      await store.addTrustedDevice(user.sub, hashDeviceToken(user.sub, deviceToken)!, TRUSTED_DEVICE_TTL_MS, TRUSTED_DEVICE_MAX);
+    } catch (err) {
+      // The person typed the right code: a fault here must not cost them a new one.
+      await store.restoreMfaInboxCode(user.sub, actHash).catch(() => undefined);
+      throw err;
+    }
+    return c.json({ deviceToken, expiresAt: new Date(Date.now() + TRUSTED_DEVICE_TTL_MS).toISOString() });
+  });
+
+  // Forgets every device this person proved: the next sensitive act on any of them asks for a new code.
+  app.delete("/v1/security/devices", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    if (!store) return c.json({ error: "service_unavailable" }, 503);
+    await store.clearTrustedDevices(user.sub);
+    return c.json({ ok: true });
+  });
+
   // No sign-in. For a person who is asked for a code of an app they never added: a stranger with the password
   // can add one at the sign-in service and never come to Papa. Only an app with no recovery codes: that app was
   // never confirmed from the inbox, so the inbox may undo it. One answer for every address.
@@ -547,6 +609,7 @@ export function createApp(config: AppConfig) {
       // The password and the sign-ins first, the app last: a fault never leaves the old password good with no app.
       // Each step can run twice with no harm, and the link ends only after them.
       const newPasswordAsked = await config.mfaRecovery.lockOutStrangers(link.userSub);
+      await store.clearTrustedDevices(link.userSub);
       await config.mfaRecovery.switchOff(link.userSub);
       config.hasMfa?.forget?.(link.userSub);
       await store.finishMfaUndo(link.userSub);
@@ -578,13 +641,16 @@ export function createApp(config: AppConfig) {
     const codeHash = hashRecoveryCode(userSub, code);
     if (!(await store.useMfaRecoveryCode(userSub, codeHash))) return refused();
     try {
+      // Whoever holds a code may be a stranger with the paper list: every remembered device is asked again.
+      // First, so a fault never leaves the app off with a device still good.
+      await store.clearTrustedDevices(userSub);
       await config.mfaRecovery.switchOff(userSub);
     } catch (err) {
       await store.restoreMfaRecoveryCode(userSub, codeHash);
       throw err;
     }
     // This instance stops trusting its kept "yes" now. Another warm instance drops its own when it sees that
-    // the person has no code left (requireMfaFor), which is the case once finishMfaRecovery has run.
+    // the person has no code left (requireRecoveryCodes), which is the case once finishMfaRecovery has run.
     config.hasMfa?.forget?.(userSub);
     // The other codes end here, so the old paper list cannot switch the new app off; the person gets new codes
     // with the new app. Activity names the use only once the app is off. A fault here must not hide that it is off.
@@ -715,7 +781,7 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
-    await requireSecondStep(member, user.sub);
+    await requireSecondStep(member, user.sub, c.req.header("x-papa-device"));
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     const parsed = StoreByokKeyInputSchema.safeParse({
       provider: c.req.param("provider"),
@@ -731,7 +797,7 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
-    await requireSecondStep(member, user.sub);
+    await requireSecondStep(member, user.sub, c.req.header("x-papa-device"));
     const parsed = ProviderNameSchema.safeParse(c.req.param("provider"));
     if (!parsed.success) return c.json({ error: "invalid_provider" }, 400);
     const deleted = await store!.deleteByokKey(member.orgId, user.sub, parsed.data);
@@ -751,7 +817,7 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
-    await requireSecondStep(member, user.sub);
+    await requireSecondStep(member, user.sub, c.req.header("x-papa-device"));
     const parsed = CreateAgentGrantInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     const grant = await store!.createAgentGrant(member.orgId, user.sub, parsed.data);
@@ -765,7 +831,7 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
-    await requireSecondStep(member, user.sub);
+    await requireSecondStep(member, user.sub, c.req.header("x-papa-device"));
     if (!config.oauth) return c.json({ error: "service_unavailable" }, 503);
     const parsed = ApproveAgentInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
@@ -1021,7 +1087,7 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
-    await requireSecondStep(member, user.sub);
+    await requireSecondStep(member, user.sub, c.req.header("x-papa-device"));
     const parsed = CreateInviteInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     if (!canManageRole(member.role, parsed.data.role)) return c.json({ error: "forbidden" }, 403);
@@ -1074,7 +1140,7 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
-    await requireSecondStep(member, user.sub);
+    await requireSecondStep(member, user.sub, c.req.header("x-papa-device"));
     const targetSub = c.req.param("userSub");
     if (!USER_SUB_RE.test(targetSub)) return c.json({ error: "not_found" }, 404);
     const parsed = SetMemberRoleInputSchema.safeParse(await c.req.json().catch(() => null));
@@ -1097,7 +1163,7 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member) return c.json({ error: "forbidden" }, 403);
-    if (c.req.param("userSub") !== user.sub) await requireSecondStep(member, user.sub);
+    if (c.req.param("userSub") !== user.sub) await requireSecondStep(member, user.sub, c.req.header("x-papa-device"));
     const targetSub = c.req.param("userSub");
     if (!USER_SUB_RE.test(targetSub)) return c.json({ error: "not_found" }, 404);
     // Any member may leave. Removing another person needs a role above theirs.
@@ -1286,7 +1352,7 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || member.role !== "owner") return c.json({ error: "forbidden" }, 403);
-    await requireSecondStep(member, user.sub);
+    await requireSecondStep(member, user.sub, c.req.header("x-papa-device"));
     const parsed = DeleteOrgInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     const mediaKeys = config.exportStorage ? await store!.collectOrgMediaKeys(member.orgId) : [];

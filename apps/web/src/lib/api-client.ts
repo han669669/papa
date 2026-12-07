@@ -73,9 +73,8 @@ export async function undoAuthenticator(config: LiveAuthConfig, token: string): 
   return { status: res.status, newPasswordAsked: body.newPasswordAsked === true };
 }
 
-/** The refusal an Owner or Admin gets with no authenticator app, and the event the app hears for it. */
-export const MFA_REQUIRED = "mfa_required";
-export const MFA_REQUIRED_EVENT = "papa:mfa-required";
+/** The refusal an Owner or Admin gets on a device they have not proved from their inbox. */
+export const EMAIL_CODE_REQUIRED = "email_code_required";
 /** The app is on but no recovery code is left: the person makes new ones before the next sensitive act. */
 export const RECOVERY_CODES_REQUIRED = "recovery_codes_required";
 export const RECOVERY_CODES_REQUIRED_EVENT = "papa:recovery-codes-required";
@@ -286,6 +285,30 @@ export function readOrgId(): string | null {
   return storageGet(browserStore, ORG_KEY);
 }
 
+/**
+ * The secret of a device the person proved with a code from their inbox. The server keeps only its hash, bound to
+ * the person, and ends it after 30 days. It stays through a sign-out: that is what "remembered" means.
+ * It is no sign-in: alone it opens nothing, and with a sign-in it only skips the email code.
+ */
+const DEVICE_KEY = "papa_device";
+/** This tab's copy: a browser that refuses to store still gets through the act it was asked a code for. */
+let tabDeviceToken: string | null = null;
+function readDeviceToken(): string | null {
+  return storageGet(browserStore, DEVICE_KEY) ?? tabDeviceToken;
+}
+function keepDeviceToken(token: string | null): void {
+  tabDeviceToken = token;
+  storageSet(browserStore, DEVICE_KEY, token);
+}
+
+/** Asks the person for the code from their inbox. True once the device is proved. */
+export type DeviceProver = (api: PapaApiClient) => Promise<boolean>;
+let deviceProver: DeviceProver | null = null;
+let proving: Promise<boolean> | null = null;
+export function setDeviceProver(prover: DeviceProver | null): void {
+  deviceProver = prover;
+}
+
 export class PapaApiClient {
   constructor(
     private readonly baseUrl: string,
@@ -298,6 +321,7 @@ export class PapaApiClient {
         ...init,
         headers: {
           authorization: `Bearer ${this.accessToken}`,
+          ...(readDeviceToken() ? { "x-papa-device": readDeviceToken()! } : {}),
           ...(init.body ? { "content-type": "application/json" } : {}),
           ...(init.headers ?? {}),
         },
@@ -311,9 +335,20 @@ export class PapaApiClient {
       res = await send();
     }
     if (!res.ok) {
-      const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+      let body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+      // The act waits for the code from the inbox, then goes on by itself. Nothing was written by the refused try.
+      if (res.status === 403 && body?.error === EMAIL_CODE_REQUIRED && deviceProver && !path.startsWith("/v1/security/")) {
+        // Acts refused in the same moment share one question.
+        proving ??= deviceProver(this).finally(() => {
+          proving = null;
+        });
+        if (await proving) {
+          res = await send();
+          if (res.ok) return (await res.json()) as T;
+          body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+        }
+      }
       // Any request can meet this (a role can change mid-session), so the app hears it in one place.
-      if (res.status === 403 && body?.error === MFA_REQUIRED) window.dispatchEvent(new Event(MFA_REQUIRED_EVENT));
       if (res.status === 403 && body?.error === RECOVERY_CODES_REQUIRED) window.dispatchEvent(new Event(RECOVERY_CODES_REQUIRED_EVENT));
       throw new ApiRequestError(res.status, typeof body?.error === "string" ? body.error : undefined);
     }
@@ -694,6 +729,26 @@ export class PapaApiClient {
       method: "POST",
       ...(inboxCode ? { body: JSON.stringify({ inboxCode }) } : {}),
     });
+  }
+
+  /** Mails six digits to the person, to prove this device before a sensitive act. */
+  sendEmailCode() {
+    return this.request<{ sent: true }>("/v1/security/email-code", { method: "POST" });
+  }
+
+  /** Proves this device with the six digits. The device is then remembered for 30 days. */
+  async verifyEmailCode(code: string): Promise<void> {
+    const res = await this.request<{ deviceToken: string }>("/v1/security/email-code/verify", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    });
+    keepDeviceToken(res.deviceToken);
+  }
+
+  /** Every device of this person is asked for a code again. */
+  async forgetDevices(): Promise<void> {
+    await this.request<{ ok: true }>("/v1/security/devices", { method: "DELETE" });
+    keepDeviceToken(null);
   }
 
   /** Mails six digits to the person's sign-in address. */
