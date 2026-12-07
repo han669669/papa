@@ -150,14 +150,22 @@ page.on("console", (m) => m.type() === "error" && !bareStatus(m) && consoleError
 // With no mailbox the test proves that Papa. hands the mail to the mail service, then, as the database owner,
 // puts a code or a link of its own in the person's row. Papa. keeps only hashes, so it cannot read theirs.
 function asPerson(userSub, statement, parameters) {
+  return inDb("app.user_sub", userSub, statement, parameters);
+}
+/** Runs one statement in the database with one setting of the row rules, and answers its rows. */
+function inDb(setting, value, statement, parameters) {
   const db = ["--resource-arn", outputs.DbClusterArn, "--secret-arn", outputs.DbSecretArn];
   const tx = aws("rds-data", "begin-transaction", ...db, "--database", "papa").transactionId;
   const run = (sql, params) =>
     aws("rds-data", "execute-statement", ...db, "--transaction-id", tx, "--sql", sql, "--parameters", JSON.stringify(params));
   try {
-    run("SELECT set_config('app.user_sub', :sub, true)", [{ name: "sub", value: { stringValue: userSub } }]);
-    run(statement, parameters.map(([name, stringValue]) => ({ name, value: { stringValue } })));
+    run("SELECT set_config(:setting, :value, true)", [
+      { name: "setting", value: { stringValue: setting } },
+      { name: "value", value: { stringValue: value } },
+    ]);
+    const out = run(statement, parameters.map(([name, stringValue]) => ({ name, value: { stringValue } })));
     aws("rds-data", "commit-transaction", ...db, "--transaction-id", tx);
+    return out.records ?? [];
   } catch (err) {
     aws("rds-data", "rollback-transaction", ...db, "--transaction-id", tx);
     throw err;
@@ -633,6 +641,46 @@ try {
     orgId = orgs[0].id ?? orgs[0].orgId;
     orgSlug = orgs[0].slug;
     expect(orgId, "workspace id missing");
+  });
+
+  await step("activity: a sign-in is on record, and the daily clean-up removes only entries older than 12 months", async () => {
+    const fn = outputs.PasswordResetFunctionName;
+    const wired = aws("cognito-idp", "describe-user-pool", "--user-pool-id", POOL).UserPool.LambdaConfig?.PostAuthentication ?? "";
+    expect(fn && wired.endsWith(`:function:${fn}`), "the sign-in service does not call the function after a sign-in");
+    // The sign-in is written from a queue, so allow it a moment.
+    let signIns = [];
+    for (let i = 0; i < 30 && signIns.length === 0; i += 1) {
+      if (i) await new Promise((r) => setTimeout(r, 3000));
+      const res = await rest(webToken, `/v1/orgs/${orgId}/audit`);
+      expect(res.status === 200, `GET audit -> ${res.status}`);
+      signIns = (await res.json()).events.filter((e) => e.action === "auth.sign_in");
+    }
+    expect(signIns.length >= 1, "Activity does not name a sign-in");
+    expect(signIns.every((e) => e.metadata?.actorSub === jwtClaims(webToken).sub), "a sign-in in Activity names another person");
+
+    // The clean-up runs by itself once a day: an enabled schedule calls the function.
+    const fnArn = aws("lambda", "get-function-configuration", "--function-name", fn).FunctionArn;
+    const rules = aws("events", "list-rule-names-by-target", "--target-arn", fnArn).RuleNames ?? [];
+    const daily = rules.map((name) => aws("events", "describe-rule", "--name", name)).filter((rule) => rule.State === "ENABLED" && rule.ScheduleExpression === "rate(1 day)");
+    expect(daily.length === 1, `the daily clean-up schedule is not there: ${rules.length} rule(s) call the function`);
+    const input = aws("events", "list-targets-by-rule", "--rule", daily[0].Name).Targets?.find((target) => target.Arn === fnArn)?.Input;
+    expect(input && JSON.parse(input).prune === true, "the daily schedule does not ask for the clean-up");
+
+    // One made-up entry of 13 months and one of 11 months. The clean-up must take the first and leave the second.
+    const add = (action, months) =>
+      inDb("app.org_id", orgId, `INSERT INTO audit_events (org_id, action, target_type, target_id, outcome, created_at) VALUES (:org::uuid, :action, 'e2e', 'e2e', 'ok', now() - make_interval(months => ${months}))`, [["org", orgId], ["action", action]]);
+    add("e2e.old", 13);
+    add("e2e.kept", 11);
+    const out = path.join(tmpdir(), `papa-e2e-prune-${process.pid}.json`);
+    try {
+      const res = aws("lambda", "invoke", "--function-name", fn, "--cli-binary-format", "raw-in-base64-out", "--payload", JSON.stringify({ prune: true }), out);
+      expect(!res.FunctionError, `the clean-up failed: ${res.FunctionError}`);
+    } finally {
+      rmSync(out, { force: true });
+    }
+    const left = inDb("app.org_id", orgId, "SELECT action FROM audit_events WHERE org_id = :org::uuid AND action IN ('e2e.old', 'e2e.kept')", [["org", orgId]]).map((row) => row[0].stringValue);
+    expect(left.length === 1 && left[0] === "e2e.kept", `after the clean-up these are left: ${left.join(", ") || "none"}`);
+    return { signIns: signIns.length };
   });
 
   await step("web: session survives a reload, and the sample workspace never shows", async () => {
@@ -1336,6 +1384,8 @@ try {
       const again = await tool("export_download_url", { exportId: made.data.export.id });
       const zip = Buffer.from(await (await fetch(again.data.downloadUrl)).arrayBuffer());
       expect(zip.subarray(0, 2).toString() === "PK" && zip.toString("latin1").includes("png/final-01.png"), "the pack is not the ZIP");
+      const downloads = (await get("/audit")).json.events.filter((e) => e.action === "export.download" && e.targetId === made.data.export.id);
+      expect(downloads.length === 1 && downloads[0].metadata?.via === "ai_app", "Activity does not name the download link an AI app asked for");
       const noBrief = await tool("export_create", { scope: "batch_pack" });
       expect(/batchId/.test(noBrief.error ?? ""), "a pack with no brief was not refused clearly");
       const snapshot = await tool("export_create", { scope: "org_snapshot" });

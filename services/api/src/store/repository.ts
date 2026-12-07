@@ -158,6 +158,12 @@ export interface AgentGrantRecord {
   revokedAt: string | null;
 }
 
+/** Activity is kept for 12 months. Migration 0015 holds the same figure. */
+export const AUDIT_KEEP_MONTHS = 12;
+/** One daily clean-up removes at most 500 entries a transaction, 40 times; the rest waits for the next day. */
+const AUDIT_PRUNE_BATCH = 500;
+const AUDIT_PRUNE_ROUNDS = 40;
+
 export interface AuditEventRecord {
   id: string;
   orgId: string;
@@ -801,6 +807,12 @@ export interface PapaStore {
   deleteOrg(orgId: string, actorSub: string, confirmSlug: string): Promise<{ ok: true } | { ok: false; reason: string }>;
 
   listAuditEvents(orgId: string, limit?: number): Promise<AuditEventRecord[]>;
+  /** Writes "Signed in" to Activity of each workspace the person is in. */
+  recordSignIn(userSub: string): Promise<void>;
+  /** Writes "Export downloaded" to Activity: a download link for this export was handed out. */
+  recordExportDownload(orgId: string, exportId: string, actorSub: string, via: "workspace" | "ai_app"): Promise<void>;
+  /** Removes Activity entries older than 12 months, in every workspace. Answers how many went. */
+  pruneAuditEvents(): Promise<number>;
 
   listVisualReferences(orgId: string, brandId?: string, productId?: string): Promise<VisualReferenceRecord[]>;
   getVisualReference(orgId: string, refId: string): Promise<VisualReferenceRecord | null>;
@@ -1937,6 +1949,23 @@ export class MemoryPapaStore implements PapaStore {
 
   async listAuditEvents(orgId: string, limit = 50): Promise<AuditEventRecord[]> {
     return this.audits.filter((a) => a.orgId === orgId).slice(0, limit);
+  }
+
+  async recordSignIn(userSub: string): Promise<void> {
+    for (const org of await this.listUserOrgs(userSub)) this.logAudit(org.id, "auth.sign_in", "member", userSub, "ok", { actorSub: userSub });
+  }
+
+  async recordExportDownload(orgId: string, exportId: string, actorSub: string, via: "workspace" | "ai_app"): Promise<void> {
+    this.logAudit(orgId, "export.download", "export_request", exportId, "ok", { actorSub, via });
+  }
+
+  async pruneAuditEvents(): Promise<number> {
+    const cut = new Date();
+    cut.setUTCMonth(cut.getUTCMonth() - AUDIT_KEEP_MONTHS);
+    const kept = this.audits.filter((a) => new Date(a.createdAt) >= cut);
+    const gone = this.audits.length - kept.length;
+    this.audits = kept;
+    return gone;
   }
 
   private enqueueOutbox(
@@ -4244,6 +4273,41 @@ export class PgPapaStore implements PapaStore {
         .limit(limit);
       return rows.map((r) => ({ ...r, createdAt: r.createdAt.toISOString() }));
     });
+  }
+
+  async recordSignIn(userSub: string): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
+      await this.auditInEachOrg(tx, userSub, "auth.sign_in");
+    });
+  }
+
+  async recordExportDownload(orgId: string, exportId: string, actorSub: string, via: "workspace" | "ai_app"): Promise<void> {
+    await withTenantTx(this.db, orgId, async (tx) => {
+      await tx.insert(auditEvents).values({ orgId, action: "export.download", targetType: "export_request", targetId: exportId, outcome: "ok", metadata: { actorSub, via } });
+    });
+  }
+
+  async pruneAuditEvents(): Promise<number> {
+    // No workspace is set. Inside this transaction only, the retention policies (migration 0015) show this
+    // role the entries of every workspace that are older than 12 months, and nothing newer.
+    // It removes a limited number per transaction, so one answer from the database stays small.
+    let total = 0;
+    for (let round = 0; round < AUDIT_PRUNE_ROUNDS; round += 1) {
+      const gone = await this.db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT set_config('app.audit_retention', 'on', true)`);
+        const rows = await tx
+          .delete(auditEvents)
+          .where(
+            sql`${auditEvents.id} IN (SELECT id FROM audit_events WHERE created_at < now() - make_interval(months => ${AUDIT_KEEP_MONTHS}) LIMIT ${AUDIT_PRUNE_BATCH})`,
+          )
+          .returning({ id: auditEvents.id });
+        return rows.length;
+      });
+      total += gone;
+      if (gone < AUDIT_PRUNE_BATCH) break;
+    }
+    return total;
   }
 
   async listVisualReferences(orgId: string, brandId?: string, productId?: string): Promise<VisualReferenceRecord[]> {

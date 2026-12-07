@@ -875,7 +875,7 @@ export async function handleMcpMessage(
       if (name === "export_download_url") {
         const exportId = typeof args.exportId === "string" ? args.exportId : "";
         if (!UUID_RE.test(exportId)) return toolError(id, "invalid_arguments", "exportId must be a valid UUID.");
-        const link = await exportDownload(production, ctx.orgId, exportId, AGENT_LINK_SECONDS);
+        const link = await exportDownload(production, ctx.orgId, exportId, AGENT_LINK_SECONDS, { actorSub: ctx.actorSub, via: "ai_app" });
         return link.ok ? textResult(id, { downloadUrl: link.downloadUrl, expiresInSeconds: link.expiresInSeconds }) : failed(link);
       }
       // A download writes a record and a file, so a read-only connection cannot make one.

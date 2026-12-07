@@ -862,9 +862,12 @@ function handler(event) {
     dataKey.grantEncryptDecrypt(searchIndexer);
     searchIndexer.addEventSource(new lambdaEvents.SqsEventSource(searchIndexQueue, { batchSize: 5 }));
 
-    // 11. A new password forgets the devices a person proved from their inbox (services/api/src/password-reset.ts).
-    // The sign-in service gives its post-confirmation step 5 seconds, and the database may be asleep, so that call
-    // only queues the person. The queue then calls the same function, which forgets the devices, with retries.
+    // 11. What follows a step of the sign-in service (services/api/src/sign-in-events.ts): a new password forgets
+    // the devices a person proved from their inbox, and a sign-in is written to Activity. The sign-in service
+    // gives each step 5 seconds, and the database may be asleep, so that call only queues the person. The queue
+    // then calls the same function, which does the work, with retries. A daily schedule calls it to remove
+    // Activity entries older than 12 months. The names say PasswordReset because that came first; a new name
+    // would replace the queue and the function for no gain.
     const passwordResetDlq = new sqs.Queue(this, "PasswordResetDlq", {
       encryption: sqs.QueueEncryption.KMS,
       encryptionMasterKey: dataKey,
@@ -880,14 +883,15 @@ function handler(event) {
       deadLetterQueue: { queue: passwordResetDlq, maxReceiveCount: 5 },
       removalPolicy,
     });
+    const passwordResetLogs = new logs.LogGroup(this, "PasswordResetLogs", { retention: logRetention, removalPolicy });
     const passwordResetFunction = new lambdaNode.NodejsFunction(this, "PasswordResetFunction", {
-      entry: path.join(REPO_ROOT, "services/api/src/password-reset.ts"),
+      entry: path.join(REPO_ROOT, "services/api/src/sign-in-events.ts"),
       depsLockFilePath: path.join(REPO_ROOT, "package-lock.json"),
       runtime: lambda.Runtime.NODEJS_26_X,
       architecture: lambda.Architecture.ARM_64,
       memorySize: 256,
       timeout: Duration.seconds(60),
-      logGroup: new logs.LogGroup(this, "PasswordResetLogs", { retention: logRetention, removalPolicy }),
+      logGroup: passwordResetLogs,
       environment: {
         PAPA_STAGE: props.stage,
         DB_CLUSTER_ARN: dbClusterArn,
@@ -907,6 +911,18 @@ function handler(event) {
     passwordResetQueue.grantSendMessages(passwordResetFunction);
     passwordResetFunction.addEventSource(new lambdaEvents.SqsEventSource(passwordResetQueue, { batchSize: 1 }));
     userPool.addTrigger(cognito.UserPoolOperation.POST_CONFIRMATION, passwordResetFunction);
+    userPool.addTrigger(cognito.UserPoolOperation.POST_AUTHENTICATION, passwordResetFunction);
+    new events.Rule(this, "ActivityRetentionSchedule", {
+      schedule: events.Schedule.rate(Duration.days(1)),
+      targets: [new eventTargets.LambdaFunction(passwordResetFunction, { event: events.RuleTargetInput.fromObject({ prune: true }) })],
+    });
+    // A sign-in that could not be queued for Activity still lets the person in; the function logs this word.
+    const signInNotQueued = new logs.MetricFilter(this, "SignInNotQueuedFilter", {
+      logGroup: passwordResetLogs,
+      filterPattern: logs.FilterPattern.literal('"sign_in_not_queued"'),
+      metricNamespace: `Papa/${props.stage}`,
+      metricName: "SignInNotQueued",
+    });
 
     // Database migrations on a11-dev (docs/deploy.md). The express cluster takes IAM sign-in only, so the owner
     // cannot use the Data API. This function signs in as the owner with an IAM token and applies each new file in
@@ -1021,8 +1037,13 @@ function handler(event) {
       renderDlq.metricApproximateNumberOfMessagesVisible({ period: Duration.minutes(5), statistic: "Maximum" }),
     );
     alarm(
+      "SignInNotQueuedAlarm",
+      "A sign-in could not be queued for Activity. The person got in; Activity misses the entry.",
+      signInNotQueued.metric({ period: Duration.minutes(5), statistic: "Sum" }),
+    );
+    alarm(
       "PasswordResetDlqAlarm",
-      "A new password did not forget a person's remembered devices: the message failed all its retries.",
+      "A new password did not forget a person's remembered devices, or a sign-in was not written to Activity: the message failed all its retries.",
       passwordResetDlq.metricApproximateNumberOfMessagesVisible({ period: Duration.minutes(5), statistic: "Maximum" }),
     );
     alarm(

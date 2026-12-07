@@ -291,13 +291,17 @@ export async function exportDownload(
   orgId: string,
   exportId: string,
   linkSeconds: number,
+  asked: { actorSub: string; via: "workspace" | "ai_app" },
 ): Promise<Result<{ downloadUrl: string; expiresInSeconds: number }>> {
   const exp = await deps.store.getExport(orgId, exportId);
   if (!exp || !exp.artifactKey) return fail(404, "export_not_found");
   if (!deps.exportStorage) return fail(503, "export_storage_not_configured");
+  const downloadUrl = await deps.exportStorage.presignDownload(exp.artifactKey, linkSeconds);
+  // Activity first: a link that is not on record is not handed out.
+  await deps.store.recordExportDownload(orgId, exportId, asked.actorSub, asked.via);
   return {
     ok: true,
-    downloadUrl: await deps.exportStorage.presignDownload(exp.artifactKey, linkSeconds),
+    downloadUrl,
     expiresInSeconds: linkSeconds,
   };
 }
