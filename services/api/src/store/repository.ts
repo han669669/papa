@@ -160,6 +160,9 @@ export interface AgentGrantRecord {
 
 /** Activity is kept for 12 months. Migration 0015 holds the same figure. */
 export const AUDIT_KEEP_MONTHS = 12;
+/** One daily clean-up removes at most 500 entries a transaction, 40 times; the rest waits for the next day. */
+const AUDIT_PRUNE_BATCH = 500;
+const AUDIT_PRUNE_ROUNDS = 40;
 
 export interface AuditEventRecord {
   id: string;
@@ -4288,14 +4291,23 @@ export class PgPapaStore implements PapaStore {
   async pruneAuditEvents(): Promise<number> {
     // No workspace is set. Inside this transaction only, the retention policies (migration 0015) show this
     // role the entries of every workspace that are older than 12 months, and nothing newer.
-    return this.db.transaction(async (tx) => {
-      await tx.execute(sql`SELECT set_config('app.audit_retention', 'on', true)`);
-      const gone = await tx
-        .delete(auditEvents)
-        .where(sql`${auditEvents.createdAt} < now() - make_interval(months => ${AUDIT_KEEP_MONTHS})`)
-        .returning({ id: auditEvents.id });
-      return gone.length;
-    });
+    // It removes a limited number per transaction, so one answer from the database stays small.
+    let total = 0;
+    for (let round = 0; round < AUDIT_PRUNE_ROUNDS; round += 1) {
+      const gone = await this.db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT set_config('app.audit_retention', 'on', true)`);
+        const rows = await tx
+          .delete(auditEvents)
+          .where(
+            sql`${auditEvents.id} IN (SELECT id FROM audit_events WHERE created_at < now() - make_interval(months => ${AUDIT_KEEP_MONTHS}) LIMIT ${AUDIT_PRUNE_BATCH})`,
+          )
+          .returning({ id: auditEvents.id });
+        return rows.length;
+      });
+      total += gone;
+      if (gone < AUDIT_PRUNE_BATCH) break;
+    }
+    return total;
   }
 
   async listVisualReferences(orgId: string, brandId?: string, productId?: string): Promise<VisualReferenceRecord[]> {

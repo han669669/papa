@@ -797,6 +797,25 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(downloads[0]).toMatchObject({ targetId: exportBody.export.id, metadata: { via: "workspace" } });
     expect(typeof downloads[0]?.metadata.actorSub).toBe("string");
 
+    // The same over MCP: the link an AI app asks for is on record as asked by an AI app.
+    const mcpCtx = {
+      orgId: org.id,
+      actorSub: "agent-owner",
+      actorRole: "owner" as const,
+      grantId: "grant-1",
+      scopeMode: "owner_equivalent",
+      store,
+      production: { store, exportStorage: { presignDownload: async (key: string) => `https://s3.example.test/${key}` } } as unknown as ProductionDeps,
+    };
+    const viaAi = await handleMcpMessage(
+      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "export_download_url", arguments: { exportId: exportBody.export.id } } },
+      mcpCtx,
+    );
+    expect(mcpAnswer<{ expiresInSeconds: number }>(viaAi.body).data?.expiresInSeconds).toBe(300);
+    const aiDownloads = (await store.listAuditEvents(org.id)).filter((ev) => ev.action === "export.download" && ev.metadata.via === "ai_app");
+    expect(aiDownloads).toHaveLength(1);
+    expect(aiDownloads[0]).toMatchObject({ targetId: exportBody.export.id, metadata: { actorSub: "agent-owner" } });
+
     // Org deletion requires owner role + exact confirmSlug and sweeps S3 media + export keys
     const badDel = await app.request(`https://api.example.test/v1/orgs/${org.id}`, {
       method: "DELETE",

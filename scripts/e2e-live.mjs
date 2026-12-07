@@ -658,6 +658,14 @@ try {
     expect(signIns.length >= 1, "Activity does not name a sign-in");
     expect(signIns.every((e) => e.metadata?.actorSub === jwtClaims(webToken).sub), "a sign-in in Activity names another person");
 
+    // The clean-up runs by itself once a day: an enabled schedule calls the function.
+    const fnArn = aws("lambda", "get-function-configuration", "--function-name", fn).FunctionArn;
+    const rules = aws("events", "list-rule-names-by-target", "--target-arn", fnArn).RuleNames ?? [];
+    const daily = rules.map((name) => aws("events", "describe-rule", "--name", name)).filter((rule) => rule.State === "ENABLED" && rule.ScheduleExpression === "rate(1 day)");
+    expect(daily.length === 1, `the daily clean-up schedule is not there: ${rules.length} rule(s) call the function`);
+    const input = aws("events", "list-targets-by-rule", "--rule", daily[0].Name).Targets?.find((target) => target.Arn === fnArn)?.Input;
+    expect(input && JSON.parse(input).prune === true, "the daily schedule does not ask for the clean-up");
+
     // One made-up entry of 13 months and one of 11 months. The clean-up must take the first and leave the second.
     const add = (action, months) =>
       inDb("app.org_id", orgId, `INSERT INTO audit_events (org_id, action, target_type, target_id, outcome, created_at) VALUES (:org::uuid, :action, 'e2e', 'e2e', 'ok', now() - make_interval(months => ${months}))`, [["org", orgId], ["action", action]]);

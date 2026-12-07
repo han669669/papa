@@ -43,12 +43,14 @@ export interface SignInEventDeps {
   enqueue(userSub: string, kind: QueuedKind): Promise<void>;
   store: Pick<PapaStore, "clearTrustedDevices" | "recordSignIn" | "pruneAuditEvents">;
   warn?: (line: string) => void;
+  note?: (line: string) => void;
 }
 
 export function createSignInEventHandler(deps: SignInEventDeps) {
   return async <E extends SignInServiceEvent | QueueEvent | ScheduleEvent>(event: E): Promise<E> => {
     if ("prune" in event && event.prune === true) {
-      await deps.store.pruneAuditEvents();
+      const removed = await deps.store.pruneAuditEvents();
+      (deps.note ?? console.log)(`activity_pruned ${removed}`);
       return event;
     }
 
@@ -81,6 +83,17 @@ export function createSignInEventHandler(deps: SignInEventDeps) {
 let live: ReturnType<typeof createSignInEventHandler> | undefined;
 
 export async function handler<E extends SignInServiceEvent | QueueEvent | ScheduleEvent>(event: E): Promise<E> {
+  try {
+    return await run(event);
+  } catch (err) {
+    // A fault in the set-up (a missing setting) must not refuse a sign-in either.
+    if ((event as SignInServiceEvent).triggerSource !== SIGNED_IN) throw err;
+    console.error(SIGN_IN_NOT_QUEUED);
+    return event;
+  }
+}
+
+async function run<E extends SignInServiceEvent | QueueEvent | ScheduleEvent>(event: E): Promise<E> {
   if (!live) {
     const region = process.env.AWS_REGION ?? "ap-southeast-2";
     const dbClusterArn = process.env.DB_CLUSTER_ARN;
