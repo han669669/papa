@@ -184,6 +184,8 @@ function memberNote(err: unknown, fallback: string): string {
   if (code === "not_found") return "This invite has ended or was used. Ask for a new one.";
   if (code === "rate_limited") return "This workspace reached 20 invites in 24 hours. Try again later.";
   if (code === "forbidden") return "Your role cannot do this.";
+  if (code === "mfa_required") return "Add an authenticator app first. It guards changes to people.";
+  if (code === "recovery_codes_required") return "Make new recovery codes first, then try again.";
   return fallback;
 }
 
@@ -346,10 +348,18 @@ function AddAppFirst({ what, onAdd }: { what: string; onAdd: () => void }) {
   );
 }
 
+/** The page opens signed in, or on the way back from the sign-in page: it must not show the sample workspace first. */
+const DEMO_BRANDS: BrandItem[] = [{ id: "b-1", name: "Kopi Lab", slug: "kopi-lab" }];
+const DEMO_AUDITS: AuditItem[] = [{ id: "a-1", action: "Workspace ready", target: "Demo", at: "Just now" }];
+
+const STARTS_SIGNED_IN = Boolean(readLiveAuthConfig() && (getStoredAccessToken() || window.location.pathname.startsWith("/auth/callback")));
+
 export function App() {
+  // True until the first read of the person's workspace ends, well or not.
+  const [firstLoad, setFirstLoad] = useState(STARTS_SIGNED_IN);
   const [tab, setTab] = useState<TabId>("studio");
   const [studioFilter, setStudioFilter] = useState<StudioFilter>("all");
-  const [creatives, setCreatives] = useState<CreativeItem[]>(DEMO_CREATIVES);
+  const [creatives, setCreatives] = useState<CreativeItem[]>(STARTS_SIGNED_IN ? [] : DEMO_CREATIVES);
   const [batchTitle, setBatchTitle] = useState("");
   const [batchTreatment, setBatchTreatment] = useState<Treatment>("wild");
   const [batchProductId, setBatchProductId] = useState("p-1");
@@ -409,10 +419,8 @@ export function App() {
   }, []);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const [brands, setBrands] = useState<BrandItem[]>([
-    { id: "b-1", name: "Kopi Lab", slug: "kopi-lab" },
-  ]);
-  const [activeBrandId, setActiveBrandId] = useState<string>("b-1");
+  const [brands, setBrands] = useState<BrandItem[]>(STARTS_SIGNED_IN ? [] : DEMO_BRANDS);
+  const [activeBrandId, setActiveBrandId] = useState<string>(STARTS_SIGNED_IN ? "" : "b-1");
   const [products, setProducts] = useState<ProductItem[]>([
     {
       id: "p-1",
@@ -452,9 +460,7 @@ export function App() {
       status: "active",
     },
   ]);
-  const [audits, setAudits] = useState<AuditItem[]>([
-    { id: "a-1", action: "Workspace ready", target: "Demo", at: "Just now" },
-  ]);
+  const [audits, setAudits] = useState<AuditItem[]>(STARTS_SIGNED_IN ? [] : DEMO_AUDITS);
   const [shares, setShares] = useState<ShareItem[]>([]);
   const [shareLabel, setShareLabel] = useState("");
   const [shareViewOnly, setShareViewOnly] = useState(false);
@@ -567,12 +573,24 @@ export function App() {
     let cancelled = false;
     const sessionId = ++authSessionRef.current;
     const isStale = () => cancelled || authSessionRef.current !== sessionId || !getStoredAccessToken();
+    // The page opened as signed in and held the sample back; with no sign-in after all, the visitor gets it.
+    const showDemo = () => {
+      if (!STARTS_SIGNED_IN) return;
+      setBrands(DEMO_BRANDS);
+      setActiveBrandId(DEMO_BRANDS[0].id);
+      setCreatives(DEMO_CREATIVES);
+      setAudits(DEMO_AUDITS);
+    };
     void (async () => {
       try {
         const token = await completeCognitoPkceCallback(liveConfig);
         if (cancelled || authSessionRef.current !== sessionId) return;
         setAccessToken(token);
-        if (!token) return;
+        if (!token) {
+          // The sign-in page sent the person back with no sign-in: they are a visitor again.
+          if (!cancelled) showDemo();
+          return;
+        }
         const api = new PapaApiClient(liveConfig.apiUrl, token);
         let joinedOrgId: string | undefined;
         const inviteToken = readInviteToken();
@@ -811,7 +829,10 @@ export function App() {
           setAccessToken(null);
           setActiveOrgId(null);
           setAuthStatusNote("You were signed out. Sign in again.");
+          showDemo();
         }
+      } finally {
+        if (!cancelled) setFirstLoad(false);
       }
     })();
     return () => {
@@ -2298,7 +2319,7 @@ export function App() {
                 onClick={() => void startCognitoPkceLogin(liveConfig)}
                 className="inline-flex h-9 items-center rounded-[10px] bg-[#FBFAF7] px-3.5 text-[14px] font-medium text-[#191B19] transition-colors hover:bg-white focus-visible:outline-white"
               >
-                Sign in
+                <span className="centred-label">Sign in</span>
               </button>
             )}
             {liveConfig && accessToken && (
@@ -2307,7 +2328,7 @@ export function App() {
                 onClick={handleSignOut}
                 className="inline-flex h-9 items-center rounded-[10px] border border-white/15 px-3.5 text-[14px] text-[#FBFAF7] transition-colors hover:border-white/40 focus-visible:outline-white"
               >
-                Sign out
+                <span className="centred-label">Sign out</span>
               </button>
             )}
           </div>
@@ -2340,7 +2361,12 @@ export function App() {
         )}
 
         {/* STUDIO TAB */}
-        {tab === "studio" && (
+        {firstLoad && (
+          <p className="py-24 text-center text-sm text-muted-foreground" role="status">
+            Loading your workspace
+          </p>
+        )}
+        {!firstLoad && tab === "studio" && (
           <section aria-label="Creative Studio" className="space-y-6">
             {/* Next step: the one thing to do now */}
             <div className="flex flex-col gap-6 pb-2 lg:flex-row lg:items-end lg:justify-between">
@@ -2729,7 +2755,7 @@ export function App() {
         )}
 
         {/* BRANDS TAB */}
-        {tab === "brands" && (
+        {!firstLoad && tab === "brands" && (
           <section aria-label="Brand, products and facts" className="space-y-6">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
               <div>
@@ -3207,7 +3233,7 @@ export function App() {
         )}
 
         {/* SHARES TAB */}
-        {tab === "shares" && (
+        {!firstLoad && tab === "shares" && (
           <section aria-label="Client Shares and Exports" className="space-y-6">
             <div>
               <p className="text-[14px] text-muted-foreground">
@@ -3406,7 +3432,7 @@ export function App() {
         )}
 
         {/* SETTINGS TAB */}
-        {tab === "settings" && (
+        {!firstLoad && tab === "settings" && (
           <section aria-label="Workspace Settings" className="space-y-6">
             <div>
               <p className="text-[14px] text-muted-foreground">
