@@ -266,6 +266,7 @@ const ACTIVITY_LABELS: Record<string, string> = {
   "member.role": "Role changed",
   "mfa.recovery_codes_made": "Recovery codes made",
   "mfa.recovery_code_used": "Recovery code used",
+  "mfa.app_off_by_link": "Authenticator app switched off by email link",
   "member.remove": "Person removed",
   "share.create": "Review link made",
   "share.revoke": "Review link switched off",
@@ -485,9 +486,16 @@ export function App() {
   // The authenticator app is on but the person has no recovery code left: they get new ones before the workspace.
   const [needsCodes, setNeedsCodes] = useState(false);
   const [codesLeft, setCodesLeft] = useState<number | null>(null);
-  const makeRecoveryCodes = useCallback(async () => {
+  const makeRecoveryCodes = useCallback(
+    async (inboxCode?: string) => {
+      if (!liveConfig || !accessToken) throw new Error("not signed in");
+      return (await new PapaApiClient(liveConfig.apiUrl, accessToken).makeRecoveryCodes(inboxCode)).codes;
+    },
+    [liveConfig, accessToken],
+  );
+  const sendInboxCode = useCallback(async () => {
     if (!liveConfig || !accessToken) throw new Error("not signed in");
-    return (await new PapaApiClient(liveConfig.apiUrl, accessToken).makeRecoveryCodes()).codes;
+    await new PapaApiClient(liveConfig.apiUrl, accessToken).sendInboxCode();
   }, [liveConfig, accessToken]);
   useEffect(() => {
     const onRefused = () => setNeedsMfa(true);
@@ -2175,6 +2183,7 @@ export function App() {
         accessToken={accessToken}
         codesOnly={!needsMfa}
         makeCodes={makeRecoveryCodes}
+        sendInboxCode={sendInboxCode}
         // The token in this tab stays good, so a reload opens the workspace.
         onDone={() => window.location.reload()}
         onSignInAgain={() => void startCognitoPkceLogin(liveConfig, { forSignInSettings: true })}

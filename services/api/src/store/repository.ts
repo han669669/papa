@@ -60,8 +60,10 @@ import {
   orgMemberships,
   providerCredentials,
   searchOutbox,
+  mfaInboxCodes,
   mfaRecoveryAttempts,
   mfaRecoveryCodes,
+  mfaUndoLinks,
   orgInvites,
   shareLinks,
   visualReferences,
@@ -445,6 +447,12 @@ function filterHits(docs: SearchHit[], input: SearchQueryInput): SearchHit[] {
 /** Tries of the "lost your phone" form for one address in one hour. */
 export const MFA_RECOVERY_TRIES = 5;
 const MFA_RECOVERY_WINDOW_MS = 60 * 60 * 1000;
+/** An inbox code lasts this long, allows this many tries, and this many are sent to one person in an hour. */
+const MFA_INBOX_CODE_TTL_MS = 10 * 60 * 1000;
+export const MFA_INBOX_CODE_TRIES = 5;
+/** A link that one request works through is held from the next for this long. A request that died gives it back by then. */
+const MFA_UNDO_CLAIM_MS = 60_000;
+export const MFA_INBOX_CODE_SENDS = 5;
 
 function hashShareToken(rawToken: string): string {
   return createHash("sha256").update(rawToken, "utf8").digest("hex");
@@ -623,6 +631,26 @@ export interface PapaStore {
   finishMfaRecovery(userSub: string): Promise<void>;
   /** Records one try for this address. False when the address has had its tries for the hour. */
   allowMfaRecoveryAttempt(emailHash: string): Promise<boolean>;
+  /** Keeps this code as the person's one open inbox code. False when the person has had their codes for the hour. */
+  issueMfaInboxCode(userSub: string, codeHash: string): Promise<boolean>;
+  /** True once for the open code. A wrong code counts as a try; after the last try the code is dead. */
+  useMfaInboxCode(userSub: string, codeHash: string): Promise<boolean>;
+  /** Gives a used inbox code back, when the step after it failed. */
+  restoreMfaInboxCode(userSub: string, codeHash: string): Promise<void>;
+  /** Keeps a "This was not me" link, by its hash, for this long. */
+  addMfaUndoLink(userSub: string, tokenHash: string, ttlMs: number): Promise<void>;
+  /**
+   * Claims a good link of this person for one request, for 60 seconds: a second call in that time answers false.
+   * `finishMfaUndo` ends the link; `releaseMfaUndoLink` gives it back.
+   */
+  claimMfaUndoLink(userSub: string, tokenHash: string): Promise<boolean>;
+  /** Gives a claimed link back after a fault, so the person can use it again at once. */
+  releaseMfaUndoLink(userSub: string, tokenHash: string): Promise<void>;
+  /**
+   * Call it once the app is off through a link. Ends the person's recovery codes, inbox code and links, and
+   * writes "Authenticator app switched off by email link" to Activity of each workspace the person is in.
+   */
+  finishMfaUndo(userSub: string): Promise<void>;
   createOrg(ownerSub: string, ownerEmail: string, input: CreateOrgInput): Promise<OrgRecord>;
 
   listBrands(orgId: string): Promise<BrandRecord[]>;
@@ -827,6 +855,69 @@ export class MemoryPapaStore implements PapaStore {
 
   private recoveryCodes = new Map<string, Map<string, boolean>>();
   private recoveryAttempts = new Map<string, number[]>();
+  private inboxCodes = new Map<string, { codeHash: string; expiresAt: number; tries: number; sends: number; windowStart: number; used: boolean }>();
+  private undoLinks = new Map<string, Map<string, number>>();
+
+  async issueMfaInboxCode(userSub: string, codeHash: string): Promise<boolean> {
+    const now = Date.now();
+    const old = this.inboxCodes.get(userSub);
+    const inWindow = old !== undefined && old.windowStart > now - MFA_RECOVERY_WINDOW_MS;
+    if (inWindow && old.sends >= MFA_INBOX_CODE_SENDS) return false;
+    this.inboxCodes.set(userSub, {
+      codeHash,
+      expiresAt: now + MFA_INBOX_CODE_TTL_MS,
+      tries: 0,
+      sends: inWindow ? old.sends + 1 : 1,
+      windowStart: inWindow ? old.windowStart : now,
+      used: false,
+    });
+    return true;
+  }
+
+  async useMfaInboxCode(userSub: string, codeHash: string): Promise<boolean> {
+    const row = this.inboxCodes.get(userSub);
+    if (!row || row.used || row.expiresAt <= Date.now() || row.tries >= MFA_INBOX_CODE_TRIES) return false;
+    if (row.codeHash !== codeHash) {
+      row.tries += 1;
+      return false;
+    }
+    row.used = true;
+    return true;
+  }
+
+  async restoreMfaInboxCode(userSub: string, codeHash: string): Promise<void> {
+    const row = this.inboxCodes.get(userSub);
+    if (row?.codeHash === codeHash) row.used = false;
+  }
+
+  async addMfaUndoLink(userSub: string, tokenHash: string, ttlMs: number): Promise<void> {
+    const now = Date.now();
+    const links = new Map([...(this.undoLinks.get(userSub) ?? [])].filter(([, until]) => until > now));
+    links.set(tokenHash, now + ttlMs);
+    this.undoLinks.set(userSub, links);
+  }
+
+  private undoClaims = new Map<string, number>();
+
+  async claimMfaUndoLink(userSub: string, tokenHash: string): Promise<boolean> {
+    const now = Date.now();
+    if ((this.undoLinks.get(userSub)?.get(tokenHash) ?? 0) <= now) return false;
+    const key = `${userSub}:${tokenHash}`;
+    if ((this.undoClaims.get(key) ?? 0) > now - MFA_UNDO_CLAIM_MS) return false;
+    this.undoClaims.set(key, now);
+    return true;
+  }
+
+  async releaseMfaUndoLink(userSub: string, tokenHash: string): Promise<void> {
+    this.undoClaims.delete(`${userSub}:${tokenHash}`);
+  }
+
+  async finishMfaUndo(userSub: string): Promise<void> {
+    this.recoveryCodes.delete(userSub);
+    this.inboxCodes.delete(userSub);
+    this.undoLinks.delete(userSub);
+    for (const org of await this.listUserOrgs(userSub)) this.logAudit(org.id, "mfa.app_off_by_link", "member", userSub, "ok", { actorSub: userSub });
+  }
 
   async replaceMfaRecoveryCodes(userSub: string, codeHashes: string[]): Promise<void> {
     this.recoveryCodes.set(userSub, new Map(codeHashes.map((h) => [h, false])));
@@ -847,6 +938,8 @@ export class MemoryPapaStore implements PapaStore {
   async finishMfaRecovery(userSub: string): Promise<void> {
     // Only the list the spent code came from. A new list made in the same moment has no spent code and stays.
     if ([...(this.recoveryCodes.get(userSub)?.values() ?? [])].some((used) => used)) this.recoveryCodes.delete(userSub);
+    // A link from the set-up of the lost app must not switch the next app off.
+    this.undoLinks.delete(userSub);
     for (const org of await this.listUserOrgs(userSub)) this.logAudit(org.id, "mfa.recovery_code_used", "member", userSub, "ok", { actorSub: userSub });
   }
 
@@ -2067,7 +2160,110 @@ export class PgPapaStore implements PapaStore {
         WHERE user_sub = ${userSub}
           AND created_at <= (SELECT max(created_at) FROM mfa_recovery_codes WHERE user_sub = ${userSub} AND used_at IS NOT NULL)
       `);
+      // A link from the set-up of the lost app must not switch the next app off.
+      await tx.delete(mfaUndoLinks).where(eq(mfaUndoLinks.userSub, userSub));
       await this.auditInEachOrg(tx, userSub, "mfa.recovery_code_used");
+    });
+  }
+
+  /** Runs one person's inbox-code steps one after the other, so two at the same moment cannot both win. */
+  private async withInboxCode<T>(
+    userSub: string,
+    run: (tx: Parameters<Parameters<PapaDb["transaction"]>[0]>[0], row: typeof mfaInboxCodes.$inferSelect | undefined) => Promise<T>,
+  ): Promise<T> {
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`mfa-inbox:${userSub}`}, 0))`);
+      const [row] = await tx.select().from(mfaInboxCodes).where(eq(mfaInboxCodes.userSub, userSub)).limit(1);
+      return run(tx, row);
+    });
+  }
+
+  async issueMfaInboxCode(userSub: string, codeHash: string): Promise<boolean> {
+    return this.withInboxCode(userSub, async (tx, old) => {
+      const now = Date.now();
+      const inWindow = old !== undefined && old.windowStart.getTime() > now - MFA_RECOVERY_WINDOW_MS;
+      if (inWindow && old.sends >= MFA_INBOX_CODE_SENDS) return false;
+      const next = {
+        codeHash,
+        expiresAt: new Date(now + MFA_INBOX_CODE_TTL_MS),
+        tries: 0,
+        used: false,
+        sends: inWindow ? old.sends + 1 : 1,
+        windowStart: inWindow ? old.windowStart : new Date(now),
+      };
+      if (old) await tx.update(mfaInboxCodes).set(next).where(eq(mfaInboxCodes.userSub, userSub));
+      else await tx.insert(mfaInboxCodes).values({ userSub, ...next });
+      return true;
+    });
+  }
+
+  async useMfaInboxCode(userSub: string, codeHash: string): Promise<boolean> {
+    return this.withInboxCode(userSub, async (tx, row) => {
+      if (!row || row.used || row.expiresAt.getTime() <= Date.now() || row.tries >= MFA_INBOX_CODE_TRIES) return false;
+      const right = row.codeHash === codeHash;
+      // The right code ends here, so it works once. A wrong one costs a try.
+      await tx
+        .update(mfaInboxCodes)
+        .set(right ? { used: true } : { tries: row.tries + 1 })
+        .where(eq(mfaInboxCodes.userSub, userSub));
+      return right;
+    });
+  }
+
+  async restoreMfaInboxCode(userSub: string, codeHash: string): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
+      await tx
+        .update(mfaInboxCodes)
+        .set({ used: false })
+        .where(and(eq(mfaInboxCodes.userSub, userSub), eq(mfaInboxCodes.codeHash, codeHash)));
+    });
+  }
+
+  async addMfaUndoLink(userSub: string, tokenHash: string, ttlMs: number): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
+      await tx.delete(mfaUndoLinks).where(and(eq(mfaUndoLinks.userSub, userSub), lt(mfaUndoLinks.expiresAt, new Date())));
+      await tx.insert(mfaUndoLinks).values({ userSub, tokenHash, expiresAt: new Date(Date.now() + ttlMs) });
+    });
+  }
+
+  async claimMfaUndoLink(userSub: string, tokenHash: string): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
+      const now = new Date();
+      // One statement: of two requests at one moment, only one finds the link unclaimed.
+      const rows = await tx
+        .update(mfaUndoLinks)
+        .set({ claimedAt: now })
+        .where(
+          and(
+            eq(mfaUndoLinks.userSub, userSub),
+            eq(mfaUndoLinks.tokenHash, tokenHash),
+            gte(mfaUndoLinks.expiresAt, now),
+            or(isNull(mfaUndoLinks.claimedAt), lt(mfaUndoLinks.claimedAt, new Date(now.getTime() - MFA_UNDO_CLAIM_MS))),
+          ),
+        )
+        .returning({ tokenHash: mfaUndoLinks.tokenHash });
+      return rows.length > 0;
+    });
+  }
+
+  async releaseMfaUndoLink(userSub: string, tokenHash: string): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
+      await tx.update(mfaUndoLinks).set({ claimedAt: null }).where(and(eq(mfaUndoLinks.userSub, userSub), eq(mfaUndoLinks.tokenHash, tokenHash)));
+    });
+  }
+
+  async finishMfaUndo(userSub: string): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
+      await tx.delete(mfaRecoveryCodes).where(eq(mfaRecoveryCodes.userSub, userSub));
+      await tx.delete(mfaInboxCodes).where(eq(mfaInboxCodes.userSub, userSub));
+      await tx.delete(mfaUndoLinks).where(eq(mfaUndoLinks.userSub, userSub));
+      await this.auditInEachOrg(tx, userSub, "mfa.app_off_by_link");
     });
   }
 

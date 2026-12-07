@@ -47,7 +47,8 @@ const API = outputs.ApiUrl;
 const POOL = outputs.UserPoolId;
 const COGNITO = outputs.CognitoDomainUrl;
 
-const email = `e2e-${Date.now()}@example.com`;
+// Papa. mails this person (the inbox code), so the address is one the mail service accepts and drops.
+const email = `success+e2e-owner-${Date.now()}@simulator.amazonses.com`;
 const password = `E2e-${randomBytes(12).toString("base64url")}9aA`;
 // Invites are mailed. The Amazon SES test mailbox takes the mail and does not count against the sending record.
 const simulated = (label) => `success+${label}-${Date.now()}@simulator.amazonses.com`;
@@ -140,6 +141,46 @@ const consoleErrors = [];
 // judges every failed response instead, so those lines are left out here.
 const bareStatus = (m) => /the server responded with a status of \d{3}/.test(m.text());
 page.on("console", (m) => m.type() === "error" && !bareStatus(m) && consoleErrors.push(m.text().slice(0, 200)));
+// The test cannot read an inbox. It proves that Papa. hands the mail to the mail service, then, as the database
+// owner, puts a code or a link of its own in the person's row. Papa. keeps only hashes, so it cannot read theirs.
+function asPerson(userSub, statement, parameters) {
+  const db = ["--resource-arn", outputs.DbClusterArn, "--secret-arn", outputs.DbSecretArn];
+  const tx = aws("rds-data", "begin-transaction", ...db, "--database", "papa").transactionId;
+  const run = (sql, params) =>
+    aws("rds-data", "execute-statement", ...db, "--transaction-id", tx, "--sql", sql, "--parameters", JSON.stringify(params));
+  try {
+    run("SELECT set_config('app.user_sub', :sub, true)", [{ name: "sub", value: { stringValue: userSub } }]);
+    run(statement, parameters.map(([name, stringValue]) => ({ name, value: { stringValue } })));
+    aws("rds-data", "commit-transaction", ...db, "--transaction-id", tx);
+  } catch (err) {
+    aws("rds-data", "rollback-transaction", ...db, "--transaction-id", tx);
+    throw err;
+  }
+}
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+
+/** After "Turn it on": the server wants six digits from the inbox before it makes recovery codes. */
+async function passInboxCode(page, token) {
+  await page.getByRole("heading", { name: "Check your email" }).waitFor({ timeout: 30000 });
+  await page.getByText("We sent 6 digits to your email.").waitFor({ timeout: 30000 });
+  const size = page.viewportSize();
+  for (const width of [320, 390, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 800 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `the inbox code screen scrolls sideways at ${width}px`);
+  }
+  if (size) await page.setViewportSize(size);
+  const sub = jwtClaims(token).sub;
+  const make = (body) => rest(token, "/v1/mfa/recovery-codes", { method: "POST", body: JSON.stringify(body) });
+  const none = await make({});
+  expect(none.status === 403 && (await none.json()).error === "inbox_code_required", `recovery codes with no inbox code -> ${none.status}`);
+  const wrong = await make({ inboxCode: "not-a-code" });
+  expect(wrong.status === 403 && (await wrong.json()).error === "inbox_code_wrong", `recovery codes with a guessed inbox code -> ${wrong.status}`);
+  const code = String(randomBytes(4).readUInt32BE() % 1000000).padStart(6, "0");
+  asPerson(sub, "UPDATE mfa_inbox_codes SET code_hash = :hash, tries = 0 WHERE user_sub = :sub", [["hash", sha256(`inbox:${sub}:${code}`)], ["sub", sub]]);
+  await page.locator("#inbox-code").fill(code);
+  await page.getByRole("button", { name: "Show my recovery codes", exact: true }).click();
+}
+
 /** Settings, then the one row that stands in for the key and invite forms. Returns the heading of the set-up screen. */
 async function openAppSetup(page) {
   const heading = page.getByRole("heading", { name: "Add an authenticator app" });
@@ -249,6 +290,7 @@ try {
     lastCode = totp(secret);
     await page.locator("#mfa-code").fill(lastCode);
     await page.getByRole("button", { name: "Turn it on", exact: true }).click();
+    await passInboxCode(page, token);
     // Ten recovery codes, shown once. The workspace opens only after the person says they saved them.
     await page.getByRole("heading", { name: "Save your recovery codes" }).waitFor({ timeout: 30000 });
     await page.getByTestId("recovery-codes").waitFor({ timeout: 30000 });
@@ -329,6 +371,7 @@ try {
     lastCode = totp(secret);
     await page.locator("#mfa-code").fill(lastCode);
     await page.getByRole("button", { name: "Turn it on", exact: true }).click();
+    await passInboxCode(page, await page.evaluate(() => sessionStorage.getItem("papa.auth.access_token")));
     await page.getByTestId("recovery-codes").waitFor({ timeout: 30000 });
     ownerSecret = secret;
     const fresh = await page.getByTestId("recovery-codes").locator("li").allInnerTexts();
@@ -1214,6 +1257,39 @@ try {
     expect(trail.length >= 2, "the change points are not in Activity");
   });
 
+  await step("mfa: a This was not me link switches the app off, ends every sign-in and asks for a new password, once", async () => {
+    const token = await page.evaluate(() => sessionStorage.getItem("papa.auth.access_token"));
+    const sub = jwtClaims(token).sub;
+    const mine = (await (await rest(token, "/v1/orgs")).json()).orgs[0].id;
+    const undo = (t) => fetch(`${API}/v1/mfa/undo`, { method: "POST", headers: { "content-type": "application/json", origin: new URL(WEB).origin }, body: JSON.stringify({ token: t }) });
+    // The lost-phone form gives one answer, and mails nothing for an app that was confirmed from the inbox.
+    const asked = await fetch(`${API}/v1/mfa/undo-link`, { method: "POST", headers: { "content-type": "application/json", origin: new URL(WEB).origin }, body: JSON.stringify({ email }) });
+    expect(asked.status === 200 && (await asked.text()) === '{"ok":true}', `the lost-phone form -> ${asked.status}`);
+    const link = `${sub}.${randomBytes(32).toString("base64url")}`;
+    expect((await undo(link)).status === 400, "a link Papa. never made was accepted");
+    asPerson(sub, "INSERT INTO mfa_undo_links (user_sub, token_hash, expires_at) VALUES (:sub, :hash, now() + interval '5 minutes')", [["sub", sub], ["hash", sha256(link)]]);
+    const p = await (await browser.newContext()).newPage();
+    try {
+      await p.goto(`${WEB}/not-me#${link}`);
+      expect(!p.url().includes(link), "the link stays in the address bar");
+      await p.getByRole("button", { name: "Switch it off", exact: true }).click();
+      await p.getByRole("heading", { name: "The authenticator app is off" }).waitFor({ timeout: 30000 });
+      await p.getByText("Your old password no longer works.").waitFor({ timeout: 5000 });
+    } finally {
+      await p.context().close();
+    }
+    expect((await undo(link)).status === 400, "a link worked twice");
+    const person = aws("cognito-idp", "admin-get-user", "--user-pool-id", POOL, "--username", email);
+    expect((person.UserMFASettingList ?? []).length === 0, "the app is still on");
+    expect(person.UserStatus === "RESET_REQUIRED", `the old password still works: ${person.UserStatus}`);
+    ownerSecret = null;
+    const shut = await rest(token, `/v1/orgs/${mine}/byok/fal`, { method: "PUT", body: "{}" });
+    expect(shut.status === 403 || shut.status === 401, `after the link the Owner still stores a key -> ${shut.status}`);
+    const left = await rest(token, "/v1/mfa/recovery-codes");
+    expect(left.status === 401 || (await left.json()).remaining === 0, "the recovery codes outlived the link");
+    return { userStatus: person.UserStatus };
+  });
+
   await step("web: sign out returns to demo mode", async () => {
     await page.bringToFront();
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
@@ -1240,7 +1316,14 @@ try {
         } catch (err) {
           problems.push(`put the app back -> ${String(err.stderr ?? err.message).slice(0, 160)}`);
         }
-        const codes = await rest(webToken, "/v1/mfa/recovery-codes", { method: "POST" });
+        // A new app needs the inbox code first. The test puts its own in the row, as in `passInboxCode`.
+        let codes = await rest(webToken, "/v1/mfa/recovery-codes", { method: "POST" });
+        if (codes.status === 403) {
+          const sub = jwtClaims(webToken).sub;
+          await rest(webToken, "/v1/mfa/inbox-code", { method: "POST" });
+          asPerson(sub, "UPDATE mfa_inbox_codes SET code_hash = :hash, tries = 0 WHERE user_sub = :sub", [["hash", sha256(`inbox:${sub}:424242`)], ["sub", sub]]);
+          codes = await rest(webToken, "/v1/mfa/recovery-codes", { method: "POST", body: JSON.stringify({ inboxCode: "424242" }) });
+        }
         if (codes.status >= 300) problems.push(`new codes -> ${codes.status}`);
         res = await remove();
       }

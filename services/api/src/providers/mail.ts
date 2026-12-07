@@ -47,21 +47,71 @@ export function renderInviteMail(mail: InviteMail): { subject: string; text: str
   return { subject, text, html };
 }
 
-export function createSesInviteMailer(options: {
-  region: string;
-  fromAddress: string;
-  configurationSet: string;
-}): InviteMailer {
-  // The invite is saved before the mail goes out, so a slow mail service must not hold the answer.
+/** Mail about a person's authenticator app. `link` is the "This was not me" link. */
+export type MfaMail =
+  | { kind: "inbox_code"; to: string; code: string; link: string }
+  | { kind: "app_added"; to: string; link: string }
+  | { kind: "undo_link"; to: string; link: string };
+
+/** Sends it. It resolves to false when the mail was not handed to the mail service. */
+export type MfaMailer = (mail: MfaMail) => Promise<boolean>;
+
+export function renderMfaMail(mail: MfaMail): { subject: string; text: string; html: string } {
+  const notMe = "This was not me";
+  const subject =
+    mail.kind === "inbox_code"
+      ? `${mail.code} is your Papa. code`
+      : mail.kind === "app_added"
+        ? "An authenticator app was added to your Papa. sign-in"
+        : "Switch off the authenticator app on your Papa. sign-in";
+  const lead =
+    mail.kind === "inbox_code"
+      ? [`Your Papa. code is ${mail.code}. It works for 10 minutes.`, "Somebody is adding an authenticator app to your Papa. sign-in."]
+      : mail.kind === "app_added"
+        ? ["An authenticator app was added to your Papa. sign-in, and recovery codes were made."]
+        : ["Somebody asked to switch off the authenticator app on your Papa. sign-in."];
+  const act =
+    mail.kind === "undo_link"
+      ? "If that was you, open this link. It switches the app off, signs every device out and asks for a new password. It works for 1 hour."
+      : "Not you? Open this link. It switches the app off, signs every device out and asks for a new password. It works for 7 days.";
+  const quiet =
+    mail.kind === "undo_link"
+      ? "If it was not you, ignore this email. Nothing changes."
+      : mail.kind === "inbox_code"
+        ? "If it was you, type the code in Papa. and leave the link alone."
+        : "If it was you, do nothing.";
+  const text = [...lead, "", act, mail.link, "", quiet].join("\n");
+  const html = [
+    '<div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;font-size:16px;line-height:1.5;color:#191B19">',
+    ...lead.map((line) => `<p>${escapeHtml(line)}</p>`),
+    `<p style="color:#5b5f5b;font-size:14px">${escapeHtml(act)}</p>`,
+    `<p><a href="${escapeHtml(mail.link)}" style="display:inline-block;padding:12px 20px;border-radius:999px;background:#0B0C0B;color:#FBFAF7;text-decoration:none">${mail.kind === "undo_link" ? "Switch it off" : notMe}</a></p>`,
+    `<p style="color:#5b5f5b;font-size:14px">${escapeHtml(quiet)}</p>`,
+    "</div>",
+  ].join("");
+  return { subject, text, html };
+}
+
+export function createSesMfaMailer(options: { region: string; fromAddress: string; configurationSet: string }): MfaMailer {
+  const send = createSesSender(options);
+  return async (mail) => send(mail.to, renderMfaMail(mail), "mfa_mail_failed");
+}
+
+export function createSesInviteMailer(options: { region: string; fromAddress: string; configurationSet: string }): InviteMailer {
+  const send = createSesSender(options);
+  return async (mail) => send(mail.to, renderInviteMail(mail), "invite_mail_failed");
+}
+
+function createSesSender(options: { region: string; fromAddress: string; configurationSet: string }) {
+  // The row is saved before the mail goes out, so a slow mail service must not hold the answer.
   const client = new SESv2Client({ region: options.region, maxAttempts: 2 });
-  return async (mail) => {
-    const { subject, text, html } = renderInviteMail(mail);
+  return async (to: string, { subject, text, html }: { subject: string; text: string; html: string }, faultName: string) => {
     try {
       await client.send(
         new SendEmailCommand({
           FromEmailAddress: `Papa. <${options.fromAddress}>`,
           ReplyToAddresses: [options.fromAddress],
-          Destination: { ToAddresses: [mail.to] },
+          Destination: { ToAddresses: [to] },
           ConfigurationSetName: options.configurationSet,
           Content: {
             Simple: {
@@ -74,8 +124,8 @@ export function createSesInviteMailer(options: {
       );
       return true;
     } catch (err) {
-      // The name of the fault only: the address and the link stay out of the log.
-      console.error("invite_mail_failed", err instanceof Error ? err.name : "unknown");
+      // The name of the fault only: the address, the code and the link stay out of the log.
+      console.error(faultName, err instanceof Error ? err.name : "unknown");
       return false;
     }
   };

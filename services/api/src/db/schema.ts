@@ -313,6 +313,30 @@ export const mfaRecoveryCodes = pgTable(
   (t) => [primaryKey({ columns: [t.userSub, t.codeHash] })],
 );
 
+/** One open inbox code per person: the policy reads app.user_sub. */
+export const mfaInboxCodes = pgTable("mfa_inbox_codes", {
+  userSub: text("user_sub").primaryKey(),
+  codeHash: text("code_hash").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  tries: integer("tries").notNull().default(0),
+  used: boolean("used").notNull().default(false),
+  sends: integer("sends").notNull().default(1),
+  windowStart: timestamp("window_start", { withTimezone: true }).defaultNow().notNull(),
+});
+
+/** A "This was not me" link, by its hash: the policy reads app.user_sub. */
+export const mfaUndoLinks = pgTable(
+  "mfa_undo_links",
+  {
+    userSub: text("user_sub").notNull(),
+    tokenHash: text("token_hash").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
+  },
+  (t) => [primaryKey({ columns: [t.userSub, t.tokenHash] })],
+);
+
 /** One row per try of the "lost your phone" form: the policy reads app.recovery_email_hash. */
 export const mfaRecoveryAttempts = pgTable("mfa_recovery_attempts", {
   emailHash: text("email_hash").notNull(),

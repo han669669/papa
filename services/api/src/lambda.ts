@@ -8,7 +8,7 @@ import { createApp } from "./app.js";
 import { createCognitoMfaChecker, createCognitoMfaRecovery } from "./auth/mfa.js";
 import { createKmsOAuthSealer } from "./auth/oauth.js";
 import { createAppClientReader } from "./auth/app-clients.js";
-import { createSesInviteMailer } from "./providers/mail.js";
+import { createSesInviteMailer, createSesMfaMailer } from "./providers/mail.js";
 import { createDataApiDb } from "./db/rls.js";
 import { createAwsKmsVault } from "./security/kms-vault.js";
 import { PgPapaStore } from "./store/repository.js";
@@ -72,6 +72,10 @@ const app = createApp({
     // No configuration set, no mail: the set is what suppresses bounced addresses and needs TLS.
     mailFromAddress && mailConfigurationSet && webAppUrl
       ? createSesInviteMailer({ region, fromAddress: mailFromAddress, configurationSet: mailConfigurationSet })
+      : undefined,
+  sendMfaMail:
+    mailFromAddress && mailConfigurationSet && webAppUrl
+      ? createSesMfaMailer({ region, fromAddress: mailFromAddress, configurationSet: mailConfigurationSet })
       : undefined,
   enqueueRender:
     sfn && renderStateMachineArn

@@ -560,7 +560,13 @@ function handler(event) {
     // authenticator app off for a person with a recovery code. This pool only.
     apiFunction.addToRolePolicy(
       new iam.PolicyStatement({
-        actions: ["cognito-idp:AdminGetUser", "cognito-idp:AdminSetUserMFAPreference"],
+        actions: [
+          "cognito-idp:AdminGetUser",
+          "cognito-idp:AdminSetUserMFAPreference",
+          // The "This was not me" link: end every sign-in and ask for a new password.
+          "cognito-idp:AdminUserGlobalSignOut",
+          "cognito-idp:AdminResetUserPassword",
+        ],
         resources: [userPool.userPoolArn],
       }),
     );

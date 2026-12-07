@@ -4,7 +4,7 @@ import { Logo } from "@/components/Logo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { SIGN_IN_SETTINGS_SCOPE } from "@/lib/api-client";
+import { ApiRequestError, SIGN_IN_SETTINGS_SCOPE } from "@/lib/api-client";
 
 /** The claims of an access token. Read for display and routing only: the sign-in service checks the token itself. */
 function claimsOf(token: string): { iss?: string; scope?: string } {
@@ -59,8 +59,10 @@ async function signInService(token: string, action: string, body: Record<string,
  */
 export function MfaSetup(props: {
   accessToken: string;
-  /** Makes ten new recovery codes. The old ones stop working. */
-  makeCodes: () => Promise<string[]>;
+  /** Makes ten new recovery codes. The old ones stop working. The first codes of an app need the inbox code. */
+  makeCodes: (inboxCode?: string) => Promise<string[]>;
+  /** Mails the inbox code to the person. */
+  sendInboxCode: () => Promise<void>;
   /** The authenticator app is on already: show new recovery codes only. */
   codesOnly?: boolean;
   onDone: () => void;
@@ -73,12 +75,25 @@ export function MfaSetup(props: {
   const [codes, setCodes] = useState<string[] | null>(null);
   const [codesFailed, setCodesFailed] = useState(false);
   const [showCodes, setShowCodes] = useState(codesOnly);
+  // A new app: the server wants six digits from the inbox first. null: not asked for.
+  const [inbox, setInbox] = useState<"sending" | "sent" | "failed" | "too_many" | null>(null);
+  const { sendInboxCode } = props;
+  const sendCode = useCallback(() => {
+    setInbox("sending");
+    sendInboxCode().then(
+      () => setInbox("sent"),
+      (err: unknown) => setInbox(err instanceof ApiRequestError && err.code === "rate_limited" ? "too_many" : "failed"),
+    );
+  }, [sendInboxCode]);
   const loadCodes = useCallback(() => {
     setCodesFailed(false);
     makeCodes()
       .then(setCodes)
-      .catch(() => setCodesFailed(true));
-  }, [makeCodes]);
+      .catch((err: unknown) => {
+        if (err instanceof ApiRequestError && err.code === "inbox_code_required") sendCode();
+        else setCodesFailed(true);
+      });
+  }, [makeCodes, sendCode]);
   const codesAsked = useRef(false);
   useEffect(() => {
     if (!showCodes || codesAsked.current) return;
@@ -182,7 +197,9 @@ export function MfaSetup(props: {
             </>
           )}
 
-          {showCodes ? (
+          {showCodes && inbox && !codes ? (
+            <InboxCode state={inbox} makeCodes={makeCodes} onCodes={setCodes} onSendAgain={sendCode} />
+          ) : showCodes ? (
             <RecoveryCodes codes={codes} failed={codesFailed} onRetry={loadCodes} onDone={props.onDone} />
           ) : redirecting ? (
             <p className="text-sm text-muted-foreground">One moment</p>
@@ -250,6 +267,87 @@ export function MfaSetup(props: {
         </main>
       </div>
     </div>
+  );
+}
+
+/** Six digits from the person's inbox, before the recovery codes of a new app. A stranger with only the password cannot read them. */
+function InboxCode(props: {
+  state: "sending" | "sent" | "failed" | "too_many";
+  makeCodes: (inboxCode?: string) => Promise<string[]>;
+  onCodes: (codes: string[]) => void;
+  onSendAgain: () => void;
+}) {
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  return (
+    <form
+      className="flex flex-col gap-6"
+      onSubmit={(e) => {
+        e.preventDefault();
+        setBusy(true);
+        setNote(null);
+        props.makeCodes(code).then(props.onCodes, (err: unknown) => {
+          setBusy(false);
+          setNote(
+            err instanceof ApiRequestError && err.code === "inbox_code_wrong"
+              ? "That code did not match or is too old. Send a new one."
+              : err instanceof ApiRequestError
+                ? "That did not work. Try again."
+                : "No connection. Try again.",
+          );
+        });
+      }}
+    >
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground">Check your email</h1>
+        <p className="mt-2 text-sm text-muted-foreground" role={props.state === "failed" || props.state === "too_many" ? "alert" : undefined}>
+          {props.state === "sending"
+            ? "Sending a code to your email"
+            : props.state === "failed"
+              ? "We could not send the code. Send it again."
+              : props.state === "too_many"
+                ? "Too many codes. Try again in an hour."
+                : "We sent 6 digits to your email. This proves the app is yours. They work for 10 minutes."}
+        </p>
+      </div>
+      <div className="flex flex-col gap-2">
+        <Label htmlFor="inbox-code">Code from your email</Label>
+        <Input
+          id="inbox-code"
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          pattern="[0-9]{6}"
+          maxLength={6}
+          value={code}
+          onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+          className="h-11 font-mono tracking-[0.3em]"
+          aria-invalid={note ? true : undefined}
+          aria-describedby={note ? "inbox-note" : undefined}
+        />
+        {note && (
+          <p id="inbox-note" role="alert" className="text-sm text-destructive">
+            {note}
+          </p>
+        )}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" disabled={busy || code.length !== 6}>
+          {busy ? "Checking" : "Show my recovery codes"}
+        </Button>
+        <Button type="button" variant="secondary" 
+          disabled={props.state === "sending" || props.state === "too_many"}
+          onClick={() => {
+            // The new code ends the old one, so the old digits would only cost a try.
+            setCode("");
+            setNote(null);
+            props.onSendAgain();
+          }}
+        >
+          Send again
+        </Button>
+      </div>
+    </form>
   );
 }
 

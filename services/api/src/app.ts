@@ -35,10 +35,24 @@ import {
   StoreByokKeyInputSchema,
   UpdateBrandInputSchema,
 } from "@papa/domain";
-import { hashRecoveryCode, MfaRequiredError, newRecoveryCodes, RecoveryCodesRequiredError, type MfaChecker, type MfaRecovery } from "./auth/mfa.js";
+import {
+  hashInboxCode,
+  hashRecoveryCode,
+  MfaRequiredError,
+  newInboxCode,
+  newRecoveryCodes,
+  newUndoToken,
+  readUndoToken,
+  RecoveryCodesRequiredError,
+  UNDO_LINK_ANSWER_MS,
+  UNDO_LINK_ASKED_TTL_MS,
+  UNDO_LINK_TTL_MS,
+  type MfaChecker,
+  type MfaRecovery,
+} from "./auth/mfa.js";
 import { appLinkOf, appOfRequest, mountOAuthLayer, type OAuthLayerConfig } from "./auth/oauth.js";
 import { handleMcpMessage } from "./mcp/server.js";
-import type { InviteMailer } from "./providers/mail.js";
+import type { InviteMailer, MfaMailer } from "./providers/mail.js";
 import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
 import { SlugConflictError, type PapaStore } from "./store/repository.js";
 import {
@@ -122,6 +136,14 @@ export interface AppConfig {
   exportStorage?: ExportStorage;
   /** Sends the invite by email. Without it, the person who invites copies the link. */
   sendInviteMail?: InviteMailer;
+  /**
+   * Sends the inbox code and the "This was not me" link. With it, `mfaRecovery` and `webAppUrl`, the first
+   * recovery codes of an authenticator app need a code from the person's inbox. A stage with no mail cannot
+   * ask for one, so it makes the codes without it.
+   */
+  sendMfaMail?: MfaMailer;
+  /** For tests: the least time the lost-phone link form takes to answer. */
+  undoLinkAnswerMs?: number;
   /** Address of the workspace app, with no slash at the end. The link in an invite email starts with it. */
   webAppUrl?: string;
 }
@@ -395,6 +417,23 @@ export function createApp(config: AppConfig) {
     return c.json({ orgs: await store.listUserOrgs(user.sub) });
   });
 
+  // The inbox proof needs the mail, the person's address and the address of the web app. See `sendMfaMail`.
+  const inbox =
+    store && config.sendMfaMail && config.mfaRecovery && config.webAppUrl
+      ? {
+          /** Makes a "This was not me" link and mails it. False when the mail did not go out. */
+          async mailLink(userSub: string, kind: "inbox_code" | "app_added" | "undo_link", ttlMs: number, code = ""): Promise<boolean> {
+            const to = await config.mfaRecovery!.findEmail(userSub);
+            if (!to) return false;
+            const token = newUndoToken(userSub);
+            await store.addMfaUndoLink(userSub, readUndoToken(token)!.tokenHash, ttlMs);
+            // The token is after the "#": a browser does not send that part to any server, so it stays out of logs.
+            const link = `${config.webAppUrl}/not-me#${token}`;
+            return config.sendMfaMail!(kind === "inbox_code" ? { kind, to, code, link } : { kind, to, link });
+          },
+        }
+      : null;
+
   app.get("/v1/mfa/recovery-codes", async (c) => {
     const user = await requireUser(c.req.header("authorization"));
     if (!user) return c.json({ error: "unauthorized" }, 401);
@@ -417,9 +456,105 @@ export function createApp(config: AppConfig) {
     if (!(await config.hasMfa(user.sub))) {
       return c.json({ error: "mfa_not_on", message: "Set up an authenticator app first." }, 409);
     }
+    // The first codes of an app need a code from the inbox: a stranger with only the password cannot read it, and
+    // keys, AI apps and people need the codes. A person who still has codes proved the inbox at set-up.
+    const first = inbox !== null && (await store.countMfaRecoveryCodes(user.sub)) === 0;
+    let inboxHash: string | null = null;
+    if (first) {
+      const body = (await c.req.json().catch(() => null)) as { inboxCode?: unknown } | null;
+      const typed = typeof body?.inboxCode === "string" ? body.inboxCode : "";
+      if (!typed) return c.json({ error: "inbox_code_required", message: "Type the code we sent to your email." }, 403);
+      inboxHash = typed.length > 32 ? null : hashInboxCode(user.sub, typed);
+      if (!inboxHash || !(await store.useMfaInboxCode(user.sub, inboxHash))) {
+        return c.json({ error: "inbox_code_wrong", message: "That code did not match or is too old. Ask for a new one." }, 403);
+      }
+    }
     const codes = newRecoveryCodes();
-    await store.replaceMfaRecoveryCodes(user.sub, codes.map((code) => hashRecoveryCode(user.sub, code)));
+    try {
+      await store.replaceMfaRecoveryCodes(user.sub, codes.map((code) => hashRecoveryCode(user.sub, code)));
+    } catch (err) {
+      if (inboxHash) await store.restoreMfaInboxCode(user.sub, inboxHash).catch(() => undefined);
+      throw err;
+    }
+    // The person learns of it even when a stranger read the code from a lock screen. A fault must not lose the codes.
+    if (first && inbox) await inbox.mailLink(user.sub, "app_added", UNDO_LINK_TTL_MS).catch((err: unknown) => console.error(err));
     return c.json({ codes });
+  });
+
+  // Sends the six digits. Only for an app that has no recovery codes yet: that is a new app.
+  app.post("/v1/mfa/inbox-code", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    if (!store || !config.hasMfa || !inbox) return c.json({ error: "service_unavailable" }, 503);
+    config.hasMfa.forget?.(user.sub);
+    if (!(await config.hasMfa(user.sub))) {
+      return c.json({ error: "mfa_not_on", message: "Set up an authenticator app first." }, 409);
+    }
+    if ((await store.countMfaRecoveryCodes(user.sub)) > 0) {
+      return c.json({ error: "not_needed", message: "You have recovery codes already." }, 409);
+    }
+    const code = newInboxCode();
+    if (!(await store.issueMfaInboxCode(user.sub, hashInboxCode(user.sub, code)))) {
+      return c.json({ error: "rate_limited", message: "Too many codes. Try again in an hour." }, 429);
+    }
+    if (!(await inbox.mailLink(user.sub, "inbox_code", UNDO_LINK_TTL_MS, code))) {
+      return c.json({ error: "mail_failed", message: "We could not send the email. Try again." }, 502);
+    }
+    return c.json({ sent: true });
+  });
+
+  // No sign-in. For a person who is asked for a code of an app they never added: a stranger with the password
+  // can add one at the sign-in service and never come to Papa. Only an app with no recovery codes: that app was
+  // never confirmed from the inbox, so the inbox may undo it. One answer for every address.
+  app.post("/v1/mfa/undo-link", async (c) => {
+    if (!store || !config.hasMfa || !inbox || !config.mfaRecovery) return c.json({ error: "service_unavailable" }, 503);
+    const body = (await c.req.json().catch(() => null)) as { email?: unknown } | null;
+    const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+    if (!email || email.length > 320 || !email.includes("@")) {
+      return c.json({ error: "invalid_request", message: "Give the email." }, 400);
+    }
+    // Its own count: a stranger who fills this form must not use up the person's tries with a recovery code.
+    if (!(await store.allowMfaRecoveryAttempt(createHash("sha256").update(`undo-link:${email}`).digest("hex")))) {
+      return c.json({ error: "rate_limited", message: "Too many tries. Try again in an hour." }, 429);
+    }
+    const answerAt = Date.now() + (config.undoLinkAnswerMs ?? UNDO_LINK_ANSWER_MS);
+    try {
+      const userSub = await config.mfaRecovery.findUserSub(email);
+      if (userSub) {
+        config.hasMfa.forget?.(userSub);
+        if ((await config.hasMfa(userSub)) && (await store.countMfaRecoveryCodes(userSub)) === 0) {
+          await inbox.mailLink(userSub, "undo_link", UNDO_LINK_ASKED_TTL_MS);
+        }
+      }
+    } catch (err) {
+      // One answer for every address, a fault included.
+      console.error("mfa_undo_link_failed", err instanceof Error ? err.name : "unknown");
+    }
+    await new Promise((done) => setTimeout(done, Math.max(0, answerAt - Date.now())));
+    return c.json({ ok: true });
+  });
+
+  // No sign-in: the link is the proof. It is 32 random bytes, kept as a hash, and ends here.
+  app.post("/v1/mfa/undo", async (c) => {
+    if (!store || !config.mfaRecovery) return c.json({ error: "service_unavailable" }, 503);
+    const body = (await c.req.json().catch(() => null)) as { token?: unknown } | null;
+    const link = typeof body?.token === "string" ? readUndoToken(body.token) : null;
+    // Claimed in one statement, so two requests at one moment do not both run.
+    if (!link || !(await store.claimMfaUndoLink(link.userSub, link.tokenHash))) {
+      return c.json({ error: "link_refused", message: "This link is used or too old." }, 400);
+    }
+    try {
+      // The password and the sign-ins first, the app last: a fault never leaves the old password good with no app.
+      // Each step can run twice with no harm, and the link ends only after them.
+      const newPasswordAsked = await config.mfaRecovery.lockOutStrangers(link.userSub);
+      await config.mfaRecovery.switchOff(link.userSub);
+      config.hasMfa?.forget?.(link.userSub);
+      await store.finishMfaUndo(link.userSub);
+      return c.json({ ok: true, newPasswordAsked });
+    } catch (err) {
+      await store.releaseMfaUndoLink(link.userSub, link.tokenHash).catch(() => undefined);
+      throw err;
+    }
   });
 
   // No sign-in: the person cannot sign in without the app they lost. A code only switches the app off;
