@@ -197,7 +197,7 @@ async function openAppSetup(page) {
 
 // Before the authenticator app and its codes exist, the API refuses an Owner by design.
 // A page load can drop a body before it is read, so the steps also say when the Owner is expected to be refused.
-const MFA_REFUSALS = new Set(["mfa_required", "recovery_codes_required"]);
+const MFA_REFUSALS = new Set(["mfa_required", "recovery_codes_required", "inbox_code_required"]);
 let ownerRefused = true;
 const responseChecks = [];
 page.on("response", (r) => responseChecks.push(judgeResponse(r)));
@@ -1271,8 +1271,11 @@ try {
     const p = await (await browser.newContext()).newPage();
     try {
       await p.goto(`${WEB}/not-me#${link}`);
+      // The page takes the link out of the address bar when it draws, so wait for the button first.
+      const off = p.getByRole("button", { name: "Switch it off", exact: true });
+      await off.waitFor({ timeout: 30000 });
       expect(!p.url().includes(link), "the link stays in the address bar");
-      await p.getByRole("button", { name: "Switch it off", exact: true }).click();
+      await off.click();
       await p.getByRole("heading", { name: "The authenticator app is off" }).waitFor({ timeout: 30000 });
       await p.getByText("Your old password no longer works.").waitFor({ timeout: 5000 });
     } finally {
