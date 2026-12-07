@@ -351,7 +351,7 @@ function InboxCode(props: {
   );
 }
 
-/** Ten one-time codes, shown once. A person who loses the phone types one on the "Lost your phone?" page. */
+/** Ten one-time codes, shown once. A person who loses the phone types one on the "2FA Reset" page. */
 function RecoveryCodes(props: { codes: string[] | null; failed: boolean; onRetry: () => void; onDone: () => void }) {
   const { codes } = props;
   const [copied, setCopied] = useState(false);

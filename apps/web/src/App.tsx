@@ -27,6 +27,7 @@ import {
   Trash2,
   WifiOff,
 } from "lucide-react";
+import { Dropdown } from "@/components/Dropdown";
 import { Badge } from "@/components/ui/badge";
 import { Banner, BannerDescription, BannerTitle } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -2237,7 +2238,7 @@ export function App() {
       {/* Studio Top Bar */}
       <header className="sticky top-0 z-30 bg-[#0B0C0B] text-[#FBFAF7]">
         <div className="relative mx-auto flex min-h-16 max-w-[1320px] flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 sm:px-8">
-          <div className="flex min-w-0 items-center gap-3">
+          <div className="flex min-w-0 flex-1 basis-0 items-center gap-3 md:flex-none md:basis-auto">
             <a
               href="/"
               aria-label="Papa. Studio"
@@ -2251,22 +2252,19 @@ export function App() {
             </a>
 
             {brands.length > 0 && (
-              <select
-                aria-label="Active brand"
+              <Dropdown
+                dark
+                ariaLabel="Active brand"
                 value={selectedBrand?.id ?? ""}
-                onChange={(e) => {
-                  setActiveBrandId(e.target.value);
-                  setProductBrandId(e.target.value);
-                  setFactBrandId(e.target.value);
+                onChange={(v) => {
+                  setActiveBrandId(v);
+                  setProductBrandId(v);
+                  setFactBrandId(v);
                 }}
-                className="h-9 max-w-[170px] appearance-none truncate rounded-full border-0 bg-[rgba(38,38,35,0.8)] bg-[url('data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2012%2012%22%20fill=%22none%22%20stroke=%22%23FBFAF7%22%20stroke-width=%221.5%22%20stroke-linecap=%22round%22%20stroke-linejoin=%22round%22%3E%3Cpath%20d=%22M3%204.5l3%203%203-3%22/%3E%3C/svg%3E')] bg-[length:12px_12px] bg-[right_12px_center] bg-no-repeat pl-3.5 pr-9 text-[13px] text-[#FBFAF7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
-              >
-                {brands.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
+                options={brands.map((b) => ({ value: b.id, label: b.name }))}
+                className="max-w-[170px]"
+                triggerClassName="rounded-full"
+              />
             )}
           </div>
 
@@ -2299,8 +2297,9 @@ export function App() {
             })}
           </nav>
 
-          <div className="flex items-center gap-3">
-            <span className="inline-flex items-center gap-1.5 text-[13px] text-[#FBFAF7]/60">
+          <div className="flex shrink-0 items-center gap-3">
+            {/* On a phone the Sign in or Sign out button already says which it is. */}
+            <span className="hidden items-center gap-1.5 text-[13px] text-[#FBFAF7]/60 min-[480px]:inline-flex">
               <span
                 aria-hidden="true"
                 className={`h-1.5 w-1.5 rounded-full ${isLiveConnected ? "bg-[#4ADE80]" : "bg-[#FBFAF7]/50"}`}
@@ -2308,11 +2307,6 @@ export function App() {
               {isLiveConnected ? "Live" : "Demo"}
             </span>
 
-            {liveConfig && !accessToken && (
-              <a href="/recover" className="inline-flex min-h-11 items-center text-[13px] text-[#FBFAF7]/60 underline-offset-4 hover:text-[#FBFAF7] hover:underline">
-                Lost your phone?
-              </a>
-            )}
             {liveConfig && !accessToken && (
               <button
                 type="button"
@@ -2614,92 +2608,74 @@ export function App() {
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div className="space-y-1.5">
                       <Label htmlFor="batch-treatment">Kind of ad</Label>
-                      <select
+                      <Dropdown
                         id="batch-treatment"
                         value={batchTreatment}
-                        onChange={(e) => setBatchTreatment(e.target.value as Treatment)}
-                        className="flex h-9 w-full rounded-[10px] border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                      >
-                        <option value="wild">Image only</option>
-                        <option value="headline">Image with headline</option>
-                      </select>
+                        onChange={(v) => setBatchTreatment(v as Treatment)}
+                        options={[
+                          { value: "wild", label: "Image only" },
+                          { value: "headline", label: "Image with headline" },
+                        ]}
+                      />
                     </div>
 
                     {isLiveConnected && (
                       <div className="space-y-1.5">
                         <Label htmlFor="batch-look">Look</Label>
-                        <select
+                        <Dropdown
                           id="batch-look"
                           value={batchLook}
-                          onChange={(e) => setBatchLook(e.target.value as Look)}
-                          className="flex h-9 w-full rounded-[10px] border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        >
-                          {LOOK_OPTIONS.map(([value, label]) => (
-                            <option key={value} value={value}>
-                              {label}
-                            </option>
-                          ))}
-                        </select>
+                          onChange={(v) => setBatchLook(v as Look)}
+                          options={LOOK_OPTIONS.map(([value, label]) => ({ value, label }))}
+                        />
                       </div>
                     )}
 
                     {!isLiveConnected && (
                       <div className="space-y-1.5">
                         <Label htmlFor="batch-preset">Drafts</Label>
-                        <select
+                        <Dropdown
                           id="batch-preset"
                           value={batchPreset}
-                          onChange={(e) =>
-                            setBatchPreset(e.target.value as "focused" | "standard" | "expanded")
-                          }
-                          className="flex h-9 w-full rounded-[10px] border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        >
-                          <option value="focused">2 (1 idea)</option>
-                          <option value="standard">6 (3 ideas)</option>
-                          <option value="expanded">10 (5 ideas)</option>
-                        </select>
+                          onChange={(v) => setBatchPreset(v as "focused" | "standard" | "expanded")}
+                          options={[
+                            { value: "focused", label: "2 (1 idea)" },
+                            { value: "standard", label: "6 (3 ideas)" },
+                            { value: "expanded", label: "10 (5 ideas)" },
+                          ]}
+                        />
                       </div>
                     )}
                   </div>
 
                   <div className="space-y-1.5">
                     <Label htmlFor="batch-product">Product</Label>
-                    <select
+                    <Dropdown
                       id="batch-product"
-                      value={batchProductId}
-                      onChange={(e) => setBatchProductId(e.target.value)}
-                      className="flex h-9 w-full rounded-[10px] border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      {brandProducts.length === 0 ? (
-                        <option value="">Add a product in Brands first</option>
-                      ) : (
-                        brandProducts.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name}
-                          </option>
-                        ))
-                      )}
-                    </select>
+                      value={brandProducts.length === 0 ? "" : batchProductId}
+                      onChange={setBatchProductId}
+                      options={
+                        brandProducts.length === 0
+                          ? [{ value: "", label: "Add a product in Brands first" }]
+                          : brandProducts.map((p) => ({ value: p.id, label: p.name }))
+                      }
+                    />
                   </div>
 
                   {isLiveConnected && (
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div className="space-y-1.5 sm:col-span-2">
                         <Label htmlFor="batch-campaign">Campaign</Label>
-                        <select
+                        <Dropdown
                           id="batch-campaign"
                           value={productCampaigns.some((c) => c.id === batchCampaign) || batchCampaign === NEW_CAMPAIGN ? batchCampaign : ""}
-                          onChange={(e) => setBatchCampaign(e.target.value)}
-                          className="flex h-9 w-full rounded-[10px] border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        >
-                          <option value="">No campaign</option>
-                          {productCampaigns.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name} ({marketLabel(c.targetMarket)})
-                            </option>
-                          ))}
-                          <option value={NEW_CAMPAIGN}>New campaign</option>
-                        </select>
+                          onChange={setBatchCampaign}
+                          options={[
+                            { value: "", label: "No campaign" },
+                            ...productCampaigns.map((c) => ({ value: c.id, label: `${c.name} (${marketLabel(c.targetMarket)})` })),
+                            { value: NEW_CAMPAIGN, label: "New campaign" },
+                          ]}
+                        />
                       </div>
                       {batchCampaign === NEW_CAMPAIGN && (
                         <>
@@ -2717,18 +2693,12 @@ export function App() {
                           </div>
                           <div className="space-y-1.5">
                             <Label htmlFor="campaign-market">Where the ads run</Label>
-                            <select
+                            <Dropdown
                               id="campaign-market"
                               value={campaignMarket}
-                              onChange={(e) => setCampaignMarket(e.target.value as TargetMarket)}
-                              className="flex h-9 w-full rounded-[10px] border border-input bg-card px-3 text-[13px] text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                            >
-                              {MARKET_OPTIONS.map(([value, label]) => (
-                                <option key={value} value={value}>
-                                  {label}
-                                </option>
-                              ))}
-                            </select>
+                              onChange={(v) => setCampaignMarket(v as TargetMarket)}
+                              options={MARKET_OPTIONS.map(([value, label]) => ({ value, label }))}
+                            />
                           </div>
                         </>
                       )}
@@ -3102,8 +3072,8 @@ export function App() {
                           )}
                         </div>
 
-                        <form onSubmit={(e) => void handleAddVisualRef(e)} className="grid gap-2.5 sm:grid-cols-12">
-                          <div className="min-w-0 sm:col-span-4">
+                        <form onSubmit={(e) => void handleAddVisualRef(e)} className="grid gap-2.5 sm:grid-cols-2">
+                          <div className="min-w-0">
                             <Input
                               dir="auto"
                               value={refLabel}
@@ -3112,36 +3082,30 @@ export function App() {
                               required
                             />
                           </div>
-                          <div className="min-w-0 sm:col-span-3">
-                            <select
+                          <div className="min-w-0">
+                            <Dropdown
+                              ariaLabel="Product"
                               value={refProductId}
-                              onChange={(e) => setRefProductId(e.target.value)}
-                              aria-label="Product"
-                              className="h-9 w-full min-w-0 rounded-lg border border-input bg-card px-2.5 text-[13px]"
-                            >
-                              {refKind === "logo" && <option value="">All products</option>}
-                              {brandProducts.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  {p.name}
-                                </option>
-                              ))}
-                            </select>
+                              onChange={setRefProductId}
+                              options={[
+                                ...(refKind === "logo" ? [{ value: "", label: "All products" }] : []),
+                                ...brandProducts.map((p) => ({ value: p.id, label: p.name })),
+                              ]}
+                            />
                           </div>
-                          <div className="min-w-0 sm:col-span-2">
-                            <select
+                          <div className="min-w-0">
+                            <Dropdown
+                              ariaLabel="Photo type"
                               value={refKind}
-                              onChange={(e) =>
-                                setRefKind(e.target.value as "product_lock" | "packaging" | "logo")
-                              }
-                              aria-label="Photo type"
-                              className="h-9 w-full min-w-0 rounded-lg border border-input bg-card px-2.5 text-[13px]"
-                            >
-                              <option value="product_lock">Product photo</option>
-                              <option value="packaging">Packaging</option>
-                              <option value="logo">Logo</option>
-                            </select>
+                              onChange={(v) => setRefKind(v as "product_lock" | "packaging" | "logo")}
+                              options={[
+                                { value: "product_lock", label: "Product photo" },
+                                { value: "packaging", label: "Packaging" },
+                                { value: "logo", label: "Logo" },
+                              ]}
+                            />
                           </div>
-                          <div className="min-w-0 sm:col-span-3">
+                          <div className="min-w-0">
                             <input
                               ref={refFileInputRef}
                               type="file"
@@ -3150,7 +3114,7 @@ export function App() {
                               className="block w-full min-w-0 text-[11px] text-muted-foreground file:mr-2 file:rounded-md file:border file:border-border file:bg-secondary file:px-2 file:py-1.5 file:text-[11px] file:font-medium"
                             />
                           </div>
-                          <div className="sm:col-span-12 flex justify-end">
+                          <div className="flex justify-end sm:col-span-2">
                             <Button type="submit" variant="primary" size="default">
                               Upload
                             </Button>
@@ -3255,18 +3219,12 @@ export function App() {
                     <Label htmlFor="share-batch-select" className="text-[12px] text-muted-foreground">
                       Brief
                     </Label>
-                    <select
+                    <Dropdown
                       id="share-batch-select"
                       value={selectedBatchId || batches[0]?.id || ""}
-                      onChange={(e) => setSelectedBatchId(e.target.value)}
-                      className="h-8 rounded-[10px] border border-input bg-card px-2.5 text-[12px] text-foreground shadow-xs"
-                    >
-                      {batches.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.title}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setSelectedBatchId}
+                      options={batches.map((b) => ({ value: b.id, label: b.title }))}
+                    />
                   </div>
                 )}
               </div>
@@ -3670,20 +3628,16 @@ export function App() {
                     required
                     className="min-w-0 flex-1"
                   />
-                  <select
-                    aria-label="Role"
+                  <Dropdown
+                    ariaLabel="Role"
                     value={shownInviteRole}
-                    onChange={(e) => setInviteRole(e.target.value as MemberRole)}
-                    className="h-11 shrink-0 rounded-full border border-border bg-card px-4 text-[14px]"
-                  >
-                    {(["member", "admin", "owner"] as const)
+                    onChange={(v) => setInviteRole(v as MemberRole)}
+                    options={(["member", "admin", "owner"] as const)
                       .filter((r) => canManage(yourRole, r))
-                      .map((r) => (
-                        <option key={r} value={r}>
-                          {ROLE_LABELS[r]}
-                        </option>
-                      ))}
-                  </select>
+                      .map((r) => ({ value: r, label: ROLE_LABELS[r] }))}
+                    className="w-40 shrink-0"
+                    triggerClassName="h-11 rounded-full"
+                  />
                   <Button type="submit" variant="primary" size="default" leadingIcon={Link2}>
                     Send invite
                   </Button>
@@ -3699,25 +3653,21 @@ export function App() {
                     </p>
                     <div className="flex shrink-0 items-center gap-1.5">
                       {canManage(yourRole, m.role) ? (
-                        <select
-                          aria-label={`Role of ${m.email}`}
+                        <Dropdown
+                          ariaLabel={`Role of ${m.email}`}
                           value={m.role}
-                          onChange={(e) => void handleSetRole(m.userSub, e.target.value as MemberRole)}
-                          className="h-9 rounded-full border border-border bg-card px-3 text-[13px]"
-                        >
-                          {m.role === "client_reviewer" && (
-                            <option value="client_reviewer" disabled>
-                              {ROLE_LABELS.client_reviewer}
-                            </option>
-                          )}
-                          {(["member", "admin", "owner"] as const)
-                            .filter((r) => canManage(yourRole, r))
-                            .map((r) => (
-                              <option key={r} value={r}>
-                                {ROLE_LABELS[r]}
-                              </option>
-                            ))}
-                        </select>
+                          onChange={(v) => void handleSetRole(m.userSub, v as MemberRole)}
+                          options={[
+                            ...(m.role === "client_reviewer"
+                              ? [{ value: "client_reviewer", label: ROLE_LABELS.client_reviewer, disabled: true }]
+                              : []),
+                            ...(["member", "admin", "owner"] as const)
+                              .filter((r) => canManage(yourRole, r))
+                              .map((r) => ({ value: r, label: ROLE_LABELS[r] })),
+                          ]}
+                          className="w-40 shrink-0"
+                          triggerClassName="rounded-full"
+                        />
                       ) : (
                         <span className="px-1 text-[13px] text-muted-foreground">{ROLE_LABELS[m.role]}</span>
                       )}
@@ -3771,6 +3721,13 @@ export function App() {
           </section>
         )}
       </main>
+      {liveConfig && !accessToken && (
+        <footer className="mx-auto w-full max-w-[1320px] px-4 pb-8 sm:px-8">
+          <a href="/recover" className="inline-flex min-h-11 items-center text-[13px] text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">
+            2FA Reset
+          </a>
+        </footer>
+      )}
       </div>
 
       {/* Radix Dialog Lightbox Inspector */}
@@ -3781,7 +3738,7 @@ export function App() {
         }}
       >
         <DialogContent
-          className="max-w-4xl overflow-hidden p-0 sm:max-w-4xl"
+          className="max-w-4xl overflow-hidden border-0 p-0 sm:max-w-4xl"
           onKeyDown={(event) => {
             const tag = (event.target as HTMLElement).tagName;
             if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;

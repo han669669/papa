@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { aiAppName } from "@papa/domain";
+import { Dropdown } from "@/components/Dropdown";
 import { Logo } from "@/components/Logo";
 import { Button } from "@/components/ui/button";
 import { ApiRequestError, PapaApiClient, readAiAppRequest, type LiveAuthConfig } from "@/lib/api-client";
@@ -83,21 +84,19 @@ export function ConnectApp(props: {
 
   const canAllow = org?.role === "owner" || org?.role === "admin";
   const workspacePicker = orgs.length > 1 && org && (
-    <label className="mt-6 block text-[13px] text-muted-foreground">
-      Workspace
-      <select
+    <div className="mt-6">
+      <label htmlFor="connect-workspace" className="mb-1.5 block text-[13px] text-muted-foreground">
+        Workspace
+      </label>
+      <Dropdown
+        id="connect-workspace"
         value={org.id}
         disabled={busy}
-        onChange={(e) => setChosenOrgId(e.target.value)}
-        className="mt-1.5 flex h-11 w-full min-w-0 rounded-[10px] border border-input bg-card px-3 text-sm text-foreground shadow-xs"
-      >
-        {orgs.map((o) => (
-          <option key={o.id} value={o.id}>
-            {o.name}
-          </option>
-        ))}
-      </select>
-    </label>
+        onChange={setChosenOrgId}
+        options={orgs.map((o) => ({ value: o.id, label: o.name }))}
+        triggerClassName="h-11"
+      />
+    </div>
   );
   return (
     <div className="flex min-h-screen flex-col bg-[#0B0C0B]">
