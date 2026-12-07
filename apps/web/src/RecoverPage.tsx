@@ -74,7 +74,7 @@ export function RecoverPage() {
             </>
           ) : (
             <>
-              <h1 className="text-2xl font-semibold tracking-tight text-foreground">Lost your phone?</h1>
+              <h1 className="text-2xl font-semibold tracking-tight text-foreground">2FA Reset</h1>
               <p className="mt-2 text-sm text-muted-foreground">
                 Type one of the recovery codes you saved. It switches your authenticator app off. You still need your password.
               </p>
