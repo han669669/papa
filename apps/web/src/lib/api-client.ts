@@ -227,6 +227,26 @@ export function forgetInviteToken(): void {
   storageSet(tabStore, INVITE_KEY, null);
 }
 
+/** The request of an AI app that waits for an answer on the approval screen. It lasts through the sign-in, in this tab. */
+const CONNECT_KEY = "papa_connect_request";
+export function rememberConnectRequest(request: string): void {
+  storageSet(tabStore, CONNECT_KEY, request);
+}
+export function readConnectRequest(): string | null {
+  return storageGet(tabStore, CONNECT_KEY);
+}
+export function forgetConnectRequest(): void {
+  storageSet(tabStore, CONNECT_KEY, null);
+}
+/** The client link of the AI app that made this request. Null when the request is too old or is not ours. */
+export async function readAiAppRequest(config: LiveAuthConfig, request: string): Promise<string | null> {
+  const res = await fetch(`${config.apiUrl}/oauth/request?${new URLSearchParams({ request })}`);
+  if (res.status === 400) return null;
+  if (!res.ok) throw new Error(`request -> ${res.status}`);
+  const body = (await res.json()) as { clientLink?: unknown };
+  return typeof body.clientLink === "string" ? body.clientLink : null;
+}
+
 /** The workspace this browser opened last. A person in two workspaces comes back to the same one after a reload. */
 const ORG_KEY = "papa_active_org";
 export function rememberOrgId(orgId: string): void {
@@ -520,6 +540,14 @@ export class PapaApiClient {
     }>(`/v1/orgs/${orgId}/agent-grants`, {
       method: "POST",
       body: JSON.stringify({ clientIdUrl, scopeMode }),
+    });
+  }
+
+  /** Allows the AI app that made this request to work in the workspace. */
+  approveAgent(orgId: string, request: string, scopeMode: "owner_equivalent" | "read_only") {
+    return this.request<{ grant: { id: string } }>(`/v1/orgs/${orgId}/agent-grants/approve`, {
+      method: "POST",
+      body: JSON.stringify({ request, scopeMode }),
     });
   }
 

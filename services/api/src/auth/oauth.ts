@@ -8,7 +8,9 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
  *
  * The sign-in service does not say who it is when it returns to an app (RFC 9207 `iss`), and ChatGPT and Devin need
  * that before they connect by themselves. So an AI app talks to Papa.: Papa. checks the app and its return address,
- * sends the person to the sign-in service, and returns to the app with `iss`. The password, the authenticator code
+ * shows the person the approval screen of the web app, sends them to the sign-in service, and returns to the app
+ * with `iss`. The approval screen is a convenience and not the lock: an app nobody allowed gets a token that opens
+ * nothing, because every connector call still needs the workspace's own record of the app (`agent_grants`). The password, the authenticator code
  * and the tokens stay with the sign-in service; Papa. keeps nothing. The two values Papa. hands out between steps
  * are sealed (encrypted and signed), short-lived, and of two kinds that cannot stand in for each other.
  */
@@ -25,6 +27,11 @@ export interface OAuthSealer {
 export interface OAuthLayerConfig {
   /** Address of the sign-in service's own pages, with no slash at the end. */
   signInUrl: string;
+  /**
+   * Address of the approval screen in the web app. A person says there which workspace the AI app may work in,
+   * signed in as an Owner or Admin, before the sign-in for the app itself.
+   */
+  approvalUrl: string;
   /** The apps on the list: the link of each app's own document, and the client it is in the user pool. */
   appClients: () => Promise<Record<string, string>>;
   sealer: OAuthSealer;
@@ -84,6 +91,38 @@ function holdsRedirect(registered: string[], asked: string): boolean {
     }
     return have.protocol === "http:" && have.hostname === want.hostname && have.pathname === want.pathname && !have.search && !have.hash;
   });
+}
+
+/** What /oauth/authorize seals for the steps that follow. */
+interface Started {
+  id: string;
+  link: string;
+  redirectUri: string;
+  state: string | undefined;
+  challenge: string;
+  verifier: string;
+  scopes: string[];
+  browser: string;
+}
+
+async function openRequest(config: OAuthLayerConfig, now: () => number, sealed: string): Promise<Started | null> {
+  const made = await config.sealer.open("state", sealed);
+  if (!made || typeof made.until !== "number" || made.until <= now()) return null;
+  const { id, link, redirectUri, challenge, verifier, browser, scopes } = made;
+  if (
+    typeof id !== "string" || typeof link !== "string" || typeof redirectUri !== "string" || typeof challenge !== "string" ||
+    typeof verifier !== "string" || typeof browser !== "string" || !Array.isArray(scopes) || scopes.some((s) => typeof s !== "string")
+  ) {
+    return null;
+  }
+  return { id, link, redirectUri, challenge, verifier, browser, scopes: scopes as string[], state: typeof made.state === "string" ? made.state : undefined };
+}
+
+/** The AI app a sealed request names, when the request is still good. For the route that records an approval. */
+export async function appOfRequest(config: OAuthLayerConfig, sealed: string): Promise<string | null> {
+  const started = await openRequest(config, config.now ?? Date.now, sealed);
+  if (!started) return null;
+  return Object.hasOwn(await config.appClients(), started.link) ? started.link : null;
 }
 
 export function mountOAuthLayer(app: Hono, config: OAuthLayerConfig): void {
@@ -181,9 +220,44 @@ export function mountOAuthLayer(app: Hono, config: OAuthLayerConfig): void {
     const browserKey = randomBytes(32).toString("base64url");
     const id = randomBytes(9).toString("base64url");
     const sealed = await config.sealer.seal("state", {
-      id, link, redirectUri, state, challenge, verifier, browser: sha256(browserKey), until: now() + STATE_TTL_MS,
+      id, link, redirectUri, state, challenge, verifier, scopes, browser: sha256(browserKey), until: now() + STATE_TTL_MS,
     });
     setCookie(c, `${COOKIE_PREFIX}${id}`, browserKey, { path: "/", secure: true, httpOnly: true, sameSite: "Lax", maxAge: STATE_TTL_MS / 1000 });
+    c.header("Cache-Control", "no-store");
+    return c.redirect(`${config.approvalUrl}?${new URLSearchParams({ request: sealed })}`, 302);
+  });
+
+  /** Opens a request that /oauth/authorize sealed, for the browser that started it. Null: the answer is a refusal. */
+  async function startedIn(c: Context): Promise<{ started: Started; sealed: string; cookieName: string } | Response> {
+    const sealed = text(c.req.query("request"));
+    const started = sealed ? await openRequest(config, now, sealed) : null;
+    if (!sealed || !started) return refuse(c, 400, "This request is too old or is not valid. Go back to your AI app and connect again.");
+    const cookieName = `${COOKIE_PREFIX}${started.id}`;
+    const browserKey = getCookie(c, cookieName);
+    if (!browserKey || !same(sha256(browserKey), started.browser)) {
+      return refuse(c, 400, "This request was started in another browser. Go back to your AI app and connect again.");
+    }
+    return { started, sealed, cookieName };
+  }
+
+  // What the approval screen shows: which app asks. Nothing else of the request leaves the seal.
+  app.get("/oauth/request", async (c) => {
+    c.header("Cache-Control", "no-store");
+    const sealed = text(c.req.query("request"));
+    const started = sealed ? await openRequest(config, now, sealed) : null;
+    if (!started) return c.json({ error: "invalid_request" }, 400);
+    return c.json({ clientLink: started.link });
+  });
+
+  // After the approval screen: on to the sign-in service, as this app's own client.
+  app.get("/oauth/continue", async (c) => {
+    const found = await startedIn(c);
+    if (found instanceof Response) return found;
+    const { started, sealed } = found;
+    const origin = new URL(c.req.url).origin;
+    const clients = await config.appClients();
+    const poolClient = Object.hasOwn(clients, started.link) ? clients[started.link] : undefined;
+    if (!poolClient) return refuse(c, 400, "This app is not on the list of apps that can connect to Papa.");
     c.header("Cache-Control", "no-store");
     return c.redirect(
       `${config.signInUrl}/oauth2/authorize?${new URLSearchParams({
@@ -191,33 +265,35 @@ export function mountOAuthLayer(app: Hono, config: OAuthLayerConfig): void {
         client_id: poolClient,
         redirect_uri: `${origin}/oauth/callback`,
         // The token is asked for the connector every time: without this it would name no address at all.
-        resource: connector,
-        scope: scopes.join(" "),
+        resource: `${origin}/mcp`,
+        scope: started.scopes.join(" "),
         state: sealed,
-        code_challenge: sha256(verifier),
+        code_challenge: sha256(started.verifier),
         code_challenge_method: "S256",
       })}`,
       302,
     );
   });
 
+  // "Not now" on the approval screen: the app hears a refusal and stops waiting.
+  app.get("/oauth/deny", async (c) => {
+    const found = await startedIn(c);
+    if (found instanceof Response) return found;
+    deleteCookie(c, found.cookieName, { path: "/", secure: true });
+    return toApp(c, found.started.redirectUri, { error: "access_denied", state: found.started.state });
+  });
+
   app.get("/oauth/callback", async (c) => {
     const sealedState = text(c.req.query("state"));
-    const started = sealedState ? await config.sealer.open("state", sealedState) : null;
-    const id = text(started?.id);
-    const redirectUri = text(started?.redirectUri);
-    const link = text(started?.link);
-    const browser = text(started?.browser);
-    if (!started || !id || !redirectUri || !link || !browser || typeof started.until !== "number" || started.until <= now()) {
-      return refuse(c, 400, "This sign-in is too old or is not valid. Go back to your AI app and connect again.");
-    }
-    const cookieName = `${COOKIE_PREFIX}${id}`;
+    const started = sealedState ? await openRequest(config, now, sealedState) : null;
+    if (!started) return refuse(c, 400, "This sign-in is too old or is not valid. Go back to your AI app and connect again.");
+    const { redirectUri, link, state } = started;
+    const cookieName = `${COOKIE_PREFIX}${started.id}`;
     const browserKey = getCookie(c, cookieName);
-    if (!browserKey || !same(sha256(browserKey), browser)) {
+    if (!browserKey || !same(sha256(browserKey), started.browser)) {
       return refuse(c, 400, "This sign-in was started in another browser. Go back to your AI app and connect again.");
     }
     deleteCookie(c, cookieName, { path: "/", secure: true });
-    const state = typeof started.state === "string" ? started.state : undefined;
     const error = text(c.req.query("error"));
     // The detail the sign-in service gives stays here: the app gets the name of the refusal only.
     if (error) return toApp(c, redirectUri, { error: PASSED_ERRORS.has(error) ? error : "server_error", state });

@@ -2,7 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 import { App } from "./App.js";
-import { rememberInviteToken } from "./lib/api-client.js";
+import { rememberConnectRequest, rememberInviteToken } from "./lib/api-client.js";
 import { RecoverPage } from "./RecoverPage.js";
 import { ReviewPage } from "./ReviewPage.js";
 
@@ -13,6 +13,14 @@ const reviewToken = /^\/r\/([A-Za-z0-9_-]{16,128})\/?$/.exec(window.location.pat
 const inviteToken = /^\/invite\/(papa_inv_[A-Za-z0-9_-]{32})\/?$/.exec(window.location.pathname)?.[1];
 if (inviteToken) {
   rememberInviteToken(inviteToken);
+  window.history.replaceState(null, "", "/");
+}
+
+// An AI app that asks to connect lands on /connect?request=<sealed>. The request leaves the address bar at once
+// and waits through the sign-in; the approval screen reads it after.
+if (/^\/connect\/?$/.test(window.location.pathname)) {
+  const request = new URLSearchParams(window.location.search).get("request");
+  if (request && /^[A-Za-z0-9_-]{16,8192}$/.test(request)) rememberConnectRequest(request);
   window.history.replaceState(null, "", "/");
 }
 

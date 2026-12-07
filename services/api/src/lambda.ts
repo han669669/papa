@@ -58,9 +58,10 @@ const app = createApp({
     ? createCognitoMfaRecovery({ region, userPoolId: process.env.COGNITO_USER_POOL_ID })
     : undefined,
   oauth:
-    mcpAppClientsParameter && cognitoDomainUrl && byokKmsKeyArn
+    mcpAppClientsParameter && cognitoDomainUrl && byokKmsKeyArn && webAppUrl
       ? {
           signInUrl: cognitoDomainUrl,
+          approvalUrl: `${webAppUrl.replace(/\/$/, "")}/connect`,
           appClients: createAppClientReader({ region, parameterName: mcpAppClientsParameter }),
           sealer: createKmsOAuthSealer({ keyArn: byokKmsKeyArn, region }),
         }

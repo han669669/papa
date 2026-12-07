@@ -544,7 +544,6 @@ function handler(event) {
       });
       apiFunction.addEnvironment("MAIL_FROM_ADDRESS", props.mail.fromAddress);
       apiFunction.addEnvironment("MAIL_CONFIGURATION_SET", mailSet.configurationSetName);
-      apiFunction.addEnvironment("WEB_APP_URL", webPublicUrl);
       apiFunction.addToRolePolicy(
         new iam.PolicyStatement({
           actions: ["ses:SendEmail"],
@@ -569,6 +568,8 @@ function handler(event) {
     // The sign-in layer for AI apps reads its list of apps from one parameter (written in step 6c).
     const mcpAppClientsParameterName = `/papa/${props.stage}/mcp/app-clients`;
     apiFunction.addEnvironment("MCP_APP_CLIENTS_PARAMETER", mcpAppClientsParameterName);
+    // Invite links and the approval screen for AI apps open in the web app.
+    apiFunction.addEnvironment("WEB_APP_URL", webPublicUrl);
     apiFunction.addToRolePolicy(
       new iam.PolicyStatement({
         actions: ["ssm:GetParameter"],

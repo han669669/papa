@@ -400,7 +400,8 @@ try {
 
   // What a real outside client does: code + PKCE in a browser, a loopback address for the redirect, no secret.
   // `via` is the sign-in layer of Papa.; without it the app talks to the user pool itself (the older path).
-  const authorise = async ({ clientId, redirect, scope, resource, via }) => {
+  // `approve` plays the person on the approval screen of the web app: "allow" (with the access), "deny", or nothing.
+  const authorise = async ({ clientId, redirect, scope, resource, via, approve }) => {
     const at = via ?? { authorize: `${COGNITO}/oauth2/authorize`, token: `${COGNITO}/oauth2/token` };
     const verifier = b64url(randomBytes(32));
     const challenge = b64url(createHash("sha256").update(verifier).digest());
@@ -422,16 +423,40 @@ try {
     const extPage = await context.newPage();
     try {
       await extPage.goto(url);
-      for (let i = 0; i < 60 && !callback; i += 1) {
+      let answered = false;
+      for (let i = 0; i < 80 && !callback; i += 1) {
         if (i === 4 && (await extPage.locator('input[name="username"]:visible').count())) await fillHostedUi(extPage);
+        // The approval screen: the request has left the address bar, and no client link is typed anywhere.
+        if (approve && !answered) {
+          // A new tab holds no session of the web app, so the screen asks for a sign-in first. The sign-in service
+          // still knows the person: nothing to type.
+          const signIn = extPage.getByRole("button", { name: "Sign in", exact: true });
+          if ((await extPage.locator("h1").filter({ hasText: "wants to work in Papa." }).count()) && (await signIn.count())) await signIn.click();
+          const allow = extPage.getByRole("button", { name: "Allow", exact: true });
+          if (await allow.count()) {
+            expect(!extPage.url().includes("request="), "the request stayed in the address bar");
+            expect((await extPage.locator("h1").innerText()).startsWith(`Let ${approve.app} work in `), `the screen names ${await extPage.locator("h1").innerText()}`);
+            if (approve.deny) await extPage.getByRole("button", { name: "Not now", exact: true }).click();
+            else {
+              await extPage.getByLabel(approve.access, { exact: false }).check();
+              await allow.click();
+            }
+            answered = true;
+          }
+        }
         await extPage.waitForTimeout(500);
       }
+      if (approve) expect(answered, "the approval screen did not show");
       expect(callback, `no redirect; the sign-in page says: ${(await extPage.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 160)}`);
     } finally {
       await extPage.close();
       server.close();
     }
     expect(callback.searchParams.get("state") === state, "state mismatch");
+    if (approve?.deny) {
+      expect(callback.searchParams.get("error") === "access_denied" && callback.searchParams.get("iss") === API && !callback.searchParams.has("code"), "Not now did not refuse the app");
+      return null;
+    }
     expect(callback.searchParams.has("code"), `authorise -> ${callback.searchParams.get("error")}: ${callback.searchParams.get("error_description")}`);
     // The layer says who it is on the way back (RFC 9207). The user pool does not.
     if (via) expect(callback.searchParams.get("iss") === API, `issuer on the way back is ${callback.searchParams.get("iss")}`);
@@ -567,22 +592,29 @@ try {
 
   // The same app through Papa.'s own sign-in layer, which is what the connector now names. ChatGPT and Devin need it:
   // they connect by themselves only when the sign-in service says who it is on the way back.
-  await step("mcp: an AI app signs in through Papa.'s sign-in layer, waits for the Owner, then works", async () => {
+  await step("mcp: an AI app asks through Papa.'s sign-in layer, the Owner allows it on the approval screen, then it works", async () => {
     const meta = await (await fetch(`${API}/.well-known/oauth-protected-resource`)).json();
     const scope = meta.scopes_supported.join(" ");
     expect(layer, "the sign-in layer was not read from its metadata");
-    const token = await authorise({ clientId: SELF_REGISTERED_APP, redirect: "http://localhost/callback", scope, resource: meta.resource, via: layer });
+    const grantsOf = async () => (await (await rest(webToken, `/v1/orgs/${orgId}/agent-grants`)).json()).grants.filter((g) => g.status === "active" && g.clientIdUrl === SELF_REGISTERED_APP);
+    const asApp = { clientId: SELF_REGISTERED_APP, redirect: "http://localhost/callback", scope, resource: meta.resource, via: layer };
+    // "Not now" refuses the app and connects nothing.
+    await authorise({ ...asApp, approve: { app: "Claude Code", deny: true } });
+    expect((await grantsOf()).length === 0, "Not now connected the app");
+    const token = await authorise({ ...asApp, approve: { app: "Claude Code", access: "Read only" } });
     const claims = jwtClaims(token);
     expect(claims.aud === `${API}/mcp`, `token audience is ${claims.aud}`);
     expect(claims.scope.split(" ").includes(`${API}/mcp/org`), `token scope is ${claims.scope}`);
     const call = () => mcp(token, undefined, { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "workspace_ping", arguments: {} } });
-    expect((await call()).status === 403, "an app nobody connected was let in");
     expect((await rest(token, "/v1/orgs")).status === 401, "an app token opened the workspace API");
-    // The Owner connects the app's link, as for every app. The pool client behind it is never named.
-    const connect = await rest(webToken, `/v1/orgs/${orgId}/agent-grants`, {
-      method: "POST", body: JSON.stringify({ clientIdUrl: SELF_REGISTERED_APP, scopeMode: "read_only" }),
-    });
-    expect(connect.status === 201, `connect -> ${connect.status}`);
+    // Allow on the screen made the one record of the app, with the access the person chose. Nobody typed a link.
+    const made = await grantsOf();
+    expect(made.length === 1 && made[0].scopeMode === "read_only", `records after Allow: ${JSON.stringify(made.map((g) => g.scopeMode))}`);
+    // An app token cannot allow an app, and a made-up request allows nothing.
+    const sneak = await rest(token, `/v1/orgs/${orgId}/agent-grants/approve`, { method: "POST", body: JSON.stringify({ request: "x".repeat(40), scopeMode: "owner_equivalent" }) });
+    expect(sneak.status === 401, `an app token reached the approval route (${sneak.status})`);
+    const forged = await rest(webToken, `/v1/orgs/${orgId}/agent-grants/approve`, { method: "POST", body: JSON.stringify({ request: "x".repeat(40), scopeMode: "owner_equivalent" }) });
+    expect(forged.status === 400, `a made-up request was not refused (${forged.status})`);
     const res = await call();
     expect(res.status === 200 && JSON.parse(res.json.result.content[0].text).orgId === orgId, `after connect -> ${res.status}`);
     // An app that is not on the list, and a return address that is not the app's own, get a refusal and no redirect.
@@ -603,14 +635,19 @@ try {
       ["ChatGPT", "https://chatgpt.com/oauth/client.json", "https://chatgpt.com/connector_platform_oauth_redirect"],
       ["Devin", "https://api.devin.ai/mcp/oauth/client-metadata.json", "https://api.devin.ai/mcp/oauth/document-callback"],
     ]) {
-      const sent = await ask({ client_id: link, redirect_uri: redirect });
+      const first = await ask({ client_id: link, redirect_uri: redirect });
+      const screen = first.status === 302 ? new URL(first.headers.get("location")) : undefined;
+      expect(screen?.pathname === "/connect" && screen.searchParams.has("request"), `${name} was not sent to the approval screen (${first.status})`);
+      const shown = await (await fetch(`${API}/oauth/request?${screen.searchParams}`)).json();
+      expect(shown.clientLink === link, `the approval screen is told ${JSON.stringify(shown)}`);
+      const sent = await fetch(`${API}/oauth/continue?${screen.searchParams}`, { redirect: "manual", headers: { cookie: first.headers.getSetCookie()[0].split(";")[0] } });
       const to = sent.status === 302 ? new URL(sent.headers.get("location")) : undefined;
       expect(to?.origin === new URL(COGNITO).origin && to.pathname === "/oauth2/authorize", `${name} was not sent to the sign-in service (${sent.status})`);
       const page = await fetch(to, { redirect: "manual" });
       expect(page.status === 302 && new URL(page.headers.get("location"), COGNITO).pathname === "/login", `the sign-in service refused ${name} (${page.status})`);
       listed[name] = true;
     }
-    const revoke = await rest(webToken, `/v1/orgs/${orgId}/agent-grants/${(await connect.json()).grant.id}/revoke`, { method: "POST" });
+    const revoke = await rest(webToken, `/v1/orgs/${orgId}/agent-grants/${made[0].id}/revoke`, { method: "POST" });
     expect(revoke.status < 300 && (await call()).status === 403, "revoke did not stop the app");
     return { issuer: "sent", audience: "the connector", listed };
   });

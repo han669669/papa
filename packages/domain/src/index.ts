@@ -113,6 +113,32 @@ export const CreateAgentGrantInputSchema = z.object({
 });
 export type CreateAgentGrantInput = z.infer<typeof CreateAgentGrantInputSchema>;
 
+/** A person allows an AI app from the approval screen. The app is named by the sealed request, never by the body. */
+export const ApproveAgentInputSchema = z.object({
+  request: z.string().min(16).max(8192),
+  scopeMode: z.enum(["owner_equivalent", "read_only"]),
+});
+export type ApproveAgentInput = z.infer<typeof ApproveAgentInputSchema>;
+
+const AI_APP_NAMES: Record<string, string> = {
+  "https://claude.ai/oauth/claude-code-client-metadata": "Claude Code",
+  "https://claude.ai/oauth/mcp-oauth-client-metadata": "Claude",
+  "https://vscode.dev/oauth/client-metadata.json": "Visual Studio Code",
+  "https://insiders.vscode.dev/oauth/client-metadata.json": "Visual Studio Code Insiders",
+  "https://chatgpt.com/oauth/client.json": "ChatGPT",
+  "https://api.devin.ai/mcp/oauth/client-metadata.json": "Devin",
+};
+/** The name a person knows an AI app by. An app Papa. has no name for is shown by the site of its link. */
+export function aiAppName(clientLink: string): string {
+  const known = AI_APP_NAMES[clientLink];
+  if (known) return known;
+  try {
+    return new URL(clientLink).hostname;
+  } catch {
+    return clientLink;
+  }
+}
+
 export const CreativeStageSchema = z.enum(["draft", "final"]);
 export type CreativeStage = z.infer<typeof CreativeStageSchema>;
 
