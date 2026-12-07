@@ -316,7 +316,12 @@ export function createApp(config: AppConfig) {
 
     const requestedOrgId = c.req.header("x-papa-org-id");
     // An app that came through the sign-in layer is a client of the user pool. An Owner connects the app's link.
-    const grant = await authorizeOrgGrant({ ...verified, clientId: await appLinkOf(config.oauth, verified.clientId) }, requestedOrgId);
+    // When the list cannot be read, the client keeps its own id: it then matches no link an Owner connected.
+    const clientId = await appLinkOf(config.oauth, verified.clientId).catch((err: unknown) => {
+      console.error(err);
+      return verified.clientId;
+    });
+    const grant = await authorizeOrgGrant({ ...verified, clientId }, requestedOrgId);
     if (!grant) {
       return c.json(
         { error: "forbidden", message: "Active organisation membership and agent grant required." },

@@ -570,6 +570,7 @@ try {
   await step("mcp: an AI app signs in through Papa.'s sign-in layer, waits for the Owner, then works", async () => {
     const meta = await (await fetch(`${API}/.well-known/oauth-protected-resource`)).json();
     const scope = meta.scopes_supported.join(" ");
+    expect(layer, "the sign-in layer was not read from its metadata");
     const token = await authorise({ clientId: SELF_REGISTERED_APP, redirect: "http://localhost/callback", scope, resource: meta.resource, via: layer });
     const claims = jwtClaims(token);
     expect(claims.aud === `${API}/mcp`, `token audience is ${claims.aud}`);

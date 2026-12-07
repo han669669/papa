@@ -216,6 +216,8 @@ describe("the sign-in layer for AI apps", () => {
       [{ resource: "https://other.example.test/mcp" }, "invalid_target"],
       [{ scope: "openid aws.cognito.signin.user.admin" }, "invalid_scope"],
       [{ scope: "papa/org" }, "invalid_scope"],
+      // A token without the connector's scope would open nothing, so the app hears of it now.
+      [{ scope: "openid" }, "invalid_scope"],
       [{ state: "s".repeat(2049) }, "invalid_request"],
     ];
     for (const [params, error] of cases) {
@@ -242,6 +244,27 @@ describe("the sign-in layer for AI apps", () => {
     expect([...toApp!.searchParams.keys()].sort()).toEqual(["code", "iss", "state"]);
     expect(done.headers.get("set-cookie")).toMatch(/^__Host-papa_oauth_[A-Za-z0-9_-]+=;.*Max-Age=0/);
     expect(done.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("tells the app when the sign-in service returns with neither a code nor a refusal", async () => {
+    const { toApp } = await setup().signIn({}, {});
+    expect(toApp!.searchParams.get("error")).toBe("server_error");
+    expect(toApp!.searchParams.get("state")).toBe("app-state");
+    expect(toApp!.searchParams.get("iss")).toBe(API);
+  });
+
+  it("asks the sign-in service for the scopes the app asked for, and for all of them when it names none", async () => {
+    const { ask } = setup();
+    const sent = async (scope: string | undefined) => new URL((await ask({ scope })).headers.get("location")!).searchParams.get("scope");
+    expect(await sent(`${API}/mcp/org`)).toBe(`${API}/mcp/org`);
+    expect(await sent(undefined)).toBe(`openid email ${API}/mcp/org`);
+  });
+
+  it("refuses a return address too long to seal, and an oversized app document", async () => {
+    const { ask } = setup();
+    expect((await ask({ client_id: CLAUDE_CODE, redirect_uri: `http://localhost:1/callback${"a".repeat(1100)}` })).status).toBe(400);
+    const big = setup({ fetch: (async () => new Response("{}", { status: 200, headers: { "content-length": "70000" } })) as typeof fetch });
+    expect((await big.ask()).status).toBe(400);
   });
 
   it("keeps the port an app on this computer asked for", async () => {
@@ -276,7 +299,6 @@ describe("the sign-in layer for AI apps", () => {
       await back(`${state.slice(0, -4)}AAAA`, cookie),
       await back("not-a-state", cookie),
       await t.app.request(`${API}/oauth/callback?code=pool-code-1`, { headers: { cookie } }),
-      await t.app.request(`${API}/oauth/callback?state=${encodeURIComponent(state)}`, { headers: { cookie } }),
     ]) {
       expect(res.status).toBe(400);
       expect(res.headers.get("location")).toBeNull();
@@ -333,6 +355,7 @@ describe("the sign-in layer for AI apps", () => {
     const t = setup();
     const first = await t.signIn();
     const good = { grant_type: "authorization_code", code: first.toApp!.searchParams.get("code")!, client_id: CHATGPT, redirect_uri: CHATGPT_REDIRECT, code_verifier: t.verifier };
+    expect((await t.token(good)).status).toBe(200);
     // The sign-in service accepts a code once. Its refusal of a second use reaches the app as a refusal.
     t.answerToken(400, { error: "invalid_grant", error_description: "detail from the pool" });
     const replay = await t.token(good);
@@ -345,7 +368,7 @@ describe("the sign-in layer for AI apps", () => {
     t.tick(2 * 60_000 + 1);
     const old = await t.token(good);
     expect(old.status).toBe(400);
-    expect(t.tokenCalls.length).toBe(2);
+    expect(t.tokenCalls.length).toBe(3);
   });
 
   it("refreshes only as an app on the list, as that app's own pool client (11)", async () => {

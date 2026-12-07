@@ -37,6 +37,7 @@ const CODE_TTL_MS = 2 * 60_000;
 const DOCUMENT_TTL_MS = 5 * 60_000;
 const DOCUMENT_MAX_BYTES = 64 * 1024;
 const MAX_STATE_LENGTH = 2048;
+const MAX_REDIRECT_LENGTH = 1024;
 const COOKIE_PREFIX = "__Host-papa_oauth_";
 /** RFC 7636: 43 to 128 characters of the unreserved set. An S256 challenge is 43. */
 const CHALLENGE_RE = /^[A-Za-z0-9_-]{43}$/;
@@ -99,6 +100,8 @@ export function mountOAuthLayer(app: Hono, config: OAuthLayerConfig): void {
       // No redirect is followed: the document must be at the link itself.
       const res = await doFetch(link, { redirect: "error", headers: { accept: "application/json" }, signal: AbortSignal.timeout(5000) });
       if (!res.ok) return "unreadable";
+      // Refuse a large document before it is read, where the server says how large it is.
+      if (Number(res.headers.get("content-length") ?? 0) > DOCUMENT_MAX_BYTES) return "invalid";
       const body = await res.text();
       if (body.length > DOCUMENT_MAX_BYTES) return "invalid";
       doc = JSON.parse(body) as typeof doc;
@@ -153,7 +156,8 @@ export function mountOAuthLayer(app: Hono, config: OAuthLayerConfig): void {
     if (!link || !poolClient) return refuse(c, 400, "This app is not on the list of apps that can connect to Papa.");
     const redirectUris = await redirectUrisOf(link);
     if (redirectUris === "unreadable") return refuse(c, 503, "Papa. could not read this app's details. Try again in a moment.");
-    if (redirectUris === "invalid" || !redirectUri || !holdsRedirect(redirectUris, redirectUri)) {
+    // The length limit keeps the sealed state inside what KMS seals in one call.
+    if (redirectUris === "invalid" || !redirectUri || redirectUri.length > MAX_REDIRECT_LENGTH || !holdsRedirect(redirectUris, redirectUri)) {
       return refuse(c, 400, "This app asked to return to an address that is not its own.");
     }
 
@@ -166,8 +170,10 @@ export function mountOAuthLayer(app: Hono, config: OAuthLayerConfig): void {
     const connector = `${origin}/mcp`;
     const resource = q("resource");
     if (resource !== undefined && resource !== connector) return fail("invalid_target");
-    const scopes = ["openid", "email", `${connector}/org`];
-    if ((q("scope") ?? "").split(" ").some((s) => s !== "" && !scopes.includes(s))) return fail("invalid_scope");
+    // The app gets the scopes it asked for and no more. A token without the connector's scope opens nothing.
+    const supported = ["openid", "email", `${connector}/org`];
+    const scopes = (q("scope") ?? supported.join(" ")).split(" ").filter(Boolean);
+    if (!scopes.includes(`${connector}/org`) || scopes.some((s) => !supported.includes(s))) return fail("invalid_scope");
 
     // Papa. is the client of the sign-in service here, with a code check of its own. The browser that starts
     // must be the browser that returns: it holds a cookie, the sealed state holds the cookie's hash.
@@ -216,7 +222,8 @@ export function mountOAuthLayer(app: Hono, config: OAuthLayerConfig): void {
     // The detail the sign-in service gives stays here: the app gets the name of the refusal only.
     if (error) return toApp(c, redirectUri, { error: PASSED_ERRORS.has(error) ? error : "server_error", state });
     const poolCode = text(c.req.query("code"));
-    if (!poolCode) return refuse(c, 400, "The sign-in did not finish. Go back to your AI app and connect again.");
+    // The app is known by now, so it hears of a sign-in that did not finish: it must not wait for nothing.
+    if (!poolCode) return toApp(c, redirectUri, { error: "server_error", state });
     const code = await config.sealer.seal("code", {
       link, redirectUri, challenge: started.challenge, verifier: started.verifier, poolCode, until: now() + CODE_TTL_MS,
     });
