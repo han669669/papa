@@ -3,6 +3,7 @@ import { aiAppName } from "@papa/domain";
 import { Dropdown } from "@/components/Dropdown";
 import { Logo } from "@/components/Logo";
 import { Button } from "@/components/ui/button";
+import { RadioGroup, RadioItem } from "@/components/ui/radio-group";
 import { ApiRequestError, PapaApiClient, readAiAppRequest, type LiveAuthConfig } from "@/lib/api-client";
 
 type Access = "owner_equivalent" | "read_only";
@@ -160,30 +161,17 @@ export function ConnectApp(props: {
               </h1>
               <p className="mt-2 text-sm text-muted-foreground">You can disconnect it in Settings at any time.</p>
               {workspacePicker}
-              <fieldset className="mt-8 flex flex-col gap-2" disabled={busy}>
-                <legend className="sr-only">Access</legend>
-                {CHOICES.map((choice) => (
-                  <label
-                    key={choice.value}
-                    className={`flex min-h-14 cursor-pointer items-center gap-3 rounded-2xl border px-4 py-3 transition-colors ${
-                      access === choice.value ? "border-foreground bg-secondary" : "border-border hover:bg-secondary"
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="access"
-                      value={choice.value}
-                      checked={access === choice.value}
-                      onChange={() => setAccess(choice.value)}
-                      className="size-4 shrink-0 accent-[#191B19]"
-                    />
-                    <span className="min-w-0">
-                      <span className="block text-sm font-medium text-foreground">{choice.label}</span>
-                      <span className="block text-[13px] text-muted-foreground">{choice.detail}</span>
-                    </span>
-                  </label>
+              <RadioGroup
+                aria-label="Access"
+                value={access}
+                onValueChange={(next) => setAccess(next as Access)}
+                inert={busy}
+                className={`mt-8 w-full ${busy ? "opacity-60" : ""}`}
+              >
+                {CHOICES.map((choice, index) => (
+                  <RadioItem key={choice.value} index={index} value={choice.value} label={`${choice.label}. ${choice.detail}`} className="min-h-11 text-foreground" />
                 ))}
-              </fieldset>
+              </RadioGroup>
               {note && (
                 <p role="alert" className="mt-4 text-sm text-destructive">
                   {note}
