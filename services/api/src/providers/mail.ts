@@ -63,7 +63,7 @@ export function renderMfaMail(mail: MfaMail): { subject: string; text: string; h
       `Your Papa. code is ${mail.code}. It works for 10 minutes.`,
       "Somebody signed in to your Papa. account on a new device and wants to change keys, AI apps or people, or delete the workspace.",
     ];
-    const quiet = 'Not you? Do not share the code. Set a new password with "Forgot your password?" on the sign-in page, then press "Forget devices" in Settings.';
+    const quiet = 'Not you? Do not share the code. Set a new password with "Forgot your password?" on the sign-in page. That also makes every device ask for a new code.';
     return {
       subject: `${mail.code} is your Papa. code`,
       text: [...lines, "", quiet].join("\n"),

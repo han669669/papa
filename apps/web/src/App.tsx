@@ -3588,7 +3588,7 @@ export function App() {
                     <div className="min-w-0">
                       <p className="text-[14px] font-medium">Remembered devices</p>
                       <p className="text-[13px] text-muted-foreground" role={devicesNote ? "status" : undefined}>
-                        {devicesNote ?? "Lost a device, or set a new password? Ask every device for a code again."}
+                        {devicesNote ?? "Lost a device? Ask every device for a code again. A new password does this by itself."}
                       </p>
                     </div>
                     <Button variant="secondary" className="shrink-0" onClick={() => void handleForgetDevices()}>

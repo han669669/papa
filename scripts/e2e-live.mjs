@@ -7,8 +7,10 @@
 //   PAPA_E2E_STACK=PapaDevStack AWS_PROFILE=... node scripts/e2e-live.mjs
 import { execFileSync } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { chromium } from "playwright";
 
 const STACK = process.env.PAPA_E2E_STACK ?? "PapaDevStack";
@@ -387,6 +389,42 @@ try {
     // "Forget devices" ends it, and a second code proves the device again.
     expect((await rest(first, "/v1/security/devices", { method: "DELETE" })).status === 200, "devices are not forgotten");
     expect((await withDevice(device)).status === 403, "a forgotten device is let through");
+
+    // A new password forgets the devices by itself. The test cannot read an inbox, so it cannot end "Forgot your
+    // password?" for real. It proves the two halves: the sign-in service calls the function after a confirmation,
+    // and the function, called the way the sign-in service calls it, makes a proved device a stranger again.
+    const resetFn = outputs.PasswordResetFunctionName;
+    const wired = aws("cognito-idp", "describe-user-pool", "--user-pool-id", POOL).UserPool.LambdaConfig?.PostConfirmation ?? "";
+    expect(resetFn && wired.endsWith(`:function:${resetFn}`), "the sign-in service does not call the new-password function");
+    expect((await rest(first, "/v1/security/email-code", { method: "POST" })).status === 200, "a second code is not sent");
+    const secondCode = actCode === "135790" ? "135791" : "135790";
+    asPerson(sub, "UPDATE mfa_inbox_codes SET code_hash = :hash, tries = 0 WHERE user_sub = :sub", [["hash", sha256(`act:${sub}:${secondCode}`)], ["sub", sub]]);
+    const proved = await rest(first, "/v1/security/email-code/verify", { method: "POST", body: JSON.stringify({ code: secondCode }) });
+    const secondDevice = (await proved.json()).deviceToken;
+    expect(proved.status === 200 && secondDevice, `a second code does not prove the device -> ${proved.status}`);
+    expect((await withDevice(secondDevice)).status === 400, "the device proved again is still asked for a code");
+    const call = (triggerSource) => {
+      const out = path.join(tmpdir(), `papa-e2e-reset-${process.pid}.json`);
+      const payload = JSON.stringify({ triggerSource, request: { userAttributes: { sub } } });
+      try {
+        const res = aws("lambda", "invoke", "--function-name", resetFn, "--cli-binary-format", "raw-in-base64-out", "--payload", payload, out);
+        const why = res.FunctionError ? (JSON.parse(readFileSync(out, "utf8") || "{}").errorMessage ?? res.FunctionError) : "";
+        expect(!res.FunctionError, `the new-password function failed at ${triggerSource}: ${why}`);
+      } finally {
+        rmSync(out, { force: true });
+      }
+    };
+    // Sign-up ends in the same step of the sign-in service, and must forget nothing.
+    call("PostConfirmation_ConfirmSignUp");
+    await page.waitForTimeout(8000);
+    expect((await withDevice(secondDevice)).status === 400, "sign-up forgot a proved device");
+    call("PostConfirmation_ConfirmForgotPassword");
+    let forgotten = false;
+    for (let i = 0; i < 45 && !forgotten; i += 1) {
+      await page.waitForTimeout(2000);
+      forgotten = (await withDevice(secondDevice)).status === 403;
+    }
+    expect(forgotten, "a new password did not forget the proved device");
 
     // The authenticator app is a choice, in Settings. The everyday token cannot change the sign-in, so the app
     // asks once for one that can.
