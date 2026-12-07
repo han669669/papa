@@ -375,7 +375,7 @@ export function canPromoteToFinal(params: {
  * Roles that must have a second sign-in step (an authenticator app). They hold the keys, the connected AI apps
  * and the people of a workspace, so a stolen password alone must open nothing.
  */
-export function roleRequiresMfa(role: string): boolean {
+export function roleRequiresMfa(role: OrgRole): boolean {
   return role === "owner" || role === "admin";
 }
 

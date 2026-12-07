@@ -8,6 +8,7 @@ import {
   canManageRole,
   canManageSecretsAndGrants,
   roleRequiresMfa,
+  type OrgRole,
   CreateInviteInputSchema,
   SetMemberRoleInputSchema,
   CreateAgentGrantInputSchema,
@@ -165,7 +166,7 @@ function buildEmailResolver(config: AppConfig): (accessToken: string) => Promise
 }
 
 /** Throws when the role needs a second sign-in step and the person has none. A fault of the checker also throws. */
-async function requireMfaFor(config: AppConfig, role: string, userSub: string): Promise<void> {
+async function requireMfaFor(config: AppConfig, role: OrgRole, userSub: string): Promise<void> {
   if (!config.hasMfa || !roleRequiresMfa(role)) return;
   if (!(await config.hasMfa(userSub))) throw new MfaRequiredError();
 }

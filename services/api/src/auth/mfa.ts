@@ -19,17 +19,30 @@ const YES_CACHE_MAX = 1000;
  * a person who has switched it on is asked for a code at every sign-in. The person can switch it off again with
  * their own token, so the answer is read again after a minute.
  */
-export function createCognitoMfaChecker(opts: { region: string; userPoolId: string }): MfaChecker {
-  const client = new CognitoIdentityProviderClient({ region: opts.region });
+export function createCognitoMfaChecker(opts: {
+  region: string;
+  userPoolId: string;
+  /** For tests: stands in for the call to the user pool. */
+  readSettings?: (userSub: string) => Promise<string[]>;
+  now?: () => number;
+}): MfaChecker {
+  const client = opts.readSettings ? null : new CognitoIdentityProviderClient({ region: opts.region });
+  const readSettings =
+    opts.readSettings ??
+    (async (userSub: string) =>
+      (await client!.send(new AdminGetUserCommand({ UserPoolId: opts.userPoolId, Username: userSub }))).UserMFASettingList ?? []);
+  const clock = opts.now ?? Date.now;
   const yesUntil = new Map<string, number>();
   return async (userSub) => {
-    const now = Date.now();
+    const now = clock();
     if ((yesUntil.get(userSub) ?? 0) > now) return true;
     yesUntil.delete(userSub);
-    const user = await client.send(new AdminGetUserCommand({ UserPoolId: opts.userPoolId, Username: userSub }));
-    const on = (user.UserMFASettingList ?? []).length > 0;
+    const on = (await readSettings(userSub)).length > 0;
     if (on) {
-      if (yesUntil.size >= YES_CACHE_MAX) yesUntil.clear();
+      if (yesUntil.size >= YES_CACHE_MAX) {
+        for (const [sub, until] of yesUntil) if (until <= now) yesUntil.delete(sub);
+        if (yesUntil.size >= YES_CACHE_MAX) yesUntil.clear();
+      }
       yesUntil.set(userSub, now + YES_TTL_MS);
     }
     return on;

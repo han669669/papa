@@ -42,6 +42,10 @@ export interface LiveAuthConfig {
   clientId: string;
 }
 
+/** The refusal an Owner or Admin gets with no authenticator app, and the event the app hears for it. */
+export const MFA_REQUIRED = "mfa_required";
+export const MFA_REQUIRED_EVENT = "papa:mfa-required";
+
 /** Lets the signed-in person change their own sign-in settings. The authenticator app set-up needs it. */
 export const SIGN_IN_SETTINGS_SCOPE = "aws.cognito.signin.user.admin";
 
@@ -99,7 +103,11 @@ export function endCognitoSession(config: LiveAuthConfig): void {
   window.location.assign(`${config.cognitoDomain}/logout?${params.toString()}`);
 }
 
-export async function startCognitoPkceLogin(config: LiveAuthConfig): Promise<void> {
+/**
+ * Starts the sign-in. `forSignInSettings` asks for one more permission, used only by the authenticator app
+ * set-up: an everyday token must not be able to change the person's sign-in.
+ */
+export async function startCognitoPkceLogin(config: LiveAuthConfig, opts: { forSignInSettings?: boolean } = {}): Promise<void> {
   const verifier = generateRandomUrlSafe(32);
   const state = generateRandomUrlSafe(16);
   const challenge = await sha256Base64Url(verifier);
@@ -111,7 +119,7 @@ export async function startCognitoPkceLogin(config: LiveAuthConfig): Promise<voi
     response_type: "code",
     client_id: config.clientId,
     redirect_uri: redirectUri,
-    scope: `openid email papa/org ${SIGN_IN_SETTINGS_SCOPE}`,
+    scope: opts.forSignInSettings ? `openid email papa/org ${SIGN_IN_SETTINGS_SCOPE}` : "openid email papa/org",
     state,
     code_challenge: challenge,
     code_challenge_method: "S256",
@@ -241,6 +249,8 @@ export class PapaApiClient {
     }
     if (!res.ok) {
       const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+      // Any request can meet this (a role can change mid-session), so the app hears it in one place.
+      if (res.status === 403 && body?.error === MFA_REQUIRED) window.dispatchEvent(new Event(MFA_REQUIRED_EVENT));
       throw new ApiRequestError(res.status, typeof body?.error === "string" ? body.error : undefined);
     }
     return (await res.json()) as T;

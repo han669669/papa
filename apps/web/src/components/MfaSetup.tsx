@@ -16,6 +16,8 @@ function claimsOf(token: string): { iss?: string; scope?: string } {
   }
 }
 
+const ASKED_KEY = "papa.auth.mfa_setup_asked";
+
 /** The sign-in service's own API, at the address that issued the token. Papa. never sees the secret. */
 async function signInService(token: string, action: string, body: Record<string, unknown>) {
   const issuer = claimsOf(token).iss;
@@ -45,6 +47,17 @@ export function MfaSetup(props: { accessToken: string; onDone: () => void; onSig
   const [note, setNote] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const asked = useRef(false);
+  // An everyday token cannot change the sign-in. Ask once for one that can; the sign-in service still knows the
+  // person, so this is a round trip with nothing to type. A second miss shows the button instead of a loop.
+  const [redirecting] = useState(() => !canSetUp && sessionStorage.getItem(ASKED_KEY) !== "1");
+  const { onSignInAgain } = props;
+  const sent = useRef(false);
+  useEffect(() => {
+    if (!redirecting || sent.current) return;
+    sent.current = true;
+    sessionStorage.setItem(ASKED_KEY, "1");
+    onSignInAgain();
+  }, [redirecting, onSignInAgain]);
 
   useEffect(() => {
     if (!canSetUp || asked.current) return;
@@ -73,6 +86,8 @@ export function MfaSetup(props: { accessToken: string; onDone: () => void; onSig
     try {
       const proved = await signInService(accessToken, "VerifySoftwareToken", { UserCode: code, FriendlyDeviceName: "Authenticator app" });
       if (!proved.ok) {
+        // The token ran out while the screen was open: a new sign-in is the only way on.
+        if (proved.type === "NotAuthorizedException") return setFailed(true);
         setNote(
           proved.type === "EnableSoftwareTokenMFAException" || proved.type === "CodeMismatchException"
             ? "That code did not match. Try the next one."
@@ -84,9 +99,11 @@ export function MfaSetup(props: { accessToken: string; onDone: () => void; onSig
         SoftwareTokenMfaSettings: { Enabled: true, PreferredMfa: true },
       });
       if (!on.ok) {
+        if (on.type === "NotAuthorizedException") return setFailed(true);
         setNote("That did not work. Try again.");
         return;
       }
+      sessionStorage.removeItem(ASKED_KEY);
       props.onDone();
     } catch {
       setNote("No connection. Try again.");
@@ -105,12 +122,18 @@ export function MfaSetup(props: { accessToken: string; onDone: () => void; onSig
       </header>
       <div className="flex flex-1 flex-col rounded-t-[28px] bg-background">
         <main className="mx-auto w-full max-w-[440px] flex-1 px-4 py-10 sm:py-14">
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground">Add a second sign-in step</h1>
-          <p className="mt-2 text-sm text-muted-foreground">
-            Owners and Admins hold the keys and the people of a workspace. A password alone is not enough.
-          </p>
+          {!redirecting && (
+            <>
+              <h1 className="text-2xl font-semibold tracking-tight text-foreground">Add a second sign-in step</h1>
+              <p className="mt-2 text-sm text-muted-foreground">
+                Owners and Admins hold the keys and the people of a workspace. A password alone is not enough.
+              </p>
+            </>
+          )}
 
-          {!canSetUp || failed ? (
+          {redirecting ? (
+            <p className="text-sm text-muted-foreground">One moment</p>
+          ) : !canSetUp || failed ? (
             <div className="mt-8">
               <p className="text-sm text-foreground">Sign in again to set it up.</p>
               <Button className="mt-4" onClick={props.onSignInAgain}>
@@ -127,9 +150,9 @@ export function MfaSetup(props: { accessToken: string; onDone: () => void; onSig
             >
               <div>
                 <p className="text-sm font-medium text-foreground">1. Scan this with an authenticator app</p>
-                <div className="mt-3 flex h-[216px] w-[216px] items-center justify-center rounded-xl bg-white p-3" data-testid="mfa-qr">
+                <div className="mt-3 flex h-[216px] w-[216px] items-center justify-center rounded-xl bg-white" data-testid="mfa-qr">
                   {qr ? (
-                    <svg viewBox={`0 0 ${qr.count} ${qr.count}`} className="h-full w-full" shapeRendering="crispEdges" role="img" aria-label="QR code for your authenticator app">
+                    <svg viewBox={`-4 -4 ${qr.count + 8} ${qr.count + 8}`} className="h-full w-full" shapeRendering="crispEdges" role="img" aria-label="QR code for your authenticator app">
                       <path d={qr.path} fill="#0B0C0B" />
                     </svg>
                   ) : (

@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { canPromoteToFinal, OUTPUT_TARGETS } from "@papa/domain";
+import { createCognitoMfaChecker } from "./auth/mfa.js";
 import { createApp, type VerifiedToken } from "./app.js";
 import { withTenantTx, type PapaDb } from "./db/rls.js";
 import { handleMcpMessage } from "./mcp/server.js";
@@ -2169,6 +2170,65 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect((await brands("owner")).status).toBe(500);
     expect((await mcp("owner")).status).toBe(500);
     expect((await brands("member")).status).toBe(200);
+  });
+
+  it("keeps a yes about MFA for a minute, never keeps a no, and passes on a fault of the user pool", async () => {
+    // Ways this could fail, written before the code:
+    //  1. a "no" is kept, so a person who has just set it up stays locked out
+    //  2. a "yes" is kept for ever, so a person who switched it off stays in
+    //  3. a fault of the user pool is read as yes or as no, not thrown
+    //  4. a full cache drops the answers that are still good
+    let now = 1_000_000;
+    let reads = 0;
+    let fail = false;
+    const settings = new Map<string, string[]>();
+    const check = createCognitoMfaChecker({
+      region: "ap-southeast-2",
+      userPoolId: "pool",
+      now: () => now,
+      readSettings: async (sub) => {
+        reads += 1;
+        if (fail) throw new Error("user pool is down");
+        return settings.get(sub) ?? [];
+      },
+    });
+    expect(await check("a")).toBe(false);
+    expect(await check("a")).toBe(false);
+    expect(reads).toBe(2);
+    settings.set("a", ["SOFTWARE_TOKEN_MFA"]);
+    expect(await check("a")).toBe(true);
+    expect(await check("a")).toBe(true);
+    expect(reads).toBe(3);
+    settings.delete("a");
+    now += 59_000;
+    expect(await check("a")).toBe(true);
+    now += 2_000;
+    expect(await check("a")).toBe(false);
+    expect(reads).toBe(4);
+
+    settings.set("b", ["SOFTWARE_TOKEN_MFA"]);
+    expect(await check("b")).toBe(true);
+    fail = true;
+    expect(await check("b")).toBe(true);
+    await expect(check("c")).rejects.toThrow("user pool is down");
+    now += 61_000;
+    await expect(check("b")).rejects.toThrow("user pool is down");
+    fail = false;
+
+    // 1000 people who are past their minute fill the cache; one who is not must stay.
+    for (let i = 0; i < 999; i += 1) {
+      settings.set(`old-${i}`, ["SOFTWARE_TOKEN_MFA"]);
+      await check(`old-${i}`);
+    }
+    now += 30_000;
+    settings.set("fresh", ["SOFTWARE_TOKEN_MFA"]);
+    await check("fresh");
+    now += 31_000;
+    settings.set("last", ["SOFTWARE_TOKEN_MFA"]);
+    await check("last");
+    reads = 0;
+    expect(await check("fresh")).toBe(true);
+    expect(reads).toBe(0);
   });
 
 });

@@ -173,11 +173,18 @@ try {
   });
 
   await step("web owner: the workspace stays shut until an authenticator app is set up, then sign-in asks for its code", async () => {
-    await page.getByRole("heading", { name: "Add a second sign-in step" }).waitFor({ timeout: 30000 });
+    // The everyday token cannot change the sign-in, so the app asks once for one that can.
+    const heading = page.getByRole("heading", { name: "Add a second sign-in step" });
+    for (let i = 0; i < 90 && !(await heading.isVisible().catch(() => false)); i += 1) {
+      if (i > 4 && new URL(page.url()).hostname.endsWith("amazoncognito.com") && (await page.locator('input[name="username"]:visible').count())) await fillHostedUi(page);
+      await page.waitForTimeout(500);
+    }
+    await heading.waitFor({ timeout: 5000 });
     const token = await page.evaluate(() => sessionStorage.getItem("papa.auth.access_token"));
     const orgs = await rest(token, "/v1/orgs");
     const mine = (await orgs.json()).orgs?.[0]?.id;
     expect(orgs.status === 200 && mine, `an Owner with no app cannot list workspaces -> ${orgs.status}`);
+    expect(jwtClaims(token).scope.split(" ").includes("aws.cognito.signin.user.admin"), "the set-up token cannot change the sign-in");
     const shut = await rest(token, `/v1/orgs/${mine}/brands`);
     expect(shut.status === 403 && (await shut.json()).error === "mfa_required", `an Owner with no app reads the workspace -> ${shut.status}`);
     await page.getByText("Cannot scan? Type this key").click();
@@ -204,6 +211,8 @@ try {
       await fillHostedUi(p);
       await p.waitForURL((u) => u.origin === new URL(WEB).origin && !u.pathname.startsWith("/auth/callback"), { timeout: 45000 });
       await p.getByText("Live", { exact: true }).first().waitFor({ timeout: 30000 });
+      const everyday = await p.evaluate(() => sessionStorage.getItem("papa.auth.access_token"));
+      expect(!jwtClaims(everyday).scope.split(" ").includes("aws.cognito.signin.user.admin"), "an everyday token can change the sign-in");
     } finally {
       await fresh.close();
     }

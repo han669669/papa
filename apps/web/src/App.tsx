@@ -61,6 +61,8 @@ import {
   readOrgId,
   readLiveAuthConfig,
   startCognitoPkceLogin,
+  MFA_REQUIRED,
+  MFA_REQUIRED_EVENT,
   endCognitoSession,
 } from "./lib/api-client.js";
 
@@ -457,6 +459,11 @@ export function App() {
   const authSessionRef = useRef(0);
   // An Owner or Admin with no authenticator app: the server refuses the workspace, and the set-up screen shows.
   const [needsMfa, setNeedsMfa] = useState(false);
+  useEffect(() => {
+    const onRefused = () => setNeedsMfa(true);
+    window.addEventListener(MFA_REQUIRED_EVENT, onRefused);
+    return () => window.removeEventListener(MFA_REQUIRED_EVENT, onRefused);
+  }, []);
   const queuingRenderIdsRef = useRef<Set<string>>(new Set());
 
   const [brandName, setBrandName] = useState("");
@@ -579,7 +586,10 @@ export function App() {
           api.listCampaigns(firstOrgId),
         ]);
         if (isStale()) return;
-        if (brandRes.status === "rejected" && brandRes.reason instanceof ApiRequestError && brandRes.reason.code === "mfa_required") {
+        const refusedForMfa = [brandRes, prodRes, batchRes, creativeRes, shareRes, exportRes, byokRes, grantRes, auditRes, campaignRes].some(
+          (r) => r.status === "rejected" && r.reason instanceof ApiRequestError && r.reason.code === MFA_REQUIRED,
+        );
+        if (refusedForMfa) {
           setNeedsMfa(true);
           return;
         }
@@ -2100,7 +2110,7 @@ export function App() {
         accessToken={accessToken}
         // The token in this tab stays good, so a reload opens the workspace.
         onDone={() => window.location.reload()}
-        onSignInAgain={() => void startCognitoPkceLogin(liveConfig)}
+        onSignInAgain={() => void startCognitoPkceLogin(liveConfig, { forSignInSettings: true })}
         onSignOut={() => {
           clearStoredAccessToken();
           endCognitoSession(liveConfig);
