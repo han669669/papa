@@ -19,6 +19,8 @@ export function EmailCodeDialog() {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const answer = useRef<((proved: boolean) => void) | null>(null);
+  // Counts the questions, so the answer to one that was closed never ends the next.
+  const asked = useRef(0);
 
   const send = useCallback((client: PapaApiClient) => {
     setSent("sending");
@@ -31,6 +33,7 @@ export function EmailCodeDialog() {
 
   useEffect(() => {
     setDeviceProver((client) => {
+      asked.current += 1;
       setCode("");
       setBusy(false);
       setApi(client);
@@ -46,6 +49,7 @@ export function EmailCodeDialog() {
   }, [send]);
 
   function close(proved: boolean) {
+    asked.current += 1;
     answer.current?.(proved);
     answer.current = null;
     setApi(null);
@@ -56,9 +60,11 @@ export function EmailCodeDialog() {
     if (!api || code.length !== 6) return;
     setBusy(true);
     setNote(null);
+    const question = asked.current;
     api.verifyEmailCode(code).then(
-      () => close(true),
+      () => question === asked.current && close(true),
       (err: unknown) => {
+        if (question !== asked.current) return;
         setBusy(false);
         setCode("");
         setNote(

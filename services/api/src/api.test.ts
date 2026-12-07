@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { canPromoteToFinal, OUTPUT_TARGETS } from "@papa/domain";
-import { createCognitoMfaChecker, hashInboxCode } from "./auth/mfa.js";
+import { createCognitoMfaChecker, hashDeviceToken, hashInboxCode, hashRecoveryCode, newUndoToken, readUndoToken } from "./auth/mfa.js";
 import { createApp, type VerifiedToken } from "./app.js";
 import { withTenantTx, type PapaDb } from "./db/rls.js";
 import { handleMcpMessage } from "./mcp/server.js";
@@ -2373,7 +2373,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       verifyToken: async (t) => ({ sub: t, scope: "papa/org", clientId: "web" }),
       hasMfa: async () => false,
       mfaRecovery: {
-        findUserSub: async () => null,
+        findUserSub: async (email) => Object.entries(emails).find(([, e]) => e === email)?.[0] ?? null,
         switchOff: async () => undefined,
         findEmail: async (sub) => emails[sub] ?? null,
         lockOutStrangers: async () => true,
@@ -2461,6 +2461,23 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       expect(await errorOf(await act("owner", again))).toBe("email_code_required");
     } finally {
       vi.useRealTimers();
+    }
+    expect((await store.listAuditEvents(org.id)).map((e) => e.action)).toEqual(expect.arrayContaining(["security.device_remembered", "security.devices_forgotten"]));
+
+    // 9. "This was not me" and a used recovery code end each device. The code row is the person's own.
+    for (const end of ["undo", "recover"] as const) {
+      await store.addTrustedDevice("owner", hashDeviceToken("owner", "B".repeat(43))!, 60_000, 10);
+      expect((await act("owner", "B".repeat(43))).status).toBe(400);
+      if (end === "undo") {
+        const token = newUndoToken("owner");
+        await store.addMfaUndoLink("owner", readUndoToken(token)!.tokenHash, 60_000);
+        expect((await call("POST", "/v1/mfa/undo", "owner", { token })).status).toBe(200);
+      } else {
+        await store.replaceMfaRecoveryCodes("owner", [hashRecoveryCode("owner", "AAAA-AAAA-AAAA-AAAA")]);
+        emails.owner = "o@example.test";
+        expect((await call("POST", "/v1/mfa/recover", "owner", { email: "o@example.test", code: "AAAA-AAAA-AAAA-AAAA" })).status).toBe(200);
+      }
+      expect(await errorOf(await act("owner", "B".repeat(43))), end).toBe("email_code_required");
     }
     expect(await store.listByokKeys(org.id)).toHaveLength(0);
   });

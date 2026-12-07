@@ -288,10 +288,17 @@ export function readOrgId(): string | null {
 /**
  * The secret of a device the person proved with a code from their inbox. The server keeps only its hash, bound to
  * the person, and ends it after 30 days. It stays through a sign-out: that is what "remembered" means.
+ * It is no sign-in: alone it opens nothing, and with a sign-in it only skips the email code.
  */
 const DEVICE_KEY = "papa_device";
+/** This tab's copy: a browser that refuses to store still gets through the act it was asked a code for. */
+let tabDeviceToken: string | null = null;
 function readDeviceToken(): string | null {
-  return storageGet(browserStore, DEVICE_KEY);
+  return storageGet(browserStore, DEVICE_KEY) ?? tabDeviceToken;
+}
+function keepDeviceToken(token: string | null): void {
+  tabDeviceToken = token;
+  storageSet(browserStore, DEVICE_KEY, token);
 }
 
 /** Asks the person for the code from their inbox. True once the device is proved. */
@@ -724,7 +731,6 @@ export class PapaApiClient {
     });
   }
 
-  /** Mails six digits to the person's sign-in address. */
   /** Mails six digits to the person, to prove this device before a sensitive act. */
   sendEmailCode() {
     return this.request<{ sent: true }>("/v1/security/email-code", { method: "POST" });
@@ -736,15 +742,16 @@ export class PapaApiClient {
       method: "POST",
       body: JSON.stringify({ code }),
     });
-    storageSet(browserStore, DEVICE_KEY, res.deviceToken);
+    keepDeviceToken(res.deviceToken);
   }
 
   /** Every device of this person is asked for a code again. */
   async forgetDevices(): Promise<void> {
     await this.request<{ ok: true }>("/v1/security/devices", { method: "DELETE" });
-    storageSet(browserStore, DEVICE_KEY, null);
+    keepDeviceToken(null);
   }
 
+  /** Mails six digits to the person's sign-in address. */
   sendInboxCode() {
     return this.request<{ sent: true }>("/v1/mfa/inbox-code", { method: "POST" });
   }

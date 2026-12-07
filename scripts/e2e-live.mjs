@@ -197,7 +197,7 @@ async function openAppSetup(page) {
 
 // On a device the Owner has not proved from the inbox, the API refuses the sensitive acts by design.
 // A page load can drop a body before it is read, so the steps also say when the Owner is expected to be refused.
-const MFA_REFUSALS = new Set(["email_code_required", "recovery_codes_required", "inbox_code_required"]);
+const MFA_REFUSALS = new Set(["email_code_required", "email_code_wrong", "recovery_codes_required", "inbox_code_required"]);
 let ownerRefused = true;
 const responseChecks = [];
 page.on("response", (r) => responseChecks.push(judgeResponse(r)));

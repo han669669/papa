@@ -268,6 +268,8 @@ const ACTIVITY_LABELS: Record<string, string> = {
   "mfa.recovery_codes_made": "Recovery codes made",
   "mfa.recovery_code_used": "Recovery code used",
   "mfa.app_off_by_link": "Authenticator app switched off by email link",
+  "security.device_remembered": "Device remembered after an email code",
+  "security.devices_forgotten": "Remembered devices forgotten",
   "member.remove": "Person removed",
   "share.create": "Review link made",
   "share.revoke": "Review link switched off",

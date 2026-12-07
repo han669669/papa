@@ -913,6 +913,7 @@ export class MemoryPapaStore implements PapaStore {
     const live = [...(this.devices.get(userSub) ?? [])].filter(([, until]) => until > now);
     live.push([tokenHash, now + ttlMs]);
     this.devices.set(userSub, new Map(live.slice(-max)));
+    for (const org of await this.listUserOrgs(userSub)) this.logAudit(org.id, "security.device_remembered", "member", userSub, "ok", { actorSub: userSub });
   }
 
   async hasTrustedDevice(userSub: string, tokenHash: string): Promise<boolean> {
@@ -920,7 +921,8 @@ export class MemoryPapaStore implements PapaStore {
   }
 
   async clearTrustedDevices(userSub: string): Promise<void> {
-    this.devices.delete(userSub);
+    if (!this.devices.delete(userSub)) return;
+    for (const org of await this.listUserOrgs(userSub)) this.logAudit(org.id, "security.devices_forgotten", "member", userSub, "ok", { actorSub: userSub });
   }
 
   async claimMfaUndoLink(userSub: string, tokenHash: string): Promise<boolean> {
@@ -2202,6 +2204,7 @@ export class PgPapaStore implements PapaStore {
             SELECT token_hash FROM trusted_devices WHERE user_sub = ${userSub} ORDER BY created_at DESC LIMIT ${max}
           ))
       `);
+      await this.auditInEachOrg(tx, userSub, "security.device_remembered");
     });
   }
 
@@ -2220,7 +2223,8 @@ export class PgPapaStore implements PapaStore {
   async clearTrustedDevices(userSub: string): Promise<void> {
     await this.db.transaction(async (tx) => {
       await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
-      await tx.delete(trustedDevices).where(eq(trustedDevices.userSub, userSub));
+      const gone = await tx.delete(trustedDevices).where(eq(trustedDevices.userSub, userSub)).returning({ tokenHash: trustedDevices.tokenHash });
+      if (gone.length > 0) await this.auditInEachOrg(tx, userSub, "security.devices_forgotten");
     });
   }
 

@@ -16,7 +16,7 @@ export type MfaChecker = ((userSub: string) => Promise<boolean>) & {
 /** An Owner or Admin with no authenticator app must prove this device from their inbox first. */
 export class EmailCodeRequiredError extends Error {
   constructor() {
-    super("Type the code we sent to your email, then try again. Ask the person to do this in Papa. if you are an AI app.");
+    super("Type the code we sent to your email, then try again. If you are an AI app, ask the person to do this in Papa.");
     this.name = "EmailCodeRequiredError";
   }
 }

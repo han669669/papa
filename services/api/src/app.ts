@@ -432,12 +432,12 @@ export function createApp(config: AppConfig) {
   const inbox =
     store && config.sendMfaMail && config.mfaRecovery && config.webAppUrl
       ? {
-          /** Makes a "This was not me" link and mails it. False when the mail did not go out. */
           /** Mails six digits for a sensitive act. False when the mail did not go out. */
           async mailActCode(userSub: string, code: string): Promise<boolean> {
             const to = await config.mfaRecovery!.findEmail(userSub);
             return to ? config.sendMfaMail!({ kind: "act_code", to, code }) : false;
           },
+          /** Makes a "This was not me" link and mails it. False when the mail did not go out. */
           async mailLink(userSub: string, kind: "inbox_code" | "app_added" | "undo_link", ttlMs: number, code = ""): Promise<boolean> {
             const to = await config.mfaRecovery!.findEmail(userSub);
             if (!to) return false;
@@ -541,11 +541,18 @@ export function createApp(config: AppConfig) {
     if (!store) return c.json({ error: "service_unavailable" }, 503);
     const body = (await c.req.json().catch(() => null)) as { code?: unknown } | null;
     const typed = typeof body?.code === "string" && body.code.length <= 32 ? body.code : "";
-    if (!typed || !(await store.useMfaInboxCode(user.sub, hashActCode(user.sub, typed)))) {
+    const actHash = typed ? hashActCode(user.sub, typed) : "";
+    if (!actHash || !(await store.useMfaInboxCode(user.sub, actHash))) {
       return c.json({ error: "email_code_wrong", message: "That code did not match or is too old. Ask for a new one." }, 403);
     }
     const deviceToken = newDeviceToken();
-    await store.addTrustedDevice(user.sub, hashDeviceToken(user.sub, deviceToken)!, TRUSTED_DEVICE_TTL_MS, TRUSTED_DEVICE_MAX);
+    try {
+      await store.addTrustedDevice(user.sub, hashDeviceToken(user.sub, deviceToken)!, TRUSTED_DEVICE_TTL_MS, TRUSTED_DEVICE_MAX);
+    } catch (err) {
+      // The person typed the right code: a fault here must not cost them a new one.
+      await store.restoreMfaInboxCode(user.sub, actHash).catch(() => undefined);
+      throw err;
+    }
     return c.json({ deviceToken, expiresAt: new Date(Date.now() + TRUSTED_DEVICE_TTL_MS).toISOString() });
   });
 
@@ -602,10 +609,10 @@ export function createApp(config: AppConfig) {
       // The password and the sign-ins first, the app last: a fault never leaves the old password good with no app.
       // Each step can run twice with no harm, and the link ends only after them.
       const newPasswordAsked = await config.mfaRecovery.lockOutStrangers(link.userSub);
+      await store.clearTrustedDevices(link.userSub);
       await config.mfaRecovery.switchOff(link.userSub);
       config.hasMfa?.forget?.(link.userSub);
       await store.finishMfaUndo(link.userSub);
-      await store.clearTrustedDevices(link.userSub);
       return c.json({ ok: true, newPasswordAsked });
     } catch (err) {
       await store.releaseMfaUndoLink(link.userSub, link.tokenHash).catch(() => undefined);
@@ -634,6 +641,9 @@ export function createApp(config: AppConfig) {
     const codeHash = hashRecoveryCode(userSub, code);
     if (!(await store.useMfaRecoveryCode(userSub, codeHash))) return refused();
     try {
+      // Whoever holds a code may be a stranger with the paper list: every remembered device is asked again.
+      // First, so a fault never leaves the app off with a device still good.
+      await store.clearTrustedDevices(userSub);
       await config.mfaRecovery.switchOff(userSub);
     } catch (err) {
       await store.restoreMfaRecoveryCode(userSub, codeHash);
@@ -641,8 +651,6 @@ export function createApp(config: AppConfig) {
     }
     // This instance stops trusting its kept "yes" now. Another warm instance drops its own when it sees that
     // the person has no code left (requireRecoveryCodes), which is the case once finishMfaRecovery has run.
-    // Whoever holds a code may be a stranger with the paper list: every remembered device is asked again.
-    await store.clearTrustedDevices(userSub).catch((err: unknown) => console.error("clear_devices_failed", err instanceof Error ? err.name : "unknown"));
     config.hasMfa?.forget?.(userSub);
     // The other codes end here, so the old paper list cannot switch the new app off; the person gets new codes
     // with the new app. Activity names the use only once the app is off. A fault here must not hide that it is off.
