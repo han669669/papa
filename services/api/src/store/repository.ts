@@ -639,7 +639,10 @@ export interface PapaStore {
   restoreMfaInboxCode(userSub: string, codeHash: string): Promise<void>;
   /** Keeps a "This was not me" link, by its hash, for this long. */
   addMfaUndoLink(userSub: string, tokenHash: string, ttlMs: number): Promise<void>;
-  /** Whether this link of this person is still good. It does not use the link up. */
+  /**
+   * Claims a good link of this person for one request, for 60 seconds: a second call in that time answers false.
+   * `finishMfaUndo` ends the link; `releaseMfaUndoLink` gives it back.
+   */
   claimMfaUndoLink(userSub: string, tokenHash: string): Promise<boolean>;
   /** Gives a claimed link back after a fault, so the person can use it again at once. */
   releaseMfaUndoLink(userSub: string, tokenHash: string): Promise<void>;
