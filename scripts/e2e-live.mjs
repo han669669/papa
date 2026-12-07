@@ -1043,7 +1043,8 @@ try {
     const grant = await post("/agent-grants", { clientIdUrl: extClientId, scopeMode: "read_only" });
     expect(grant.status === 201, `connect the AI app -> ${grant.status}`);
     const aiReads = () => mcp(extToken, orgId, { jsonrpc: "2.0", id: 31, method: "tools/call", params: { name: "brands_list", arguments: {} } });
-    expect((await fetch(link)).status === 200 && (await aiReads()).status === 200, "the review link or the AI app does not work before the delete");
+    const ways = async () => [(await get("/brands")).status, (await aiReads()).status, (await fetch(link)).status].join(" ");
+    expect((await ways()) === "200 200 200", `before the delete, the web, the AI app and the review link answer ${await ways()}`);
     const lists = async () => (await rest(webToken, "/v1/orgs")).json();
     const del = (id, slug, tail = "") => rest(webToken, `/v1/orgs/${id}${tail}`, { method: "DELETE", body: JSON.stringify({ confirmSlug: slug }) });
 
@@ -1055,13 +1056,13 @@ try {
     const days = (Date.parse(kept.removeAfter) - Date.parse(kept.closedAt)) / 86_400_000;
     expect(days === 30, `the deleted workspace is kept ${days} days`);
     expect(!(await lists()).orgs.some((o) => o.id === orgId), "the deleted workspace is still listed as open");
-    expect((await get("/brands")).status === 403, "the web still opens a deleted workspace");
-    expect((await aiReads()).status === 403, "an AI app still reads a deleted workspace");
-    expect((await fetch(link)).status === 404, "a review link still opens a deleted workspace");
+    const shut = await ways();
+    expect(shut === "403 403 404", `for a deleted workspace, the web, the AI app and the review link answer ${shut}`);
 
     // Restored: all three ways in work again, and Activity names both acts.
     expect((await post("/restore")).status === 200, "the Owner could not restore the workspace");
-    expect((await get("/brands")).status === 200 && (await aiReads()).status === 200 && (await fetch(link)).status === 200, "a restored workspace does not open again");
+    const open = await ways();
+    expect(open === "200 200 200", `for a restored workspace, the web, the AI app and the review link answer ${open}`);
     const acts = (await get("/audit")).json.events.map((e) => e.action);
     expect(acts.includes("org.close") && acts.includes("org.restore"), "Activity does not name the delete and the restore");
     expect((await post(`/agent-grants/${grant.json.grant.id}/revoke`)).status < 300, "the AI app was not switched off again");
@@ -1098,6 +1099,14 @@ try {
       expect(!after.closed.some((o) => o.id === gone), "a workspace deleted 31 days ago is still there");
       expect(after.orgs.some((o) => o.id === orgId), "the removal took the open workspace");
       expect((await rest(webToken, `/v1/orgs/${gone}/restore`, { method: "POST" })).status === 403, "a removed workspace was restored");
+
+      // A workspace past its 30 days cannot be restored, even before the daily removal has run.
+      const lateSlug = `e2e-late-${Date.now().toString(36)}`;
+      const late = (await (await rest(webToken, "/v1/orgs", { method: "POST", body: JSON.stringify({ name: "E2E late", slug: lateSlug }) })).json()).org.id;
+      expect((await del(late, lateSlug)).status === 200, "the third workspace was not deleted");
+      inDb("app.org_id", late, "UPDATE organisations SET closed_at = now() - interval '31 days' WHERE id = :org::uuid", [["org", late]]);
+      expect((await rest(webToken, `/v1/orgs/${late}/restore`, { method: "POST" })).status === 403, "a workspace deleted 31 days ago was restored");
+      expect((await del(late, lateSlug, "/closed")).status === 200, "the third workspace was not removed");
     } finally {
       // A fault above must not leave the second workspace behind: remove it now, open or closed.
       const left = await lists();
@@ -1723,12 +1732,10 @@ try {
         if (codes.status >= 300) problems.push(`new codes -> ${codes.status}`);
         res = await remove();
       }
-      if (res.status >= 300) problems.push(`delete workspace -> ${res.status}`);
-      // Deleted means kept for 30 days. The test leaves nothing behind: remove it for good now.
-      else {
-        const gone = await rest(webToken, `/v1/orgs/${orgId}/closed`, { method: "DELETE", body: JSON.stringify({ confirmSlug: orgSlug }) });
-        if (gone.status >= 300) problems.push(`remove the deleted workspace -> ${gone.status}`);
-      }
+      // Deleted means kept for 30 days. The test leaves nothing behind: remove it for good now. A 403 may
+      // mean a step stopped with the workspace deleted already, so the removal is tried then too.
+      const gone = await rest(webToken, `/v1/orgs/${orgId}/closed`, { method: "DELETE", body: JSON.stringify({ confirmSlug: orgSlug }) });
+      if (gone.status >= 300) problems.push(`delete workspace -> ${res.status}, remove it for good -> ${gone.status}`);
     }
     for (const args of [
       extClientId && ["cognito-idp", "delete-user-pool-client", "--user-pool-id", POOL, "--client-id", extClientId],

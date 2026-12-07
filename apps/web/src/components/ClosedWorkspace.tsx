@@ -52,7 +52,14 @@ export function ClosedWorkspaceRow(props: {
           </>
         ) : (
           <>
-            <Button variant="destructive" disabled={busy} onClick={() => setAsking(true)}>
+            <Button
+              variant="destructive"
+              disabled={busy}
+              onClick={() => {
+                setNote(null);
+                setAsking(true);
+              }}
+            >
               Remove now
             </Button>
             <Button variant="primary" disabled={busy} onClick={() => run(props.onRestore)}>

@@ -874,7 +874,12 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       vi.setSystemTime(Date.now() + ORG_KEEP_DAYS * 24 * 3600_000 - 60_000);
       expect(await removeExpiredOrgs(removal)).toBe(0);
       expect(await store.removeExpiredOrg(org.id)).toBe(false);
+      expect(deletedMedia).toEqual([]);
       vi.setSystemTime(Date.now() + 120_000);
+      // Past its 30 days it cannot be restored. A fault with the files leaves it for the next day.
+      expect((await asOwner("POST", `${one}/restore`)).status).toBe(403);
+      await expect(removeExpiredOrgs({ store, deleteMediaKeys: async () => Promise.reject(new Error("storage")) })).rejects.toThrow("storage");
+      expect(await store.listOrgsPastKeep()).toEqual([org.id]);
       expect(await removeExpiredOrgs(removal)).toBe(1);
     } finally {
       vi.useRealTimers();

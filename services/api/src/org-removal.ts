@@ -13,18 +13,18 @@ export function isRemovalEvent(event: unknown): boolean {
 }
 
 /**
- * Removes for good each workspace closed for more than 30 days: its records, its files and its search
- * entries. A fault stops the run with an error, so the function's alarm tells us; the next day tries again.
+ * Removes for good each workspace closed for more than 30 days: its files, its search entries, then its
+ * records. The records go last: they name the files, so a fault before them leaves the workspace on the
+ * list and the next day does all of it again. After its 30 days a workspace cannot be restored, so no
+ * Owner can open one whose files are gone. A fault stops the run with an error, so the function's alarm tells us.
  */
 export async function removeExpiredOrgs(deps: OrgRemovalDeps): Promise<number> {
   let removed = 0;
   for (const orgId of await deps.store.listOrgsPastKeep()) {
     const mediaKeys = deps.deleteMediaKeys ? await deps.store.collectOrgMediaKeys(orgId) : [];
-    // False: an Owner opened it again a moment ago. Its files stay.
-    if (!(await deps.store.removeExpiredOrg(orgId))) continue;
-    removed += 1;
     if (mediaKeys.length > 0) await deps.deleteMediaKeys!(mediaKeys);
     await deps.purgeSearch?.(orgId);
+    if (await deps.store.removeExpiredOrg(orgId)) removed += 1;
   }
   return removed;
 }

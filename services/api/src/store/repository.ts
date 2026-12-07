@@ -1990,7 +1990,10 @@ export class MemoryPapaStore implements PapaStore {
 
   async restoreOrg(orgId: string, actorSub: string): Promise<boolean> {
     const org = this.orgs.get(orgId);
-    if (!org || !this.closedOrgs.has(orgId) || this.activeRole(orgId, actorSub) !== "owner") return false;
+    const closedAt = this.closedOrgs.get(orgId);
+    if (!org || closedAt === undefined || this.activeRole(orgId, actorSub) !== "owner") return false;
+    // After its 30 days a workspace belongs to the daily removal, which may have taken its files already.
+    if (closedAt <= Date.now() - ORG_KEEP_MS) return false;
     this.closedOrgs.delete(orgId);
     org.status = "active";
     this.logAudit(orgId, "org.restore", "organisation", orgId, "ok", { actorSub });
@@ -2018,6 +2021,7 @@ export class MemoryPapaStore implements PapaStore {
     this.facts = this.facts.filter((f) => f.orgId !== orgId);
     this.grants = this.grants.filter((g) => g.orgId !== orgId);
     this.batches = this.batches.filter((b) => b.orgId !== orgId);
+    this.jobsList = this.jobsList.filter((j) => j.orgId !== orgId);
     this.campaignsList = this.campaignsList.filter((c) => c.orgId !== orgId);
     this.changeRequestsList = this.changeRequestsList.filter((r) => r.orgId !== orgId);
     this.creativesList = this.creativesList.filter((c) => c.orgId !== orgId);
@@ -4411,7 +4415,14 @@ export class PgPapaStore implements PapaStore {
     return withTenantTx(this.db, orgId, async (tx) => {
       const org = await this.orgForOwner(tx, orgId, actorSub, "closed");
       if (typeof org === "string") return false;
-      await tx.update(organisations).set({ status: "active", closedAt: null, closedBy: null }).where(eq(organisations.id, orgId));
+      // After its 30 days a workspace belongs to the daily removal, which may have taken its files already.
+      // The database's own clock decides, the same clock the removal reads.
+      const opened = await tx
+        .update(organisations)
+        .set({ status: "active", closedAt: null, closedBy: null })
+        .where(and(eq(organisations.id, orgId), sql`${organisations.closedAt} > now() - make_interval(days => ${ORG_KEEP_DAYS}::int)`))
+        .returning({ id: organisations.id });
+      if (opened.length === 0) return false;
       await tx.insert(auditEvents).values({ orgId, action: "org.restore", targetType: "organisation", targetId: orgId, outcome: "ok", metadata: { actorSub } });
       return true;
     });
