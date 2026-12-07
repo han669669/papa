@@ -135,10 +135,19 @@ function markSignedIn(accessToken: string | null): void {
   }
 }
 
-/** Sets the site's mark again from the sign-in this tab holds: a reload keeps it true. */
+/**
+ * Sets the site's mark from the sign-in this tab holds, when the mark is missing. A mark that is there stays: another
+ * tab may hold a newer sign-in, and this tab's older one must not cut that mark short.
+ */
 export function refreshSignedInMark(): void {
   const token = getStoredAccessToken();
-  if (token) markSignedIn(token);
+  let marked = false;
+  try {
+    marked = new RegExp(`(?:^|; )${SIGNED_IN_COOKIE}=1(?:;|$)`).test(document.cookie);
+  } catch {
+    // No cookie access: markSignedIn does nothing either.
+  }
+  if (token && !marked) markSignedIn(token);
 }
 
 export function getStoredAccessToken(): string | null {
