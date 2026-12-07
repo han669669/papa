@@ -19,10 +19,19 @@ import { createTestOAuthSealer, type OAuthLayerConfig } from "./oauth.js";
  * 10. It hands out more than the app needs (the ID token), or lets a token answer be cached.
  * 11. It lets an app refresh with a client it does not own, or reach the sign-in service as an unknown app.
  * 12. A token of an app on this path does not carry the link an Owner connected, so the Owner's choice is lost.
+ * The approval screen (a person allows the app in the web app, between the app's request and the sign-in):
+ * 13. It sends a person to sign in before the approval screen, or the screen gets more of the request than the app's link.
+ * 14. It goes on, or refuses, for a browser that did not start the request (a link sent to a victim).
+ * 15. "Not now" leaves the app waiting, or answers it without `iss`.
+ * 16. Someone who cannot connect an AI app allows one: a Member, a signed-out person, the AI app's own token.
+ * 17. The body of the approval names the app, so a person allows another app than the one that asked.
+ * 18. A second choice of access leaves the first one active beside it, or the app is allowed in a second
+ *     workspace of the person and is then refused in both.
  */
 
 const API = "https://api.example.test";
 const SIGN_IN = "https://sign-in.example.test";
+const WEB = "https://app.example.test";
 const CHATGPT = "https://chatgpt.com/oauth/client.json";
 const CLAUDE_CODE = "https://claude.ai/oauth/claude-code-client-metadata";
 const CHATGPT_REDIRECT = "https://chatgpt.com/connector_platform_oauth_redirect";
@@ -55,6 +64,7 @@ function setup(over: Partial<OAuthLayerConfig> = {}) {
   }) as typeof fetch;
   const oauth: OAuthLayerConfig = {
     signInUrl: SIGN_IN,
+    approvalUrl: `${WEB}/connect`,
     appClients: async () => APP_CLIENTS,
     sealer: createTestOAuthSealer(),
     fetch: fetchStub,
@@ -67,15 +77,21 @@ function setup(over: Partial<OAuthLayerConfig> = {}) {
     region: "ap-southeast-2",
     store,
     oauth,
+    webClientId: "pool-client-web",
     verifyToken: async (token) =>
       token === "layer-token"
         ? { sub: "user-owner", scope: `${API}/mcp/org`, clientId: "pool-client-chatgpt", audience: `${API}/mcp` }
         : token === "web-token"
-          ? { sub: "user-owner", scope: "papa/org" }
-          : null,
+          ? { sub: "user-owner", scope: "papa/org", clientId: "pool-client-web" }
+          : token === "member-token"
+            ? { sub: "user-member", scope: "papa/org", clientId: "pool-client-web" }
+            : token === "admin-token"
+              ? { sub: "user-admin", scope: "papa/org", clientId: "pool-client-web" }
+              : null,
   });
   const verifier = randomBytes(32).toString("base64url");
-  const ask = (params: Record<string, string | undefined> = {}) => {
+  /** What the AI app sends first. A good request goes to the approval screen. */
+  const start = (params: Record<string, string | undefined> = {}) => {
     const query = new URLSearchParams();
     const all: Record<string, string | undefined> = {
       response_type: "code", client_id: CHATGPT, redirect_uri: CHATGPT_REDIRECT, state: "app-state",
@@ -84,6 +100,17 @@ function setup(over: Partial<OAuthLayerConfig> = {}) {
     };
     for (const [k, v] of Object.entries(all)) if (v !== undefined) query.set(k, v);
     return app.request(`${API}/oauth/authorize?${query}`);
+  };
+  /** The same, and on past the approval screen in the same browser: the answer that sends the person to sign in. */
+  const ask = async (params: Record<string, string | undefined> = {}) => {
+    const first = await start(params);
+    const to = first.headers.get("location") ?? "";
+    if (first.status !== 302 || !to.startsWith(`${WEB}/connect?`)) return first;
+    const cookie = first.headers.get("set-cookie")!;
+    const next = await app.request(`${API}/oauth/continue?${new URL(to).searchParams}`, { headers: { cookie: cookie.split(";")[0]! } });
+    const headers = new Headers(next.headers);
+    headers.set("set-cookie", cookie);
+    return new Response(null, { status: next.status, headers });
   };
   /** Starts a sign-in and comes back from the sign-in service, as one browser does. */
   const signIn = async (params: Record<string, string | undefined> = {}, back: Record<string, string> = { code: "pool-code-1" }) => {
@@ -99,7 +126,7 @@ function setup(over: Partial<OAuthLayerConfig> = {}) {
       method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(body).toString(),
     });
   return {
-    app, store, ask, signIn, token, verifier, tokenCalls, documentReads,
+    app, store, start, ask, signIn, token, verifier, tokenCalls, documentReads,
     tick: (ms: number) => { clock += ms; },
     answerToken: (status: number, body: unknown) => { tokenAnswer = { status, body }; },
   };
@@ -429,5 +456,116 @@ describe("the sign-in layer for AI apps", () => {
     expect((await call()).status).toBe(200);
     await t.store.revokeAgentGrant(org.id, "user-owner", grant.id);
     expect((await call()).status).toBe(403);
+  });
+
+  describe("the approval screen", () => {
+    const approve = (t: ReturnType<typeof setup>, orgId: string, body: unknown, bearer: string | null = "web-token") =>
+      t.app.request(`${API}/v1/orgs/${orgId}/agent-grants/approve`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
+        body: JSON.stringify(body),
+      });
+    const begin = async (t: ReturnType<typeof setup>, params: Record<string, string | undefined> = {}) => {
+      const first = await t.start(params);
+      const to = new URL(first.headers.get("location")!);
+      return { first, to, request: to.searchParams.get("request")!, cookie: first.headers.get("set-cookie")!.split(";")[0]! };
+    };
+
+    it("sends a good request to the approval screen first, and tells the screen only which app asks (13)", async () => {
+      const t = setup();
+      const { first, to, request } = await begin(t);
+      expect(first.status).toBe(302);
+      expect(`${to.origin}${to.pathname}`).toBe(`${WEB}/connect`);
+      expect([...to.searchParams.keys()]).toEqual(["request"]);
+      expect(first.headers.get("cache-control")).toBe("no-store");
+      const shown = await t.app.request(`${API}/oauth/request?${new URLSearchParams({ request })}`);
+      expect(shown.status).toBe(200);
+      expect(await shown.json()).toEqual({ clientLink: CHATGPT });
+      for (const bad of [`${request.slice(0, -4)}AAAA`, "x", ""]) {
+        expect((await t.app.request(`${API}/oauth/request?${new URLSearchParams({ request: bad })}`)).status).toBe(400);
+      }
+      t.tick(11 * 60_000);
+      expect((await t.app.request(`${API}/oauth/request?${new URLSearchParams({ request })}`)).status).toBe(400);
+    });
+
+    it("goes on and refuses only in the browser that started (14), and Not now answers the app with the issuer (15)", async () => {
+      const t = setup();
+      const { request, cookie } = await begin(t);
+      const query = new URLSearchParams({ request });
+      for (const path of ["continue", "deny"]) {
+        for (const headers of [{}, { cookie: `${cookie.split("=")[0]}=wrong` }] as Array<Record<string, string>>) {
+          const res = await t.app.request(`${API}/oauth/${path}?${query}`, { headers });
+          expect(res.status).toBe(400);
+          expect(res.headers.get("location")).toBeNull();
+        }
+        expect((await t.app.request(`${API}/oauth/${path}?request=forged`, { headers: { cookie } })).status).toBe(400);
+      }
+      const on = await t.app.request(`${API}/oauth/continue?${query}`, { headers: { cookie } });
+      expect(new URL(on.headers.get("location")!).origin).toBe(SIGN_IN);
+      const no = await t.app.request(`${API}/oauth/deny?${query}`, { headers: { cookie } });
+      const toApp = new URL(no.headers.get("location")!);
+      expect(`${toApp.origin}${toApp.pathname}`).toBe(CHATGPT_REDIRECT);
+      expect(Object.fromEntries(toApp.searchParams)).toEqual({ error: "access_denied", state: "app-state", iss: API });
+      expect(no.headers.get("set-cookie")).toMatch(/Max-Age=0/);
+    });
+
+    it("lets only an Owner or Admin allow the app (16), and only the app that asked (17)", async () => {
+      const t = setup();
+      const org = await t.store.createOrg("user-owner", "owner@example.test", { name: "Acme", slug: "acme" });
+      await t.store.addMembershipForTest({ orgId: org.id, userSub: "user-member", email: "member@example.test", role: "member", status: "active" });
+      const { request } = await begin(t);
+      const body = { request, scopeMode: "read_only" };
+      expect((await approve(t, org.id, body, null)).status).toBe(401);
+      expect((await approve(t, org.id, body, "layer-token")).status).toBe(401);
+      expect((await approve(t, org.id, body, "member-token")).status).toBe(403);
+      expect((await approve(t, org.id, { request: "forged-request-000000", scopeMode: "read_only" })).status).toBe(400);
+      expect((await approve(t, org.id, { request })).status).toBe(400);
+      expect(await t.store.listAgentGrants(org.id)).toEqual([]);
+
+      // A link in the body is not read: the app is the one in the sealed request.
+      const ok = await approve(t, org.id, { ...body, clientIdUrl: CLAUDE_CODE });
+      expect(ok.status).toBe(201);
+      const answer = (await ok.json()) as { grant: { clientIdUrl: string; scopeMode: string }; continueUrl: string };
+      expect(answer.grant).toMatchObject({ clientIdUrl: CHATGPT, scopeMode: "read_only" });
+      expect(answer.continueUrl).toBe(`${API}/oauth/continue?${new URLSearchParams({ request })}`);
+      const call = await t.app.request(`${API}/mcp`, {
+        method: "POST", headers: { "content-type": "application/json", authorization: "Bearer layer-token" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "workspace_ping", arguments: {} } }),
+      });
+      expect(call.status).toBe(200);
+
+      // An Admin may allow an app too.
+      await t.store.addMembershipForTest({ orgId: org.id, userSub: "user-admin", email: "admin@example.test", role: "admin", status: "active" });
+      expect((await approve(t, org.id, body, "admin-token")).status).toBe(200);
+
+      t.tick(11 * 60_000);
+      expect((await approve(t, org.id, body)).status).toBe(400);
+    });
+
+    it("keeps one record per app: the same choice adds nothing, another choice takes its place (18)", async () => {
+      const t = setup();
+      const org = await t.store.createOrg("user-owner", "owner@example.test", { name: "Acme", slug: "acme" });
+      const { request } = await begin(t);
+      const active = async () => (await t.store.listAgentGrants(org.id)).filter((g) => g.status === "active").map((g) => [g.id, g.scopeMode]);
+      const first = await approve(t, org.id, { request, scopeMode: "read_only" });
+      expect(first.status).toBe(201);
+      const firstId = ((await first.json()) as { grant: { id: string } }).grant.id;
+      // The same choice keeps the same record: nothing is revoked and made again.
+      expect((await approve(t, org.id, { request, scopeMode: "read_only" })).status).toBe(200);
+      expect(await active()).toEqual([[firstId, "read_only"]]);
+      expect(await t.store.listAgentGrants(org.id)).toHaveLength(1);
+      expect((await approve(t, org.id, { request, scopeMode: "owner_equivalent" })).status).toBe(201);
+      const after = await active();
+      expect(after).toHaveLength(1);
+      expect(after[0]![1]).toBe("owner_equivalent");
+      expect(after[0]![0]).not.toBe(firstId);
+
+      // An app works in one workspace per person: a second workspace is refused, and nothing is made there.
+      const second = await t.store.createOrg("user-owner", "owner@example.test", { name: "Second", slug: "second" });
+      const refused = await approve(t, second.id, { request, scopeMode: "read_only" });
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toEqual({ error: "app_in_other_workspace", workspace: "Acme" });
+      expect(await t.store.listAgentGrants(second.id)).toEqual([]);
+    });
   });
 });

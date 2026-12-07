@@ -11,6 +11,7 @@ import {
   type QaStatus,
   type TargetMarket,
   type Treatment,
+  aiAppName,
 } from "@papa/domain";
 import {
   ArrowRight,
@@ -41,6 +42,7 @@ import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SyntheticAdPreview } from "@/components/SyntheticAdPreview";
+import { ConnectApp } from "@/components/ConnectApp";
 import { clearMfaSetupAsked, MfaSetup } from "@/components/MfaSetup";
 import { ChangeKindPicker, changeKindLabel, changePoints } from "@/components/ChangeKinds";
 import { Logo } from "@/components/Logo";
@@ -57,6 +59,8 @@ import {
   PapaApiClient,
   readInviteToken,
   forgetInviteToken,
+  forgetConnectRequest,
+  readConnectRequest,
   rememberOrgId,
   readOrgId,
   readLiveAuthConfig,
@@ -430,7 +434,7 @@ export function App() {
   const [grants, setGrants] = useState<GrantItem[]>([
     {
       id: "g-1",
-      clientIdUrl: "https://claude.ai/oauth/client.json",
+      clientIdUrl: "https://claude.ai/oauth/mcp-oauth-client-metadata",
       scopeMode: "owner_equivalent",
       status: "active",
     },
@@ -532,8 +536,7 @@ export function App() {
   >([]);
   const [parallelKeyInput, setParallelKeyInput] = useState("");
   const [falKeyInput, setFalKeyInput] = useState("");
-  const [grantUrl, setGrantUrl] = useState("");
-  const [grantScope, setGrantScope] = useState<"owner_equivalent" | "read_only">("owner_equivalent");
+  const [connectRequest, setConnectRequest] = useState<string | null>(() => (liveConfig ? readConnectRequest() : null));
 
   useEffect(() => {
     if (!liveConfig) return;
@@ -980,7 +983,6 @@ export function App() {
     setProductName("");
     setFactClaim("");
     setFactUrl("");
-    setGrantUrl("");
     setShareLabel("");
     setShareViewOnly(false);
     setLightboxCreativeId(null);
@@ -1833,32 +1835,6 @@ export function App() {
     pushAudit("byok.delete", provider === "fal" ? "fal.ai" : "Parallel");
   }
 
-  async function handleAddGrant(e: FormEvent) {
-    e.preventDefault();
-    const url = grantUrl.trim();
-    if (!url.startsWith("https://")) return;
-    const sid = authSessionRef.current;
-    let id = `g-${Date.now()}`;
-    if (liveConfig) {
-      if (!accessToken || !activeOrgId) {
-        setAuthStatusNote("Sign in to connect an AI.");
-        return;
-      }
-      try {
-        const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
-        const res = await api.createGrant(activeOrgId, url, grantScope);
-        if (authSessionRef.current !== sid) return;
-        id = res.grant.id;
-      } catch {
-        if (authSessionRef.current === sid) setAuthStatusNote("Couldn't connect. Check the link and try again.");
-        return;
-      }
-    }
-    setGrants((prev) => [{ id, clientIdUrl: url, scopeMode: grantScope, status: "active" }, ...prev]);
-    setGrantUrl("");
-    pushAudit("agent_grant.create", url);
-  }
-
   async function handleRevokeGrant(id: string) {
     const sid = authSessionRef.current;
     if (liveConfig && accessToken && activeOrgId) {
@@ -2131,6 +2107,23 @@ export function App() {
     const next = brandCreatives.find((c) => c.id !== id && isNeedsDecision(c));
     if (next) void handleOpenLightbox(next.id);
     else setLightboxCreativeId(null);
+  }
+
+  // The screen waits while the workspace loads (a first workspace is made by then), so no sample data shows before it.
+  if (connectRequest && liveConfig && !(accessToken && (needsMfa || needsCodes))) {
+    return (
+      <ConnectApp
+        config={liveConfig}
+        accessToken={accessToken}
+        orgId={activeOrgId}
+        request={connectRequest}
+        onSignIn={() => void startCognitoPkceLogin(liveConfig)}
+        onLeave={() => {
+          forgetConnectRequest();
+          setConnectRequest(null);
+        }}
+      />
+    );
   }
 
   if ((needsMfa || needsCodes) && liveConfig && accessToken) {
@@ -3483,14 +3476,14 @@ export function App() {
                 <div>
                   <h2 className="text-[17px] font-medium tracking-[-0.01em]">Connected AI</h2>
                   <p className="text-[13px] text-muted-foreground">
-                    Let Claude, ChatGPT, Gemini, Grok Bot or Devin work in Papa. for you. Disconnect any time.
+                    Let your AI app work in Papa. for you. Disconnect any time.
                   </p>
                 </div>
 
                 <ol className="space-y-2 text-[13px] text-foreground">
-                  <li className="flex gap-2.5"><span aria-hidden="true" className="flex size-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-medium"><span className="centred-label centred-figure">1</span></span><span>Paste your AI app's client link below and choose its access.</span></li>
-                  <li className="flex gap-2.5"><span aria-hidden="true" className="flex size-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-medium"><span className="centred-label centred-figure">2</span></span><span>In your AI app, add Papa. as a custom connector with this address.</span></li>
-                  <li className="flex gap-2.5"><span aria-hidden="true" className="flex size-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-medium"><span className="centred-label centred-figure">3</span></span><span>Sign in to Papa. when your AI app asks.</span></li>
+                  <li className="flex gap-2.5"><span aria-hidden="true" className="flex size-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-medium"><span className="centred-label centred-figure">1</span></span><span>In your AI app, add Papa. as a custom connector with this address.</span></li>
+                  <li className="flex gap-2.5"><span aria-hidden="true" className="flex size-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-medium"><span className="centred-label centred-figure">2</span></span><span>Sign in to Papa. when your AI app asks.</span></li>
+                  <li className="flex gap-2.5"><span aria-hidden="true" className="flex size-5 shrink-0 items-center justify-center rounded-full bg-card text-[11px] font-medium"><span className="centred-label centred-figure">3</span></span><span>Choose what it can do, and allow it.</span></li>
                 </ol>
                 {liveConfig ? (
                   <div className="flex min-w-0 items-center gap-2 rounded-xl bg-card px-3 py-2">
@@ -3505,33 +3498,6 @@ export function App() {
                   <p className="rounded-xl bg-card px-3 py-2 text-[12px] text-muted-foreground">Sign in to see your connector address.</p>
                 )}
 
-                <form onSubmit={(e) => void handleAddGrant(e)} className="space-y-2.5">
-                  <Label htmlFor="grant-url">Your AI app's client link</Label>
-                  <Input
-                    id="grant-url"
-                    value={grantUrl}
-                    onChange={(e) => setGrantUrl(e.target.value)}
-                    placeholder="https://claude.ai/oauth/client.json"
-                    required
-                  />
-                  <div className="flex min-w-0 gap-2">
-                    <select
-                      aria-label="Access level"
-                      value={grantScope}
-                      onChange={(e) =>
-                        setGrantScope(e.target.value as "owner_equivalent" | "read_only")
-                      }
-                      className="flex h-9 min-w-0 flex-1 rounded-[10px] border border-input bg-card px-3 text-[13px] text-foreground shadow-xs"
-                    >
-                      <option value="owner_equivalent">Full access</option>
-                      <option value="read_only">Read only</option>
-                    </select>
-                    <Button type="submit" variant="primary" size="default" className="shrink-0">
-                      Connect
-                    </Button>
-                  </div>
-                </form>
-
                 <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card">
                   {!grants.some((g) => g.status === "active") && (
                     <p className="p-3.5 text-[13px] text-muted-foreground">No AI connected.</p>
@@ -3539,8 +3505,8 @@ export function App() {
                   {grants.map((g) => (
                     <div key={g.id} className="flex min-w-0 items-center justify-between gap-3 p-3.5">
                       <div className="min-w-0 flex-1">
-                        <p className="truncate font-mono text-[12px] text-foreground">
-                          {g.clientIdUrl}
+                        <p className="truncate text-[14px] font-medium text-foreground" title={g.clientIdUrl}>
+                          {aiAppName(g.clientIdUrl)}
                         </p>
                         <div className="mt-1 flex flex-wrap items-center gap-2">
                           <Badge

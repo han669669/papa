@@ -11,6 +11,7 @@ import {
   type OrgRole,
   CreateInviteInputSchema,
   SetMemberRoleInputSchema,
+  ApproveAgentInputSchema,
   CreateAgentGrantInputSchema,
   CreateBatchInputSchema,
   CreateCampaignInputSchema,
@@ -35,7 +36,7 @@ import {
   UpdateBrandInputSchema,
 } from "@papa/domain";
 import { hashRecoveryCode, MfaRequiredError, newRecoveryCodes, RecoveryCodesRequiredError, type MfaChecker, type MfaRecovery } from "./auth/mfa.js";
-import { appLinkOf, mountOAuthLayer, type OAuthLayerConfig } from "./auth/oauth.js";
+import { appLinkOf, appOfRequest, mountOAuthLayer, type OAuthLayerConfig } from "./auth/oauth.js";
 import { handleMcpMessage } from "./mcp/server.js";
 import type { InviteMailer } from "./providers/mail.js";
 import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
@@ -605,6 +606,31 @@ export function createApp(config: AppConfig) {
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     const grant = await store!.createAgentGrant(member.orgId, user.sub, parsed.data);
     return c.json({ grant }, 201);
+  });
+
+  // The approval screen: an Owner or Admin allows the AI app that started a sign-in. The app is the one the sealed
+  // request names, so the person never types a link and the body cannot name another app.
+  app.post("/v1/orgs/:orgId/agent-grants/approve", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
+    if (!config.oauth) return c.json({ error: "service_unavailable" }, 503);
+    const parsed = ApproveAgentInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const clientIdUrl = await appOfRequest(config.oauth, parsed.data.request);
+    if (!clientIdUrl) return c.json({ error: "request_expired", message: "This request is too old. Go back to your AI app and connect again." }, 400);
+    // One record per app in a workspace: a new choice of access takes the place of the old one.
+    // A real AI app sends only its token, so it works in one workspace per person. A second workspace would
+    // leave the app refused in both; say so before anything is made.
+    for (const other of await store!.listUserOrgs(user.sub)) {
+      if (other.id !== member.orgId && (await store!.findActiveAgentGrant(other.id, clientIdUrl))) {
+        return c.json({ error: "app_in_other_workspace", workspace: other.name }, 409);
+      }
+    }
+    const { grant, created } = await store!.setAgentGrantAccess(member.orgId, user.sub, { clientIdUrl, scopeMode: parsed.data.scopeMode });
+    const origin = new URL(c.req.url).origin;
+    return c.json({ grant, continueUrl: `${origin}/oauth/continue?${new URLSearchParams({ request: parsed.data.request })}` }, created ? 201 : 200);
   });
 
   app.post("/v1/orgs/:orgId/agent-grants/:grantId/revoke", async (c) => {
