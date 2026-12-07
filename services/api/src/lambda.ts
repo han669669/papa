@@ -5,7 +5,7 @@ import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { handle } from "hono/aws-lambda";
 import { createApp } from "./app.js";
-import { isRemovalEvent, removeExpiredOrgs } from "./org-removal.js";
+import { isRemovalEvent, removeExpiredDeletedItems, removeExpiredOrgs } from "./org-removal.js";
 import { createCognitoMfaChecker, createCognitoMfaRecovery } from "./auth/mfa.js";
 import { createKmsOAuthSealer } from "./auth/oauth.js";
 import { createAppClientReader } from "./auth/app-clients.js";
@@ -196,12 +196,21 @@ const http = handle(app);
 export const handler: typeof http = async (event, context) => {
   if (isRemovalEvent(event)) {
     if (!store) throw new Error("No database is set for the removal of closed workspaces.");
-    const removed = await removeExpiredOrgs({
-      store,
-      deleteMediaKeys: config.exportStorage ? (keys) => config.exportStorage!.deleteMediaKeys(keys) : undefined,
-      purgeSearch: config.enqueueSearchIndex ? (orgId) => config.enqueueSearchIndex!(orgId, { purgeOrg: true }) : undefined,
-    });
-    console.log(`closed_workspaces_removed ${removed}`);
+    const deleteMediaKeys = config.exportStorage ? (keys: string[]) => config.exportStorage!.deleteMediaKeys(keys) : undefined;
+    // A fault in one removal must not stop the other. Both faults reach the function's alarm.
+    const runs = await Promise.allSettled([
+      removeExpiredDeletedItems({ store, deleteMediaKeys }),
+      removeExpiredOrgs({
+        store,
+        deleteMediaKeys,
+        purgeSearch: config.enqueueSearchIndex ? (orgId) => config.enqueueSearchIndex!(orgId, { purgeOrg: true }) : undefined,
+      }),
+    ]);
+    const [items, orgs] = runs;
+    if (items.status === "fulfilled") console.log(`deleted_items_removed ${items.value}`);
+    if (orgs.status === "fulfilled") console.log(`closed_workspaces_removed ${orgs.value}`);
+    const fault = runs.find((run) => run.status === "rejected");
+    if (fault) throw fault.reason;
     return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
   }
   return http(event, context);

@@ -1,6 +1,7 @@
 import type { ApprovalState, CampaignStatus, ChangeCategory, ChangePoint, ChangeRequestStatus, Look, ProductionState, QaStatus, TargetMarket, Treatment } from "@papa/domain";
 
 /** What a refinement round leaves on an ad. */
+import type { DeletedItem } from "@/components/DeletedItems";
 export interface RefinedCreative {
   refinementRound: number;
   previousMediaKey: string | null;
@@ -405,6 +406,20 @@ export class PapaApiClient {
   /** Deletes a workspace: closed at once, kept for 30 days. */
   closeOrg(orgId: string, confirmSlug: string) {
     return this.request<{ ok: true; removeAfter: string }>(`/v1/orgs/${orgId}`, { method: "DELETE", body: JSON.stringify({ confirmSlug }) });
+  }
+
+  /** Deletes one brand, product or ad: hidden at once, kept for 30 days. */
+  deleteItem(orgId: string, kind: "brand" | "product" | "creative", itemId: string) {
+    const path = { brand: "brands", product: "products", creative: "creatives" }[kind];
+    return this.request<{ deleted: DeletedItem }>(`/v1/orgs/${orgId}/${path}/${itemId}`, { method: "DELETE" });
+  }
+
+  listDeletedItems(orgId: string) {
+    return this.request<{ deleted: DeletedItem[] }>(`/v1/orgs/${orgId}/deleted`);
+  }
+
+  restoreDeletedItem(orgId: string, deletedId: string) {
+    return this.request<{ restored: DeletedItem }>(`/v1/orgs/${orgId}/deleted/${deletedId}/restore`, { method: "POST" });
   }
 
   restoreOrg(orgId: string) {

@@ -28,3 +28,23 @@ export async function removeExpiredOrgs(deps: OrgRemovalDeps): Promise<number> {
   }
   return removed;
 }
+
+export interface DeletedItemRemovalDeps {
+  store: Pick<PapaStore, "listDeletedItemsPastKeep" | "collectDeletedItemMediaKeys" | "removeExpiredDeletedItem">;
+  deleteMediaKeys?: (keys: string[]) => Promise<void>;
+}
+
+/**
+ * Removes for good each brand, product or ad deleted more than 30 days ago: its files, then its records.
+ * The records go last for the same reason as for a workspace. Its search entries went when it was deleted.
+ * The oldest goes first, so an ad deleted before its brand is gone before the brand takes its records.
+ */
+export async function removeExpiredDeletedItems(deps: DeletedItemRemovalDeps): Promise<number> {
+  let removed = 0;
+  for (const { orgId, deletedId } of await deps.store.listDeletedItemsPastKeep()) {
+    const mediaKeys = deps.deleteMediaKeys ? await deps.store.collectDeletedItemMediaKeys(orgId, deletedId) : [];
+    if (mediaKeys.length > 0) await deps.deleteMediaKeys!(mediaKeys);
+    if (await deps.store.removeExpiredDeletedItem(orgId, deletedId)) removed += 1;
+  }
+  return removed;
+}

@@ -46,6 +46,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SyntheticAdPreview } from "@/components/SyntheticAdPreview";
 import { ClosedWorkspace, ClosedWorkspaceRow, type ClosedOrg } from "@/components/ClosedWorkspace";
+import { DeleteAsk, RecentlyDeleted, type DeletedItem } from "@/components/DeletedItems";
 import { ConnectApp } from "@/components/ConnectApp";
 import { clearMfaSetupAsked, MfaSetup, mfaSetupAsked } from "@/components/MfaSetup";
 import { ChangeKindPicker, changeKindLabel, changePoints } from "@/components/ChangeKinds";
@@ -284,6 +285,12 @@ const ACTIVITY_LABELS: Record<string, string> = {
   "auth.sign_in": "Signed in",
   "org.close": "Workspace deleted",
   "org.restore": "Workspace restored",
+  "brand.delete": "Brand deleted",
+  "brand.restore": "Brand restored",
+  "product.delete": "Product deleted",
+  "product.restore": "Product restored",
+  "creative.delete": "Ad deleted",
+  "creative.restore": "Ad restored",
   "brand.create": "Brand added",
   "product.create": "Product added",
   "brand_fact.add": "Fact added",
@@ -475,6 +482,7 @@ export function App() {
   const [closedOrgs, setClosedOrgs] = useState<ClosedOrg[]>([]);
   const [deleteAsked, setDeleteAsked] = useState(false);
   const [deleteNote, setDeleteNote] = useState<string | null>(null);
+  const [deletedItems, setDeletedItems] = useState<DeletedItem[]>([]);
   const [authStatusNote, setAuthStatusNote] = useState<string | null>(() =>
     liveConfig && !getStoredAccessToken() && hasInviteToken()
       ? "You have an invite. Sign in or sign up with the invited email address to join."
@@ -665,6 +673,8 @@ export function App() {
               setMembers(res.members);
               setInvites(res.invites);
               setYourRole(res.yourRole);
+              // The list is short and rarely read, so a fault leaves it empty; Settings loads it again with the page.
+              void api.listDeletedItems(firstOrgId).then((bin) => !isStale() && setDeletedItems(bin.deleted), () => {});
               if (res.yourRole !== "owner" && res.yourRole !== "admin") return;
               // A busy stage gets two more tries.
               const readApp = (triesLeft: number): Promise<void> =>
@@ -2010,6 +2020,16 @@ export function App() {
     await new PapaApiClient(liveConfig.apiUrl, accessToken).removeClosedOrg(org.id, org.slug);
     window.location.reload();
   }
+  async function handleDeleteItem(kind: DeletedItem["kind"], itemId: string) {
+    if (!liveConfig || !accessToken || !activeOrgId) return;
+    await new PapaApiClient(liveConfig.apiUrl, accessToken).deleteItem(activeOrgId, kind, itemId);
+    window.location.reload();
+  }
+  async function handleRestoreItem(item: DeletedItem) {
+    if (!liveConfig || !accessToken || !activeOrgId) return;
+    await new PapaApiClient(liveConfig.apiUrl, accessToken).restoreDeletedItem(activeOrgId, item.id);
+    window.location.reload();
+  }
   async function handleStartNewWorkspace() {
     if (!liveConfig || !accessToken) return;
     const made = await new PapaApiClient(liveConfig.apiUrl, accessToken).createOrg("My Studio", `studio-${Math.random().toString(36).slice(2, 8)}`);
@@ -2998,9 +3018,9 @@ export function App() {
                             brandProducts.map((p) => (
                               <div
                                 key={p.id}
-                                className="flex min-w-0 items-center justify-between gap-3 px-3.5 py-2.5 text-[13px]"
+                                className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3.5 py-2.5 text-[13px]"
                               >
-                                <span dir="auto" className="min-w-0 break-words [overflow-wrap:anywhere] font-medium">
+                                <span dir="auto" className="min-w-0 flex-1 break-words [overflow-wrap:anywhere] font-medium">
                                   {p.name}
                                 </span>
                                 {p.productUrl && (
@@ -3012,6 +3032,16 @@ export function App() {
                                   >
                                     source <ExternalLink className="h-3 w-3" />
                                   </a>
+                                )}
+                                {signedInManager && (
+                                  <DeleteAsk
+                                    key={p.id}
+                                    className="basis-full sm:basis-auto"
+                                    quiet
+                                    label="Delete"
+                                    what="Its campaigns, briefs and ads go with it."
+                                    onDelete={() => handleDeleteItem("product", p.id)}
+                                  />
                                 )}
                               </div>
                             ))
@@ -3110,6 +3140,22 @@ export function App() {
                           </div>
                         </form>
                       </div>
+                      {signedInManager && (
+                        <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-3">
+                          <div>
+                            <h2 className="text-[17px] font-medium tracking-[-0.01em]">Delete this brand</h2>
+                            <p dir="auto" className="text-[12px] text-muted-foreground">
+                              {selectedBrand.name} and everything made for it.
+                            </p>
+                          </div>
+                          <DeleteAsk
+                            key={selectedBrand.id}
+                            label="Delete brand"
+                            what="Its products, facts, photos, campaigns, briefs and ads go with it."
+                            onDelete={() => handleDeleteItem("brand", selectedBrand.id)}
+                          />
+                        </div>
+                      )}
                     </TabsContent>
 
                     <TabsContent value="visuals" className="min-w-0">
@@ -3845,6 +3891,13 @@ export function App() {
                 ))}
               </div>
             </div>
+            {liveConfig && accessToken && activeOrgId && (
+              <RecentlyDeleted
+                items={deletedItems}
+                canRestore={(item) => item.kind === "creative" || yourRole === "owner" || yourRole === "admin"}
+                onRestore={handleRestoreItem}
+              />
+            )}
             {liveConfig && accessToken && activeOrgId && (yourRole === "owner" || closedOrgs.length > 0) && (
               <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-5">
                 <div>
@@ -4306,6 +4359,16 @@ export function App() {
                       </>
                     );
                   })()}
+
+                  {isLiveConnected && lightboxCreative.productionState !== "queued" && lightboxCreative.productionState !== "generating" && (
+                    <DeleteAsk
+                      key={lightboxCreative.id}
+                      label="Delete this ad"
+                      quiet
+                      what="Only this ad goes."
+                      onDelete={() => handleDeleteItem("creative", lightboxCreative.id)}
+                    />
+                  )}
 
                   {!isLiveConnected && (
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-[12px] text-muted-foreground">

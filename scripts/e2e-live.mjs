@@ -153,16 +153,19 @@ function asPerson(userSub, statement, parameters) {
   return inDb("app.user_sub", userSub, statement, parameters);
 }
 /** Runs one statement in the database with one setting of the row rules, and answers its rows. */
-function inDb(setting, value, statement, parameters) {
+// `also` names more settings of the transaction, each as [name, value].
+function inDb(setting, value, statement, parameters, also = []) {
   const db = ["--resource-arn", outputs.DbClusterArn, "--secret-arn", outputs.DbSecretArn];
   const tx = aws("rds-data", "begin-transaction", ...db, "--database", "papa").transactionId;
   const run = (sql, params) =>
     aws("rds-data", "execute-statement", ...db, "--transaction-id", tx, "--sql", sql, "--parameters", JSON.stringify(params));
   try {
-    run("SELECT set_config(:setting, :value, true)", [
-      { name: "setting", value: { stringValue: setting } },
-      { name: "value", value: { stringValue: value } },
-    ]);
+    for (const [name, to] of [[setting, value], ...also]) {
+      run("SELECT set_config(:setting, :value, true)", [
+        { name: "setting", value: { stringValue: name } },
+        { name: "value", value: { stringValue: to } },
+      ]);
+    }
     const out = run(statement, parameters.map(([name, stringValue]) => ({ name, value: { stringValue } })));
     aws("rds-data", "commit-transaction", ...db, "--transaction-id", tx);
     return out.records ?? [];
@@ -1034,6 +1037,9 @@ try {
     expect(listed.json.campaigns?.some((c) => c.id === campaignId), "the campaign is not in the list");
   });
 
+  // Asks the API function for the daily removal, as the schedule does. Set by the step that proves the schedule.
+  let removal;
+
   await step("delete: a deleted workspace closes for the web, an AI app and a review link, an Owner restores it, and one closed for 31 days is removed for good", async () => {
     const brief = await post("/batches", { brandId, productId, campaignId, treatment: "wild", title: "E2E deleted workspace", prompt: "A bottle on wet black stone" });
     expect(brief.status === 201, `brief -> ${brief.status}`);
@@ -1076,7 +1082,7 @@ try {
     expect(daily.length === 1, `the daily removal schedule is not there: ${daily.length} daily rule(s) call the function`);
     const input = aws("events", "list-targets-by-rule", "--rule", daily[0].Name).Targets?.find((target) => target.Arn === fnArn)?.Input;
     expect(input && JSON.parse(input).removeClosedOrgs === true, "the daily schedule does not ask for the removal");
-    const removal = () => {
+    removal = () => {
       const out = path.join(tmpdir(), `papa-e2e-removal-${process.pid}.json`);
       try {
         const res = aws("lambda", "invoke", "--function-name", fn, "--cli-binary-format", "raw-in-base64-out", "--payload", JSON.stringify({ removeClosedOrgs: true }), out);
@@ -1116,6 +1122,87 @@ try {
         if (left.orgs.some((o) => o.id === id) || left.closed.some((o) => o.id === id)) await del(id, itsSlug, "/closed");
       }
     }
+  });
+
+  await step("delete: a deleted brand, product or ad is hidden at once, comes back whole on a restore, and one deleted for 31 days is removed for good", async () => {
+    // Its own brand, so a fault here leaves the brand of the later steps alone.
+    const brand = await post("/brands", { name: "E2E Deleted Brand", slug: `e2e-bin-${Date.now()}` });
+    expect(brand.status === 201, `brand -> ${brand.status}`);
+    const binBrand = (brand.json.brand ?? brand.json).id;
+    const product = await post("/products", { brandId: binBrand, name: "E2E Deleted Product", slug: "e2e-bin-product", summary: "Made-up test product." });
+    expect(product.status === 201, `product -> ${product.status}`);
+    const binProduct = (product.json.product ?? product.json).id;
+    const brief = await post("/batches", { brandId: binBrand, productId: binProduct, treatment: "wild", title: "E2E deleted ad", prompt: "A bottle on wet black stone" });
+    expect(brief.status === 201, `brief -> ${brief.status}`);
+    const batchId = brief.json.batch.id;
+    const share = await post("/shares", { batchId, label: "E2E deleted item", canApprove: false });
+    expect(share.status === 201, `share -> ${share.status}`);
+    const link = `${API}${share.json.reviewPath}`;
+    const adId = (await get(`/creatives?batchId=${batchId}`)).json.creatives?.[0]?.id;
+    expect(adId, "the brief has no draft");
+    // What a person, a client and a download see of the brand: brand, product, brief, ad, review link.
+    const seen = async () =>
+      [
+        (await get("/brands")).json.brands?.some((b) => b.id === binBrand),
+        (await get("/products")).json.products?.some((p) => p.id === binProduct),
+        (await get("/batches")).json.batches?.some((b) => b.id === batchId),
+        (await get(`/creatives`)).json.creatives?.some((c) => c.id === adId),
+        (await fetch(link)).status === 200,
+      ]
+        .map((yes) => (yes ? "1" : "0"))
+        .join("");
+    expect((await seen()) === "11111", `before a delete the brand shows as ${await seen()}`);
+    const del = async (kind, id) => {
+      const res = await post(`/${kind}/${id}`, undefined, "DELETE");
+      expect(res.status === 200 && res.json.deleted?.id, `delete ${kind} -> ${res.status} ${res.json.error ?? ""}`);
+      return res.json.deleted;
+    };
+    const restore = (entry) => post(`/deleted/${entry.id}/restore`);
+    const binned = async () => (await get("/deleted")).json.deleted ?? [];
+
+    // An ad alone, then a product, then the brand. Each is hidden at once and comes back whole.
+    for (const [kind, id, hidden] of [
+      ["creatives", adId, "11101"],
+      ["products", binProduct, "10000"],
+      ["brands", binBrand, "00000"],
+    ]) {
+      const entry = await del(kind, id);
+      const days = (Date.parse(entry.removeAfter) - Date.parse(entry.deletedAt)) / 86_400_000;
+      expect(days === 30, `a deleted item is kept ${days} days`);
+      expect((await seen()) === hidden, `after a delete in ${kind} the brand shows as ${await seen()}, not ${hidden}`);
+      expect((await binned()).some((d) => d.id === entry.id), `the deleted item of ${kind} is not in the list`);
+      expect((await post(`/${kind}/${id}`, undefined, "DELETE")).status === 404, `${kind}: a deleted item was deleted again`);
+      expect((await restore(entry)).status === 200, `${kind}: the restore failed`);
+      expect((await seen()) === "11111", `after a restore in ${kind} the brand shows as ${await seen()}`);
+      expect((await restore(entry)).status === 404, `${kind}: an item was restored twice`);
+    }
+    // A product does not come back under a deleted brand.
+    const productGone = await del("products", binProduct);
+    const brandGone = await del("brands", binBrand);
+    const refused = await restore(productGone);
+    expect(refused.status === 409 && refused.json.error === "parent_deleted", `a product came back under a deleted brand: ${refused.status}`);
+    const acts = (await get("/audit")).json.events.map((e) => e.action);
+    for (const act of ["brand.delete", "brand.restore", "product.delete", "product.restore", "creative.delete", "creative.restore"]) {
+      expect(acts.includes(act), `Activity does not name ${act}`);
+    }
+
+    // The daily removal takes only an item deleted more than 30 days ago, and then nothing can restore it.
+    expect(removal, "the step that proves the daily schedule did not run");
+    removal();
+    expect((await binned()).length === 2, "the removal took an item deleted a moment ago");
+    inDb("app.org_id", orgId, "UPDATE deleted_items SET deleted_at = now() - interval '31 days' WHERE org_id = :org::uuid AND id = :id::uuid", [["org", orgId], ["id", productGone.id]]);
+    inDb("app.org_id", orgId, "UPDATE deleted_items SET deleted_at = now() - interval '31 days' WHERE org_id = :org::uuid AND id = :id::uuid", [["org", orgId], ["id", brandGone.id]]);
+    expect((await binned()).length === 0, "an item deleted 31 days ago is still in the list");
+    expect((await restore(brandGone)).status === 404, "an item deleted 31 days ago was restored");
+    // The records themselves, read past the rule that hides a deleted row: there before the removal, gone after.
+    const kept = [["brands", binBrand], ["creative_batches", batchId], ["creatives", adId]];
+    const rows = (table, id) =>
+      inDb("app.org_id", orgId, `SELECT count(*) FROM ${table} WHERE id = :id::uuid`, [["id", id]], [["app.show_binned", "on"]])[0][0].longValue;
+    for (const [table, id] of kept) expect(rows(table, id) === 1, `before the removal ${table} holds ${rows(table, id)} row(s) of the deleted brand`);
+    removal();
+    for (const [table, id] of kept) expect(rows(table, id) === 0, `the removal left ${rows(table, id)} row(s) in ${table}`);
+    expect((await get("/brands")).json.brands?.some((b) => b.id === brandId), "the removal took a brand that was not deleted");
+    return { hidden: "brand, product, brief, ad, review link", restored: 3, removedForGood: 2 };
   });
 
   // Production path. It spends a few cents on the image provider, so it runs only when a key is given.
