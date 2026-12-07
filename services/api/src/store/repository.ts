@@ -1055,7 +1055,8 @@ export class MemoryPapaStore implements PapaStore {
   }
 
   async setAgentGrantAccess(orgId: string, actorSub: string, input: CreateAgentGrantInput): Promise<{ grant: AgentGrantRecord; created: boolean }> {
-    // No await before the return: two approvals at one moment cannot both find no record.
+    // Nothing is awaited before the record is written (`createAgentGrant` writes before its first await),
+    // so two approvals at one moment cannot both find no record.
     const active = this.grants.filter((g) => g.orgId === orgId && g.status === "active" && g.clientIdUrl === input.clientIdUrl);
     const kept = active.find((g) => g.scopeMode === input.scopeMode);
     for (const g of active) {
@@ -1065,10 +1066,7 @@ export class MemoryPapaStore implements PapaStore {
       this.logAudit(orgId, "agent_grant.revoke", "agent_grant", g.id, "ok", { actorSub });
     }
     if (kept) return { grant: kept, created: false };
-    const rec: AgentGrantRecord = { id: randomUUID(), orgId, clientIdUrl: input.clientIdUrl, scopeMode: input.scopeMode, status: "active", createdAt: new Date().toISOString(), revokedAt: null };
-    this.grants.push(rec);
-    this.logAudit(orgId, "agent_grant.create", "agent_grant", rec.id, "ok", { actorSub, clientIdUrl: rec.clientIdUrl });
-    return { grant: rec, created: true };
+    return { grant: await this.createAgentGrant(orgId, actorSub, input), created: true };
   }
 
   async revokeAgentGrant(orgId: string, actorSub: string, grantId: string): Promise<boolean> {
