@@ -270,10 +270,11 @@ try {
       if (i > 4 && new URL(page.url()).hostname.endsWith("amazoncognito.com") && (await page.locator('input[name="username"]:visible').count())) await fillHostedUi(page);
       await page.waitForTimeout(500);
     }
-    if (!(await heading.isVisible().catch(() => false))) {
-      const seen = (await page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 200);
+    await heading.waitFor({ timeout: 5000 }).catch(async () => {
+      // Name the screen by its headings only: the body may hold recovery codes.
+      const seen = (await page.getByRole("heading").allInnerTexts().catch(() => [])).join(" / ").slice(0, 200);
       throw new Error(`no set-up screen after recovery. Page: ${new URL(page.url()).pathname} "${seen}"`);
-    }
+    });
     await page.getByText("Cannot scan? Type this key").click();
     const secret = (await page.getByTestId("mfa-secret").innerText()).trim();
     lastCode = totp(secret);
@@ -1071,10 +1072,11 @@ try {
         try {
           aws("cognito-idp", "admin-set-user-mfa-preference", "--user-pool-id", POOL, "--username", email,
             "--software-token-mfa-settings", "Enabled=true,PreferredMfa=true");
-        } catch {
-          // Already on, or no app was ever set up: the next calls say which.
+        } catch (err) {
+          problems.push(`put the app back -> ${String(err.stderr ?? err.message).slice(0, 160)}`);
         }
-        await rest(webToken, "/v1/mfa/recovery-codes", { method: "POST" });
+        const codes = await rest(webToken, "/v1/mfa/recovery-codes", { method: "POST" });
+        if (codes.status >= 300) problems.push(`new codes -> ${codes.status}`);
         res = await remove();
       }
       if (res.status >= 300) problems.push(`delete workspace -> ${res.status}`);
