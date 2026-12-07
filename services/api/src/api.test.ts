@@ -1066,6 +1066,16 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const actions = (await store.listAuditEvents(org.id, 200)).map((e) => e.action);
     expect(actions).toEqual(expect.arrayContaining(["brand.delete", "brand.restore", "product.delete", "product.restore", "creative.delete", "creative.restore"]));
 
+    // The list holds the newest 200 and says when there are more.
+    expect(((await call("GET", `${base}/deleted`, "owner")).body as unknown as { truncated: boolean }).truncated).toBe(false);
+    for (let n = 0; n <= 200; n += 1) {
+      const extra = await store.createBrand(org.id, sub, { name: `Extra ${n}`, slug: `extra-${n}` });
+      await store.deleteItem(org.id, sub, "brand", extra.id);
+    }
+    const full = (await call("GET", `${base}/deleted`, "owner")).body as unknown as { deleted: Entry[]; truncated: boolean };
+    expect(full.deleted).toHaveLength(200);
+    expect(full.truncated).toBe(true);
+
     // 8. The files of a deleted item go with the workspace.
     await call("DELETE", `${base}/brands/${brand.id}`, "owner");
     expect(await seen()).toMatchObject({ brands: ["Oat Bar"], ads: 0 });
