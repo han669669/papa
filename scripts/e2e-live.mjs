@@ -136,10 +136,31 @@ const browser = await chromium.launch();
 const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 const page = await context.newPage();
 const consoleErrors = [];
-// The Cognito hosted sign-in page has no favicon. That 404 is on Amazon's page, not ours.
-const cognitoFavicon = (m) => /\.amazoncognito\.com\/favicon\.ico$/.test(m.location()?.url ?? "");
-page.on("console", (m) => m.type() === "error" && !cognitoFavicon(m) && consoleErrors.push(m.text().slice(0, 200)));
-page.on("response", (r) => r.status() >= 500 && consoleErrors.push(`${r.status()} ${r.request().method()} ${new URL(r.url()).pathname}`));
+// The browser logs each failed request with no body ("Failed to load resource"). The response handler below
+// judges every failed response instead, so those lines are left out here.
+const bareStatus = (m) => /the server responded with a status of \d{3}/.test(m.text());
+page.on("console", (m) => m.type() === "error" && !bareStatus(m) && consoleErrors.push(m.text().slice(0, 200)));
+// Before the authenticator app and its codes exist, the API refuses an Owner by design.
+// A page load can drop a body before it is read, so the steps also say when the Owner is expected to be refused.
+const MFA_REFUSALS = new Set(["mfa_required", "recovery_codes_required"]);
+let ownerRefused = true;
+page.on("response", async (r) => {
+  if (r.status() < 400) return;
+  const url = new URL(r.url());
+  const where = `${r.status()} ${r.request().method()} ${url.hostname.endsWith(".amazonaws.com") || url.hostname.endsWith(".amazoncognito.com") ? "cognito" : ""}${url.pathname}`;
+  const expected = ownerRefused;
+  // The Cognito hosted sign-in page has no favicon. That 404 is on Amazon's page, not ours.
+  if (/\.amazoncognito\.com$/.test(url.hostname) && url.pathname === "/favicon.ico") return;
+  // The set-up step types one wrong code on purpose. Cognito answers 400.
+  if (expected && r.status() === 400 && /^cognito-idp\.[a-z0-9-]+\.amazonaws\.com$/.test(url.hostname)) return;
+  if (r.status() === 403) {
+    const body = await r.json().catch(() => null);
+    if (body ? MFA_REFUSALS.has(body.error) : expected) return;
+    consoleErrors.push(`${where} ${String(body?.error ?? "body not read").slice(0, 60)}`);
+    return;
+  }
+  consoleErrors.push(where);
+});
 
 try {
   await step("setup: temporary Cognito user", async () => {
@@ -207,6 +228,7 @@ try {
     expect(await page.getByRole("button", { name: "Open the workspace", exact: true }).isDisabled(), "the workspace opens before the codes are saved");
     await page.getByText("I saved these codes").click();
     await page.getByRole("button", { name: "Open the workspace", exact: true }).click();
+    ownerRefused = false;
     await page.getByText("Live", { exact: true }).first().waitFor({ timeout: 45000 });
     ownerSecret = secret;
     expect((await rest(token, `/v1/orgs/${mine}/brands`)).status === 200, "the workspace stays shut after set-up");
@@ -242,6 +264,7 @@ try {
     const lost = await browser.newContext();
     try {
       const p = await lost.newPage();
+      ownerRefused = true;
       await p.goto(`${WEB}/recover`);
       await p.locator("#recover-email").fill(email);
       await p.locator("#recover-code").fill(recoveryCodes[0].toLowerCase());
@@ -287,6 +310,7 @@ try {
     expect((await recover({ email, code: recoveryCodes[1] })).status === 400, "an old code works after new codes");
     await page.getByText("I saved these codes").click();
     await page.getByRole("button", { name: "Open the workspace", exact: true }).click();
+    ownerRefused = false;
     await page.getByText("Live", { exact: true }).first().waitFor({ timeout: 45000 });
     const now = await page.evaluate(() => sessionStorage.getItem("papa.auth.access_token"));
     expect((await rest(now, `/v1/orgs/${mine}/brands`)).status === 200, "the workspace does not open after a new app");
