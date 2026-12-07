@@ -243,6 +243,20 @@ try {
     expect(await page.getByText("Demo", { exact: true }).first().isVisible(), "Demo indicator missing");
   });
 
+  await step("web: /sign-in, the site's Sign in link, opens the sign-in page with no sample workspace", async () => {
+    const ctx = await browser.newContext();
+    try {
+      const p = await ctx.newPage();
+      let sampleShown = false;
+      p.on("framenavigated", () => void p.getByText("Demo", { exact: true }).first().isVisible().then((v) => (sampleShown ||= v), () => undefined));
+      await p.goto(`${WEB}/sign-in`);
+      await p.waitForURL((u) => u.hostname.endsWith("amazoncognito.com"), { timeout: 30000 });
+      expect(!sampleShown, "the sample workspace showed before the sign-in page");
+    } finally {
+      await ctx.close();
+    }
+  });
+
   await step("web: Cognito hosted sign-in returns to /auth/callback and goes live", async () => {
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await page.waitForURL((u) => u.hostname.endsWith("amazoncognito.com"), { timeout: 30000 });

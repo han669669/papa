@@ -10,6 +10,7 @@ interface Props {
 
 const { title, description, darkHero = false } = Astro.props;
 const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "https://app.heypapa.pro";
+const signInUrl = `${workspaceUrl.replace(/\/$/, "")}/sign-in`;
 const pathname = Astro.url.pathname.replace(/\/$/, "") || "/";
 
 const navLinks = [
@@ -41,7 +42,7 @@ const footerGroups = [
       { href: "/changelog", label: "Changelog" },
       { href: "/status", label: "Status" },
       { href: "/contact", label: "Contact" },
-      { href: workspaceUrl, label: "Sign in" },
+      { href: signInUrl, label: "Sign in" },
     ],
   },
   {
@@ -120,7 +121,7 @@ const footerGroups = [
 
           <div class="flex items-center gap-1.5">
             <a
-              href={workspaceUrl}
+              href={signInUrl}
               class:list={[
                 "hidden h-11 items-center px-3 text-[14px] transition-colors sm:inline-flex xl:h-9",
                 darkHero ? "text-[#FBFAF7]/60 hover:text-[#FBFAF7]" : "text-[#6B6D66] hover:text-[#191B19]",
@@ -169,7 +170,7 @@ const footerGroups = [
                   </a>
                 ))}
                 <div class="mx-4 my-1.5 border-t border-current/10"></div>
-                <a href={workspaceUrl} class="flex min-h-12 items-center rounded-2xl px-4 text-[17px] hover:bg-current/5 active:bg-current/10"><span class="centred-label">Sign in</span></a>
+                <a href={signInUrl} class="flex min-h-12 items-center rounded-2xl px-4 text-[17px] hover:bg-current/5 active:bg-current/10"><span class="centred-label">Sign in</span></a>
               </div>
             </div>
           </div>

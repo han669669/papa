@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import "./styles.css";
 import { App } from "./App.js";
 import { EmailCodeDialog } from "./components/EmailCodeDialog.js";
-import { rememberConnectRequest, rememberInviteToken } from "./lib/api-client.js";
+import { getStoredAccessToken, readLiveAuthConfig, rememberConnectRequest, rememberInviteToken, startCognitoPkceLogin } from "./lib/api-client.js";
 import { NotMePage, RecoverPage } from "./RecoverPage.js";
 import { ReviewPage } from "./ReviewPage.js";
 
@@ -25,13 +25,27 @@ if (/^\/connect\/?$/.test(window.location.pathname)) {
   window.history.replaceState(null, "", "/");
 }
 
+// "Sign in" on the site opens /sign-in: a signed-out person goes straight to the sign-in page, not to the sample
+// workspace. A person who is signed in already just gets the workspace.
+const liveAuth = readLiveAuthConfig();
+const goesToSignIn = /^\/sign-in\/?$/.test(window.location.pathname) && liveAuth !== null && !getStoredAccessToken();
+if (/^\/sign-in\/?$/.test(window.location.pathname)) window.history.replaceState(null, "", "/");
+if (goesToSignIn && liveAuth) {
+  // If the sign-in page cannot be opened, the workspace shows with its own Sign in button.
+  void startCognitoPkceLogin(liveAuth).catch(() => window.location.reload());
+  // Back from the sign-in page can bring this empty page back from the browser's memory: load the workspace then.
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) window.location.reload();
+  });
+}
+
 // /recover needs no sign-in: the person cannot sign in without the phone they lost.
 const isRecover = /^\/recover\/?$/.test(window.location.pathname);
 // /not-me is opened from an email by a person who may be signed out everywhere.
 const isNotMe = /^\/not-me\/?$/.test(window.location.pathname);
 
 createRoot(document.getElementById("root")!).render(
-  <StrictMode>{reviewToken ? <ReviewPage token={reviewToken} /> : isRecover ? <RecoverPage /> : isNotMe ? <NotMePage /> : (
+  <StrictMode>{goesToSignIn ? null : reviewToken ? <ReviewPage token={reviewToken} /> : isRecover ? <RecoverPage /> : isNotMe ? <NotMePage /> : (
       <>
         <App />
         <EmailCodeDialog />
