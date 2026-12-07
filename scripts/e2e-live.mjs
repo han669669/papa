@@ -6,7 +6,7 @@
 //
 //   PAPA_E2E_STACK=PapaDevStack AWS_PROFILE=... node scripts/e2e-live.mjs
 import { execFileSync } from "node:child_process";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { chromium } from "playwright";
@@ -100,6 +100,35 @@ async function fillHostedUi(page, as = { email, password }) {
   }
   await pass.fill(as.password);
   await page.locator('button[type="submit"]:visible, input[type="submit"]:visible').first().click();
+  // After the Owner has set up an authenticator app, the sign-in service asks for a code at every sign-in.
+  if (as.email === email && ownerSecret) {
+    const code = page.locator('input[name="code"]:visible').first();
+    await code.waitFor({ timeout: 30000 });
+    await code.fill(await freshCode());
+    await page.locator('button[type="submit"]:visible, input[type="submit"]:visible').first().click();
+  }
+}
+
+/** The secret of the test Owner's authenticator app, once it is set up. */
+let ownerSecret = null;
+let lastCode = null;
+/** RFC 6238: the 6-digit code an authenticator app shows for this secret now. */
+function totp(secret, at = Date.now()) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = "";
+  for (const ch of secret.replace(/=+$/, "").toUpperCase()) bits += alphabet.indexOf(ch).toString(2).padStart(5, "0");
+  const key = Buffer.from((bits.match(/.{8}/g) ?? []).map((b) => parseInt(b, 2)));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(at / 30000)));
+  const mac = createHmac("sha1", key).update(counter).digest();
+  const offset = mac[19] & 15;
+  return String((mac.readUInt32BE(offset) & 0x7fffffff) % 1e6).padStart(6, "0");
+}
+/** A code is good once. Wait for the next one when the current one is spent. */
+async function freshCode() {
+  while (totp(ownerSecret) === lastCode) await new Promise((r) => setTimeout(r, 1000));
+  lastCode = totp(ownerSecret);
+  return lastCode;
 }
 
 const browser = await chromium.launch();
@@ -140,8 +169,45 @@ try {
     await fillHostedUi(page);
     await page.waitForURL((u) => u.origin === new URL(WEB).origin && !u.pathname.startsWith("/auth/callback"), { timeout: 45000 });
     await page.getByRole("button", { name: "Sign out", exact: true }).waitFor({ timeout: 30000 });
-    await page.getByText("Live", { exact: true }).first().waitFor({ timeout: 30000 });
     return { pkce: authUrl.searchParams.get("code_challenge_method") ?? "see authorize redirect" };
+  });
+
+  await step("web owner: the workspace stays shut until an authenticator app is set up, then sign-in asks for its code", async () => {
+    await page.getByRole("heading", { name: "Add a second sign-in step" }).waitFor({ timeout: 30000 });
+    const token = await page.evaluate(() => sessionStorage.getItem("papa.auth.access_token"));
+    const orgs = await rest(token, "/v1/orgs");
+    const mine = (await orgs.json()).orgs?.[0]?.id;
+    expect(orgs.status === 200 && mine, `an Owner with no app cannot list workspaces -> ${orgs.status}`);
+    const shut = await rest(token, `/v1/orgs/${mine}/brands`);
+    expect(shut.status === 403 && (await shut.json()).error === "mfa_required", `an Owner with no app reads the workspace -> ${shut.status}`);
+    await page.getByText("Cannot scan? Type this key").click();
+    const secret = (await page.getByTestId("mfa-secret").innerText()).trim();
+    expect(/^[A-Z2-7]{16,}$/.test(secret), "the set-up screen shows no key");
+    expect((await page.getByTestId("mfa-qr").locator("svg path").count()) === 1, "the set-up screen shows no QR code");
+    await page.locator("#mfa-code").fill(totp(secret) === "000000" ? "000001" : "000000");
+    await page.getByRole("button", { name: "Turn it on", exact: true }).click();
+    await page.getByText("That code did not match. Try the next one.").waitFor({ timeout: 15000 });
+    expect((await rest(token, `/v1/orgs/${mine}/brands`)).status === 403, "a wrong code opened the workspace");
+    lastCode = totp(secret);
+    await page.locator("#mfa-code").fill(lastCode);
+    await page.getByRole("button", { name: "Turn it on", exact: true }).click();
+    await page.getByText("Live", { exact: true }).first().waitFor({ timeout: 45000 });
+    ownerSecret = secret;
+    expect((await rest(token, `/v1/orgs/${mine}/brands`)).status === 200, "the workspace stays shut after set-up");
+    // A new browser has no session with the sign-in service, so the service must ask for the code.
+    const fresh = await browser.newContext();
+    try {
+      const p = await fresh.newPage();
+      await p.goto(WEB);
+      await p.getByRole("button", { name: "Sign in", exact: true }).click();
+      await p.waitForURL((u) => u.hostname.endsWith("amazoncognito.com"), { timeout: 30000 });
+      await fillHostedUi(p);
+      await p.waitForURL((u) => u.origin === new URL(WEB).origin && !u.pathname.startsWith("/auth/callback"), { timeout: 45000 });
+      await p.getByText("Live", { exact: true }).first().waitFor({ timeout: 30000 });
+    } finally {
+      await fresh.close();
+    }
+    return { codeAskedAtSignIn: true };
   });
 
   await step("web: session token is a Cognito access token with the org scope", async () => {

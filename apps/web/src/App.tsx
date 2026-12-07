@@ -41,6 +41,7 @@ import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SyntheticAdPreview } from "@/components/SyntheticAdPreview";
+import { MfaSetup } from "@/components/MfaSetup";
 import { ChangeKindPicker, changeKindLabel, changePoints } from "@/components/ChangeKinds";
 import { Logo } from "@/components/Logo";
 import {
@@ -454,6 +455,8 @@ export function App() {
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<MemberRole>("member");
   const authSessionRef = useRef(0);
+  // An Owner or Admin with no authenticator app: the server refuses the workspace, and the set-up screen shows.
+  const [needsMfa, setNeedsMfa] = useState(false);
   const queuingRenderIdsRef = useRef<Set<string>>(new Set());
 
   const [brandName, setBrandName] = useState("");
@@ -576,6 +579,10 @@ export function App() {
           api.listCampaigns(firstOrgId),
         ]);
         if (isStale()) return;
+        if (brandRes.status === "rejected" && brandRes.reason instanceof ApiRequestError && brandRes.reason.code === "mfa_required") {
+          setNeedsMfa(true);
+          return;
+        }
         if (campaignRes.status === "fulfilled") setCampaigns(campaignRes.value.campaigns);
         // People load after the first batch, not with it. The stage runs 10 requests at a time, and one more is refused.
         const loadPeople = (triesLeft: number): void => {
@@ -2085,6 +2092,21 @@ export function App() {
     const next = brandCreatives.find((c) => c.id !== id && isNeedsDecision(c));
     if (next) void handleOpenLightbox(next.id);
     else setLightboxCreativeId(null);
+  }
+
+  if (needsMfa && liveConfig && accessToken) {
+    return (
+      <MfaSetup
+        accessToken={accessToken}
+        // The token in this tab stays good, so a reload opens the workspace.
+        onDone={() => window.location.reload()}
+        onSignInAgain={() => void startCognitoPkceLogin(liveConfig)}
+        onSignOut={() => {
+          clearStoredAccessToken();
+          endCognitoSession(liveConfig);
+        }}
+      />
+    );
   }
 
   return (

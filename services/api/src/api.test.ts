@@ -2093,4 +2093,82 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect((await ask("bound", second.id)).status).toBe(200);
   });
 
+  it("refuses an Owner or Admin with no second sign-in step, in every workspace route and in MCP", async () => {
+    // Ways this could fail, written before the code:
+    //  1. an Owner or Admin with no authenticator app still reads or writes a workspace
+    //  2. the same person gets in through a connected AI app instead of the web app
+    //  3. a Member or a client reviewer is locked out (the rule is for Owner and Admin only)
+    //  4. the person cannot list or make a workspace, so the set-up screen can never show
+    //  5. the refusal looks like any other 403, so the web app cannot tell the person what to do
+    //  6. a fault of the sign-in service lets the person in (must fail closed)
+    //  7. a person who has just set it up stays locked out
+    //  8. an Owner who joins a second workspace as a Member is asked there too
+    const APP = "https://claude.ai/oauth/claude-code-client-metadata";
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const org = await store.createOrg("owner", "o@example.test", { name: "Mine", slug: "mine" });
+    const other = await store.createOrg("someone", "s@example.test", { name: "Other", slug: "other" });
+    const add = (orgId: string, userSub: string, role: string) =>
+      store.addMembershipForTest({ orgId, userSub, email: `${userSub}@example.test`, role, status: "active" } as MembershipRecord);
+    await add(org.id, "admin", "admin");
+    await add(org.id, "member", "member");
+    await add(org.id, "reviewer", "client_reviewer");
+    await add(other.id, "owner", "member");
+    await store.createAgentGrant(org.id, "owner", { clientIdUrl: APP, scopeMode: "owner_equivalent" });
+    const on = new Set<string>();
+    let broken = false;
+    const app = createApp({
+      stage: "test",
+      region: "ap-southeast-2",
+      store,
+      webClientId: "web",
+      verifyToken: async (t) => {
+        const [sub, via] = t.split(":");
+        return { sub: sub!, scope: "papa/org", clientId: via === "ai" ? APP : "web" };
+      },
+      hasMfa: async (sub) => {
+        if (broken) throw new Error("sign-in service is down");
+        return on.has(sub);
+      },
+    });
+    const get = (who: string, path: string) => app.request(path, { headers: { authorization: `Bearer ${who}` } });
+    const brands = (who: string, orgId = org.id) => get(who, `/v1/orgs/${orgId}/brands`);
+    const mcp = (who: string) =>
+      app.request("https://api.example.test/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${who}:ai`, "x-papa-org-id": org.id },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "workspace_ping", arguments: {} } }),
+      });
+
+    for (const who of ["owner", "admin"]) {
+      const res = await brands(who);
+      expect(res.status, who).toBe(403);
+      expect(((await res.json()) as { error: string }).error, who).toBe("mfa_required");
+    }
+    const write = await app.request(`/v1/orgs/${org.id}/brands`, {
+      method: "POST",
+      headers: { authorization: "Bearer owner", "content-type": "application/json" },
+      body: JSON.stringify({ name: "Kopi", slug: "kopi" }),
+    });
+    expect(write.status).toBe(403);
+    expect(await store.listBrands(org.id)).toHaveLength(0);
+    const viaAi = await mcp("owner");
+    expect(viaAi.status).toBe(403);
+    expect(((await viaAi.json()) as { error: string }).error).toBe("mfa_required");
+
+    expect((await brands("member")).status).toBe(200);
+    expect((await brands("reviewer")).status).toBe(200);
+    expect((await brands("owner", other.id)).status).toBe(200);
+    expect((await get("owner", "/v1/orgs")).status).toBe(200);
+
+    on.add("owner");
+    expect((await brands("owner")).status).toBe(200);
+    expect((await mcp("owner")).status).toBe(200);
+    expect((await brands("admin")).status).toBe(403);
+
+    broken = true;
+    expect((await brands("owner")).status).toBe(500);
+    expect((await mcp("owner")).status).toBe(500);
+    expect((await brands("member")).status).toBe(200);
+  });
+
 });

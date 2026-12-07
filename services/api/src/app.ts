@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 import { CognitoJwtVerifier } from "aws-jwt-verify";
 import { Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
 import {
   AddBrandFactInputSchema,
   canEditWorkspaceEntities,
   canManageRole,
   canManageSecretsAndGrants,
+  roleRequiresMfa,
   CreateInviteInputSchema,
   SetMemberRoleInputSchema,
   CreateAgentGrantInputSchema,
@@ -31,6 +33,7 @@ import {
   StoreByokKeyInputSchema,
   UpdateBrandInputSchema,
 } from "@papa/domain";
+import { MfaRequiredError, type MfaChecker } from "./auth/mfa.js";
 import { handleMcpMessage } from "./mcp/server.js";
 import type { InviteMailer } from "./providers/mail.js";
 import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
@@ -96,6 +99,11 @@ export interface AppConfig {
   /** Returns the verified email of the token holder, lower case, or null. */
   resolveVerifiedEmail?: (accessToken: string) => Promise<string | null>;
   authorizeOrgGrant?: OrgGrantAuthorizer;
+  /**
+   * Says whether a person has a second sign-in step on. With it, an Owner or Admin without one is refused in
+   * every workspace route and in MCP. Without it (a local run with no user pool) nobody is asked.
+   */
+  hasMfa?: MfaChecker;
   store?: PapaStore;
   parallelClient?: ParallelClient;
   enqueueRender?: (msg: { orgId: string; jobId: string; creativeId: string }) => Promise<void>;
@@ -156,6 +164,12 @@ function buildEmailResolver(config: AppConfig): (accessToken: string) => Promise
   };
 }
 
+/** Throws when the role needs a second sign-in step and the person has none. A fault of the checker also throws. */
+async function requireMfaFor(config: AppConfig, role: string, userSub: string): Promise<void> {
+  if (!config.hasMfa || !roleRequiresMfa(role)) return;
+  if (!(await config.hasMfa(userSub))) throw new MfaRequiredError();
+}
+
 function buildGrantAuthorizer(config: AppConfig): OrgGrantAuthorizer {
   if (config.authorizeOrgGrant) return config.authorizeOrgGrant;
   if (!config.store) {
@@ -170,6 +184,7 @@ function buildGrantAuthorizer(config: AppConfig): OrgGrantAuthorizer {
     if (!membership || membership.status !== "active") return null;
     const grant = await store.findActiveAgentGrant(orgId, claims.clientId);
     if (!grant) return null;
+    await requireMfaFor(config, membership.role, claims.sub);
     // Never allow a read-only org member (e.g. client_reviewer) to escalate via an owner_equivalent grant.
     const effectiveScope = canEditWorkspaceEntities(membership.role) ? grant.scopeMode : "read_only";
     return { orgId, grantId: grant.id, scopeMode: effectiveScope, role: membership.role };
@@ -219,6 +234,13 @@ export function createApp(config: AppConfig) {
       }
     : undefined;
   const failure = (f: Failure) => ({ error: f.error, ...(f.message ? { message: f.message } : {}) });
+
+  app.onError((err, c) => {
+    if (err instanceof MfaRequiredError) return c.json({ error: "mfa_required", message: err.message }, 403);
+    if (err instanceof HTTPException) return err.getResponse();
+    console.error(err);
+    return c.text("Internal Server Error", 500);
+  });
 
   // API Gateway adds the CORS headers. The preflight itself must still answer 2xx, or browsers block every call.
   app.options("*", (c) => c.body(null, 204));
@@ -323,7 +345,10 @@ export function createApp(config: AppConfig) {
 
   async function requireOrgMember(orgId: string, userSub: string) {
     if (!store || !UUID_RE.test(orgId)) return null;
-    return store.getMembership(orgId, userSub);
+    const membership = await store.getMembership(orgId, userSub);
+    // Every workspace route reads the membership here, so this one check covers them all.
+    if (membership?.status === "active") await requireMfaFor(config, membership.role, userSub);
+    return membership;
   }
 
   app.get("/v1/orgs", async (c) => {

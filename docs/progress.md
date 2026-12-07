@@ -35,11 +35,12 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 
 | Item | State |
 |---|---|
+| Required MFA for Owner and Admin | In review. An Owner or Admin with no authenticator app is refused in every workspace route and in MCP (`mfa_required`), and the web app shows the set-up screen. A Member is not asked. The user pool keeps MFA optional; the API reads the person's own setting (`services/api/src/auth/mfa.ts`). Open: no backup codes, so a lost phone is reset by han in Cognito. Not proven live until the merge deploys. |
 | Client registration: proof inside the real apps | Waits for han. He connects Claude Code (then Claude, Visual Studio Code and Visual Studio Code Insiders) to a11-dev and reports the result. No client document found yet for ChatGPT, Cursor and Devin. The sign-in page has the Cognito default style; a Papa. style is not built. |
 
 ## Next, in this order
 
-1. Audit gaps: required MFA for Owner and Admin, 60-second signed links, fuller Activity, deletion and recovery, several finals per brief, export with uploads.
+1. Audit gaps: 60-second signed links, fuller Activity, deletion and recovery, several finals per brief, export with uploads.
 2. Client reviewer as a signed-in role. Access to chosen brands only for a Member. Ownership transfer as its own flow.
 3. Narrow the CDK bootstrap and the deploy role before a production stage exists.
 4. Security and code-quality review of the whole codebase. It includes same-workspace foreign keys (`(org_id, id)`) on the older tenant tables; campaigns have them, and elsewhere the store checks and the row rules keep a link inside one workspace.

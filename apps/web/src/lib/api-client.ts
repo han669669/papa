@@ -42,6 +42,9 @@ export interface LiveAuthConfig {
   clientId: string;
 }
 
+/** Lets the signed-in person change their own sign-in settings. The authenticator app set-up needs it. */
+export const SIGN_IN_SETTINGS_SCOPE = "aws.cognito.signin.user.admin";
+
 const TOKEN_STORAGE_KEY = "papa.auth.access_token";
 const PKCE_VERIFIER_KEY = "papa.auth.pkce_verifier";
 const PKCE_STATE_KEY = "papa.auth.pkce_state";
@@ -108,7 +111,7 @@ export async function startCognitoPkceLogin(config: LiveAuthConfig): Promise<voi
     response_type: "code",
     client_id: config.clientId,
     redirect_uri: redirectUri,
-    scope: "openid email papa/org",
+    scope: `openid email papa/org ${SIGN_IN_SETTINGS_SCOPE}`,
     state,
     code_challenge: challenge,
     code_challenge_method: "S256",
