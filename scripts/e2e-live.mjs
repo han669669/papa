@@ -12,6 +12,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { chromium } from "playwright";
+import { openInbox } from "./e2e-inbox.mjs";
 
 const STACK = process.env.PAPA_E2E_STACK ?? "PapaDevStack";
 const REGION = process.env.AWS_REGION ?? "ap-southeast-2";
@@ -49,12 +50,15 @@ const API = outputs.ApiUrl;
 const POOL = outputs.UserPoolId;
 const COGNITO = outputs.CognitoDomainUrl;
 
-// Papa. mails this person (the inbox code), so the address is one the mail service accepts and drops.
-const email = `success+e2e-owner-${Date.now()}@simulator.amazonses.com`;
+// A real mailbox, when there is one: the test then reads the codes and links that Papa. and the sign-in service
+// mail. With none, the address is one the mail service accepts and drops, and the test puts its own codes in
+// the database. The report names which it was.
+const inbox = await openInbox();
+const email = inbox.address("e2e-owner") ?? `success+e2e-owner-${Date.now()}@simulator.amazonses.com`;
 const password = `E2e-${randomBytes(12).toString("base64url")}9aA`;
 // Invites are mailed. The Amazon SES test mailbox takes the mail and does not count against the sending record.
 const simulated = (label) => `success+${label}-${Date.now()}@simulator.amazonses.com`;
-const guest = { email: simulated("e2e-guest"), password: `E2e-${randomBytes(12).toString("base64url")}9aA` };
+const guest = { email: inbox.address("e2e-guest") ?? simulated("e2e-guest"), password: `E2e-${randomBytes(12).toString("base64url")}9aA` };
 let guestMade = false;
 let extClientId;
 let webToken;
@@ -143,8 +147,8 @@ const consoleErrors = [];
 // judges every failed response instead, so those lines are left out here.
 const bareStatus = (m) => /the server responded with a status of \d{3}/.test(m.text());
 page.on("console", (m) => m.type() === "error" && !bareStatus(m) && consoleErrors.push(m.text().slice(0, 200)));
-// The test cannot read an inbox. It proves that Papa. hands the mail to the mail service, then, as the database
-// owner, puts a code or a link of its own in the person's row. Papa. keeps only hashes, so it cannot read theirs.
+// With no mailbox the test proves that Papa. hands the mail to the mail service, then, as the database owner,
+// puts a code or a link of its own in the person's row. Papa. keeps only hashes, so it cannot read theirs.
 function asPerson(userSub, statement, parameters) {
   const db = ["--resource-arn", outputs.DbClusterArn, "--secret-arn", outputs.DbSecretArn];
   const tx = aws("rds-data", "begin-transaction", ...db, "--database", "papa").transactionId;
@@ -160,6 +164,29 @@ function asPerson(userSub, statement, parameters) {
   }
 }
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+
+// Who mails a test person: Papa. itself, and the sign-in service for a new password.
+const PAPA_SENDER = "han@heypapa.pro";
+const SIGN_IN_SENDER = "@verificationemail.com";
+const papaHomes = () => [WEB, outputs.WebPublicUrl].filter(Boolean).map((u) => new URL(u).origin);
+const isCodeMail = (subject) => /^\d{6} is your Papa\. code$/.test(subject);
+/**
+ * The six digits Papa. mailed to the owner. Read from the real mail when there is a mailbox; if not, or if the
+ * mail does not come, the test puts `spare` in the person's row (`purpose` is "act" or "inbox") and says so.
+ */
+async function mailedCode(what, sub, purpose, spare) {
+  const mail = await inbox.next(email, PAPA_SENDER, isCodeMail);
+  const code = mail?.subject.slice(0, 6);
+  if (code && mail.text.includes(`Your Papa. code is ${code}.`)) {
+    inbox.fromMail(what);
+    return code;
+  }
+  inbox.fellBack(what);
+  asPerson(sub, "UPDATE mfa_inbox_codes SET code_hash = :hash, tries = 0 WHERE user_sub = :sub", [["hash", sha256(`${purpose}:${sub}:${spare}`)], ["sub", sub]]);
+  return spare;
+}
+/** The "This was not me" link of the newest inbox-code mail, kept for the step that uses it. */
+let notMeLink = null;
 
 /** After "Turn it on": the server wants six digits from the inbox before it makes recovery codes. */
 async function passInboxCode(page, token) {
@@ -177,8 +204,18 @@ async function passInboxCode(page, token) {
   expect(none.status === 403 && (await none.json()).error === "inbox_code_required", `recovery codes with no inbox code -> ${none.status}`);
   const wrong = await make({ inboxCode: "not-a-code" });
   expect(wrong.status === 403 && (await wrong.json()).error === "inbox_code_wrong", `recovery codes with a guessed inbox code -> ${wrong.status}`);
-  const code = String(randomBytes(4).readUInt32BE() % 1000000).padStart(6, "0");
-  asPerson(sub, "UPDATE mfa_inbox_codes SET code_hash = :hash, tries = 0 WHERE user_sub = :sub", [["hash", sha256(`inbox:${sub}:${code}`)], ["sub", sub]]);
+  const mail = await inbox.next(email, PAPA_SENDER, isCodeMail);
+  let code = mail?.subject.slice(0, 6);
+  if (code && mail.text.includes(`Your Papa. code is ${code}.`)) {
+    inbox.fromMail("the code before recovery codes");
+    // The same mail carries the "This was not me" link. Only a link of the expected shape, on a Papa. address, is kept.
+    const found = /(https:\/\/[^\s/]+)\/not-me#([0-9a-f-]{36}\.[A-Za-z0-9_-]{20,})\s/.exec(`${mail.text}\n`);
+    notMeLink = found && papaHomes().includes(found[1]) ? found[2] : null;
+  } else {
+    inbox.fellBack("the code before recovery codes");
+    code = String(randomBytes(4).readUInt32BE() % 1000000).padStart(6, "0");
+    asPerson(sub, "UPDATE mfa_inbox_codes SET code_hash = :hash, tries = 0 WHERE user_sub = :sub", [["hash", sha256(`inbox:${sub}:${code}`)], ["sub", sub]]);
+  }
   await page.locator("#inbox-code").fill(code);
   await page.getByRole("button", { name: "Show my recovery codes", exact: true }).click();
 }
@@ -353,6 +390,7 @@ try {
     const invited = simulated("e2e-nobody");
     await page.getByLabel("Email address to invite").fill(invited);
     ownerRefused = true;
+    await inbox.skipOld(email);
     await page.getByLabel("Email address to invite").press("Enter");
     await page.getByText("We sent 6 digits to your email.").waitFor({ timeout: 30000 });
     const size = page.viewportSize();
@@ -361,12 +399,11 @@ try {
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `the email code box scrolls sideways at ${width}px`);
     }
     if (size) await page.setViewportSize(size);
-    const actCode = String(randomBytes(4).readUInt32BE() % 1000000).padStart(6, "0");
+    const actCode = await mailedCode("the email code for a sensitive act", sub, "act", String(randomBytes(4).readUInt32BE() % 1000000).padStart(6, "0"));
     await page.locator("#email-code").fill(actCode === "000000" ? "000001" : "000000");
     await page.getByRole("button", { name: "Continue", exact: true }).click();
     await page.getByText("That code did not match or is too old.").waitFor({ timeout: 15000 });
-    // The test cannot read the inbox: it puts its own code in the person's row, as in `passInboxCode`.
-    asPerson(sub, "UPDATE mfa_inbox_codes SET code_hash = :hash, tries = 0 WHERE user_sub = :sub", [["hash", sha256(`act:${sub}:${actCode}`)], ["sub", sub]]);
+    // A wrong try does not spend the code.
     await page.locator("#email-code").fill(actCode);
     await page.getByRole("button", { name: "Continue", exact: true }).click();
     // The invite the person started goes on with no second click.
@@ -390,15 +427,15 @@ try {
     expect((await rest(first, "/v1/security/devices", { method: "DELETE" })).status === 200, "devices are not forgotten");
     expect((await withDevice(device)).status === 403, "a forgotten device is let through");
 
-    // A new password forgets the devices by itself. The test cannot read an inbox, so it cannot end "Forgot your
-    // password?" for real. It proves the two halves: the sign-in service calls the function after a confirmation,
-    // and the function, called the way the sign-in service calls it, makes a proved device a stranger again.
+    // A new password forgets the devices by itself. With a mailbox the test ends "Forgot your password?" for
+    // real, with the code the sign-in service mails. With none it proves the two halves: the sign-in service
+    // calls the function after a confirmation, and the function, called that way, forgets a proved device.
     const resetFn = outputs.PasswordResetFunctionName;
     const wired = aws("cognito-idp", "describe-user-pool", "--user-pool-id", POOL).UserPool.LambdaConfig?.PostConfirmation ?? "";
     expect(resetFn && wired.endsWith(`:function:${resetFn}`), "the sign-in service does not call the new-password function");
+    await inbox.skipOld(email);
     expect((await rest(first, "/v1/security/email-code", { method: "POST" })).status === 200, "a second code is not sent");
-    const secondCode = actCode === "135790" ? "135791" : "135790";
-    asPerson(sub, "UPDATE mfa_inbox_codes SET code_hash = :hash, tries = 0 WHERE user_sub = :sub", [["hash", sha256(`act:${sub}:${secondCode}`)], ["sub", sub]]);
+    const secondCode = await mailedCode("a second email code", sub, "act", actCode === "135790" ? "135791" : "135790");
     const proved = await rest(first, "/v1/security/email-code/verify", { method: "POST", body: JSON.stringify({ code: secondCode }) });
     const secondDevice = (await proved.json()).deviceToken;
     expect(proved.status === 200 && secondDevice, `a second code does not prove the device -> ${proved.status}`);
@@ -418,7 +455,24 @@ try {
     call("PostConfirmation_ConfirmSignUp");
     await page.waitForTimeout(8000);
     expect((await withDevice(secondDevice)).status === 400, "sign-up forgot a proved device");
-    call("PostConfirmation_ConfirmForgotPassword");
+    // "Forgot your password?", as a person does it: ask, read the code from the mail, set the password. The
+    // test sets the same password again, so the later steps sign in as before.
+    const forgot = async () => {
+      if (inbox.mode !== "agentmail") return false;
+      await inbox.skipOld(email);
+      const client = ["--client-id", outputs.WebClientId, "--username", email];
+      aws("cognito-idp", "forgot-password", ...client);
+      const mail = await inbox.next(email, SIGN_IN_SENDER);
+      const code = /\bThe verification code to your new account is (\d{6})\b/.exec(mail?.text ?? "")?.[1];
+      if (!code) return false;
+      inbox.fromMail("Forgot your password?");
+      execFileSync("aws", ["cognito-idp", "confirm-forgot-password", ...client, "--confirmation-code", code, "--password", password, "--region", REGION]);
+      return true;
+    };
+    if (!(await forgot())) {
+      inbox.fellBack("Forgot your password?");
+      call("PostConfirmation_ConfirmForgotPassword");
+    }
     let forgotten = false;
     for (let i = 0; i < 45 && !forgotten; i += 1) {
       await page.waitForTimeout(2000);
@@ -1351,6 +1405,16 @@ try {
       const invite = await call(webToken, `${base}/invites`, "POST", { email: guest.email, role: "member" });
       expect(invite.status === 201 && /^\/invite\/papa_inv_/.test(invite.json.invitePath ?? ""), `invite -> ${invite.status}`);
       expect(invite.json.emailSent === true, "the invite email was not sent");
+      if (inbox.mode === "agentmail") {
+        // The mail a person gets holds the same link, on a Papa. address, and names the role.
+        const mail = await inbox.next(guest.email, PAPA_SENDER, (subject) => /^Join .+ on Papa\.$/.test(subject));
+        if (mail) {
+          inbox.fromMail("the invite mail");
+          const link = /https:\/\/[^\s]+\/invite\/papa_inv_[A-Za-z0-9_-]+/.exec(mail.text)?.[0] ?? "";
+          expect(link && papaHomes().includes(new URL(link).origin) && new URL(link).pathname === invite.json.invitePath, "the invite mail holds another link");
+          expect(mail.text.includes("as a Member."), "the invite mail does not name the role");
+        } else inbox.fellBack("the invite mail");
+      }
       const listed = JSON.stringify((await call(webToken, `${base}/members`)).json);
       expect(listed.includes(guest.email) && !listed.includes(invite.json.token), "the list hides the invite or shows its token");
       // The sign-in service says who the person is. The owner has another email, so the link refuses them.
@@ -1463,9 +1527,16 @@ try {
     // The lost-phone form gives one answer, and mails nothing for an app that was confirmed from the inbox.
     const asked = await fetch(`${API}/v1/mfa/undo-link`, { method: "POST", headers: { "content-type": "application/json", origin: new URL(WEB).origin }, body: JSON.stringify({ email }) });
     expect(asked.status === 200 && (await asked.text()) === '{"ok":true}', `the lost-phone form -> ${asked.status}`);
-    const link = `${sub}.${randomBytes(32).toString("base64url")}`;
-    expect((await undo(link)).status === 400, "a link Papa. never made was accepted");
-    asPerson(sub, "INSERT INTO mfa_undo_links (user_sub, token_hash, expires_at) VALUES (:sub, :hash, now() + interval '5 minutes')", [["sub", sub], ["hash", sha256(link)]]);
+    const made = `${sub}.${randomBytes(32).toString("base64url")}`;
+    expect((await undo(made)).status === 400, "a link Papa. never made was accepted");
+    // The link from the real mail, when the test read one. If not, the test puts its own in the person's row.
+    const mailed = notMeLink?.startsWith(`${sub}.`) ? notMeLink : null;
+    const link = mailed ?? made;
+    if (mailed) inbox.fromMail("the This was not me link");
+    else {
+      inbox.fellBack("the This was not me link");
+      asPerson(sub, "INSERT INTO mfa_undo_links (user_sub, token_hash, expires_at) VALUES (:sub, :hash, now() + interval '5 minutes')", [["sub", sub], ["hash", sha256(link)]]);
+    }
     const p = await (await browser.newContext()).newPage();
     try {
       await p.goto(`${WEB}/not-me#${link}`);
@@ -1545,7 +1616,8 @@ try {
     expect(problems.length === 0, problems.join(" | "));
   });
   const failed = results.filter((r) => !r.ok);
-  writeFileSync(REPORT, JSON.stringify({ stack: STACK, web: WEB, ranAt: new Date().toISOString(), passed: results.length - failed.length, failed: failed.length, results }, null, 2));
+  writeFileSync(REPORT, JSON.stringify({ stack: STACK, web: WEB, ranAt: new Date().toISOString(), mail: { mode: inbox.read.some((r) => r.from === "database-fallback") && inbox.mode === "agentmail" ? "agentmail-in-part" : inbox.mode, reason: inbox.reason, read: inbox.read }, passed: results.length - failed.length, failed: failed.length, results }, null, 2));
+  console.log(`mail: ${inbox.mode}${inbox.reason ? ` (${inbox.reason})` : ""}; ${inbox.read.filter((r) => r.from === "mail").length} read from real mail, ${inbox.read.filter((r) => r.from !== "mail").length} from the database`);
   console.log(`\n${results.length - failed.length}/${results.length} passed. Report: ${REPORT}`);
   process.exitCode = failed.length ? 1 : 0;
 }
