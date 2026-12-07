@@ -4299,7 +4299,7 @@ export class PgPapaStore implements PapaStore {
         const rows = await tx
           .delete(auditEvents)
           .where(
-            sql`${auditEvents.id} IN (SELECT id FROM audit_events WHERE created_at < now() - make_interval(months => ${AUDIT_KEEP_MONTHS}) LIMIT ${AUDIT_PRUNE_BATCH})`,
+            sql`${auditEvents.id} IN (SELECT id FROM audit_events WHERE created_at < now() - make_interval(months => ${AUDIT_KEEP_MONTHS}::int) LIMIT ${AUDIT_PRUNE_BATCH}::int)`,
           )
           .returning({ id: auditEvents.id });
         return rows.length;

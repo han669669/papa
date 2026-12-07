@@ -1527,6 +1527,8 @@ try {
       expect((await call(guestToken, `${base}/invites`, "POST", { email: "x@example.com", role: "member" })).status === 403, "a Member could invite");
       expect((await call(guestToken, `${base}/members/${jwtClaims(webToken).sub}`, "DELETE")).status === 403, "a Member could remove the Owner");
 
+      // The page may have read the role while this person was an Admin for a moment, so it reads again.
+      await guestPage.reload();
       await guestPage.getByRole("button", { name: "Settings", exact: true }).first().click();
       await guestPage.getByRole("heading", { name: "People", exact: true }).waitFor({ timeout: 15000 });
       await guestPage.getByRole("button", { name: "Leave", exact: true }).waitFor({ timeout: 15000 });
