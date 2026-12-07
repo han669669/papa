@@ -52,6 +52,27 @@ export async function recoverLostAuthenticator(config: LiveAuthConfig, email: st
   return res.status;
 }
 
+/** Asks for a link by email that switches off an app the person never added. Needs no sign-in. Answers the HTTP status. */
+export async function askForUndoLink(config: LiveAuthConfig, email: string): Promise<number> {
+  const res = await fetch(`${config.apiUrl}/v1/mfa/undo-link`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email }),
+  });
+  return res.status;
+}
+
+/** Uses a "This was not me" link. Needs no sign-in. `newPasswordAsked` is false when the person must reset the password themself. */
+export async function undoAuthenticator(config: LiveAuthConfig, token: string): Promise<{ status: number; newPasswordAsked: boolean }> {
+  const res = await fetch(`${config.apiUrl}/v1/mfa/undo`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { newPasswordAsked?: boolean };
+  return { status: res.status, newPasswordAsked: body.newPasswordAsked === true };
+}
+
 /** The refusal an Owner or Admin gets with no authenticator app, and the event the app hears for it. */
 export const MFA_REQUIRED = "mfa_required";
 export const MFA_REQUIRED_EVENT = "papa:mfa-required";
@@ -667,8 +688,17 @@ export class PapaApiClient {
   }
 
   /** Makes ten new recovery codes and ends the old ones. They are shown once. */
-  makeRecoveryCodes() {
-    return this.request<{ codes: string[] }>("/v1/mfa/recovery-codes", { method: "POST" });
+  /** The first codes of an app need the code from the person's inbox; the API answers `inbox_code_required` without it. */
+  makeRecoveryCodes(inboxCode?: string) {
+    return this.request<{ codes: string[] }>("/v1/mfa/recovery-codes", {
+      method: "POST",
+      ...(inboxCode ? { body: JSON.stringify({ inboxCode }) } : {}),
+    });
+  }
+
+  /** Mails six digits to the person's sign-in address. */
+  sendInboxCode() {
+    return this.request<{ sent: true }>("/v1/mfa/inbox-code", { method: "POST" });
   }
 
   listMembers(orgId: string) {

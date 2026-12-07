@@ -13,7 +13,7 @@ import { processRenderMessage } from "./render-worker.js";
 import { stripCopy, sceneKey } from "./recipe/house.js";
 import { buildSearchDocId, processSearchOutboxForOrg, sanitizeSearchDocument } from "./search-indexer.js";
 import { createTestEnvelopeVault, maskKeyHint } from "./security/kms-vault.js";
-import { renderInviteMail, type InviteMail } from "./providers/mail.js";
+import { renderInviteMail, type InviteMail, type MfaMail } from "./providers/mail.js";
 import type { ProductionDeps } from "./services/production.js";
 import { INVITES_PER_DAY, MemoryPapaStore, type CampaignRecord, type ChangeRequestRecord, type CreatedBatch, type CreativeRecord, type MembershipRecord, type RenderJobRecord } from "./store/repository.js";
 
@@ -2311,7 +2311,12 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
             return settings.get(sub) ?? [];
           },
         }),
-        mfaRecovery: { findUserSub: async () => "owner", switchOff: async (sub) => void settings.delete(sub) },
+        mfaRecovery: {
+          findUserSub: async () => "owner",
+          switchOff: async (sub) => void settings.delete(sub),
+          findEmail: async () => null,
+          lockOutStrangers: async () => true,
+        },
       });
     const [a, b] = [instance(), instance()];
     const auth = { authorization: "Bearer owner" };
@@ -2340,6 +2345,157 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(((await refused.json()) as { error: string }).error).toBe("mfa_required");
     expect((await make(b)).status).toBe(409);
     expect(await store.countMfaRecoveryCodes("owner")).toBe(0);
+  });
+
+  it("asks for a code from the inbox before the first recovery codes, and a link from that inbox switches the app off", async () => {
+    // Ways this can fail, written before the code:
+    //  1. recovery codes are made with no inbox code, a wrong one, an old one, or one of another person
+    //  2. the inbox code works twice, or still works after five wrong tries
+    //  3. more than five codes are mailed to one person in an hour
+    //  4. the code or the link is in an answer of the API, so the person who asks reads it with no inbox
+    //  5. a link works twice, works for another person, or works after a recovery code was used
+    //  6. the lost-phone form mails a link for an app the person confirmed, or tells a known address from an unknown one
+    //  7. a used link leaves the app on, a sign-in alive, the old password good, or the recovery codes usable
+    //  8. a person with recovery codes is asked for an inbox code to make new ones
+    //  9. a fault of the mail service leaves a code open that nobody received, with no way to ask again
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const org = await store.createOrg("owner", "o@example.test", { name: "Mine", slug: "mine" });
+    const on = new Set<string>(["owner", "other"]);
+    const emails: Record<string, string> = { owner: "o@example.test", other: "x@example.test" };
+    const lockedOut: string[] = [];
+    const mails: MfaMail[] = [];
+    let mailDown = false;
+    const app = createApp({
+      stage: "test",
+      region: "ap-southeast-2",
+      store,
+      webClientId: "web",
+      webAppUrl: "https://app.example.test",
+      verifyToken: async (t) => ({ sub: t, scope: "papa/org", clientId: "web" }),
+      hasMfa: async (sub) => on.has(sub),
+      mfaRecovery: {
+        findUserSub: async (email) => Object.entries(emails).find(([, e]) => e === email)?.[0] ?? null,
+        switchOff: async (sub) => void on.delete(sub),
+        findEmail: async (sub) => emails[sub] ?? null,
+        lockOutStrangers: async (sub) => {
+          lockedOut.push(sub);
+          return true;
+        },
+      },
+      sendMfaMail: async (mail) => {
+        if (mailDown) return false;
+        mails.push(mail);
+        return true;
+      },
+    });
+    const post = (path: string, who: string | null, body?: unknown) =>
+      app.request(path, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...(who ? { authorization: `Bearer ${who}` } : {}) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    const make = (who: string, inboxCode?: string) => post("/v1/mfa/recovery-codes", who, inboxCode === undefined ? undefined : { inboxCode });
+    const ask = (who: string) => post("/v1/mfa/inbox-code", who);
+    const errorOf = async (res: Response) => ((await res.json()) as { error?: string }).error;
+    const lastCode = () => {
+      const mail = mails.at(-1)!;
+      if (mail.kind !== "inbox_code") throw new Error("the last mail has no code");
+      return mail.code;
+    };
+    const tokenOf = (mail: MfaMail) => mail.link.split("#")[1]!;
+    const storeKey = () => app.request(`/v1/orgs/${org.id}/byok/fal`, { method: "PUT", headers: { authorization: "Bearer owner", "content-type": "application/json" }, body: "{}" });
+
+    // 1. No code, a wrong code: no recovery codes, so the sensitive acts stay shut.
+    expect(await errorOf(await make("owner"))).toBe("inbox_code_required");
+    expect(await errorOf(await make("owner", "123456"))).toBe("inbox_code_wrong");
+    expect(await errorOf(await storeKey())).toBe("recovery_codes_required");
+
+    // 4. The answer holds neither the code nor the link.
+    const asked = await ask("owner");
+    expect(asked.status).toBe(200);
+    expect(await asked.text()).toBe('{"sent":true}');
+    expect(mails).toHaveLength(1);
+    expect(mails[0]).toMatchObject({ kind: "inbox_code", to: "o@example.test" });
+    expect(mails[0]!.link).toMatch(/^https:\/\/app\.example\.test\/not-me#owner\.[A-Za-z0-9_-]{43}$/);
+
+    // 1. Another person's code does not fit.
+    await ask("other");
+    expect(await errorOf(await make("owner", lastCode()))).toBe("inbox_code_wrong");
+
+    // 2. Five wrong tries end the code, the right one included.
+    await ask("owner");
+    const dead = lastCode();
+    const wrong = dead === "000000" ? "000001" : "000000";
+    for (let i = 0; i < 5; i += 1) expect(await errorOf(await make("owner", wrong))).toBe("inbox_code_wrong");
+    expect(await errorOf(await make("owner", dead))).toBe("inbox_code_wrong");
+
+    // 1 and 2. A new code ends the old one, works once, and the person is told the app was added.
+    await ask("owner");
+    const old = lastCode();
+    await ask("owner");
+    expect(await errorOf(await make("owner", old === lastCode() ? "x" : old))).toBe("inbox_code_wrong");
+    const good = lastCode();
+    const made = await make("owner", ` ${good.slice(0, 3)} ${good.slice(3)} `);
+    expect(made.status).toBe(200);
+    expect(((await made.json()) as { codes: string[] }).codes).toHaveLength(10);
+    expect(mails.at(-1)).toMatchObject({ kind: "app_added", to: "o@example.test" });
+    expect((await storeKey()).status).toBe(400);
+
+    // 8. With codes, new codes need no inbox code, and no code is mailed.
+    expect(await errorOf(await ask("owner"))).toBe("not_needed");
+    expect((await make("owner")).status).toBe(200);
+    expect((await make("owner", good)).status).toBe(200);
+
+    // 3. The sixth code of the hour is refused. "other" has had one.
+    for (let i = 0; i < 4; i += 1) expect((await ask("other")).status).toBe(200);
+    const before = mails.length;
+    expect((await ask("other")).status).toBe(429);
+    expect(mails).toHaveLength(before);
+
+    // 6. The lost-phone form: one answer for every address. No mail for a confirmed app or an unknown address.
+    const lost = (email: string) => post("/v1/mfa/undo-link", null, { email });
+    const answers = await Promise.all([lost("o@example.test"), lost("nobody@example.test"), lost("x@example.test")].map(async (r) => `${(await r).status} ${await (await r).text()}`));
+    expect(new Set(answers)).toEqual(new Set(['200 {"ok":true}']));
+    expect(mails.slice(before).map((m) => `${m.kind} ${m.to}`)).toEqual(["undo_link x@example.test"]);
+    expect((await post("/v1/mfa/undo-link", null, { email: "" })).status).toBe(400);
+
+    // 5. A link of another person, a changed link and no link: refused, nothing switched off.
+    const undo = (token: unknown) => post("/v1/mfa/undo", null, { token });
+    const ownerLink = tokenOf(mails.find((m) => m.kind === "app_added")!);
+    for (const bad of [ownerLink.replace(/^owner/, "other"), `${ownerLink.slice(0, -1)}${ownerLink.endsWith("A") ? "B" : "A"}`, "", 7, "owner.short"]) {
+      expect(await errorOf(await undo(bad))).toBe("link_refused");
+    }
+    expect(on.has("owner")).toBe(true);
+    expect(lockedOut).toEqual([]);
+
+    // 7. The link: app off, every sign-in ended, a new password asked, the codes gone, Activity says so. Once.
+    const used = await undo(ownerLink);
+    expect(await used.json()).toEqual({ ok: true, newPasswordAsked: true });
+    expect(on.has("owner")).toBe(false);
+    expect(lockedOut).toEqual(["owner"]);
+    expect(await store.countMfaRecoveryCodes("owner")).toBe(0);
+    expect((await store.listAuditEvents(org.id)).map((e) => e.action)).toContain("mfa.app_off_by_link");
+    expect(await errorOf(await undo(ownerLink))).toBe("link_refused");
+    // The earlier links of that set-up ended with it.
+    expect(await errorOf(await undo(tokenOf(mails[0]!)))).toBe("link_refused");
+    expect(await errorOf(await storeKey())).toBe("mfa_required");
+
+    // 5. A recovery code ends the links of the lost app, so they cannot switch the next app off.
+    on.add("owner");
+    await ask("owner");
+    const [paper] = ((await (await make("owner", lastCode())).json()) as { codes: string[] }).codes;
+    const stale = tokenOf(mails.at(-1)!);
+    expect((await post("/v1/mfa/recover", null, { email: "o@example.test", code: paper })).status).toBe(200);
+    on.add("owner");
+    expect(await errorOf(await undo(stale))).toBe("link_refused");
+    expect(on.has("owner")).toBe(true);
+
+    // 9. The mail service is down: the person is told, and can ask again.
+    mailDown = true;
+    expect(await errorOf(await ask("owner"))).toBe("mail_failed");
+    mailDown = false;
+    expect((await ask("owner")).status).toBe(200);
+    expect((await make("owner", lastCode())).status).toBe(200);
   });
 
   it("lets a person with a recovery code switch a lost authenticator app off, once per code", async () => {
@@ -2374,6 +2530,8 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
           if (failSwitchOff) throw new Error("sign-in service is down");
           on.delete(sub);
         },
+        findEmail: async () => null,
+        lockOutStrangers: async () => true,
       },
     });
     const make = (who: string) => app.request("/v1/mfa/recovery-codes", { method: "POST", headers: { authorization: `Bearer ${who}` } });

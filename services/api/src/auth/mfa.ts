@@ -1,7 +1,9 @@
-import { createHash, randomInt } from "node:crypto";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 import {
   AdminGetUserCommand,
+  AdminResetUserPasswordCommand,
   AdminSetUserMFAPreferenceCommand,
+  AdminUserGlobalSignOutCommand,
   CognitoIdentityProviderClient,
 } from "@aws-sdk/client-cognito-identity-provider";
 
@@ -72,6 +74,14 @@ export interface MfaRecovery {
   findUserSub(email: string): Promise<string | null>;
   /** Switches the person's authenticator app off. Their password stays as it is. */
   switchOff(userSub: string): Promise<void>;
+  /** The person's sign-in address, or null when they have none. */
+  findEmail(userSub: string): Promise<string | null>;
+  /**
+   * For a person whose password a stranger may hold: ends every sign-in and makes the old password useless
+   * until the person sets a new one with a code from their inbox. False when every sign-in is ended but the
+   * sign-in service could not ask for a new password.
+   */
+  lockOutStrangers(userSub: string): Promise<boolean>;
 }
 
 export function createCognitoMfaRecovery(opts: { region: string; userPoolId: string }): MfaRecovery {
@@ -95,6 +105,21 @@ export function createCognitoMfaRecovery(opts: { region: string; userPoolId: str
         }),
       );
     },
+    async findEmail(userSub) {
+      const user = await client.send(new AdminGetUserCommand({ UserPoolId: opts.userPoolId, Username: userSub }));
+      return user.UserAttributes?.find((a) => a.Name === "email")?.Value ?? null;
+    },
+    async lockOutStrangers(userSub) {
+      await client.send(new AdminUserGlobalSignOutCommand({ UserPoolId: opts.userPoolId, Username: userSub }));
+      try {
+        await client.send(new AdminResetUserPasswordCommand({ UserPoolId: opts.userPoolId, Username: userSub }));
+        return true;
+      } catch (err) {
+        // For example an address that was never confirmed. The app is off and every sign-in is ended by now.
+        console.error("mfa_password_reset_failed", err instanceof Error ? err.name : "unknown");
+        return false;
+      }
+    },
   };
 }
 
@@ -112,6 +137,31 @@ export function newRecoveryCodes(): string[] {
     for (let i = 0; i < 16; i += 1) code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
     return code.match(/.{4}/g)!.join("-");
   });
+}
+
+/** Six digits from the person's inbox. It lasts ten minutes and allows five tries, so it needs no more. */
+export function newInboxCode(): string {
+  return String(randomInt(1_000_000)).padStart(6, "0");
+}
+
+export function hashInboxCode(userSub: string, code: string): string {
+  return createHash("sha256").update(`inbox:${userSub}:${code.replace(/\D/g, "")}`).digest("hex");
+}
+
+/** A "This was not me" link lasts this long after a set-up, and this long when asked for on the lost-phone page. */
+export const UNDO_LINK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const UNDO_LINK_ASKED_TTL_MS = 60 * 60 * 1000;
+
+/** The secret part of a link: the person's id, a dot, and 32 random bytes. Only its hash is stored. */
+export function newUndoToken(userSub: string): string {
+  return `${userSub}.${randomBytes(32).toString("base64url")}`;
+}
+
+/** The person a token names and its stored form, or null when the token is not one of ours. */
+export function readUndoToken(token: string): { userSub: string; tokenHash: string } | null {
+  const dot = token.indexOf(".");
+  if (dot < 1 || token.length > 200 || !/^[A-Za-z0-9_-]{43}$/.test(token.slice(dot + 1))) return null;
+  return { userSub: token.slice(0, dot), tokenHash: createHash("sha256").update(token).digest("hex") };
 }
 
 /** The stored form of a code. A code of one person never matches the row of another. */
