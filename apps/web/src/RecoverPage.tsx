@@ -90,7 +90,7 @@ export function RecoverPage() {
                 <Button type="submit" disabled={busy} className="self-start">
                   {busy ? "Checking" : "Switch it off"}
                 </Button>
-                <p className="text-sm text-muted-foreground">No codes left? Papa. cannot switch it off for you. Email han@heypapa.pro.</p>
+                <p className="text-sm text-muted-foreground">No codes left? Papa. cannot switch it off for you. Nobody at Papa. can.</p>
               </form>
             </>
           )}
