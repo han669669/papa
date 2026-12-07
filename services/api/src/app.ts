@@ -621,6 +621,13 @@ export function createApp(config: AppConfig) {
     const clientIdUrl = await appOfRequest(config.oauth, parsed.data.request);
     if (!clientIdUrl) return c.json({ error: "request_expired", message: "This request is too old. Go back to your AI app and connect again." }, 400);
     // One record per app in a workspace: a new choice of access takes the place of the old one.
+    // A real AI app sends only its token, so it works in one workspace per person. A second workspace would
+    // leave the app refused in both; say so before anything is made.
+    for (const other of await store!.listUserOrgs(user.sub)) {
+      if (other.id !== member.orgId && (await store!.findActiveAgentGrant(other.id, clientIdUrl))) {
+        return c.json({ error: "app_in_other_workspace", workspace: other.name }, 409);
+      }
+    }
     const { grant, created } = await store!.setAgentGrantAccess(member.orgId, user.sub, { clientIdUrl, scopeMode: parsed.data.scopeMode });
     const origin = new URL(c.req.url).origin;
     return c.json({ grant, continueUrl: `${origin}/oauth/continue?${new URLSearchParams({ request: parsed.data.request })}` }, created ? 201 : 200);

@@ -25,7 +25,8 @@ import { createTestOAuthSealer, type OAuthLayerConfig } from "./oauth.js";
  * 15. "Not now" leaves the app waiting, or answers it without `iss`.
  * 16. Someone who cannot connect an AI app allows one: a Member, a signed-out person, the AI app's own token.
  * 17. The body of the approval names the app, so a person allows another app than the one that asked.
- * 18. A second choice of access leaves the first one active beside it.
+ * 18. A second choice of access leaves the first one active beside it, or the app is allowed in a second
+ *     workspace of the person and is then refused in both.
  */
 
 const API = "https://api.example.test";
@@ -558,6 +559,13 @@ describe("the sign-in layer for AI apps", () => {
       expect(after).toHaveLength(1);
       expect(after[0]![1]).toBe("owner_equivalent");
       expect(after[0]![0]).not.toBe(firstId);
+
+      // An app works in one workspace per person: a second workspace is refused, and nothing is made there.
+      const second = await t.store.createOrg("user-owner", "owner@example.test", { name: "Second", slug: "second" });
+      const refused = await approve(t, second.id, { request, scopeMode: "read_only" });
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toEqual({ error: "app_in_other_workspace", workspace: "Acme" });
+      expect(await t.store.listAgentGrants(second.id)).toEqual([]);
     });
   });
 });

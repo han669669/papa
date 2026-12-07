@@ -74,7 +74,9 @@ export function ConnectApp(props: {
     } catch (err) {
       // A request that is too old cannot be tried again: the person starts over in the AI app.
       if (err instanceof ApiRequestError && err.code === "request_expired") setApp(null);
-      else setNote("That did not work. Try again.");
+      else if (err instanceof ApiRequestError && err.code === "app_in_other_workspace") {
+        setNote(`${app} already works in another of your workspaces. Disconnect it there first, in Settings.`);
+      } else setNote("That did not work. Try again.");
       setBusy(false);
     }
   }

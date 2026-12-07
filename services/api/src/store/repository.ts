@@ -1055,11 +1055,20 @@ export class MemoryPapaStore implements PapaStore {
   }
 
   async setAgentGrantAccess(orgId: string, actorSub: string, input: CreateAgentGrantInput): Promise<{ grant: AgentGrantRecord; created: boolean }> {
+    // No await before the return: two approvals at one moment cannot both find no record.
     const active = this.grants.filter((g) => g.orgId === orgId && g.status === "active" && g.clientIdUrl === input.clientIdUrl);
     const kept = active.find((g) => g.scopeMode === input.scopeMode);
-    for (const g of active) if (g !== kept) await this.revokeAgentGrant(orgId, actorSub, g.id);
+    for (const g of active) {
+      if (g === kept) continue;
+      g.status = "revoked";
+      g.revokedAt = new Date().toISOString();
+      this.logAudit(orgId, "agent_grant.revoke", "agent_grant", g.id, "ok", { actorSub });
+    }
     if (kept) return { grant: kept, created: false };
-    return { grant: await this.createAgentGrant(orgId, actorSub, input), created: true };
+    const rec: AgentGrantRecord = { id: randomUUID(), orgId, clientIdUrl: input.clientIdUrl, scopeMode: input.scopeMode, status: "active", createdAt: new Date().toISOString(), revokedAt: null };
+    this.grants.push(rec);
+    this.logAudit(orgId, "agent_grant.create", "agent_grant", rec.id, "ok", { actorSub, clientIdUrl: rec.clientIdUrl });
+    return { grant: rec, created: true };
   }
 
   async revokeAgentGrant(orgId: string, actorSub: string, grantId: string): Promise<boolean> {
@@ -2459,11 +2468,18 @@ export class PgPapaStore implements PapaStore {
       const active = await tx
         .select()
         .from(agentGrants)
-        .where(and(eq(agentGrants.orgId, orgId), eq(agentGrants.status, "active"), eq(agentGrants.clientIdUrl, input.clientIdUrl)));
+        .where(and(eq(agentGrants.orgId, orgId), eq(agentGrants.status, "active"), eq(agentGrants.clientIdUrl, input.clientIdUrl)))
+        // The rows are held: a Disconnect at the same moment waits, then finds the record as this step left it.
+        .for("update");
       const kept = active.find((g) => g.scopeMode === input.scopeMode);
       for (const g of active) {
         if (g === kept) continue;
-        await tx.update(agentGrants).set({ status: "revoked", revokedAt: new Date() }).where(and(eq(agentGrants.orgId, orgId), eq(agentGrants.id, g.id)));
+        const gone = await tx
+          .update(agentGrants)
+          .set({ status: "revoked", revokedAt: new Date() })
+          .where(and(eq(agentGrants.orgId, orgId), eq(agentGrants.id, g.id), eq(agentGrants.status, "active")))
+          .returning({ id: agentGrants.id });
+        if (gone.length === 0) continue;
         await tx.insert(auditEvents).values({ orgId, action: "agent_grant.revoke", targetType: "agent_grant", targetId: g.id, outcome: "ok", metadata: { actorSub } });
       }
       if (kept) return { grant: { ...kept, createdAt: kept.createdAt.toISOString(), revokedAt: null }, created: false };
