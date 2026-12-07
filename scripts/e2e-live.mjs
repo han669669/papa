@@ -1089,6 +1089,8 @@ try {
     const made = await rest(webToken, "/v1/orgs", { method: "POST", body: JSON.stringify({ name: "E2E removed", slug }) });
     expect(made.status === 201, `second workspace -> ${made.status}`);
     const gone = (await made.json()).org.id;
+    const lateSlug = `e2e-late-${Date.now().toString(36)}`;
+    let late;
     try {
       expect((await del(gone, slug)).status === 200, "the second workspace was not deleted");
       removal();
@@ -1101,8 +1103,7 @@ try {
       expect((await rest(webToken, `/v1/orgs/${gone}/restore`, { method: "POST" })).status === 403, "a removed workspace was restored");
 
       // A workspace past its 30 days cannot be restored, even before the daily removal has run.
-      const lateSlug = `e2e-late-${Date.now().toString(36)}`;
-      const late = (await (await rest(webToken, "/v1/orgs", { method: "POST", body: JSON.stringify({ name: "E2E late", slug: lateSlug }) })).json()).org.id;
+      late = (await (await rest(webToken, "/v1/orgs", { method: "POST", body: JSON.stringify({ name: "E2E late", slug: lateSlug }) })).json()).org.id;
       expect((await del(late, lateSlug)).status === 200, "the third workspace was not deleted");
       inDb("app.org_id", late, "UPDATE organisations SET closed_at = now() - interval '31 days' WHERE id = :org::uuid", [["org", late]]);
       expect((await rest(webToken, `/v1/orgs/${late}/restore`, { method: "POST" })).status === 403, "a workspace deleted 31 days ago was restored");
@@ -1110,8 +1111,10 @@ try {
     } finally {
       // A fault above must not leave the second workspace behind: remove it now, open or closed.
       const left = await lists();
-      if (left.orgs.some((o) => o.id === gone)) await del(gone, slug);
-      if (left.orgs.some((o) => o.id === gone) || left.closed.some((o) => o.id === gone)) await del(gone, slug, "/closed");
+      for (const [id, itsSlug] of [[gone, slug], [late, lateSlug]]) {
+        if (left.orgs.some((o) => o.id === id)) await del(id, itsSlug);
+        if (left.orgs.some((o) => o.id === id) || left.closed.some((o) => o.id === id)) await del(id, itsSlug, "/closed");
+      }
     }
   });
 
