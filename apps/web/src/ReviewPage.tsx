@@ -57,6 +57,8 @@ export function ReviewPage({ token }: { token: string }) {
   // Image versions that have finished loading. A client can decide only on an image they can see.
   const [loaded, setLoaded] = useState<ReadonlySet<string>>(new Set());
   const rowRef = useRef<HTMLDivElement>(null);
+  // When the image links were handed out. They last 60 seconds; an image that fails after that gets new links.
+  const linksAt = useRef(0);
 
   const load = useCallback(async () => {
     if (!apiUrl) return;
@@ -64,6 +66,7 @@ export function ReviewPage({ token }: { token: string }) {
       const res = await fetch(`${apiUrl}/r/${encodeURIComponent(token)}`, { referrerPolicy: "no-referrer" });
       if (!res.ok) return setMissing(true);
       const data = (await res.json()) as ReviewView;
+      linksAt.current = Date.now();
       setView({ ...data, creatives: data.creatives.filter((ad) => ad.imageUrl) });
     } catch {
       setMessage("Could not load. Check your connection, then reload.");
@@ -206,6 +209,9 @@ export function ReviewPage({ token }: { token: string }) {
               alt={`Ad ${i + 1} of ${ads.length}, ${item.stage === "final" ? "final" : "draft"}`}
               draggable={false}
               onLoad={() => setLoaded((prev) => new Set(prev).add(`${item.id}:${item.imageVersion}`))}
+              onError={() => {
+                if (Date.now() - linksAt.current > 55_000) void load();
+              }}
               className="aspect-[4/5] w-full rounded-2xl bg-[#ECE9E2] object-cover"
             />
           </div>

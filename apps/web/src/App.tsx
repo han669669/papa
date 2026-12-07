@@ -364,6 +364,8 @@ export function App() {
   // The image version on screen for each ad. An approval names it, so an unseen new image cannot be approved.
   const shownMediaKeysRef = useRef<Record<string, string>>({});
   const pendingMediaKeysRef = useRef<Record<string, { url: string; mediaKey: string }>>({});
+  // When each image link was handed out. A link lasts 60 seconds; one that fails after that is asked for again.
+  const mediaIssuedAtRef = useRef<Record<string, number>>({});
   const [showNewDraft, setShowNewDraft] = useState(false);
   const [batchPreset, setBatchPreset] = useState<"focused" | "standard" | "expanded">("standard");
   const [batchLook, setBatchLook] = useState<Look>("warm_studio");
@@ -970,17 +972,43 @@ export function App() {
   /** Shows the image before the round, or the new one again. The link to the earlier image is read once. */
   async function togglePrevious(c: CreativeItem, previous: boolean) {
     if (previous && liveConfig && accessToken && activeOrgId && !previousUrls[c.id]) {
-      const sid = authSessionRef.current;
-      try {
-        const res = await new PapaApiClient(liveConfig.apiUrl, accessToken).getCreativeMedia(activeOrgId, c.id, "previous");
-        if (authSessionRef.current !== sid) return;
-        setPreviousUrls((prev) => ({ ...prev, [c.id]: res.url }));
-      } catch {
-        if (authSessionRef.current === sid) setAuthStatusNote("Couldn't load the earlier image. Try again.");
-        return;
-      }
+      if (!(await loadPrevious(c.id))) return;
     }
     setShowPrevious(previous);
+  }
+
+  async function loadPrevious(creativeId: string): Promise<boolean> {
+    if (!liveConfig || !accessToken || !activeOrgId) return false;
+    const sid = authSessionRef.current;
+    try {
+      const res = await new PapaApiClient(liveConfig.apiUrl, accessToken).getCreativeMedia(activeOrgId, creativeId, "previous");
+      if (authSessionRef.current !== sid) return false;
+      mediaIssuedAtRef.current[res.url] = Date.now();
+      setPreviousUrls((prev) => ({ ...prev, [creativeId]: res.url }));
+      return true;
+    } catch {
+      if (authSessionRef.current === sid) setAuthStatusNote("Couldn't load the earlier image. Try again.");
+      return false;
+    }
+  }
+
+  /** True when the link that failed had run out, so a new one is worth asking for. */
+  function linkRanOut(url: string): boolean {
+    const issuedAt = mediaIssuedAtRef.current[url];
+    return issuedAt !== undefined && Date.now() - issuedAt > 55_000;
+  }
+
+  async function handlePreviousError(creativeId: string, failedUrl: string) {
+    if (linkRanOut(failedUrl) && (await loadPrevious(creativeId))) return;
+    setShowPrevious(false);
+  }
+
+  function handleMediaError(creativeId: string, failedUrl: string) {
+    if (linkRanOut(failedUrl)) {
+      void loadMedia(creativeId);
+      return;
+    }
+    setBrokenMedia((prev) => ({ ...prev, [creativeId]: true }));
   }
 
   function handleSignOut() {
@@ -1900,6 +1928,11 @@ export function App() {
     closeAsk();
     if (!liveConfig || !accessToken || !activeOrgId) return;
     void loadChangeRequests(creativeId);
+    await loadMedia(creativeId);
+  }
+
+  async function loadMedia(creativeId: string) {
+    if (!liveConfig || !accessToken || !activeOrgId) return;
     const sid = authSessionRef.current;
     try {
       const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
@@ -1914,6 +1947,7 @@ export function App() {
       // The key counts as seen only when the browser has drawn this image (see onLoad).
       delete shownMediaKeysRef.current[creativeId];
       pendingMediaKeysRef.current[creativeId] = { url: res.url, mediaKey: res.mediaKey };
+      mediaIssuedAtRef.current[res.url] = Date.now();
       setMediaUrls((prev) => ({ ...prev, [creativeId]: res.url }));
     } catch {
       if (authSessionRef.current !== sid) return;
@@ -2483,9 +2517,7 @@ export function App() {
                           <img
                             src={previewUrl}
                             alt={item.title}
-                            onError={() =>
-                              setBrokenMedia((prev) => ({ ...prev, [item.id]: true }))
-                            }
+                            onError={() => handleMediaError(item.id, previewUrl)}
                             className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
                           />
                         ) : isLiveConnected ? (
@@ -3319,7 +3351,7 @@ export function App() {
                 <div>
                   <h2 className="text-[17px] font-medium tracking-[-0.01em]">Exports</h2>
                   <p className="text-[13px] text-muted-foreground">
-                    Download one brief's approved ads as a ZIP, or all your workspace data. Keys are never included. A download link lasts 5 minutes.
+                    Download one brief's approved ads as a ZIP, or all your workspace data. Keys are never included. A download link lasts 1 minute.
                   </p>
                 </div>
 
@@ -3797,6 +3829,7 @@ export function App() {
                       src={previousUrls[lightboxCreative.id]}
                       alt={`${lightboxCreative.title}, before the refinement round`}
                       className="h-full w-full object-cover"
+                      onError={() => void handlePreviousError(lightboxCreative.id, previousUrls[lightboxCreative.id]!)}
                     />
                   ) : !brokenMedia[lightboxCreative.id] && mediaUrls[lightboxCreative.id] ? (
                     <img
@@ -3809,9 +3842,7 @@ export function App() {
                           shownMediaKeysRef.current[lightboxCreative.id] = pending.mediaKey;
                         }
                       }}
-                      onError={() =>
-                        setBrokenMedia((prev) => ({ ...prev, [lightboxCreative.id]: true }))
-                      }
+                      onError={() => handleMediaError(lightboxCreative.id, mediaUrls[lightboxCreative.id]!)}
                     />
                   ) : isLiveConnected ? (
                     <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#0B0C0B] p-6 text-center text-[#F5F3EE]">

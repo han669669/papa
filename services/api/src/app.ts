@@ -61,6 +61,7 @@ import type { InviteMailer, MfaMailer } from "./providers/mail.js";
 import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
 import { SlugConflictError, type PapaStore } from "./store/repository.js";
 import {
+  BROWSER_LINK_SECONDS,
   createExport,
   createReference,
   creativeMedia,
@@ -1223,7 +1224,7 @@ export function createApp(config: AppConfig) {
       return c.json({ error: "invalid_request", message: "version must be 'current' or 'previous'." }, 400);
     }
     const version = asked === "previous" ? "previous" : "current";
-    const result = await creativeMedia(production!, member.orgId, creativeId, version);
+    const result = await creativeMedia(production!, member.orgId, creativeId, version, BROWSER_LINK_SECONDS);
     if (!result.ok) return c.json(failure(result), result.status);
     c.header("Cache-Control", "no-store");
     return c.json({ url: result.url, mediaKey: result.mediaKey, expiresInSeconds: result.expiresInSeconds });
@@ -1275,7 +1276,7 @@ export function createApp(config: AppConfig) {
         const visible = Boolean(storage && mediaKey && creative.qaStatus === "pass");
         return {
           ...creative,
-          imageUrl: visible ? await storage!.presignDownload(mediaKey!, 300) : null,
+          imageUrl: visible ? await storage!.presignDownload(mediaKey!, BROWSER_LINK_SECONDS) : null,
           imageVersion: visible ? imageVersion(mediaKey!) : null,
         };
       }),
@@ -1328,7 +1329,7 @@ export function createApp(config: AppConfig) {
     if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
     const parsed = CreateExportInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
-    const result = await createExport(production!, member.orgId, user.sub, parsed.data);
+    const result = await createExport(production!, member.orgId, user.sub, parsed.data, BROWSER_LINK_SECONDS);
     if (!result.ok) return c.json(failure(result), result.status);
     c.header("Cache-Control", "no-store");
     return c.json({ export: result.export, downloadUrl: result.downloadUrl }, 201);
@@ -1341,7 +1342,7 @@ export function createApp(config: AppConfig) {
     if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
     const exportId = c.req.param("exportId");
     if (!UUID_RE.test(exportId)) return c.json({ error: "invalid_export_id" }, 400);
-    const result = await exportDownload(production!, member.orgId, exportId);
+    const result = await exportDownload(production!, member.orgId, exportId, BROWSER_LINK_SECONDS);
     if (!result.ok) return c.json(failure(result), result.status);
     c.header("Cache-Control", "no-store");
     return c.json({ downloadUrl: result.downloadUrl, expiresInSeconds: result.expiresInSeconds });

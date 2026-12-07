@@ -494,6 +494,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
   });
 
   it("runs Phase 4 async render pipeline, revocable client review links, exports, org deletion, and migration invariants", async () => {
+    const linkLives: Array<number | undefined> = [];
     const phase4Sql = readFileSync(path.join(__dirname, "db/migrations/0003_phase4_shares_exports.sql"), "utf8");
     expect(phase4Sql).toContain("BEGIN;");
     expect(phase4Sql).toContain("COMMIT;");
@@ -518,7 +519,8 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
         async writeArtifact(key, body) {
           writtenArtifacts.set(key, new TextDecoder().decode(body));
         },
-        async presignDownload(key) {
+        async presignDownload(key, seconds) {
+          linkLives.push(seconds);
           return `https://s3.example.test/${key}?sig=presigned`;
         },
         async deleteMediaKeys(keys) {
@@ -781,6 +783,10 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     });
     expect(dlRes.status).toBe(200);
     expect(dlRes.headers.get("cache-control")).toBe("no-store");
+    // Every link a browser gets, for an image, a review page or a download, lasts 60 seconds.
+    expect(((await dlRes.json()) as { expiresInSeconds: number }).expiresInSeconds).toBe(60);
+    expect(linkLives.length).toBeGreaterThan(0);
+    expect(new Set(linkLives)).toEqual(new Set([60]));
 
     // Org deletion requires owner role + exact confirmSlug and sweeps S3 media + export keys
     const badDel = await app.request(`https://api.example.test/v1/orgs/${org.id}`, {
@@ -1487,6 +1493,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const store = new MemoryPapaStore(createTestEnvelopeVault());
     const enqueued: Array<{ orgId: string; jobId: string; creativeId: string }> = [];
     const refusedWords: string[] = [];
+    const linkLives: Array<number | undefined> = [];
     const production = {
       store,
       // The pixel step refuses a headline it cannot place. Here: one that holds "###".
@@ -1500,7 +1507,8 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       },
       exportStorage: {
         async writeArtifact() {},
-        async presignDownload(key: string) {
+        async presignDownload(key: string, seconds?: number) {
+          linkLives.push(seconds);
           return `https://s3.example.test/${key}?sig=presigned`;
         },
         async deleteMediaKeys() {},
@@ -1516,7 +1524,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       verifyToken: async (token) => ({ sub: `user-${token}`, scope: "papa/org" }),
       resolveVerifiedEmail: async (token) => `${token}@example.test`,
     });
-    type Body = { org: { id: string }; error: string; message: string; creative: CreativeRecord; job: { id: string }; url: string; mediaKey: string };
+    type Body = { org: { id: string }; error: string; message: string; creative: CreativeRecord; job: { id: string }; url: string; mediaKey: string; expiresInSeconds: number };
     const call = async (method: string, path: string, token: string, body?: unknown) => {
       const res = await app.request(`https://api.example.test${path}`, {
         method,
@@ -1641,6 +1649,8 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const current = await call("GET", `${base}/creatives/${draft.id}/media`, "a");
     const previous = await call("GET", `${base}/creatives/${draft.id}/media?version=previous`, "a");
     expect([current.body.mediaKey, previous.body.mediaKey]).toEqual([after.mediaKey, before]);
+    // A browser's link lasts 60 seconds.
+    expect([current.body.expiresInSeconds, previous.body.expiresInSeconds, ...linkLives.slice(-2)]).toEqual([60, 60, 60, 60]);
     expect((await call("GET", `${base}/creatives/${wild.draft.id}/media?version=previous`, "a")).status).toBe(404);
     expect((await store.collectOrgMediaKeys(org.id)).sort()).toEqual(expect.arrayContaining([before, after.mediaKey!]));
 
@@ -1678,7 +1688,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const tool = async (name: string, args: Record<string, unknown>, scopeMode = "owner_equivalent") => {
       const ctx = { orgId: org.id, actorSub: "agent-1", actorRole: "owner" as const, grantId: "grant-1", scopeMode, store, production: production as unknown as ProductionDeps };
       const res = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, ctx);
-      type Data = { rulesVersion: string; creative: CreativeRecord; mediaKey: string };
+      type Data = { rulesVersion: string; creative: CreativeRecord; mediaKey: string; expiresInSeconds: number };
       return mcpAnswer<Data>(res.body);
     };
     const { rulesVersion } = (await tool("rules_get", {})).data!;
@@ -1694,7 +1704,10 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect((await tool("creative_refine", { ...mcpArgs, rulesVersion })).error?.message).toMatch(/being made/);
     await renderNext();
     expect((await tool("creative_refine", { ...mcpArgs, rulesVersion })).error?.message).toMatch(/one included round/);
-    expect((await tool("creative_media_url", { creativeId: second2.draft.id, version: "previous" })).data!.mediaKey).toBe(viaMcp.previousMediaKey);
+    const forAgent = (await tool("creative_media_url", { creativeId: second2.draft.id, version: "previous" })).data!;
+    expect(forAgent.mediaKey).toBe(viaMcp.previousMediaKey);
+    // An AI app fetches a step later, so its link lasts 300 seconds.
+    expect([forAgent.expiresInSeconds, linkLives.at(-1)]).toEqual([300, 300]);
     expect((await tool("creative_media_url", { creativeId: second2.draft.id, version: "first" })).error?.code).toBe("invalid_arguments");
 
     // 9. Activity names what changed, never the words.

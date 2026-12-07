@@ -22,6 +22,7 @@ import {
 } from "@papa/domain";
 import { houseRules, RULE_ROLES, rulesGate, type RuleRole } from "./house-rules.js";
 import {
+  AGENT_LINK_SECONDS,
   createExport,
   createReference,
   creativeMedia,
@@ -858,7 +859,7 @@ export async function handleMcpMessage(
         if (args.version !== undefined && args.version !== "current" && args.version !== "previous") {
           return toolError(id, "invalid_arguments", "version must be 'current' or 'previous'.");
         }
-        const media = await creativeMedia(production, ctx.orgId, creativeId, args.version === "previous" ? "previous" : "current");
+        const media = await creativeMedia(production, ctx.orgId, creativeId, args.version === "previous" ? "previous" : "current", AGENT_LINK_SECONDS);
         return media.ok
           ? textResult(id, { url: media.url, mediaKey: media.mediaKey, expiresInSeconds: media.expiresInSeconds })
           : failed(media);
@@ -874,7 +875,7 @@ export async function handleMcpMessage(
       if (name === "export_download_url") {
         const exportId = typeof args.exportId === "string" ? args.exportId : "";
         if (!UUID_RE.test(exportId)) return toolError(id, "invalid_arguments", "exportId must be a valid UUID.");
-        const link = await exportDownload(production, ctx.orgId, exportId);
+        const link = await exportDownload(production, ctx.orgId, exportId, AGENT_LINK_SECONDS);
         return link.ok ? textResult(id, { downloadUrl: link.downloadUrl, expiresInSeconds: link.expiresInSeconds }) : failed(link);
       }
       // A download writes a record and a file, so a read-only connection cannot make one.
@@ -884,7 +885,7 @@ export async function handleMcpMessage(
       if (parsed.data.scope === "batch_pack" && !parsed.data.batchId) {
         return toolError(id, "invalid_arguments", "batchId is required for scope 'batch_pack'.");
       }
-      const made = await createExport(production, ctx.orgId, ctx.actorSub, parsed.data);
+      const made = await createExport(production, ctx.orgId, ctx.actorSub, parsed.data, AGENT_LINK_SECONDS);
       return made.ok ? textResult(id, { export: made.export, downloadUrl: made.downloadUrl }) : failed(made);
     }
     if (name === "research_search") {

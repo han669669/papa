@@ -1058,6 +1058,7 @@ try {
       expect(final.mediaKey, `no final image; state ${final.productionState}`);
       expect(final.qaStatus !== "fail", `the final failed Papa's own checks: ${JSON.stringify(final.qaDefects ?? null).slice(0, 400)}`);
       const media = await get(`/creatives/${finalId}/media`);
+      expect(media.json.expiresInSeconds === 60, `a browser's image link lasts ${media.json.expiresInSeconds} seconds`);
       const bytes = Buffer.from(await (await fetch(media.json.url)).arrayBuffer());
       const [w, h] = [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
       expect(w === 1536 && h === 1920, `final is ${w}x${h}`);
@@ -1108,6 +1109,7 @@ try {
       const final = JSON.parse(text).creatives.find((c) => c.id === finalId);
       expect(final?.imageUrl && final.imageVersion, "the link shows no image for the final");
       expect((await fetch(final.imageUrl)).ok, "the image on the link does not load");
+      const linkMadeAt = Date.now();
       const decide = (path, body) =>
         fetch(`${link}/creatives/${path}/decision`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
       const unseen = await decide(finalId, { decision: "approved", imageVersion: "0".repeat(32) });
@@ -1128,6 +1130,27 @@ try {
       await page.goto(`${WEB}${share.json.reviewPath}`, { waitUntil: "networkidle" });
       await page.getByRole("button", { name: "Approve", exact: true }).waitFor({ timeout: 15000 });
       expect(await page.locator("img").first().evaluate((img) => img.complete && img.naturalWidth > 0), "the review page shows no image");
+      // A link for a browser lasts 60 seconds. After that the old link is refused, and the page asks for a new
+      // one by itself when its image fails, as on a phone that wakes a tab it left open.
+      const firstSrc = await page.locator("img").first().getAttribute("src");
+      await page.waitForTimeout(Math.max(0, 66000 - (Date.now() - linkMadeAt)));
+      const oldLink = await fetch(final.imageUrl);
+      expect(oldLink.status === 403, `a link older than 60 seconds still works -> ${oldLink.status}`);
+      await page.locator("img").first().evaluate((img) => {
+        img.src = `${img.src}&again=1`;
+      });
+      await page.waitForFunction(
+        (old) => {
+          const img = document.querySelector("img");
+          return Boolean(img && !img.src.startsWith(old) && img.complete && img.naturalWidth > 0);
+        },
+        firstSrc,
+        { timeout: 20000 },
+      );
+      // The refusal of the old link is the one console error this step makes on purpose.
+      const refused = errors.findIndex((text) => text.includes("403"));
+      expect(refused >= 0, "the old link was not refused in the page");
+      errors.splice(refused, 1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "the review page scrolls sideways");
       await page.screenshot({ path: "e2e-live-review.png" });
       for (let i = 0; i < 4; i += 1) {
@@ -1191,6 +1214,7 @@ try {
       }
       const seen = await tool("creative_media_url", { creativeId: finalId });
       expect(seen.data?.url && seen.data.mediaKey, "a read-only client cannot look at an image");
+      expect(seen.data.expiresInSeconds === 300, `an AI app's image link lasts ${seen.data.expiresInSeconds} seconds`);
       await post(`/agent-grants/${grant.json.grant.id}/revoke`);
     });
 
