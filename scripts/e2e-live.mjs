@@ -283,6 +283,40 @@ try {
     return { pkce: authUrl.searchParams.get("code_challenge_method") ?? "see authorize redirect" };
   });
 
+  await step("site: Sign in reads Open workspace for a person who is signed in, and Sign in again after Sign out", async () => {
+    const SITE = outputs.MarketingPublicUrl;
+    const APP = outputs.WebPublicUrl;
+    // The mark needs a workspace on "app." of the site's own address. A stage with bare addresses has none.
+    if (!SITE || !APP || new URL(APP).hostname !== `app.${new URL(SITE).hostname}`) return { skipped: "no shared address" };
+    const ctx = await browser.newContext();
+    try {
+      const p = await ctx.newPage();
+      const top = (name) => p.locator("header").getByRole("link", { name, exact: true }).first();
+      await p.goto(SITE);
+      await top("Sign in").waitFor({ timeout: 30000 });
+      expect(!(await top("Open workspace").isVisible()), "a signed-out visitor saw Open workspace");
+      await top("Sign in").click();
+      await fillHostedUi(p);
+      await p.getByRole("button", { name: "Sign out", exact: true }).waitFor({ timeout: 45000 });
+      const mark = (await ctx.cookies(SITE)).find((c) => c.name === "papa_signed_in");
+      expect(mark?.value === "1" && mark.secure && mark.sameSite === "Lax", "the site got no signed-in mark");
+      await p.goto(SITE);
+      await top("Open workspace").waitFor({ timeout: 30000 });
+      expect(!(await top("Sign in").isVisible()), "a signed-in person saw Sign in");
+      // The same link, in the same tab, opens the workspace with no second sign-in.
+      await top("Open workspace").click();
+      await p.getByRole("button", { name: "Sign out", exact: true }).waitFor({ timeout: 45000 });
+      await p.getByRole("button", { name: "Sign out", exact: true }).click();
+      await p.getByRole("button", { name: "Sign in", exact: true }).waitFor({ timeout: 30000 });
+      await p.goto(SITE);
+      await top("Sign in").waitFor({ timeout: 30000 });
+      expect(!(await top("Open workspace").isVisible()), "Open workspace stayed after Sign out");
+      return { markSeconds: Math.round(mark.expires - Date.now() / 1000) };
+    } finally {
+      await ctx.close();
+    }
+  });
+
   await step("web owner: a new workspace opens with no set-up; a key, an AI app and people wait for a code from the inbox, once per device; the authenticator app is a choice", async () => {
     const first = await page.evaluate(() => sessionStorage.getItem("papa.auth.access_token"));
     let mine;

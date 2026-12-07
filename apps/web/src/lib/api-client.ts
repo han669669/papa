@@ -112,6 +112,35 @@ async function sha256Base64Url(input: string): Promise<string> {
   return base64UrlEncode(new Uint8Array(digest));
 }
 
+const SIGNED_IN_COOKIE = "papa_signed_in";
+
+/**
+ * Tells the site, on the parent address of this workspace, that a person is signed in here, so its "Sign in" reads
+ * "Open workspace". The mark is the figure 1 and nothing else: no token, no name. It ends with the sign-in itself.
+ * A workspace with no "app." address (a local or a bare test address) shares no parent with a site and sets nothing.
+ */
+function markSignedIn(accessToken: string | null): void {
+  try {
+    const host = window.location.hostname;
+    if (!host.startsWith("app.") || window.location.protocol !== "https:") return;
+    let seconds = 0;
+    if (accessToken) {
+      const part = accessToken.split(".")[1] ?? "";
+      const claims = JSON.parse(atob(part.replace(/-/g, "+").replace(/_/g, "/"))) as { exp?: number };
+      seconds = Math.max(0, Math.floor((claims.exp ?? 0) - Date.now() / 1000));
+    }
+    document.cookie = `${SIGNED_IN_COOKIE}=${seconds > 0 ? "1" : ""}; Domain=${host.slice(4)}; Path=/; Max-Age=${seconds}; Secure; SameSite=Lax`;
+  } catch {
+    // The mark only changes a label on the site: without it the site says "Sign in", which still works.
+  }
+}
+
+/** Sets the site's mark again from the sign-in this tab holds: a reload keeps it true. */
+export function refreshSignedInMark(): void {
+  const token = getStoredAccessToken();
+  if (token) markSignedIn(token);
+}
+
 export function getStoredAccessToken(): string | null {
   try {
     return sessionStorage.getItem(TOKEN_STORAGE_KEY);
@@ -128,6 +157,7 @@ export function clearStoredAccessToken(): void {
   } catch {
     // Ignore storage errors in restricted contexts.
   }
+  markSignedIn(null);
 }
 
 /** Ends the sign-in service's own session too. Without this, "Sign in" would return the same account with no prompt. */
@@ -199,6 +229,7 @@ export async function completeCognitoPkceCallback(config: LiveAuthConfig): Promi
   const payload = (await res.json()) as { access_token?: string };
   if (!payload.access_token) return null;
   sessionStorage.setItem(TOKEN_STORAGE_KEY, payload.access_token);
+  markSignedIn(payload.access_token);
   return payload.access_token;
 }
 
