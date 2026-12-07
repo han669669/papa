@@ -621,15 +621,9 @@ export function createApp(config: AppConfig) {
     const clientIdUrl = await appOfRequest(config.oauth, parsed.data.request);
     if (!clientIdUrl) return c.json({ error: "request_expired", message: "This request is too old. Go back to your AI app and connect again." }, 400);
     // One record per app in a workspace: a new choice of access takes the place of the old one.
-    let grant = await store!.findActiveAgentGrant(member.orgId, clientIdUrl);
-    for (let i = 0; grant && grant.scopeMode !== parsed.data.scopeMode && i < 5; i += 1) {
-      await store!.revokeAgentGrant(member.orgId, user.sub, grant.id);
-      grant = await store!.findActiveAgentGrant(member.orgId, clientIdUrl);
-    }
-    if (grant && grant.scopeMode !== parsed.data.scopeMode) return c.json({ error: "conflict" }, 409);
-    grant ??= await store!.createAgentGrant(member.orgId, user.sub, { clientIdUrl, scopeMode: parsed.data.scopeMode });
+    const { grant, created } = await store!.setAgentGrantAccess(member.orgId, user.sub, { clientIdUrl, scopeMode: parsed.data.scopeMode });
     const origin = new URL(c.req.url).origin;
-    return c.json({ grant, continueUrl: `${origin}/oauth/continue?${new URLSearchParams({ request: parsed.data.request })}` }, 201);
+    return c.json({ grant, continueUrl: `${origin}/oauth/continue?${new URLSearchParams({ request: parsed.data.request })}` }, created ? 201 : 200);
   });
 
   app.post("/v1/orgs/:orgId/agent-grants/:grantId/revoke", async (c) => {

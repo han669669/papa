@@ -238,9 +238,18 @@ export function readConnectRequest(): string | null {
 export function forgetConnectRequest(): void {
   storageSet(tabStore, CONNECT_KEY, null);
 }
-/** The client link of the AI app that made this request. Null when the request is too old or is not ours. */
+/**
+ * The client link of the AI app that made this request. Null when the request is too old or is not ours.
+ * It throws when the answer did not come, so the screen can offer another try and keep the request.
+ */
 export async function readAiAppRequest(config: LiveAuthConfig, request: string): Promise<string | null> {
-  const res = await fetch(`${config.apiUrl}/oauth/request?${new URLSearchParams({ request })}`);
+  const send = () => fetch(`${config.apiUrl}/oauth/request?${new URLSearchParams({ request })}`);
+  let res = await send();
+  for (const waitMs of [300, 900]) {
+    if (res.status !== 429 && res.status !== 503) break;
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+    res = await send();
+  }
   if (res.status === 400) return null;
   if (!res.ok) throw new Error(`request -> ${res.status}`);
   const body = (await res.json()) as { clientLink?: unknown };

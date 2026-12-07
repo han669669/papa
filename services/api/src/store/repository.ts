@@ -644,6 +644,11 @@ export interface PapaStore {
   findActiveAgentGrant(orgId: string, grantIdOrClientUrl?: string): Promise<AgentGrantRecord | null>;
   createAgentGrant(orgId: string, actorSub: string, input: CreateAgentGrantInput): Promise<AgentGrantRecord>;
   revokeAgentGrant(orgId: string, actorSub: string, grantId: string): Promise<boolean>;
+  /**
+   * Leaves one active record of the app in the workspace, with this access. A record with another access is
+   * revoked in the same step, so the app is never left with two records or with none.
+   */
+  setAgentGrantAccess(orgId: string, actorSub: string, input: CreateAgentGrantInput): Promise<{ grant: AgentGrantRecord; created: boolean }>;
 
   listCampaigns(orgId: string, brandId?: string): Promise<CampaignRecord[]>;
   /** Null when the product is not a product of the brand in this workspace. */
@@ -1047,6 +1052,14 @@ export class MemoryPapaStore implements PapaStore {
       clientIdUrl: rec.clientIdUrl,
     });
     return rec;
+  }
+
+  async setAgentGrantAccess(orgId: string, actorSub: string, input: CreateAgentGrantInput): Promise<{ grant: AgentGrantRecord; created: boolean }> {
+    const active = this.grants.filter((g) => g.orgId === orgId && g.status === "active" && g.clientIdUrl === input.clientIdUrl);
+    const kept = active.find((g) => g.scopeMode === input.scopeMode);
+    for (const g of active) if (g !== kept) await this.revokeAgentGrant(orgId, actorSub, g.id);
+    if (kept) return { grant: kept, created: false };
+    return { grant: await this.createAgentGrant(orgId, actorSub, input), created: true };
   }
 
   async revokeAgentGrant(orgId: string, actorSub: string, grantId: string): Promise<boolean> {
@@ -2436,6 +2449,37 @@ export class PgPapaStore implements PapaStore {
         createdAt: row!.createdAt.toISOString(),
         revokedAt: null,
       };
+    });
+  }
+
+  async setAgentGrantAccess(orgId: string, actorSub: string, input: CreateAgentGrantInput): Promise<{ grant: AgentGrantRecord; created: boolean }> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      // Two approvals of one app at the same moment wait for each other, so only one record is made.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent_grant:${orgId}:${input.clientIdUrl}`}::text, 0))`);
+      const active = await tx
+        .select()
+        .from(agentGrants)
+        .where(and(eq(agentGrants.orgId, orgId), eq(agentGrants.status, "active"), eq(agentGrants.clientIdUrl, input.clientIdUrl)));
+      const kept = active.find((g) => g.scopeMode === input.scopeMode);
+      for (const g of active) {
+        if (g === kept) continue;
+        await tx.update(agentGrants).set({ status: "revoked", revokedAt: new Date() }).where(and(eq(agentGrants.orgId, orgId), eq(agentGrants.id, g.id)));
+        await tx.insert(auditEvents).values({ orgId, action: "agent_grant.revoke", targetType: "agent_grant", targetId: g.id, outcome: "ok", metadata: { actorSub } });
+      }
+      if (kept) return { grant: { ...kept, createdAt: kept.createdAt.toISOString(), revokedAt: null }, created: false };
+      const [row] = await tx
+        .insert(agentGrants)
+        .values({ orgId, clientIdUrl: input.clientIdUrl, scopeMode: input.scopeMode, status: "active" })
+        .returning();
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "agent_grant.create",
+        targetType: "agent_grant",
+        targetId: row!.id,
+        outcome: "ok",
+        metadata: { actorSub, clientIdUrl: row!.clientIdUrl },
+      });
+      return { grant: { ...row!, createdAt: row!.createdAt.toISOString(), revokedAt: null }, created: true };
     });
   }
 

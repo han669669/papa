@@ -84,7 +84,9 @@ function setup(over: Partial<OAuthLayerConfig> = {}) {
           ? { sub: "user-owner", scope: "papa/org", clientId: "pool-client-web" }
           : token === "member-token"
             ? { sub: "user-member", scope: "papa/org", clientId: "pool-client-web" }
-            : null,
+            : token === "admin-token"
+              ? { sub: "user-admin", scope: "papa/org", clientId: "pool-client-web" }
+              : null,
   });
   const verifier = randomBytes(32).toString("base64url");
   /** What the AI app sends first. A good request goes to the approval screen. */
@@ -531,6 +533,10 @@ describe("the sign-in layer for AI apps", () => {
       });
       expect(call.status).toBe(200);
 
+      // An Admin may allow an app too.
+      await t.store.addMembershipForTest({ orgId: org.id, userSub: "user-admin", email: "admin@example.test", role: "admin", status: "active" });
+      expect((await approve(t, org.id, body, "admin-token")).status).toBe(200);
+
       t.tick(11 * 60_000);
       expect((await approve(t, org.id, body)).status).toBe(400);
     });
@@ -539,12 +545,19 @@ describe("the sign-in layer for AI apps", () => {
       const t = setup();
       const org = await t.store.createOrg("user-owner", "owner@example.test", { name: "Acme", slug: "acme" });
       const { request } = await begin(t);
-      const active = async () => (await t.store.listAgentGrants(org.id)).filter((g) => g.status === "active").map((g) => g.scopeMode);
-      await approve(t, org.id, { request, scopeMode: "read_only" });
-      await approve(t, org.id, { request, scopeMode: "read_only" });
-      expect(await active()).toEqual(["read_only"]);
-      await approve(t, org.id, { request, scopeMode: "owner_equivalent" });
-      expect(await active()).toEqual(["owner_equivalent"]);
+      const active = async () => (await t.store.listAgentGrants(org.id)).filter((g) => g.status === "active").map((g) => [g.id, g.scopeMode]);
+      const first = await approve(t, org.id, { request, scopeMode: "read_only" });
+      expect(first.status).toBe(201);
+      const firstId = ((await first.json()) as { grant: { id: string } }).grant.id;
+      // The same choice keeps the same record: nothing is revoked and made again.
+      expect((await approve(t, org.id, { request, scopeMode: "read_only" })).status).toBe(200);
+      expect(await active()).toEqual([[firstId, "read_only"]]);
+      expect(await t.store.listAgentGrants(org.id)).toHaveLength(1);
+      expect((await approve(t, org.id, { request, scopeMode: "owner_equivalent" })).status).toBe(201);
+      const after = await active();
+      expect(after).toHaveLength(1);
+      expect(after[0]![1]).toBe("owner_equivalent");
+      expect(after[0]![0]).not.toBe(firstId);
     });
   });
 });

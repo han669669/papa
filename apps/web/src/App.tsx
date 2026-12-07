@@ -2109,8 +2109,8 @@ export function App() {
     else setLightboxCreativeId(null);
   }
 
-  // A person with no workspace yet makes one first; the request waits and the screen shows after.
-  if (connectRequest && liveConfig && (!accessToken || (activeOrgId && !needsMfa && !needsCodes))) {
+  // The screen waits while the workspace loads (a first workspace is made by then), so no sample data shows before it.
+  if (connectRequest && liveConfig && !(accessToken && (needsMfa || needsCodes))) {
     return (
       <ConnectApp
         config={liveConfig}

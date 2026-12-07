@@ -130,8 +130,7 @@ const AI_APP_NAMES: Record<string, string> = {
 };
 /** The name a person knows an AI app by. An app Papa. has no name for is shown by the site of its link. */
 export function aiAppName(clientLink: string): string {
-  const known = AI_APP_NAMES[clientLink];
-  if (known) return known;
+  if (Object.hasOwn(AI_APP_NAMES, clientLink)) return AI_APP_NAMES[clientLink]!;
   try {
     return new URL(clientLink).hostname;
   } catch {
