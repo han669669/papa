@@ -18,6 +18,9 @@ async function ask(key, path) {
 /** The bare address of a sender: "Papa. <a@b.c>" gives "a@b.c". */
 const senderOf = (from) => (/<([^<>\s]+)>\s*$/.exec(String(from ?? ""))?.[1] ?? String(from ?? "")).trim().toLowerCase();
 
+/** `wanted` is a full address, or "@domain" for any sender of that domain. */
+const sentBy = (from, wanted) => (wanted.startsWith("@") ? senderOf(from).endsWith(wanted) : senderOf(from) === wanted);
+
 /** The text of a mail. The sign-in service mails HTML only, so the tags are taken out; what is left is still untrusted. */
 const plainText = (mail) => (typeof mail.text === "string" && mail.text ? mail.text : String(mail.html ?? "").replace(/<[^>]*>/g, " ")).slice(0, 20000);
 
@@ -69,7 +72,7 @@ export async function openInbox(key = process.env.PAPA_AGENTMAIL_API_KEY, wanted
       }
     },
     /**
-     * Waits for a new mail to `address`, from the sender `from`, whose subject passes `subject`, and returns
+     * Waits for a new mail to `address`, from the sender `from` (an address, or "@domain"), whose subject passes `subject`, and returns
      * its subject and text. Returns null when none comes in time or the service fails. The caller checks
      * the mail, then calls `fromMail` or `fellBack`, so the report names each item once.
      */
@@ -78,7 +81,7 @@ export async function openInbox(key = process.env.PAPA_AGENTMAIL_API_KEY, wanted
       while (Date.now() < until) {
         try {
           const found = (await list(address)).find(
-            (m) => !seen.has(m.message_id) && senderOf(m.from) === from && subject(String(m.subject ?? "")),
+            (m) => !seen.has(m.message_id) && sentBy(m.from, from) && subject(String(m.subject ?? "")),
           );
           if (found) {
             const full = await ask(key, `/inboxes/${encodeURIComponent(inboxId)}/messages/${encodeURIComponent(found.message_id)}`);

@@ -167,7 +167,7 @@ const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
 // Who mails a test person: Papa. itself, and the sign-in service for a new password.
 const PAPA_SENDER = "han@heypapa.pro";
-const SIGN_IN_SENDER = "no-reply@verificationemail.com";
+const SIGN_IN_SENDER = "@verificationemail.com";
 const papaHomes = () => [WEB, outputs.WebPublicUrl].filter(Boolean).map((u) => new URL(u).origin);
 const isCodeMail = (subject) => /^\d{6} is your Papa\. code$/.test(subject);
 /**
