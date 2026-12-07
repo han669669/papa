@@ -34,7 +34,7 @@ import {
   StoreByokKeyInputSchema,
   UpdateBrandInputSchema,
 } from "@papa/domain";
-import { hashRecoveryCode, MfaRequiredError, newRecoveryCodes, type MfaChecker, type MfaRecovery } from "./auth/mfa.js";
+import { hashRecoveryCode, MfaRequiredError, newRecoveryCodes, RecoveryCodesRequiredError, type MfaChecker, type MfaRecovery } from "./auth/mfa.js";
 import { handleMcpMessage } from "./mcp/server.js";
 import type { InviteMailer } from "./providers/mail.js";
 import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
@@ -167,10 +167,15 @@ function buildEmailResolver(config: AppConfig): (accessToken: string) => Promise
   };
 }
 
-/** Throws when the role needs a second sign-in step and the person has none. A fault of the checker also throws. */
+/**
+ * Throws when the role needs a second sign-in step and the person has none, or has it with no recovery code left.
+ * A fault of the checker also throws.
+ */
 async function requireMfaFor(config: AppConfig, role: OrgRole, userSub: string): Promise<void> {
   if (!config.hasMfa || !roleRequiresMfa(role)) return;
   if (!(await config.hasMfa(userSub))) throw new MfaRequiredError();
+  // A person with the app on and no code left would have no way back after a lost phone.
+  if (config.store && (await config.store.countMfaRecoveryCodes(userSub)) === 0) throw new RecoveryCodesRequiredError();
 }
 
 function buildGrantAuthorizer(config: AppConfig): OrgGrantAuthorizer {
@@ -240,6 +245,7 @@ export function createApp(config: AppConfig) {
 
   app.onError((err, c) => {
     if (err instanceof MfaRequiredError) return c.json({ error: "mfa_required", message: err.message }, 403);
+    if (err instanceof RecoveryCodesRequiredError) return c.json({ error: "recovery_codes_required", message: err.message }, 403);
     if (err instanceof HTTPException) return err.getResponse();
     console.error(err);
     return c.text("Internal Server Error", 500);
@@ -407,6 +413,10 @@ export function createApp(config: AppConfig) {
       await store.restoreMfaRecoveryCode(userSub, codeHash);
       throw err;
     }
+    // This instance stops trusting its kept "yes" now. Another warm instance may keep one for up to a minute.
+    config.hasMfa?.forget?.(userSub);
+    // Activity names the use only once the app is off. A fault here must not hide that it is off.
+    await store.noteMfaRecoveryCodeUsed(userSub).catch((err: unknown) => console.error(err));
     return c.json({ ok: true });
   });
 

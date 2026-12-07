@@ -2161,10 +2161,20 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect((await brands("owner", other.id)).status).toBe(200);
     expect((await get("owner", "/v1/orgs")).status).toBe(200);
 
+    // The app is on, but with no recovery code a lost phone would have no way back: still refused.
     on.add("owner");
+    for (const res of [await brands("owner"), await mcp("owner")]) {
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as { error: string }).error).toBe("recovery_codes_required");
+    }
+    await store.replaceMfaRecoveryCodes("owner", ["hash-of-a-code"]);
     expect((await brands("owner")).status).toBe(200);
     expect((await mcp("owner")).status).toBe(200);
     expect((await brands("admin")).status).toBe(403);
+    // The last code is spent: refused again until new ones are made.
+    expect(await store.useMfaRecoveryCode("owner", "hash-of-a-code")).toBe(true);
+    expect(((await (await brands("owner")).json()) as { error: string }).error).toBe("recovery_codes_required");
+    await store.replaceMfaRecoveryCodes("owner", ["hash-of-a-new-code"]);
 
     broken = true;
     expect((await brands("owner")).status).toBe(500);
@@ -2199,6 +2209,13 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(await check("a")).toBe(true);
     expect(await check("a")).toBe(true);
     expect(reads).toBe(3);
+    // A recovery code switched the app off: the kept "yes" is dropped at once in this instance.
+    settings.delete("a");
+    check.forget!("a");
+    expect(await check("a")).toBe(false);
+    settings.set("a", ["SOFTWARE_TOKEN_MFA"]);
+    expect(await check("a")).toBe(true);
+    reads = 3;
     settings.delete("a");
     now += 59_000;
     expect(await check("a")).toBe(true);
@@ -2276,7 +2293,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const first = ((await (await make("owner")).json()) as { codes: string[] }).codes;
     expect(first).toHaveLength(10);
     expect(new Set(first).size).toBe(10);
-    for (const code of first) expect(code).toMatch(/^[2-9A-HJKMNP-TV-Z]{5}-[2-9A-HJKMNP-TV-Z]{5}$/);
+    for (const code of first) expect(code).toMatch(/^[2-9A-HJKMNP-TV-Z]{4}(-[2-9A-HJKMNP-TV-Z]{4}){3}$/);
     const codes = ((await (await make("owner")).json()) as { codes: string[] }).codes;
     expect(await remaining("owner")).toBe(10);
     const theirs = ((await (await make("other")).json()) as { codes: string[] }).codes;
@@ -2297,10 +2314,11 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     failSwitchOff = true;
     expect((await recover("o@example.test", codes[0]!)).status).toBe(500);
     expect(await remaining("owner")).toBe(10);
+    expect((await store.listAuditEvents(org.id)).map((e) => e.action)).not.toContain("mfa.recovery_code_used");
     failSwitchOff = false;
 
     // Typed in lower case with no dash: the code works, once.
-    const ok = await recover("O@Example.test ", codes[0]!.toLowerCase().replace("-", ""));
+    const ok = await recover("O@Example.test ", codes[0]!.toLowerCase().replaceAll("-", ""));
     expect(ok.status).toBe(200);
     expect(on.has("owner")).toBe(false);
     expect(await remaining("owner")).toBe(9);

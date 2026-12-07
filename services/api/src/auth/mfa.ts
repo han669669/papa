@@ -6,12 +6,22 @@ import {
 } from "@aws-sdk/client-cognito-identity-provider";
 
 /** Answers whether the person has a second sign-in step switched on. Throws when the sign-in service cannot say. */
-export type MfaChecker = (userSub: string) => Promise<boolean>;
+export type MfaChecker = ((userSub: string) => Promise<boolean>) & {
+  /** Drops a kept "yes" of this person in this instance, so the next request reads the setting again. */
+  forget?: (userSub: string) => void;
+};
 
 /** An Owner or Admin acts in a workspace with no second sign-in step. The API answers 403 `mfa_required`. */
 export class MfaRequiredError extends Error {
   constructor() {
     super("Set up an authenticator app before you use this workspace as an Owner or Admin.");
+  }
+}
+
+/** The app is on but the person has no recovery code left. The API answers 403 `recovery_codes_required`. */
+export class RecoveryCodesRequiredError extends Error {
+  constructor() {
+    super("Make new recovery codes in the Papa. web app before you use this workspace as an Owner or Admin.");
   }
 }
 
@@ -38,7 +48,7 @@ export function createCognitoMfaChecker(opts: {
       (await client!.send(new AdminGetUserCommand({ UserPoolId: opts.userPoolId, Username: userSub }))).UserMFASettingList ?? []);
   const clock = opts.now ?? Date.now;
   const yesUntil = new Map<string, number>();
-  return async (userSub) => {
+  const check: MfaChecker = async (userSub) => {
     const now = clock();
     if ((yesUntil.get(userSub) ?? 0) > now) return true;
     yesUntil.delete(userSub);
@@ -52,6 +62,8 @@ export function createCognitoMfaChecker(opts: {
     }
     return on;
   };
+  check.forget = (userSub) => void yesUntil.delete(userSub);
+  return check;
 }
 
 /** What the "lost your phone" form needs from the sign-in service. */
@@ -90,12 +102,15 @@ export const RECOVERY_CODE_COUNT = 10;
 /** No 0, 1, I, L, O or U: a code is typed from paper. */
 const CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTVWXYZ";
 
-/** Ten codes of 10 characters (about 49 bits each), shown as XXXXX-XXXXX. */
+/**
+ * Ten codes of 16 characters, shown as XXXX-XXXX-XXXX-XXXX. That is about 78 bits each, so the stored hashes
+ * cannot be searched by a person who reads the table. A short code would need a secret key for that.
+ */
 export function newRecoveryCodes(): string[] {
   return Array.from({ length: RECOVERY_CODE_COUNT }, () => {
     let code = "";
-    for (let i = 0; i < 10; i += 1) code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
-    return `${code.slice(0, 5)}-${code.slice(5)}`;
+    for (let i = 0; i < 16; i += 1) code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
+    return code.match(/.{4}/g)!.join("-");
   });
 }
 

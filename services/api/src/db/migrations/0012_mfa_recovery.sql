@@ -1,5 +1,6 @@
 -- Papa. additive migration: one-time recovery codes for a person who has lost the authenticator app.
--- Prerequisite: rls-init.sql (creates the papa_app role) must be applied first.
+-- Prerequisite: the papa_app role exists (the migration function makes it before any file runs) and
+-- rls-init.sql is applied.
 -- Transactional and idempotent. These rows belong to a person, not to a workspace, so the policies read
 -- app.user_sub and app.recovery_email_hash, not app.org_id.
 
@@ -39,6 +40,17 @@ DROP POLICY IF EXISTS mfa_recovery_attempts_by_hash ON mfa_recovery_attempts;
 CREATE POLICY mfa_recovery_attempts_by_hash ON mfa_recovery_attempts
   USING (email_hash = NULLIF(current_setting('app.recovery_email_hash', true), ''))
   WITH CHECK (email_hash = NULLIF(current_setting('app.recovery_email_hash', true), ''));
+
+-- A try older than the one-hour window limits nothing. Any request may delete it, so the table stays small.
+-- PostgreSQL deletes only a row the request can also read, so the old try needs both rules.
+DROP POLICY IF EXISTS mfa_recovery_attempts_purge ON mfa_recovery_attempts;
+CREATE POLICY mfa_recovery_attempts_purge ON mfa_recovery_attempts
+  FOR DELETE USING (attempted_at < now() - interval '1 hour');
+DROP POLICY IF EXISTS mfa_recovery_attempts_purge_read ON mfa_recovery_attempts;
+CREATE POLICY mfa_recovery_attempts_purge_read ON mfa_recovery_attempts
+  FOR SELECT USING (attempted_at < now() - interval '1 hour');
+
+CREATE INDEX IF NOT EXISTS idx_mfa_recovery_attempts_at ON mfa_recovery_attempts (attempted_at);
 
 GRANT SELECT, INSERT, DELETE ON mfa_recovery_attempts TO papa_app;
 

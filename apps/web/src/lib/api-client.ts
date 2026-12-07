@@ -55,6 +55,9 @@ export async function recoverLostAuthenticator(config: LiveAuthConfig, email: st
 /** The refusal an Owner or Admin gets with no authenticator app, and the event the app hears for it. */
 export const MFA_REQUIRED = "mfa_required";
 export const MFA_REQUIRED_EVENT = "papa:mfa-required";
+/** The app is on but no recovery code is left: the person makes new ones before the workspace opens. */
+export const RECOVERY_CODES_REQUIRED = "recovery_codes_required";
+export const RECOVERY_CODES_REQUIRED_EVENT = "papa:recovery-codes-required";
 
 /** Lets the signed-in person change their own sign-in settings. The authenticator app set-up needs it. */
 export const SIGN_IN_SETTINGS_SCOPE = "aws.cognito.signin.user.admin";
@@ -261,6 +264,7 @@ export class PapaApiClient {
       const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
       // Any request can meet this (a role can change mid-session), so the app hears it in one place.
       if (res.status === 403 && body?.error === MFA_REQUIRED) window.dispatchEvent(new Event(MFA_REQUIRED_EVENT));
+      if (res.status === 403 && body?.error === RECOVERY_CODES_REQUIRED) window.dispatchEvent(new Event(RECOVERY_CODES_REQUIRED_EVENT));
       throw new ApiRequestError(res.status, typeof body?.error === "string" ? body.error : undefined);
     }
     return (await res.json()) as T;

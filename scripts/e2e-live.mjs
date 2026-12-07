@@ -228,11 +228,11 @@ try {
     return { codeAskedAtSignIn: true };
   });
 
-  await step("web owner: a recovery code switches a lost authenticator app off once, and the workspace asks for a new app", async () => {
+  await step("web owner: a recovery code switches a lost authenticator app off once, and the workspace asks for a new app and new codes", async () => {
     const token = await page.evaluate(() => sessionStorage.getItem("papa.auth.access_token"));
     const mine = (await (await rest(token, "/v1/orgs")).json()).orgs[0].id;
     const recover = (body) => fetch(`${API}/v1/mfa/recover`, { method: "POST", headers: { "content-type": "application/json", origin: new URL(WEB).origin }, body: JSON.stringify(body) });
-    const wrong = await recover({ email, code: "AAAAA-AAAAA" });
+    const wrong = await recover({ email, code: "AAAA-AAAA-AAAA-AAAA" });
     const unknown = await recover({ email: simulated("e2e-nobody"), code: recoveryCodes[0] });
     expect(wrong.status === 400 && unknown.status === 400, `a wrong code -> ${wrong.status}, an unknown address -> ${unknown.status}`);
     expect((await wrong.text()) === (await unknown.text()), "the answer tells an unknown address from a wrong code");
@@ -262,27 +262,32 @@ try {
     }
     expect(shut.status === 403 && (await shut.json()).error === "mfa_required", `after recovery the Owner still reads the workspace -> ${shut.status}`);
 
-    // Set up a new app, as the set-up screen does, so the rest of the run can sign in.
-    const idp = async (action, body) => {
-      const res = await fetch(`${new URL(jwtClaims(token).iss).origin}/`, {
-        method: "POST",
-        headers: { "content-type": "application/x-amz-json-1.1", "x-amz-target": `AWSCognitoIdentityProviderService.${action}` },
-        body: JSON.stringify({ AccessToken: token, ...body }),
-      });
-      expect(res.ok, `${action} -> ${res.status}`);
-      return res.json();
-    };
+    // The web app shows the set-up screen again. The person sets up a new app there and gets new codes.
     ownerSecret = null;
-    const { SecretCode } = await idp("AssociateSoftwareToken", {});
-    lastCode = totp(SecretCode);
-    await idp("VerifySoftwareToken", { UserCode: lastCode });
-    await idp("SetUserMFAPreference", { SoftwareTokenMfaSettings: { Enabled: true, PreferredMfa: true } });
-    ownerSecret = SecretCode;
-    expect((await rest(token, `/v1/orgs/${mine}/brands`)).status === 200, "the workspace stays shut after a new app");
-    const activity = JSON.stringify(await (await rest(token, `/v1/orgs/${mine}/audit`)).json());
-    expect(activity.includes("mfa.recovery_code_used") && activity.includes("mfa.recovery_codes_made"), "Activity does not name the recovery code");
     await page.reload();
+    const heading = page.getByRole("heading", { name: "Add a second sign-in step" });
+    for (let i = 0; i < 90 && !(await heading.isVisible().catch(() => false)); i += 1) {
+      if (i > 4 && new URL(page.url()).hostname.endsWith("amazoncognito.com") && (await page.locator('input[name="username"]:visible').count())) await fillHostedUi(page);
+      await page.waitForTimeout(500);
+    }
+    await heading.waitFor({ timeout: 5000 });
+    await page.getByText("Cannot scan? Type this key").click();
+    const secret = (await page.getByTestId("mfa-secret").innerText()).trim();
+    lastCode = totp(secret);
+    await page.locator("#mfa-code").fill(lastCode);
+    await page.getByRole("button", { name: "Turn it on", exact: true }).click();
+    await page.getByTestId("recovery-codes").waitFor({ timeout: 30000 });
+    ownerSecret = secret;
+    const fresh = await page.getByTestId("recovery-codes").locator("li").allInnerTexts();
+    expect(fresh.length === 10 && !fresh.includes(recoveryCodes[1]), "a new app kept the old codes");
+    expect((await recover({ email, code: recoveryCodes[1] })).status === 400, "an old code works after new codes");
+    await page.getByText("I saved these codes").click();
+    await page.getByRole("button", { name: "Open the workspace", exact: true }).click();
     await page.getByText("Live", { exact: true }).first().waitFor({ timeout: 45000 });
+    const now = await page.evaluate(() => sessionStorage.getItem("papa.auth.access_token"));
+    expect((await rest(now, `/v1/orgs/${mine}/brands`)).status === 200, "the workspace does not open after a new app");
+    const activity = JSON.stringify(await (await rest(now, `/v1/orgs/${mine}/audit`)).json());
+    expect(activity.includes("mfa.recovery_code_used") && activity.includes("mfa.recovery_codes_made"), "Activity does not name the recovery code");
     return { codesLeft: 9 };
   });
 

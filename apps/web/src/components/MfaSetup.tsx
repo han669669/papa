@@ -18,6 +18,15 @@ function claimsOf(token: string): { iss?: string; scope?: string } {
 
 const ASKED_KEY = "papa.auth.mfa_setup_asked";
 
+/** Call at sign-out: the flag belongs to one person's attempt, not to the tab. */
+export function clearMfaSetupAsked(): void {
+  try {
+    sessionStorage.removeItem(ASKED_KEY);
+  } catch {
+    // No tab storage: nothing was kept.
+  }
+}
+
 /** The sign-in service's own API, at the address that issued the token. Papa. never sees the secret. */
 async function signInService(token: string, action: string, body: Record<string, unknown>) {
   const issuer = claimsOf(token).iss;
@@ -230,6 +239,7 @@ export function MfaSetup(props: {
 function RecoveryCodes(props: { codes: string[] | null; failed: boolean; onRetry: () => void; onDone: () => void }) {
   const { codes } = props;
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [saved, setSaved] = useState(false);
   const text = (codes ?? []).join("\n");
   return (
@@ -251,7 +261,7 @@ function RecoveryCodes(props: { codes: string[] | null; failed: boolean; onRetry
         <p className="mt-8 text-sm text-muted-foreground">Loading</p>
       ) : (
         <>
-          <ul className="mt-6 grid grid-cols-2 gap-x-6 gap-y-2 rounded-xl bg-muted px-4 py-4 font-mono text-sm text-foreground" data-testid="recovery-codes">
+          <ul className="mt-6 grid grid-cols-1 gap-x-6 gap-y-2 rounded-xl sm:grid-cols-2 bg-muted px-4 py-4 font-mono text-sm text-foreground" data-testid="recovery-codes">
             {codes.map((code) => (
               <li key={code}>{code}</li>
             ))}
@@ -260,7 +270,10 @@ function RecoveryCodes(props: { codes: string[] | null; failed: boolean; onRetry
             <Button
               variant="secondary"
               onClick={() => {
-                void navigator.clipboard.writeText(text).then(() => setCopied(true));
+                navigator.clipboard.writeText(text).then(
+                  () => setCopied(true),
+                  () => setCopyFailed(true),
+                );
               }}
             >
               {copied ? "Copied" : "Copy"}
@@ -271,6 +284,11 @@ function RecoveryCodes(props: { codes: string[] | null; failed: boolean; onRetry
               </a>
             </Button>
           </div>
+          {copyFailed && (
+            <p role="alert" className="mt-3 text-sm text-destructive">
+              Could not copy. Select the codes, or use Download.
+            </p>
+          )}
           <label className="mt-6 flex min-h-11 cursor-pointer items-center gap-3 text-sm text-foreground">
             <input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} className="h-5 w-5 accent-[#1F7A7E]" />
             I saved these codes

@@ -41,7 +41,7 @@ import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SyntheticAdPreview } from "@/components/SyntheticAdPreview";
-import { MfaSetup } from "@/components/MfaSetup";
+import { clearMfaSetupAsked, MfaSetup } from "@/components/MfaSetup";
 import { ChangeKindPicker, changeKindLabel, changePoints } from "@/components/ChangeKinds";
 import { Logo } from "@/components/Logo";
 import {
@@ -63,6 +63,7 @@ import {
   startCognitoPkceLogin,
   MFA_REQUIRED,
   MFA_REQUIRED_EVENT,
+  RECOVERY_CODES_REQUIRED_EVENT,
   endCognitoSession,
 } from "./lib/api-client.js";
 
@@ -470,8 +471,14 @@ export function App() {
   }, [liveConfig, accessToken]);
   useEffect(() => {
     const onRefused = () => setNeedsMfa(true);
+    // The API refuses the workspace itself, so this screen is not the only guard.
+    const onNoCodes = () => setNeedsCodes(true);
     window.addEventListener(MFA_REQUIRED_EVENT, onRefused);
-    return () => window.removeEventListener(MFA_REQUIRED_EVENT, onRefused);
+    window.addEventListener(RECOVERY_CODES_REQUIRED_EVENT, onNoCodes);
+    return () => {
+      window.removeEventListener(MFA_REQUIRED_EVENT, onRefused);
+      window.removeEventListener(RECOVERY_CODES_REQUIRED_EVENT, onNoCodes);
+    };
   }, []);
   const queuingRenderIdsRef = useRef<Set<string>>(new Set());
 
@@ -933,6 +940,10 @@ export function App() {
   function handleSignOut() {
     authSessionRef.current += 1;
     clearStoredAccessToken();
+    clearMfaSetupAsked();
+    setNeedsMfa(false);
+    setNeedsCodes(false);
+    setCodesLeft(null);
     setAccessToken(null);
     setActiveOrgId(null);
     setBrands([]);
@@ -2133,6 +2144,7 @@ export function App() {
         onSignInAgain={() => void startCognitoPkceLogin(liveConfig, { forSignInSettings: true })}
         onSignOut={() => {
           clearStoredAccessToken();
+          clearMfaSetupAsked();
           endCognitoSession(liveConfig);
         }}
       />
@@ -3560,7 +3572,7 @@ export function App() {
             </div>
             )}
 
-            {codesLeft !== null && (
+            {codesLeft !== null && accessToken && (yourRole === "owner" || yourRole === "admin") && (
               <div className="min-w-0 rounded-[20px] bg-secondary p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">
