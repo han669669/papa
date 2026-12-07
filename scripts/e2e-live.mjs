@@ -304,6 +304,11 @@ try {
       await top("Open workspace").waitFor({ timeout: 30000 });
       expect(!(await top("Sign in").isVisible()), "a signed-in person saw Sign in");
       expect(!(await top("Get started").isVisible()), "a signed-in person saw Get started in the top bar");
+      // On a phone the same link is a round mark of tap size, with the words kept as its name.
+      await p.setViewportSize({ width: 390, height: 844 });
+      const markBox = await top("Open workspace").boundingBox();
+      expect(markBox && Math.round(markBox.width) === 44 && Math.round(markBox.height) === 44, `the phone mark is not 44 by 44: ${JSON.stringify(markBox)}`);
+      await p.setViewportSize({ width: 1440, height: 900 });
       // The same link, in the same tab, opens the workspace with no second sign-in.
       await top("Open workspace").click();
       await p.getByRole("button", { name: "Sign out", exact: true }).waitFor({ timeout: 45000 });
