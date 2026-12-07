@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import "./styles.css";
 import { App } from "./App.js";
 import { rememberInviteToken } from "./lib/api-client.js";
+import { RecoverPage } from "./RecoverPage.js";
 import { ReviewPage } from "./ReviewPage.js";
 
 // A client review link is /r/<token>. It needs no sign-in, so it never loads the workspace.
@@ -15,6 +16,9 @@ if (inviteToken) {
   window.history.replaceState(null, "", "/");
 }
 
+// /recover needs no sign-in: the person cannot sign in without the phone they lost.
+const isRecover = /^\/recover\/?$/.test(window.location.pathname);
+
 createRoot(document.getElementById("root")!).render(
-  <StrictMode>{reviewToken ? <ReviewPage token={reviewToken} /> : <App />}</StrictMode>,
+  <StrictMode>{reviewToken ? <ReviewPage token={reviewToken} /> : isRecover ? <RecoverPage /> : <App />}</StrictMode>,
 );

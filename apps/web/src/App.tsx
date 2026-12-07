@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, useCallback } from "react";
 import {
   canPromoteToFinal,
   OUTPUT_TARGETS,
@@ -41,6 +41,7 @@ import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SyntheticAdPreview } from "@/components/SyntheticAdPreview";
+import { clearMfaSetupAsked, MfaSetup } from "@/components/MfaSetup";
 import { ChangeKindPicker, changeKindLabel, changePoints } from "@/components/ChangeKinds";
 import { Logo } from "@/components/Logo";
 import {
@@ -60,6 +61,9 @@ import {
   readOrgId,
   readLiveAuthConfig,
   startCognitoPkceLogin,
+  MFA_REQUIRED,
+  MFA_REQUIRED_EVENT,
+  RECOVERY_CODES_REQUIRED_EVENT,
   endCognitoSession,
 } from "./lib/api-client.js";
 
@@ -256,6 +260,8 @@ const ACTIVITY_LABELS: Record<string, string> = {
   "invite.revoke": "Invite switched off",
   "invite.accept": "Person joined",
   "member.role": "Role changed",
+  "mfa.recovery_codes_made": "Recovery codes made",
+  "mfa.recovery_code_used": "Recovery code used",
   "member.remove": "Person removed",
   "share.create": "Review link made",
   "share.revoke": "Review link switched off",
@@ -454,6 +460,26 @@ export function App() {
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<MemberRole>("member");
   const authSessionRef = useRef(0);
+  // An Owner or Admin with no authenticator app: the server refuses the workspace, and the set-up screen shows.
+  const [needsMfa, setNeedsMfa] = useState(false);
+  // The authenticator app is on but the person has no recovery code left: they get new ones before the workspace.
+  const [needsCodes, setNeedsCodes] = useState(false);
+  const [codesLeft, setCodesLeft] = useState<number | null>(null);
+  const makeRecoveryCodes = useCallback(async () => {
+    if (!liveConfig || !accessToken) throw new Error("not signed in");
+    return (await new PapaApiClient(liveConfig.apiUrl, accessToken).makeRecoveryCodes()).codes;
+  }, [liveConfig, accessToken]);
+  useEffect(() => {
+    const onRefused = () => setNeedsMfa(true);
+    // The API refuses the workspace itself, so this screen is not the only guard.
+    const onNoCodes = () => setNeedsCodes(true);
+    window.addEventListener(MFA_REQUIRED_EVENT, onRefused);
+    window.addEventListener(RECOVERY_CODES_REQUIRED_EVENT, onNoCodes);
+    return () => {
+      window.removeEventListener(MFA_REQUIRED_EVENT, onRefused);
+      window.removeEventListener(RECOVERY_CODES_REQUIRED_EVENT, onNoCodes);
+    };
+  }, []);
   const queuingRenderIdsRef = useRef<Set<string>>(new Set());
 
   const [brandName, setBrandName] = useState("");
@@ -576,6 +602,13 @@ export function App() {
           api.listCampaigns(firstOrgId),
         ]);
         if (isStale()) return;
+        const refusedForMfa = [brandRes, prodRes, batchRes, creativeRes, shareRes, exportRes, byokRes, grantRes, auditRes, campaignRes].some(
+          (r) => r.status === "rejected" && r.reason instanceof ApiRequestError && r.reason.code === MFA_REQUIRED,
+        );
+        if (refusedForMfa) {
+          setNeedsMfa(true);
+          return;
+        }
         if (campaignRes.status === "fulfilled") setCampaigns(campaignRes.value.campaigns);
         // People load after the first batch, not with it. The stage runs 10 requests at a time, and one more is refused.
         const loadPeople = (triesLeft: number): void => {
@@ -586,6 +619,15 @@ export function App() {
               setMembers(res.members);
               setInvites(res.invites);
               setYourRole(res.yourRole);
+              if (res.yourRole !== "owner" && res.yourRole !== "admin") return;
+              void api
+                .countRecoveryCodes()
+                .then(({ remaining }) => {
+                  if (isStale()) return;
+                  setCodesLeft(remaining);
+                  if (remaining === 0) setNeedsCodes(true);
+                })
+                .catch(() => undefined);
             })
             .catch(() => {
               // Without the answer the role stays the least one, so a busy stage gets two more tries.
@@ -898,6 +940,10 @@ export function App() {
   function handleSignOut() {
     authSessionRef.current += 1;
     clearStoredAccessToken();
+    clearMfaSetupAsked();
+    setNeedsMfa(false);
+    setNeedsCodes(false);
+    setCodesLeft(null);
     setAccessToken(null);
     setActiveOrgId(null);
     setBrands([]);
@@ -2087,6 +2133,24 @@ export function App() {
     else setLightboxCreativeId(null);
   }
 
+  if ((needsMfa || needsCodes) && liveConfig && accessToken) {
+    return (
+      <MfaSetup
+        accessToken={accessToken}
+        codesOnly={!needsMfa}
+        makeCodes={makeRecoveryCodes}
+        // The token in this tab stays good, so a reload opens the workspace.
+        onDone={() => window.location.reload()}
+        onSignInAgain={() => void startCognitoPkceLogin(liveConfig, { forSignInSettings: true })}
+        onSignOut={() => {
+          clearStoredAccessToken();
+          clearMfaSetupAsked();
+          endCognitoSession(liveConfig);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#0B0C0B] text-foreground flex flex-col">
       <a
@@ -2170,6 +2234,11 @@ export function App() {
               {isLiveConnected ? "Live" : "Demo"}
             </span>
 
+            {liveConfig && !accessToken && (
+              <a href="/recover" className="inline-flex min-h-11 items-center text-[13px] text-[#FBFAF7]/60 underline-offset-4 hover:text-[#FBFAF7] hover:underline">
+                Lost your phone?
+              </a>
+            )}
             {liveConfig && !accessToken && (
               <button
                 type="button"
@@ -3501,6 +3570,22 @@ export function App() {
                 </div>
               </div>
             </div>
+            )}
+
+            {codesLeft !== null && accessToken && (yourRole === "owner" || yourRole === "admin") && (
+              <div className="min-w-0 rounded-[20px] bg-secondary p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <h2 className="text-[17px] font-medium tracking-[-0.01em]">Recovery codes</h2>
+                    <p className="text-[13px] text-muted-foreground">
+                      {codesLeft} of 10 left. They get you back in if you lose your phone. New codes end the old ones.
+                    </p>
+                  </div>
+                  <Button variant="secondary" className="shrink-0" onClick={() => setNeedsCodes(true)}>
+                    Make new codes
+                  </Button>
+                </div>
+              </div>
             )}
 
             {/* People */}

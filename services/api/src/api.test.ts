@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { canPromoteToFinal, OUTPUT_TARGETS } from "@papa/domain";
+import { createCognitoMfaChecker } from "./auth/mfa.js";
 import { createApp, type VerifiedToken } from "./app.js";
 import { withTenantTx, type PapaDb } from "./db/rls.js";
 import { handleMcpMessage } from "./mcp/server.js";
@@ -2091,6 +2092,251 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     await store.createAgentGrant(second.id, "user-a", { clientIdUrl: CLAUDE, scopeMode: "read_only" });
     expect((await ask("bound")).status).toBe(403);
     expect((await ask("bound", second.id)).status).toBe(200);
+  });
+
+  it("refuses an Owner or Admin with no second sign-in step, in every workspace route and in MCP", async () => {
+    // Ways this could fail, written before the code:
+    //  1. an Owner or Admin with no authenticator app still reads or writes a workspace
+    //  2. the same person gets in through a connected AI app instead of the web app
+    //  3. a Member or a client reviewer is locked out (the rule is for Owner and Admin only)
+    //  4. the person cannot list or make a workspace, so the set-up screen can never show
+    //  5. the refusal looks like any other 403, so the web app cannot tell the person what to do
+    //  6. a fault of the sign-in service lets the person in (must fail closed)
+    //  7. a person who has just set it up stays locked out
+    //  8. an Owner who joins a second workspace as a Member is asked there too
+    const APP = "https://claude.ai/oauth/claude-code-client-metadata";
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const org = await store.createOrg("owner", "o@example.test", { name: "Mine", slug: "mine" });
+    const other = await store.createOrg("someone", "s@example.test", { name: "Other", slug: "other" });
+    const add = (orgId: string, userSub: string, role: string) =>
+      store.addMembershipForTest({ orgId, userSub, email: `${userSub}@example.test`, role, status: "active" } as MembershipRecord);
+    await add(org.id, "admin", "admin");
+    await add(org.id, "member", "member");
+    await add(org.id, "reviewer", "client_reviewer");
+    await add(other.id, "owner", "member");
+    await store.createAgentGrant(org.id, "owner", { clientIdUrl: APP, scopeMode: "owner_equivalent" });
+    const on = new Set<string>();
+    let broken = false;
+    const app = createApp({
+      stage: "test",
+      region: "ap-southeast-2",
+      store,
+      webClientId: "web",
+      verifyToken: async (t) => {
+        const [sub, via] = t.split(":");
+        return { sub: sub!, scope: "papa/org", clientId: via === "ai" ? APP : "web" };
+      },
+      hasMfa: async (sub) => {
+        if (broken) throw new Error("sign-in service is down");
+        return on.has(sub);
+      },
+    });
+    const get = (who: string, path: string) => app.request(path, { headers: { authorization: `Bearer ${who}` } });
+    const brands = (who: string, orgId = org.id) => get(who, `/v1/orgs/${orgId}/brands`);
+    const mcp = (who: string) =>
+      app.request("https://api.example.test/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${who}:ai`, "x-papa-org-id": org.id },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "workspace_ping", arguments: {} } }),
+      });
+
+    for (const who of ["owner", "admin"]) {
+      const res = await brands(who);
+      expect(res.status, who).toBe(403);
+      expect(((await res.json()) as { error: string }).error, who).toBe("mfa_required");
+    }
+    const write = await app.request(`/v1/orgs/${org.id}/brands`, {
+      method: "POST",
+      headers: { authorization: "Bearer owner", "content-type": "application/json" },
+      body: JSON.stringify({ name: "Kopi", slug: "kopi" }),
+    });
+    expect(write.status).toBe(403);
+    expect(await store.listBrands(org.id)).toHaveLength(0);
+    const viaAi = await mcp("owner");
+    expect(viaAi.status).toBe(403);
+    expect(((await viaAi.json()) as { error: string }).error).toBe("mfa_required");
+
+    expect((await brands("member")).status).toBe(200);
+    expect((await brands("reviewer")).status).toBe(200);
+    expect((await brands("owner", other.id)).status).toBe(200);
+    expect((await get("owner", "/v1/orgs")).status).toBe(200);
+
+    // The app is on, but with no recovery code a lost phone would have no way back: still refused.
+    on.add("owner");
+    for (const res of [await brands("owner"), await mcp("owner")]) {
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as { error: string }).error).toBe("recovery_codes_required");
+    }
+    await store.replaceMfaRecoveryCodes("owner", ["hash-of-a-code"]);
+    expect((await brands("owner")).status).toBe(200);
+    expect((await mcp("owner")).status).toBe(200);
+    expect((await brands("admin")).status).toBe(403);
+    // The last code is spent: refused again until new ones are made.
+    expect(await store.useMfaRecoveryCode("owner", "hash-of-a-code")).toBe(true);
+    expect(((await (await brands("owner")).json()) as { error: string }).error).toBe("recovery_codes_required");
+    await store.replaceMfaRecoveryCodes("owner", ["hash-of-a-new-code"]);
+
+    broken = true;
+    expect((await brands("owner")).status).toBe(500);
+    expect((await mcp("owner")).status).toBe(500);
+    expect((await brands("member")).status).toBe(200);
+  });
+
+  it("keeps a yes about MFA for a minute, never keeps a no, and passes on a fault of the user pool", async () => {
+    // Ways this could fail, written before the code:
+    //  1. a "no" is kept, so a person who has just set it up stays locked out
+    //  2. a "yes" is kept for ever, so a person who switched it off stays in
+    //  3. a fault of the user pool is read as yes or as no, not thrown
+    //  4. a full cache drops the answers that are still good
+    let now = 1_000_000;
+    let reads = 0;
+    let fail = false;
+    const settings = new Map<string, string[]>();
+    const check = createCognitoMfaChecker({
+      region: "ap-southeast-2",
+      userPoolId: "pool",
+      now: () => now,
+      readSettings: async (sub) => {
+        reads += 1;
+        if (fail) throw new Error("user pool is down");
+        return settings.get(sub) ?? [];
+      },
+    });
+    expect(await check("a")).toBe(false);
+    expect(await check("a")).toBe(false);
+    expect(reads).toBe(2);
+    settings.set("a", ["SOFTWARE_TOKEN_MFA"]);
+    expect(await check("a")).toBe(true);
+    expect(await check("a")).toBe(true);
+    expect(reads).toBe(3);
+    // A recovery code switched the app off: the kept "yes" is dropped at once in this instance.
+    settings.delete("a");
+    check.forget!("a");
+    expect(await check("a")).toBe(false);
+    settings.set("a", ["SOFTWARE_TOKEN_MFA"]);
+    expect(await check("a")).toBe(true);
+    reads = 3;
+    settings.delete("a");
+    now += 59_000;
+    expect(await check("a")).toBe(true);
+    now += 2_000;
+    expect(await check("a")).toBe(false);
+    expect(reads).toBe(4);
+
+    settings.set("b", ["SOFTWARE_TOKEN_MFA"]);
+    expect(await check("b")).toBe(true);
+    fail = true;
+    expect(await check("b")).toBe(true);
+    await expect(check("c")).rejects.toThrow("user pool is down");
+    now += 61_000;
+    await expect(check("b")).rejects.toThrow("user pool is down");
+    fail = false;
+
+    // 1000 people who are past their minute fill the cache; one who is not must stay.
+    for (let i = 0; i < 999; i += 1) {
+      settings.set(`old-${i}`, ["SOFTWARE_TOKEN_MFA"]);
+      await check(`old-${i}`);
+    }
+    now += 30_000;
+    settings.set("fresh", ["SOFTWARE_TOKEN_MFA"]);
+    await check("fresh");
+    now += 31_000;
+    settings.set("last", ["SOFTWARE_TOKEN_MFA"]);
+    await check("last");
+    reads = 0;
+    expect(await check("fresh")).toBe(true);
+    expect(reads).toBe(0);
+  });
+
+  it("lets a person with a recovery code switch a lost authenticator app off, once per code", async () => {
+    // Ways this could fail, written before the code:
+    //  1. codes are made for a person with no authenticator app (codes with nothing to recover)
+    //  2. a code works twice, or old codes still work after new ones are made
+    //  3. a code of one person works for another person's address
+    //  4. the answer tells an unknown address from a wrong code
+    //  5. guesses are not limited, or the limit of one address locks another
+    //  6. a fault while switching off burns the code
+    //  7. a code opens a workspace by itself (it must only switch the app off)
+    //  8. an outside AI app's token makes or counts codes
+    //  9. the use of a code is missing from Activity
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const org = await store.createOrg("owner", "o@example.test", { name: "Mine", slug: "mine" });
+    const on = new Set<string>(["owner", "other"]);
+    const subs: Record<string, string> = { "o@example.test": "owner", "x@example.test": "other" };
+    let failSwitchOff = false;
+    const app = createApp({
+      stage: "test",
+      region: "ap-southeast-2",
+      store,
+      webClientId: "web",
+      verifyToken: async (t) => {
+        const [sub, via] = t.split(":");
+        return { sub: sub!, scope: "papa/org", clientId: via === "ai" ? "https://ai.example.test/client" : "web" };
+      },
+      hasMfa: async (sub) => on.has(sub),
+      mfaRecovery: {
+        findUserSub: async (email) => subs[email] ?? null,
+        switchOff: async (sub) => {
+          if (failSwitchOff) throw new Error("sign-in service is down");
+          on.delete(sub);
+        },
+      },
+    });
+    const make = (who: string) => app.request("/v1/mfa/recovery-codes", { method: "POST", headers: { authorization: `Bearer ${who}` } });
+    const recover = (email: string, code: string) =>
+      app.request("/v1/mfa/recover", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, code }) });
+    const remaining = async (who: string) =>
+      ((await (await app.request("/v1/mfa/recovery-codes", { headers: { authorization: `Bearer ${who}` } })).json()) as { remaining: number }).remaining;
+
+    expect((await make("member")).status).toBe(409);
+    expect((await make("owner:ai")).status).toBe(401);
+    const first = ((await (await make("owner")).json()) as { codes: string[] }).codes;
+    expect(first).toHaveLength(10);
+    expect(new Set(first).size).toBe(10);
+    for (const code of first) expect(code).toMatch(/^[2-9A-HJKMNP-TV-Z]{4}(-[2-9A-HJKMNP-TV-Z]{4}){3}$/);
+    const codes = ((await (await make("owner")).json()) as { codes: string[] }).codes;
+    expect(await remaining("owner")).toBe(10);
+    const theirs = ((await (await make("other")).json()) as { codes: string[] }).codes;
+
+    // Unknown address, wrong code, old code and another person's code: one answer, nothing switched off.
+    const answers = await Promise.all([
+      recover("nobody@example.test", codes[0]!),
+      recover("o@example.test", "AAAAA-AAAAA"),
+      recover("o@example.test", first[0]!),
+      recover("o@example.test", theirs[0]!),
+    ]);
+    const bodies = await Promise.all(answers.map((r) => r.text()));
+    expect(answers.map((r) => r.status)).toEqual([400, 400, 400, 400]);
+    expect(new Set(bodies).size).toBe(1);
+    expect(on.has("owner")).toBe(true);
+
+    // A fault while switching off gives the code back.
+    failSwitchOff = true;
+    expect((await recover("o@example.test", codes[0]!)).status).toBe(500);
+    expect(await remaining("owner")).toBe(10);
+    expect((await store.listAuditEvents(org.id)).map((e) => e.action)).not.toContain("mfa.recovery_code_used");
+    failSwitchOff = false;
+
+    // Typed in lower case with no dash: the code works, once.
+    const ok = await recover("O@Example.test ", codes[0]!.toLowerCase().replaceAll("-", ""));
+    expect(ok.status).toBe(200);
+    expect(on.has("owner")).toBe(false);
+    expect(await remaining("owner")).toBe(0);
+    // The code switched the app off and nothing else: the Owner is refused until a new app is set up.
+    expect((await app.request(`/v1/orgs/${org.id}/brands`, { headers: { authorization: "Bearer owner" } })).status).toBe(403);
+    expect((await store.listAuditEvents(org.id)).map((e) => e.action)).toContain("mfa.recovery_code_used");
+
+    // The fifth try of the hour was the good one. The next is refused, even with a good code.
+    const sixth = await recover("o@example.test", codes[1]!);
+    expect(sixth.status).toBe(429);
+    expect(await remaining("owner")).toBe(0);
+    // Another address has its own count.
+    expect((await recover("x@example.test", theirs[0]!)).status).toBe(200);
+    // The end of a recovery deletes a list only when it holds a spent code. A list with none stays.
+    await store.replaceMfaRecoveryCodes("member", ["new-list"]);
+    await store.finishMfaRecovery("member");
+    expect(await store.countMfaRecoveryCodes("member")).toBe(1);
+    expect((await recover("x@example.test", theirs[0]!)).status).toBe(400);
   });
 
 });

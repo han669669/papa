@@ -42,6 +42,26 @@ export interface LiveAuthConfig {
   clientId: string;
 }
 
+/** Switches a lost authenticator app off with one recovery code. Needs no sign-in. Answers the HTTP status. */
+export async function recoverLostAuthenticator(config: LiveAuthConfig, email: string, code: string): Promise<number> {
+  const res = await fetch(`${config.apiUrl}/v1/mfa/recover`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email, code }),
+  });
+  return res.status;
+}
+
+/** The refusal an Owner or Admin gets with no authenticator app, and the event the app hears for it. */
+export const MFA_REQUIRED = "mfa_required";
+export const MFA_REQUIRED_EVENT = "papa:mfa-required";
+/** The app is on but no recovery code is left: the person makes new ones before the workspace opens. */
+export const RECOVERY_CODES_REQUIRED = "recovery_codes_required";
+export const RECOVERY_CODES_REQUIRED_EVENT = "papa:recovery-codes-required";
+
+/** Lets the signed-in person change their own sign-in settings. The authenticator app set-up needs it. */
+export const SIGN_IN_SETTINGS_SCOPE = "aws.cognito.signin.user.admin";
+
 const TOKEN_STORAGE_KEY = "papa.auth.access_token";
 const PKCE_VERIFIER_KEY = "papa.auth.pkce_verifier";
 const PKCE_STATE_KEY = "papa.auth.pkce_state";
@@ -96,7 +116,11 @@ export function endCognitoSession(config: LiveAuthConfig): void {
   window.location.assign(`${config.cognitoDomain}/logout?${params.toString()}`);
 }
 
-export async function startCognitoPkceLogin(config: LiveAuthConfig): Promise<void> {
+/**
+ * Starts the sign-in. `forSignInSettings` asks for one more permission, used only by the authenticator app
+ * set-up: an everyday token must not be able to change the person's sign-in.
+ */
+export async function startCognitoPkceLogin(config: LiveAuthConfig, opts: { forSignInSettings?: boolean } = {}): Promise<void> {
   const verifier = generateRandomUrlSafe(32);
   const state = generateRandomUrlSafe(16);
   const challenge = await sha256Base64Url(verifier);
@@ -108,7 +132,7 @@ export async function startCognitoPkceLogin(config: LiveAuthConfig): Promise<voi
     response_type: "code",
     client_id: config.clientId,
     redirect_uri: redirectUri,
-    scope: "openid email papa/org",
+    scope: opts.forSignInSettings ? `openid email papa/org ${SIGN_IN_SETTINGS_SCOPE}` : "openid email papa/org",
     state,
     code_challenge: challenge,
     code_challenge_method: "S256",
@@ -238,6 +262,9 @@ export class PapaApiClient {
     }
     if (!res.ok) {
       const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+      // Any request can meet this (a role can change mid-session), so the app hears it in one place.
+      if (res.status === 403 && body?.error === MFA_REQUIRED) window.dispatchEvent(new Event(MFA_REQUIRED_EVENT));
+      if (res.status === 403 && body?.error === RECOVERY_CODES_REQUIRED) window.dispatchEvent(new Event(RECOVERY_CODES_REQUIRED_EVENT));
       throw new ApiRequestError(res.status, typeof body?.error === "string" ? body.error : undefined);
     }
     return (await res.json()) as T;
@@ -595,6 +622,16 @@ export class PapaApiClient {
       }>;
       engine: string;
     }>(`/v1/orgs/${orgId}/search?${qs.toString()}`);
+  }
+
+  /** How many recovery codes the signed-in person can still use. */
+  countRecoveryCodes() {
+    return this.request<{ remaining: number }>("/v1/mfa/recovery-codes");
+  }
+
+  /** Makes ten new recovery codes and ends the old ones. They are shown once. */
+  makeRecoveryCodes() {
+    return this.request<{ codes: string[] }>("/v1/mfa/recovery-codes", { method: "POST" });
   }
 
   listMembers(orgId: string) {

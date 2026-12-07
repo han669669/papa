@@ -464,6 +464,9 @@ function handler(event) {
           cognito.OAuthScope.OPENID,
           cognito.OAuthScope.EMAIL,
           cognito.OAuthScope.resourceServer(resourceServer, orgScope),
+          // The person registers an authenticator app from the workspace with this. Only the web app may ask for
+          // it: an outside AI app's token must not be able to change the person's sign-in.
+          cognito.OAuthScope.COGNITO_ADMIN,
         ],
         callbackUrls: [
           ...(isProd ? [] : ["http://localhost:5173/auth/callback"]),
@@ -537,6 +540,15 @@ function handler(event) {
         }),
       );
     }
+
+    // Reads whether a person has a second sign-in step on, for the Owner and Admin rule, and switches a lost
+    // authenticator app off for a person with a recovery code. This pool only.
+    apiFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["cognito-idp:AdminGetUser", "cognito-idp:AdminSetUserMFAPreference"],
+        resources: [userPool.userPoolArn],
+      }),
+    );
 
     grantDataApi(apiFunction);
     mediaBucket.grantReadWrite(apiFunction, "obj/*");
