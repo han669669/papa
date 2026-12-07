@@ -175,7 +175,13 @@ async function requireMfaFor(config: AppConfig, role: OrgRole, userSub: string):
   if (!config.hasMfa || !roleRequiresMfa(role)) return;
   if (!(await config.hasMfa(userSub))) throw new MfaRequiredError();
   // A person with the app on and no code left would have no way back after a lost phone.
-  if (config.store && (await config.store.countMfaRecoveryCodes(userSub)) === 0) throw new RecoveryCodesRequiredError();
+  if (config.store && (await config.store.countMfaRecoveryCodes(userSub)) === 0) {
+    // A recovery ends every code, so "no code" is also what a person looks like just after one. A warm instance
+    // may still keep their old "yes": read the setting again, so the app that was switched off counts as off at once.
+    config.hasMfa.forget?.(userSub);
+    if (!(await config.hasMfa(userSub))) throw new MfaRequiredError();
+    throw new RecoveryCodesRequiredError();
+  }
 }
 
 function buildGrantAuthorizer(config: AppConfig): OrgGrantAuthorizer {
@@ -379,6 +385,8 @@ export function createApp(config: AppConfig) {
     const user = await requireUser(c.req.header("authorization"));
     if (!user) return c.json({ error: "unauthorized" }, 401);
     if (!store || !config.hasMfa) return c.json({ error: "service_unavailable" }, 503);
+    // Read the setting now, not a kept "yes": codes for an app that was just switched off would protect nothing.
+    config.hasMfa.forget?.(user.sub);
     if (!(await config.hasMfa(user.sub))) {
       return c.json({ error: "mfa_not_on", message: "Set up an authenticator app first." }, 409);
     }
@@ -413,7 +421,8 @@ export function createApp(config: AppConfig) {
       await store.restoreMfaRecoveryCode(userSub, codeHash);
       throw err;
     }
-    // This instance stops trusting its kept "yes" now. Another warm instance may keep one for up to a minute.
+    // This instance stops trusting its kept "yes" now. Another warm instance drops its own when it sees that
+    // the person has no code left (requireMfaFor), which is the case once finishMfaRecovery has run.
     config.hasMfa?.forget?.(userSub);
     // The other codes end here, so the old paper list cannot switch the new app off; the person gets new codes
     // with the new app. Activity names the use only once the app is off. A fault here must not hide that it is off.

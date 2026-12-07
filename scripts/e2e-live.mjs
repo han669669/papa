@@ -270,7 +270,10 @@ try {
       if (i > 4 && new URL(page.url()).hostname.endsWith("amazoncognito.com") && (await page.locator('input[name="username"]:visible').count())) await fillHostedUi(page);
       await page.waitForTimeout(500);
     }
-    await heading.waitFor({ timeout: 5000 });
+    if (!(await heading.isVisible().catch(() => false))) {
+      const seen = (await page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 200);
+      throw new Error(`no set-up screen after recovery. Page: ${new URL(page.url()).pathname} "${seen}"`);
+    }
     await page.getByText("Cannot scan? Type this key").click();
     const secret = (await page.getByTestId("mfa-secret").innerText()).trim();
     lastCode = totp(secret);
@@ -1060,7 +1063,20 @@ try {
   await step("cleanup: test workspace, outside client and user removed", async () => {
     const problems = [];
     if (orgId && webToken) {
-      const res = await rest(webToken, `/v1/orgs/${orgId}`, { method: "DELETE", body: JSON.stringify({ confirmSlug: orgSlug }) });
+      const remove = () => rest(webToken, `/v1/orgs/${orgId}`, { method: "DELETE", body: JSON.stringify({ confirmSlug: orgSlug }) });
+      let res = await remove();
+      // A run that stopped between the recovery and the new app leaves the Owner refused. Without this the
+      // workspace would stay behind with no person who can delete it.
+      if (res.status === 403) {
+        try {
+          aws("cognito-idp", "admin-set-user-mfa-preference", "--user-pool-id", POOL, "--username", email,
+            "--software-token-mfa-settings", "Enabled=true,PreferredMfa=true");
+        } catch {
+          // Already on, or no app was ever set up: the next calls say which.
+        }
+        await rest(webToken, "/v1/mfa/recovery-codes", { method: "POST" });
+        res = await remove();
+      }
       if (res.status >= 300) problems.push(`delete workspace -> ${res.status}`);
     }
     for (const args of [
