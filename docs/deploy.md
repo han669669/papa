@@ -16,7 +16,7 @@ One repository variable is necessary (Settings, Secrets and variables, Actions, 
 |---|---|
 | `PAPA_DEV_DEPLOY_ROLE_ARN` | Output `DevDeployRoleArn` of `PapaGithubDeployStack` |
 
-After a deploy, run the live test: `PAPA_E2E_STACK=PapaDevStack npm run test:e2e:live`.
+After a deploy, run the live test: `PAPA_E2E_STACK=PapaDevStack npm run test:e2e:live`. With `PAPA_AGENTMAIL_API_KEY` set it reads its codes and links from a real test mailbox; with none it puts its own in the database, and its report says which.
 
 ## Mail
 
