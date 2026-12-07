@@ -426,9 +426,17 @@ try {
     expect(orgId, "workspace id missing");
   });
 
-  await step("web: session survives a reload", async () => {
+  await step("web: session survives a reload, and the sample workspace never shows", async () => {
+    // Watches the page from its first paint: the sample brand must not appear to a signed-in person.
+    await page.addInitScript(() => {
+      const look = () => {
+        if (document.body?.innerText.includes("Kopi Lab")) window.__sawSample = true;
+      };
+      new window.MutationObserver(look).observe(document, { childList: true, subtree: true, characterData: true });
+    });
     await page.reload({ waitUntil: "networkidle" });
     await page.getByRole("button", { name: "Sign out", exact: true }).waitFor({ timeout: 30000 });
+    expect(!(await page.evaluate(() => window.__sawSample)), "the sample workspace showed after a reload");
   });
 
   await step("api: no token and a forged token are both refused", async () => {
