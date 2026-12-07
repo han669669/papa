@@ -60,6 +60,7 @@ import {
   orgMemberships,
   providerCredentials,
   searchOutbox,
+  deletedItems,
   mfaInboxCodes,
   mfaRecoveryAttempts,
   mfaRecoveryCodes,
@@ -90,6 +91,28 @@ export interface ClosedOrgRecord {
   closedAt: string;
   removeAfter: string;
 }
+
+/** What a person can delete by itself: a brand, a product or an ad. */
+/** The list of deleted items shows this many, newest first. A store may answer one more, which says there are more. */
+export const DELETED_LIST_MAX = 200;
+
+export const DELETABLE_KINDS = ["brand", "product", "creative"] as const;
+export type DeletableKind = (typeof DELETABLE_KINDS)[number];
+
+/** One deleted brand, product or ad, with the day it is removed for good. */
+export interface DeletedItemRecord {
+  id: string;
+  kind: DeletableKind;
+  itemId: string;
+  label: string;
+  deletedAt: string;
+  removeAfter: string;
+}
+
+export type DeleteItemResult = { ok: true; deleted: DeletedItemRecord } | { ok: false; reason: "not_found" | "busy" };
+export type RestoreItemResult =
+  | { ok: true; restored: DeletedItemRecord }
+  | { ok: false; reason: "not_found" | "forbidden" | "parent_deleted" | "final_exists" };
 
 /** A closed workspace is kept this long, then removed for good. The row rule in migration 0016 names the same days. */
 export const ORG_KEEP_DAYS = 30;
@@ -487,6 +510,9 @@ function generateShareToken(): string {
   return `papa_sh_${randomBytes(24).toString("base64url")}`;
 }
 
+/** Thrown inside a delete so the transaction keeps nothing: an image of one of the ads is being made. */
+class ItemBusyError extends Error {}
+
 export class SlugConflictError extends Error {
   constructor(slug: string) {
     super(`Organisation slug already exists: ${slug}`);
@@ -834,6 +860,31 @@ export interface PapaStore {
   /** Removes one workspace for good, only if it is still closed and its 30 days are over. */
   removeExpiredOrg(orgId: string): Promise<boolean>;
 
+  /**
+   * Hides a brand, a product or an ad, with all that hangs on it, and keeps it for 30 days.
+   * "busy": an ad in it is being made right now.
+   */
+  deleteItem(orgId: string, actorSub: string, kind: DeletableKind, itemId: string): Promise<DeleteItemResult>;
+  /** The deleted brands, products and ads of a workspace that can still be restored, newest first. */
+  listDeletedItems(orgId: string): Promise<DeletedItemRecord[]>;
+  /**
+   * Brings one deleted item back, with all that went with it, inside its 30 days.
+   * "parent_deleted": the brand or brief it belongs to is deleted. "final_exists": its brief has a new final.
+   */
+  /** `mayRestore` says whether the actor may restore an item of that kind; a no answers "forbidden". */
+  restoreItem(
+    orgId: string,
+    actorSub: string,
+    deletedId: string,
+    mayRestore: (kind: DeletableKind) => boolean,
+  ): Promise<RestoreItemResult>;
+  /** The deleted items older than 30 days, of every workspace, oldest first. At most 50 a call. */
+  listDeletedItemsPastKeep(): Promise<Array<{ orgId: string; deletedId: string }>>;
+  /** Every stored file of one deleted item. */
+  collectDeletedItemMediaKeys(orgId: string, deletedId: string): Promise<string[]>;
+  /** Removes one deleted item for good, only if its 30 days are over. */
+  removeExpiredDeletedItem(orgId: string, deletedId: string): Promise<boolean>;
+
   listAuditEvents(orgId: string, limit?: number): Promise<AuditEventRecord[]>;
   /** Writes "Signed in" to Activity of each workspace the person is in. */
   recordSignIn(userSub: string): Promise<void>;
@@ -873,6 +924,65 @@ export interface PapaStore {
   searchWorkspace(orgId: string, input: SearchQueryInput): Promise<SearchHit[]>;
 }
 
+/** The rows one delete takes with it, as the in-memory store keeps them. */
+interface BinRows {
+  brands: BrandRecord[];
+  products: ProductRecord[];
+  facts: BrandFactRecord[];
+  visualRefs: VisualReferenceRecord[];
+  campaigns: CampaignRecord[];
+  batches: CreativeBatchRecord[];
+  creatives: CreativeRecord[];
+  changeRequests: ChangeRequestRecord[];
+  shares: Array<ShareLinkRecord & { tokenHash: string }>;
+  exports: ExportRequestRecord[];
+}
+
+interface MemoryBin {
+  id: string;
+  orgId: string;
+  kind: DeletableKind;
+  itemId: string;
+  label: string;
+  deletedBy: string;
+  deletedAt: number;
+  rows: BinRows;
+}
+
+function emptyBinRows(): BinRows {
+  return { brands: [], products: [], facts: [], visualRefs: [], campaigns: [], batches: [], creatives: [], changeRequests: [], shares: [], exports: [] };
+}
+
+function deletedItemRecord(bin: { id: string; kind: string; itemId: string; label: string; deletedAt: number | Date }): DeletedItemRecord {
+  const at = new Date(bin.deletedAt).getTime();
+  return {
+    id: bin.id,
+    kind: bin.kind as DeletableKind,
+    itemId: bin.itemId,
+    label: bin.label,
+    deletedAt: new Date(at).toISOString(),
+    removeAfter: new Date(at + ORG_KEEP_MS).toISOString(),
+  };
+}
+
+/** Every stored file these rows name. An image a change request names covers a removal that failed. */
+function mediaKeysOf(rows: {
+  creatives: Array<{ mediaKey: string | null; previousMediaKey: string | null }>;
+  exports: Array<{ artifactKey: string | null }>;
+  visualRefs: Array<{ mediaKey: string | null }>;
+  changeRequests: Array<{ mediaKey: string | null }>;
+}): string[] {
+  const keys = new Set<string>();
+  for (const c of rows.creatives) {
+    if (c.mediaKey) keys.add(c.mediaKey);
+    if (c.previousMediaKey) keys.add(c.previousMediaKey);
+  }
+  for (const e of rows.exports) if (e.artifactKey) keys.add(e.artifactKey);
+  for (const r of rows.visualRefs) if (r.mediaKey) keys.add(r.mediaKey);
+  for (const r of rows.changeRequests) if (r.mediaKey) keys.add(r.mediaKey);
+  return [...keys];
+}
+
 /**
  * In-memory tenant-scoped store for deterministic unit & HTTP/MCP E2E tests.
  */
@@ -880,6 +990,8 @@ export class MemoryPapaStore implements PapaStore {
   private orgs = new Map<string, Omit<OrgRecord, "role">>();
   /** The closed workspaces, with the moment each was closed. */
   private closedOrgs = new Map<string, number>();
+  /** The deleted brands, products and ads, each with the rows it took out of the lists. */
+  private bins = new Map<string, MemoryBin>();
   private memberships: MembershipRecord[] = [];
   /** Per removed person: the invites that existed at the removal. None of them can bring the person back. */
   private barredInvites = new Map<string, Set<string>>();
@@ -1897,22 +2009,17 @@ export class MemoryPapaStore implements PapaStore {
   }
 
   async collectOrgMediaKeys(orgId: string): Promise<string[]> {
-    const keys = new Set<string>();
-    for (const c of this.creativesList) {
-      if (c.orgId === orgId && c.mediaKey) keys.add(c.mediaKey);
-    }
-    for (const e of this.exportsList) {
-      if (e.orgId === orgId && e.artifactKey) keys.add(e.artifactKey);
-    }
-    for (const r of this.visualRefs) {
-      if (r.orgId === orgId && r.mediaKey) keys.add(r.mediaKey);
-    }
-    for (const c of this.creativesList) {
-      if (c.orgId === orgId && c.previousMediaKey) keys.add(c.previousMediaKey);
-    }
-    // An image a change request names is removed when a new one replaces it. This covers a removal that failed.
-    for (const r of this.changeRequestsList) {
-      if (r.orgId === orgId && r.mediaKey) keys.add(r.mediaKey);
+    const keys = new Set<string>(
+      mediaKeysOf({
+        creatives: this.creativesList.filter((c) => c.orgId === orgId),
+        exports: this.exportsList.filter((e) => e.orgId === orgId),
+        visualRefs: this.visualRefs.filter((r) => r.orgId === orgId),
+        changeRequests: this.changeRequestsList.filter((r) => r.orgId === orgId),
+      }),
+    );
+    // A deleted brand, product or ad still has its files until it is removed for good.
+    for (const bin of this.bins.values()) {
+      if (bin.orgId === orgId) for (const key of mediaKeysOf(bin.rows)) keys.add(key);
     }
     return [...keys];
   }
@@ -2012,8 +2119,138 @@ export class MemoryPapaStore implements PapaStore {
     return true;
   }
 
+  async deleteItem(orgId: string, actorSub: string, kind: DeletableKind, itemId: string): Promise<DeleteItemResult> {
+    const mine = <T extends { orgId: string }>(list: T[], hit: (row: T) => boolean) => list.filter((row) => row.orgId === orgId && hit(row));
+    let label: string;
+    let batchRows: CreativeBatchRecord[] = [];
+    let creativeRows: CreativeRecord[];
+    const rows = emptyBinRows();
+    if (kind === "creative") {
+      creativeRows = mine(this.creativesList, (c) => c.id === itemId);
+      const batch = this.batches.find((b) => b.orgId === orgId && b.id === creativeRows[0]?.batchId);
+      if (!batch) return { ok: false, reason: "not_found" };
+      label = batch.title;
+    } else {
+      const owns = (row: { brandId: string; productId: string | null }) => (kind === "brand" ? row.brandId : row.productId) === itemId;
+      const item = kind === "brand" ? this.brands.find((b) => b.orgId === orgId && b.id === itemId) : this.products.find((p) => p.orgId === orgId && p.id === itemId);
+      if (!item) return { ok: false, reason: "not_found" };
+      label = item.name;
+      batchRows = mine(this.batches, owns);
+      const batchIds = new Set(batchRows.map((b) => b.id));
+      creativeRows = mine(this.creativesList, (c) => batchIds.has(c.batchId));
+      rows.brands = kind === "brand" ? mine(this.brands, (b) => b.id === itemId) : [];
+      rows.products = mine(this.products, (p) => (kind === "brand" ? p.brandId : p.id) === itemId);
+      rows.facts = mine(this.facts, owns);
+      rows.visualRefs = mine(this.visualRefs, owns);
+      rows.campaigns = mine(this.campaignsList, owns);
+      rows.batches = batchRows;
+      rows.shares = mine(this.sharesList, (l) => batchIds.has(l.batchId));
+      rows.exports = mine(this.exportsList, (e) => e.batchId !== null && batchIds.has(e.batchId));
+    }
+    if (creativeRows.some((c) => renderIsRunning(c.productionState, c.updatedAt))) return { ok: false, reason: "busy" };
+    const creativeIds = new Set(creativeRows.map((c) => c.id));
+    rows.creatives = creativeRows;
+    rows.changeRequests = mine(this.changeRequestsList, (r) => creativeIds.has(r.creativeId));
+
+    const out = <T>(list: T[], taken: T[]) => list.filter((row) => !taken.includes(row));
+    this.brands = out(this.brands, rows.brands);
+    this.products = out(this.products, rows.products);
+    this.facts = out(this.facts, rows.facts);
+    this.visualRefs = out(this.visualRefs, rows.visualRefs);
+    this.campaignsList = out(this.campaignsList, rows.campaigns);
+    this.batches = out(this.batches, rows.batches);
+    this.creativesList = out(this.creativesList, rows.creatives);
+    this.changeRequestsList = out(this.changeRequestsList, rows.changeRequests);
+    this.sharesList = out(this.sharesList, rows.shares);
+    this.exportsList = out(this.exportsList, rows.exports);
+    for (const b of rows.brands) this.enqueueOutbox(orgId, "brand", b.id, "delete", {});
+    for (const p of rows.products) this.enqueueOutbox(orgId, "product", p.id, "delete", {});
+    for (const f of rows.facts) this.enqueueOutbox(orgId, "fact", f.id, "delete", {});
+    for (const r of rows.visualRefs) this.enqueueOutbox(orgId, "visual_reference", r.id, "delete", {});
+
+    const id = randomUUID();
+    const bin: MemoryBin = { id, orgId, kind, itemId, label, deletedBy: actorSub, deletedAt: Date.now(), rows };
+    this.bins.set(id, bin);
+    this.logAudit(orgId, `${kind}.delete`, kind, itemId, "ok", { actorSub });
+    return { ok: true, deleted: deletedItemRecord(bin) };
+  }
+
+  async listDeletedItems(orgId: string): Promise<DeletedItemRecord[]> {
+    const cut = Date.now() - ORG_KEEP_MS;
+    return [...this.bins.values()]
+      .filter((bin) => bin.orgId === orgId && bin.deletedAt > cut)
+      .sort((a, b) => b.deletedAt - a.deletedAt)
+      .map(deletedItemRecord);
+  }
+
+  async restoreItem(
+    orgId: string,
+    actorSub: string,
+    deletedId: string,
+    mayRestore: (kind: DeletableKind) => boolean,
+  ): Promise<RestoreItemResult> {
+    const bin = this.bins.get(deletedId);
+    // After its 30 days an item belongs to the daily removal, which may have taken its files already.
+    if (!bin || bin.orgId !== orgId || bin.deletedAt <= Date.now() - ORG_KEEP_MS) return { ok: false, reason: "not_found" };
+    if (!mayRestore(bin.kind)) return { ok: false, reason: "forbidden" };
+    const { rows } = bin;
+    if (bin.kind === "product" && !this.brands.some((b) => b.orgId === orgId && b.id === rows.products[0]?.brandId)) {
+      return { ok: false, reason: "parent_deleted" };
+    }
+    if (bin.kind === "creative") {
+      const ad = rows.creatives[0];
+      if (!ad || !this.batches.some((b) => b.orgId === orgId && b.id === ad.batchId)) return { ok: false, reason: "parent_deleted" };
+      if (ad.stage === "final" && this.creativesList.some((c) => c.orgId === orgId && c.batchId === ad.batchId && c.stage === "final")) {
+        return { ok: false, reason: "final_exists" };
+      }
+    }
+    this.brands.push(...rows.brands);
+    this.products.push(...rows.products);
+    this.facts.push(...rows.facts);
+    this.visualRefs.push(...rows.visualRefs);
+    this.campaignsList.push(...rows.campaigns);
+    this.batches.push(...rows.batches);
+    this.creativesList.push(...rows.creatives);
+    this.changeRequestsList.push(...rows.changeRequests);
+    this.sharesList.push(...rows.shares);
+    this.exportsList.push(...rows.exports);
+    for (const b of rows.brands) this.enqueueOutbox(orgId, "brand", b.id, "upsert", brandSearchPayload(b));
+    for (const p of rows.products) this.enqueueOutbox(orgId, "product", p.id, "upsert", productSearchPayload(p));
+    for (const f of rows.facts) this.enqueueOutbox(orgId, "fact", f.id, "upsert", factSearchPayload(f));
+    for (const r of rows.visualRefs) {
+      if (r.status === "verified") this.enqueueOutbox(orgId, "visual_reference", r.id, "upsert", visualRefSearchPayload(r));
+    }
+    this.bins.delete(deletedId);
+    this.logAudit(orgId, `${bin.kind}.restore`, bin.kind, bin.itemId, "ok", { actorSub });
+    return { ok: true, restored: deletedItemRecord(bin) };
+  }
+
+  async listDeletedItemsPastKeep(): Promise<Array<{ orgId: string; deletedId: string }>> {
+    const cut = Date.now() - ORG_KEEP_MS;
+    return [...this.bins.values()]
+      .filter((bin) => bin.deletedAt < cut)
+      .sort((a, b) => a.deletedAt - b.deletedAt)
+      .slice(0, 50)
+      .map((bin) => ({ orgId: bin.orgId, deletedId: bin.id }));
+  }
+
+  async collectDeletedItemMediaKeys(orgId: string, deletedId: string): Promise<string[]> {
+    const bin = this.bins.get(deletedId);
+    return bin && bin.orgId === orgId ? mediaKeysOf(bin.rows) : [];
+  }
+
+  async removeExpiredDeletedItem(orgId: string, deletedId: string): Promise<boolean> {
+    const bin = this.bins.get(deletedId);
+    if (!bin || bin.orgId !== orgId || bin.deletedAt >= Date.now() - ORG_KEEP_MS) return false;
+    this.bins.delete(deletedId);
+    return true;
+  }
+
   private dropOrg(orgId: string): void {
     this.closedOrgs.delete(orgId);
+    for (const [id, bin] of this.bins) {
+      if (bin.orgId === orgId) this.bins.delete(id);
+    }
     this.orgs.delete(orgId);
     this.memberships = this.memberships.filter((m) => m.orgId !== orgId);
     this.brands = this.brands.filter((b) => b.orgId !== orgId);
@@ -2604,7 +2841,8 @@ export class PgPapaStore implements PapaStore {
         .select({ id: brands.id })
         .from(brands)
         .where(and(eq(brands.orgId, orgId), eq(brands.id, input.brandId)))
-        .limit(1);
+        .limit(1)
+        .for("share");
       if (!brandRows[0]) return null;
       const [row] = await tx
         .insert(brandProducts)
@@ -2653,14 +2891,16 @@ export class PgPapaStore implements PapaStore {
         .select({ id: brands.id })
         .from(brands)
         .where(and(eq(brands.orgId, orgId), eq(brands.id, input.brandId)))
-        .limit(1);
+        .limit(1)
+        .for("share");
       if (!brandRows[0]) return null;
       if (input.productId) {
         const prodRows = await tx
           .select({ id: brandProducts.id })
           .from(brandProducts)
           .where(and(eq(brandProducts.orgId, orgId), eq(brandProducts.brandId, input.brandId), eq(brandProducts.id, input.productId)))
-          .limit(1);
+          .limit(1)
+        .for("share");
         if (!prodRows[0]) return null;
       }
       const verified = Boolean(input.verified && input.sourceUrl);
@@ -2961,7 +3201,8 @@ export class PgPapaStore implements PapaStore {
             eq(brandProducts.brandId, input.brandId),
           ),
         )
-        .limit(1);
+        .limit(1)
+        .for("share");
       if (prod.length === 0) return null;
       const [row] = await tx.insert(campaigns).values({ orgId, ...input }).onConflictDoNothing({ target: campaigns.id }).returning();
       if (!row) {
@@ -3027,7 +3268,8 @@ export class PgPapaStore implements PapaStore {
             eq(brandProducts.brandId, input.brandId),
           ),
         )
-        .limit(1);
+        .limit(1)
+        .for("share");
       if (prod.length === 0) return null;
 
       if (input.campaignId) {
@@ -3946,7 +4188,8 @@ export class PgPapaStore implements PapaStore {
         .select({ id: creativeBatches.id })
         .from(creativeBatches)
         .where(and(eq(creativeBatches.orgId, orgId), eq(creativeBatches.id, input.batchId)))
-        .limit(1);
+        .limit(1)
+        .for("share");
       if (!batch) return null;
       const rawToken = generateShareToken();
       const expiresAt = new Date(Date.now() + input.expiresInHours * 3600_000);
@@ -4239,6 +4482,8 @@ export class PgPapaStore implements PapaStore {
 
   async collectOrgMediaKeys(orgId: string): Promise<string[]> {
     return withTenantTx(this.db, orgId, async (tx) => {
+      // A deleted brand, product or ad still has its files until it is removed for good.
+      await tx.execute(sql`SELECT set_config('app.show_binned', 'on', true)`);
       // Run sequentially: RDS Data API rejects concurrent statements on one transaction.
       const cRows = await tx
         .select({ mediaKey: creatives.mediaKey, previousMediaKey: creatives.previousMediaKey })
@@ -4284,7 +4529,8 @@ export class PgPapaStore implements PapaStore {
           .select({ id: creativeBatches.id })
           .from(creativeBatches)
           .where(and(eq(creativeBatches.orgId, orgId), eq(creativeBatches.id, input.batchId)))
-          .limit(1);
+          .limit(1)
+        .for("share");
         if (!batch) return null;
         scopedBatchId = batch.id;
       }
@@ -4459,6 +4705,310 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
+  async deleteItem(orgId: string, actorSub: string, kind: DeletableKind, itemId: string): Promise<DeleteItemResult> {
+    return withTenantTx(this.db, orgId, async (tx): Promise<DeleteItemResult> => {
+      // A row with a bin_id is shown to no query. This step must see the rows it marks: see 0017_item_recovery.sql.
+      await tx.execute(sql`SELECT set_config('app.show_binned', 'on', true)`);
+      let label: string;
+      if (kind === "creative") {
+        const [ad] = await tx
+          .select({ title: creativeBatches.title })
+          .from(creatives)
+          .innerJoin(creativeBatches, and(eq(creativeBatches.id, creatives.batchId), isNull(creativeBatches.binId)))
+          .where(and(eq(creatives.orgId, orgId), eq(creatives.id, itemId), isNull(creatives.binId)))
+          .limit(1);
+        if (!ad) return { ok: false, reason: "not_found" };
+        label = ad.title;
+      } else {
+        const table = kind === "brand" ? brands : brandProducts;
+        const [item] = await tx
+          .select({ name: table.name })
+          .from(table)
+          .where(and(eq(table.orgId, orgId), eq(table.id, itemId), isNull(table.binId)))
+          .limit(1)
+          .for("no key update");
+        if (!item) return { ok: false, reason: "not_found" };
+        label = item.name;
+      }
+      // The briefs that go with the item. An ad takes no brief with it.
+      const owner = kind === "brand" ? creativeBatches.brandId : creativeBatches.productId;
+      const itsBatches = tx
+        .select({ id: creativeBatches.id })
+        .from(creativeBatches)
+        .where(and(eq(creativeBatches.orgId, orgId), eq(owner, itemId), isNull(creativeBatches.binId)));
+      const itsAds = and(
+        eq(creatives.orgId, orgId),
+        isNull(creatives.binId),
+        kind === "creative" ? eq(creatives.id, itemId) : inArray(creatives.batchId, itsBatches),
+      );
+      // Each insert under a brand, product or brief first locks that parent FOR SHARE. So these locks wait for
+      // an insert that is under way, and a later insert finds its parent deleted. Each statement below then
+      // sees every row that was committed before it. NO KEY UPDATE, not UPDATE: the foreign-key check of such
+      // an insert passes it, so an insert that holds one parent never waits here for another (no deadlock).
+      if (kind === "brand") {
+        await tx
+          .select({ id: brandProducts.id })
+          .from(brandProducts)
+          .where(and(eq(brandProducts.orgId, orgId), eq(brandProducts.brandId, itemId), isNull(brandProducts.binId)))
+          .for("no key update");
+      }
+      if (kind !== "creative") {
+        await tx
+          .select({ id: creativeBatches.id })
+          .from(creativeBatches)
+          .where(and(eq(creativeBatches.orgId, orgId), eq(owner, itemId), isNull(creativeBatches.binId)))
+          .for("no key update");
+      }
+      // The row lock makes a render request for one of these ads wait, so it finds the ad deleted.
+      await tx.select({ id: creatives.id }).from(creatives).where(itsAds).for("no key update");
+
+      const [bin] = await tx.insert(deletedItems).values({ orgId, kind, itemId, label, deletedBy: actorSub }).returning();
+      if (!bin) throw new Error("Failed to record the deleted item.");
+      const binId = bin.id;
+      const mark = { binId };
+      // Run sequentially: RDS Data API rejects concurrent statements on one transaction.
+      // The ads and their points first, while the briefs can still be told from the briefs of an earlier delete.
+      // Marked by the rule, not by the ids locked above: a final made while this delete waited is taken too.
+      const ads = await tx
+        .update(creatives)
+        .set(mark)
+        .where(itsAds)
+        .returning({ id: creatives.id, productionState: creatives.productionState, updatedAt: creatives.updatedAt });
+      // An image under way would arrive for nothing. Nothing of this delete is kept.
+      if (ads.some((ad) => renderIsRunning(ad.productionState, ad.updatedAt))) throw new ItemBusyError();
+      const adIds = ads.map((ad) => ad.id);
+      if (adIds.length > 0) {
+        await tx
+          .update(changeRequests)
+          .set(mark)
+          .where(and(eq(changeRequests.orgId, orgId), inArray(changeRequests.creativeId, adIds), isNull(changeRequests.binId)));
+      }
+      if (kind !== "creative") {
+        await tx.update(shareLinks).set(mark).where(and(eq(shareLinks.orgId, orgId), inArray(shareLinks.batchId, itsBatches), isNull(shareLinks.binId)));
+        await tx
+          .update(exportRequests)
+          .set(mark)
+          .where(and(eq(exportRequests.orgId, orgId), inArray(exportRequests.batchId, itsBatches), isNull(exportRequests.binId)));
+        await tx.update(creativeBatches).set(mark).where(and(eq(creativeBatches.orgId, orgId), eq(owner, itemId), isNull(creativeBatches.binId)));
+        await tx
+          .update(campaigns)
+          .set(mark)
+          .where(and(eq(campaigns.orgId, orgId), eq(kind === "brand" ? campaigns.brandId : campaigns.productId, itemId), isNull(campaigns.binId)));
+        const refs = await tx
+          .update(visualReferences)
+          .set(mark)
+          .where(
+            and(
+              eq(visualReferences.orgId, orgId),
+              eq(kind === "brand" ? visualReferences.brandId : visualReferences.productId, itemId),
+              isNull(visualReferences.binId),
+            ),
+          )
+          .returning({ id: visualReferences.id });
+        const facts = await tx
+          .update(brandFacts)
+          .set(mark)
+          .where(and(eq(brandFacts.orgId, orgId), eq(kind === "brand" ? brandFacts.brandId : brandFacts.productId, itemId), isNull(brandFacts.binId)))
+          .returning({ id: brandFacts.id });
+        const products = await tx
+          .update(brandProducts)
+          .set(mark)
+          .where(and(eq(brandProducts.orgId, orgId), eq(kind === "brand" ? brandProducts.brandId : brandProducts.id, itemId), isNull(brandProducts.binId)))
+          .returning({ id: brandProducts.id });
+        if (kind === "brand") await tx.update(brands).set(mark).where(and(eq(brands.orgId, orgId), eq(brands.id, itemId)));
+        const gone: Array<typeof searchOutbox.$inferInsert> = [
+          ...(kind === "brand" ? [{ entityType: "brand", entityId: itemId }] : []),
+          ...products.map((r) => ({ entityType: "product", entityId: r.id })),
+          ...facts.map((r) => ({ entityType: "fact", entityId: r.id })),
+          ...refs.map((r) => ({ entityType: "visual_reference", entityId: r.id })),
+        ].map((entry) => ({ ...entry, orgId, operation: "delete", payload: {} }));
+        if (gone.length > 0) await tx.insert(searchOutbox).values(gone);
+      }
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: `${kind}.delete`,
+        targetType: kind,
+        targetId: itemId,
+        outcome: "ok",
+        metadata: { actorSub },
+      });
+      return { ok: true, deleted: deletedItemRecord(bin) };
+    }).catch((err: unknown) => {
+      if (err instanceof ItemBusyError) return { ok: false, reason: "busy" } satisfies DeleteItemResult;
+      throw err;
+    });
+  }
+
+  async listDeletedItems(orgId: string): Promise<DeletedItemRecord[]> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const rows = await tx
+        .select()
+        .from(deletedItems)
+        .where(and(eq(deletedItems.orgId, orgId), sql`${deletedItems.deletedAt} > now() - make_interval(days => ${ORG_KEEP_DAYS}::int)`))
+        .orderBy(desc(deletedItems.deletedAt))
+        .limit(DELETED_LIST_MAX + 1);
+      return rows.map(deletedItemRecord);
+    });
+  }
+
+  async restoreItem(
+    orgId: string,
+    actorSub: string,
+    deletedId: string,
+    mayRestore: (kind: DeletableKind) => boolean,
+  ): Promise<RestoreItemResult> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.show_binned', 'on', true)`);
+      const entry = and(
+        eq(deletedItems.orgId, orgId),
+        eq(deletedItems.id, deletedId),
+        sql`${deletedItems.deletedAt} > now() - make_interval(days => ${ORG_KEEP_DAYS}::int)`,
+      );
+      // A plain read for the role rule: a refused person never locks or rewrites the entry.
+      const [asked] = await tx.select({ kind: deletedItems.kind }).from(deletedItems).where(entry).limit(1);
+      if (!asked) return { ok: false, reason: "not_found" };
+      if (!mayRestore(asked.kind as DeletableKind)) return { ok: false, reason: "forbidden" };
+      // The entry goes first, in one statement with the 30-day check: of two restores at once, one finds no
+      // entry, and an item past its 30 days stays with the daily removal. A refusal below puts it back.
+      const [bin] = await tx.delete(deletedItems).where(entry).returning();
+      if (!bin) return { ok: false, reason: "not_found" };
+      const refuse = async (reason: "parent_deleted" | "final_exists"): Promise<RestoreItemResult> => {
+        await tx.insert(deletedItems).values(bin);
+        return { ok: false, reason };
+      };
+      if (bin.kind === "product") {
+        const [parent] = await tx
+          .select({ id: brands.id })
+          .from(brandProducts)
+          .innerJoin(brands, and(eq(brands.id, brandProducts.brandId), isNull(brands.binId)))
+          .where(and(eq(brandProducts.orgId, orgId), eq(brandProducts.id, bin.itemId)))
+          .limit(1);
+        if (!parent) return refuse("parent_deleted");
+      }
+      if (bin.kind === "creative") {
+        const [ad] = await tx
+          .select({ batchId: creatives.batchId, stage: creatives.stage })
+          .from(creatives)
+          .innerJoin(creativeBatches, and(eq(creativeBatches.id, creatives.batchId), isNull(creativeBatches.binId)))
+          .where(and(eq(creatives.orgId, orgId), eq(creatives.id, bin.itemId)))
+          .limit(1);
+        if (!ad) return refuse("parent_deleted");
+        if (ad.stage === "final") {
+          const finals = await tx
+            .select({ id: creatives.id })
+            .from(creatives)
+            .where(and(eq(creatives.orgId, orgId), eq(creatives.batchId, ad.batchId), eq(creatives.stage, "final"), isNull(creatives.binId)))
+            .limit(1);
+          if (finals.length > 0) return refuse("final_exists");
+        }
+      }
+      const back = { binId: null };
+      // Run sequentially: RDS Data API rejects concurrent statements on one transaction.
+      const brandRows = await tx.update(brands).set(back).where(and(eq(brands.orgId, orgId), eq(brands.binId, deletedId))).returning();
+      const productRows = await tx.update(brandProducts).set(back).where(and(eq(brandProducts.orgId, orgId), eq(brandProducts.binId, deletedId))).returning();
+      const factRows = await tx.update(brandFacts).set(back).where(and(eq(brandFacts.orgId, orgId), eq(brandFacts.binId, deletedId))).returning();
+      const refRows = await tx.update(visualReferences).set(back).where(and(eq(visualReferences.orgId, orgId), eq(visualReferences.binId, deletedId))).returning();
+      await tx.update(campaigns).set(back).where(and(eq(campaigns.orgId, orgId), eq(campaigns.binId, deletedId)));
+      await tx.update(creativeBatches).set(back).where(and(eq(creativeBatches.orgId, orgId), eq(creativeBatches.binId, deletedId)));
+      await tx.update(creatives).set(back).where(and(eq(creatives.orgId, orgId), eq(creatives.binId, deletedId)));
+      await tx.update(changeRequests).set(back).where(and(eq(changeRequests.orgId, orgId), eq(changeRequests.binId, deletedId)));
+      await tx.update(shareLinks).set(back).where(and(eq(shareLinks.orgId, orgId), eq(shareLinks.binId, deletedId)));
+      await tx.update(exportRequests).set(back).where(and(eq(exportRequests.orgId, orgId), eq(exportRequests.binId, deletedId)));
+      const found: Array<typeof searchOutbox.$inferInsert> = [
+        ...brandRows.map((b) => ({ entityType: "brand", entityId: b.id, payload: brandSearchPayload(b) })),
+        ...productRows.map((p) => ({ entityType: "product", entityId: p.id, payload: productSearchPayload(p) })),
+        ...factRows.map((f) => ({ entityType: "fact", entityId: f.id, payload: factSearchPayload(f) })),
+        ...refRows
+          .filter((r) => r.status === "verified")
+          .map((r) => ({
+            entityType: "visual_reference",
+            entityId: r.id,
+            payload: visualRefSearchPayload({ ...r, kind: r.kind as VisualReferenceKind, status: r.status as VisualReferenceStatus }),
+          })),
+      ].map((entry) => ({ ...entry, orgId, operation: "upsert" }));
+      if (found.length > 0) await tx.insert(searchOutbox).values(found);
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: `${bin.kind}.restore`,
+        targetType: bin.kind,
+        targetId: bin.itemId,
+        outcome: "ok",
+        metadata: { actorSub },
+      });
+      return { ok: true, restored: deletedItemRecord(bin) };
+    });
+  }
+
+  async listDeletedItemsPastKeep(): Promise<Array<{ orgId: string; deletedId: string }>> {
+    return this.db.transaction(async (tx) => {
+      // With no workspace set, the tenant rule shows no row. The rule of migration 0017 shows this step the
+      // entries older than 30 days, and no other. Oldest first: an ad deleted before its brand goes before it.
+      await tx.execute(sql`SELECT set_config('app.item_purge', 'on', true)`);
+      const rows = await tx
+        .select({ orgId: deletedItems.orgId, deletedId: deletedItems.id })
+        .from(deletedItems)
+        .where(sql`${deletedItems.deletedAt} < now() - make_interval(days => ${ORG_KEEP_DAYS}::int)`)
+        .orderBy(asc(deletedItems.deletedAt))
+        .limit(50);
+      return rows;
+    });
+  }
+
+  async collectDeletedItemMediaKeys(orgId: string, deletedId: string): Promise<string[]> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.show_binned', 'on', true)`);
+      // Run sequentially: RDS Data API rejects concurrent statements on one transaction.
+      return mediaKeysOf({
+        creatives: await tx
+          .select({ mediaKey: creatives.mediaKey, previousMediaKey: creatives.previousMediaKey })
+          .from(creatives)
+          .where(and(eq(creatives.orgId, orgId), eq(creatives.binId, deletedId))),
+        exports: await tx
+          .select({ artifactKey: exportRequests.artifactKey })
+          .from(exportRequests)
+          .where(and(eq(exportRequests.orgId, orgId), eq(exportRequests.binId, deletedId))),
+        visualRefs: await tx
+          .select({ mediaKey: visualReferences.mediaKey })
+          .from(visualReferences)
+          .where(and(eq(visualReferences.orgId, orgId), eq(visualReferences.binId, deletedId))),
+        changeRequests: await tx
+          .select({ mediaKey: changeRequests.mediaKey })
+          .from(changeRequests)
+          .where(and(eq(changeRequests.orgId, orgId), eq(changeRequests.binId, deletedId))),
+      });
+    });
+  }
+
+  async removeExpiredDeletedItem(orgId: string, deletedId: string): Promise<boolean> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.show_binned', 'on', true)`);
+      // The check and the removal of the entry are one statement: an item restored a moment ago stays.
+      const gone = await tx
+        .delete(deletedItems)
+        .where(
+          and(
+            eq(deletedItems.orgId, orgId),
+            eq(deletedItems.id, deletedId),
+            sql`${deletedItems.deletedAt} < now() - make_interval(days => ${ORG_KEEP_DAYS}::int)`,
+          ),
+        )
+        .returning({ id: deletedItems.id });
+      if (gone.length === 0) return false;
+      // What hangs on a row goes before the row. Run sequentially: RDS Data API rejects concurrent statements.
+      await tx.delete(changeRequests).where(and(eq(changeRequests.orgId, orgId), eq(changeRequests.binId, deletedId)));
+      await tx.delete(shareLinks).where(and(eq(shareLinks.orgId, orgId), eq(shareLinks.binId, deletedId)));
+      await tx.delete(exportRequests).where(and(eq(exportRequests.orgId, orgId), eq(exportRequests.binId, deletedId)));
+      await tx.delete(creatives).where(and(eq(creatives.orgId, orgId), eq(creatives.binId, deletedId)));
+      await tx.delete(creativeBatches).where(and(eq(creativeBatches.orgId, orgId), eq(creativeBatches.binId, deletedId)));
+      await tx.delete(campaigns).where(and(eq(campaigns.orgId, orgId), eq(campaigns.binId, deletedId)));
+      await tx.delete(visualReferences).where(and(eq(visualReferences.orgId, orgId), eq(visualReferences.binId, deletedId)));
+      await tx.delete(brandFacts).where(and(eq(brandFacts.orgId, orgId), eq(brandFacts.binId, deletedId)));
+      await tx.delete(brandProducts).where(and(eq(brandProducts.orgId, orgId), eq(brandProducts.binId, deletedId)));
+      await tx.delete(brands).where(and(eq(brands.orgId, orgId), eq(brands.binId, deletedId)));
+      return true;
+    });
+  }
+
   async listAuditEvents(orgId: string, limit = 50): Promise<AuditEventRecord[]> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const rows = await tx
@@ -4552,7 +5102,8 @@ export class PgPapaStore implements PapaStore {
         .select({ id: brands.id })
         .from(brands)
         .where(and(eq(brands.orgId, orgId), eq(brands.id, input.brandId)))
-        .limit(1);
+        .limit(1)
+        .for("share");
       if (!brand) return null;
       if (input.productId) {
         const [prod] = await tx
@@ -4565,7 +5116,8 @@ export class PgPapaStore implements PapaStore {
               eq(brandProducts.id, input.productId),
             ),
           )
-          .limit(1);
+          .limit(1)
+        .for("share");
         if (!prod) return null;
       }
       const mediaKey = `obj/${randomUUID()}.${extForContentType(input.contentType)}`;

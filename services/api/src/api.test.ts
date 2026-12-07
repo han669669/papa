@@ -15,7 +15,7 @@ import { buildSearchDocId, processSearchOutboxForOrg, sanitizeSearchDocument } f
 import { createTestEnvelopeVault, maskKeyHint } from "./security/kms-vault.js";
 import { renderInviteMail, type InviteMail, type MfaMail } from "./providers/mail.js";
 import type { ProductionDeps } from "./services/production.js";
-import { isRemovalEvent, removeExpiredOrgs } from "./org-removal.js";
+import { isRemovalEvent, removeExpiredDeletedItems, removeExpiredOrgs } from "./org-removal.js";
 import { INVITES_PER_DAY, MemoryPapaStore, ORG_KEEP_DAYS, type CampaignRecord, type ChangeRequestRecord, type CreatedBatch, type CreativeRecord, type MembershipRecord, type RenderJobRecord } from "./store/repository.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -904,6 +904,198 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(isRemovalEvent({ removeClosedOrgs: true })).toBe(true);
     expect(isRemovalEvent({ removeClosedOrgs: true, requestContext: {} })).toBe(false);
     expect(isRemovalEvent({ body: '{"removeClosedOrgs":true}', requestContext: {} })).toBe(false);
+  });
+
+  it("hides a deleted brand, product or ad at once, keeps it 30 days, restores it, and removes it for good after", async () => {
+    // Ways this can fail, written before the code:
+    // 1. A deleted item, or something that hangs on it, still shows in a list, a search, a review link or a download.
+    // 2. A Member deletes or restores a brand or a product; an outsider or another workspace deletes or restores anything.
+    // 3. A restore brings back less than the delete took, or brings back an ad deleted by itself before its brand.
+    // 4. A product comes back under a deleted brand, an ad under a deleted brief, or a second final into one brief.
+    // 5. An item is restored after its 30 days, when the daily removal may have taken its files.
+    // 6. The removal for good takes an item inside its 30 days, leaves its files, or takes the records before the files.
+    // 7. An ad that is being made is deleted, and its image arrives for nothing.
+    // 8. The files of a deleted item stay when the whole workspace is removed.
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const people: Record<string, string> = { owner: "owner@example.test", member: "member@example.test", outsider: "outsider@example.test" };
+    const app = createApp({
+      stage: "test",
+      region: "ap-southeast-2",
+      store,
+      verifyToken: async (token) => (people[token] ? { sub: `user-${token}`, scope: "papa/org" } : null),
+      resolveVerifiedEmail: async (token) => people[token] ?? null,
+    });
+    type Entry = { id: string; kind: string; itemId: string; label: string; deletedAt: string; removeAfter: string };
+    type Body = { org: { id: string }; error: string; deleted: Entry & Entry[]; brands: Array<{ id: string }>; hits: Array<{ id: string }> };
+    const call = async (method: string, path: string, token: string, body?: unknown) => {
+      const res = await app.request(`https://api.example.test${path}`, {
+        method,
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      return { status: res.status, body: (await res.json()) as Body };
+    };
+    const org = (await call("POST", "/v1/orgs", "owner", { name: "Bin Studio", slug: "bin-studio" })).body.org;
+    await call("POST", "/v1/orgs", "outsider", { name: "Other Bin", slug: "other-bin" });
+    const invited = await store.createInvite(org.id, "user-owner", { email: people.member!, role: "member" });
+    if (typeof invited === "string") throw new Error(invited);
+    await store.acceptInvite(invited.rawToken, "user-member", people.member!);
+    const base = `/v1/orgs/${org.id}`;
+    const sub = "user-owner";
+
+    const brand = await store.createBrand(org.id, sub, { name: "Cold Brew", slug: "cold-brew" });
+    const keptBrand = await store.createBrand(org.id, sub, { name: "Oat Bar", slug: "oat-bar" });
+    const product = (await store.createProduct(org.id, sub, { brandId: brand.id, name: "Bottle", slug: "bottle", summary: "" }))!;
+    const product2 = (await store.createProduct(org.id, sub, { brandId: brand.id, name: "Can", slug: "can", summary: "" }))!;
+    await store.createCampaign(org.id, sub, { brandId: brand.id, productId: product.id, name: "Summer", targetMarket: "SG" });
+    const brief = { brandId: brand.id, productId: product.id, treatment: "wild" as const, title: "Bottle brief", prompt: "A bottle on stone", verifiedFactIds: [] };
+    const { batch, draft } = (await store.createBatch(org.id, sub, brief)) as CreatedBatch;
+    const canBrief = (await store.createBatch(org.id, sub, { ...brief, productId: product2.id, title: "Can brief" })) as CreatedBatch;
+    const image = async (creativeId: string, key: string) => {
+      const job = (await store.queueRenderJob(org.id, sub, creativeId)) as RenderJobRecord;
+      await store.claimRenderJob(org.id, job.id);
+      await store.completeRenderJob(org.id, job.id, creativeId, key, [], "pass");
+    };
+    await image(draft.id, "media/bottle.png");
+    await image(canBrief.draft.id, "media/can.png");
+    const link = (await store.createShareLink(org.id, sub, { batchId: batch.id, label: "Client", expiresInHours: 24, canApprove: true }))!;
+    const seen = async () => ({
+      brands: (await store.listBrands(org.id)).map((b) => b.name).sort(),
+      products: (await store.listProducts(org.id)).map((p) => p.name).sort(),
+      campaigns: (await store.listCampaigns(org.id)).length,
+      briefs: (await store.listBatches(org.id)).map((b) => b.title).sort(),
+      ads: (await store.listCreatives(org.id)).length,
+      link: (await store.getPublicShareView(link.rawToken)) !== null,
+      found: (await store.searchWorkspace(org.id, { q: "Bottle", limit: 20 } as Parameters<typeof store.searchWorkspace>[1])).length > 0,
+      download: ((await store.buildExportBundle(org.id, "org_snapshot", null)).creatives as unknown[]).length,
+    });
+    const whole = await seen();
+    expect(whole).toMatchObject({ brands: ["Cold Brew", "Oat Bar"], products: ["Bottle", "Can"], campaigns: 1, ads: 2, link: true, found: true, download: 2 });
+    const bin = async () => (await call("GET", `${base}/deleted`, "owner")).body.deleted.map((d) => `${d.kind}:${d.label}`).sort();
+
+    // 2. Who may delete.
+    expect((await call("DELETE", `${base}/brands/${brand.id}`, "member")).status).toBe(403);
+    expect((await call("DELETE", `${base}/products/${product.id}`, "member")).status).toBe(403);
+    expect((await call("DELETE", `${base}/creatives/${draft.id}`, "outsider")).status).toBe(403);
+    expect((await call("GET", `${base}/deleted`, "outsider")).status).toBe(403);
+    expect((await call("DELETE", `${base}/brands/${randomUUID()}`, "owner")).status).toBe(404);
+    expect((await call("DELETE", `${base}/brands/not-an-id`, "owner")).status).toBe(404);
+    expect(await seen()).toEqual(whole);
+
+    // 7. An ad that is being made stays, and so does the product it belongs to.
+    const running = (await store.queueRenderJob(org.id, sub, canBrief.draft.id)) as RenderJobRecord;
+    expect((await call("DELETE", `${base}/creatives/${canBrief.draft.id}`, "owner")).body.error).toBe("busy");
+    const busy = await call("DELETE", `${base}/products/${product2.id}`, "owner");
+    expect([busy.status, busy.body.error]).toEqual([409, "busy"]);
+    await store.claimRenderJob(org.id, running.id);
+    await store.completeRenderJob(org.id, running.id, canBrief.draft.id, "media/can-2.png", [], "pass");
+
+    // 1 and 3. A Member deletes one ad. It is gone from every read, and comes back whole.
+    const adGone = await call("DELETE", `${base}/creatives/${canBrief.draft.id}`, "member");
+    expect(adGone.status).toBe(200);
+    expect(Date.parse(adGone.body.deleted.removeAfter) - Date.parse(adGone.body.deleted.deletedAt)).toBe(ORG_KEEP_DAYS * 24 * 3600_000);
+    expect(await seen()).toMatchObject({ ads: 1, download: 1, briefs: ["Bottle brief", "Can brief"] });
+    expect(await bin()).toEqual(["creative:Can brief"]);
+    expect((await call("DELETE", `${base}/creatives/${canBrief.draft.id}`, "member")).status).toBe(404);
+    expect(await store.queueRenderJob(org.id, sub, canBrief.draft.id)).toBeNull();
+    expect((await call("POST", `${base}/deleted/${adGone.body.deleted.id}/restore`, "outsider")).status).toBe(403);
+    expect((await call("POST", `${base}/deleted/${adGone.body.deleted.id}/restore`, "member")).status).toBe(200);
+    expect(await seen()).toEqual(whole);
+    expect(await bin()).toEqual([]);
+
+    // 3 and 4. An ad deleted by itself, then its product, then the brand: each restore brings back its own part.
+    const ad2 = (await call("DELETE", `${base}/creatives/${canBrief.draft.id}`, "member")).body.deleted;
+    const productGone = (await call("DELETE", `${base}/products/${product2.id}`, "owner")).body.deleted;
+    expect(await seen()).toMatchObject({ products: ["Bottle"], briefs: ["Bottle brief"], ads: 1, link: true });
+    const brandGone = (await call("DELETE", `${base}/brands/${brand.id}`, "owner")).body.deleted;
+    expect(await seen()).toEqual({ brands: ["Oat Bar"], products: [], campaigns: 0, briefs: [], ads: 0, link: false, found: false, download: 0 });
+    expect(await bin()).toEqual(["brand:Cold Brew", "creative:Can brief", "product:Can"]);
+    expect((await store.listBrands(org.id)).map((b) => b.id)).toEqual([keptBrand.id]);
+    const restore = async (id: string, token = "owner") => {
+      const res = await call("POST", `${base}/deleted/${id}/restore`, token);
+      return res.status === 200 ? "ok" : `${res.status} ${res.body.error}`;
+    };
+    expect(await restore(productGone.id, "member")).toBe("403 forbidden");
+    expect(await restore(productGone.id)).toBe("409 parent_deleted");
+    expect(await restore(ad2.id)).toBe("409 parent_deleted");
+    expect(await restore(brandGone.id, "member")).toBe("403 forbidden");
+    expect(await restore(brandGone.id)).toBe("ok");
+    expect(await seen()).toMatchObject({ brands: ["Cold Brew", "Oat Bar"], products: ["Bottle"], campaigns: 1, briefs: ["Bottle brief"], ads: 1, link: true, found: true });
+    expect(await restore(ad2.id)).toBe("409 parent_deleted");
+    expect(await restore(productGone.id)).toBe("ok");
+    expect(await seen()).toMatchObject({ products: ["Bottle", "Can"], briefs: ["Bottle brief", "Can brief"], ads: 1 });
+    expect(await restore(ad2.id)).toBe("ok");
+    expect(await restore(ad2.id)).toBe("404 not_found");
+    expect(await seen()).toEqual(whole);
+
+    // 4. A deleted final does not block a new final, and then cannot come back beside it.
+    await store.setCreativeApproval(org.id, sub, draft.id, { approvalState: "approved", reviewedMediaKey: "media/bottle.png" });
+    const final1 = await store.promoteToFinal(org.id, sub, draft.id);
+    if (!final1.ok) throw new Error(final1.reason);
+    const finalGone = (await call("DELETE", `${base}/creatives/${final1.finalCreative.id}`, "owner")).body.deleted;
+    const final2 = await store.promoteToFinal(org.id, sub, draft.id);
+    expect(final2.ok).toBe(true);
+    expect(await restore(finalGone.id)).toBe("409 final_exists");
+    expect(await bin()).toEqual(["creative:Bottle brief"]);
+
+    // 5 and 6. The 30 days. Files go before records; a fault keeps the item for the next day.
+    const adLate = (await call("DELETE", `${base}/creatives/${canBrief.draft.id}`, "owner")).body.deleted;
+    const removed: string[] = [];
+    const deps = { store, deleteMediaKeys: async (keys: string[]) => void removed.push(...keys) };
+    expect(await removeExpiredDeletedItems(deps)).toBe(0);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + ORG_KEEP_DAYS * 24 * 3600_000 - 60_000);
+      expect(await removeExpiredDeletedItems(deps)).toBe(0);
+      expect(await restore(adLate.id)).toBe("ok");
+      const again = (await call("DELETE", `${base}/creatives/${canBrief.draft.id}`, "owner")).body.deleted;
+      vi.setSystemTime(Date.now() + ORG_KEEP_DAYS * 24 * 3600_000 + 60_000);
+      expect(await bin()).toEqual([]);
+      expect(await restore(again.id)).toBe("404 not_found");
+      await expect(removeExpiredDeletedItems({ store, deleteMediaKeys: async () => Promise.reject(new Error("storage down")) })).rejects.toThrow("storage down");
+      expect(await store.collectDeletedItemMediaKeys(org.id, again.id)).toEqual(["media/can-2.png"]);
+      // The final had no image yet, so the run with the fault took it before it reached the ad with a file.
+      expect(await bin()).toEqual([]);
+      expect(await removeExpiredDeletedItems(deps)).toBe(1);
+      expect(removed).toContain("media/can-2.png");
+      expect(await removeExpiredDeletedItems(deps)).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const actions = (await store.listAuditEvents(org.id, 200)).map((e) => e.action);
+    expect(actions).toEqual(expect.arrayContaining(["brand.delete", "brand.restore", "product.delete", "product.restore", "creative.delete", "creative.restore"]));
+
+    // The list holds the newest 200 and says when there are more.
+    expect(((await call("GET", `${base}/deleted`, "owner")).body as unknown as { truncated: boolean }).truncated).toBe(false);
+    for (let n = 0; n <= 200; n += 1) {
+      const extra = await store.createBrand(org.id, sub, { name: `Extra ${n}`, slug: `extra-${n}` });
+      await store.deleteItem(org.id, sub, "brand", extra.id);
+    }
+    const full = (await call("GET", `${base}/deleted`, "owner")).body as unknown as { deleted: Entry[]; truncated: boolean };
+    expect(full.deleted).toHaveLength(200);
+    expect(full.truncated).toBe(true);
+
+    // 8. The files of a deleted item go with the workspace.
+    await call("DELETE", `${base}/brands/${brand.id}`, "owner");
+    expect(await seen()).toMatchObject({ brands: ["Oat Bar"], ads: 0 });
+    expect((await call("DELETE", base, "owner", { confirmSlug: "bin-studio" })).status).toBe(200);
+    const withOrg: string[] = [];
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + ORG_KEEP_DAYS * 24 * 3600_000 + 60_000);
+      expect(await removeExpiredOrgs({ store, deleteMediaKeys: async (keys) => void withOrg.push(...keys) })).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(withOrg).toContain("media/bottle.png");
+
+    // The database file: one figure for the days, a rule that hides, and a removal rule that only reads.
+    const sqlFile = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "db/migrations/0017_item_recovery.sql"), "utf8");
+    expect(sqlFile).toContain(`deleted_at < now() - interval '${ORG_KEEP_DAYS} days'`);
+    expect(sqlFile).toContain("AS RESTRICTIVE FOR SELECT USING (bin_id IS NULL OR current_setting(''app.show_binned'', true) = ''on'')");
+    expect(sqlFile).toMatch(/CREATE POLICY deleted_items_purge_read ON deleted_items\s+FOR SELECT/);
+    expect(sqlFile).toContain("ALTER TABLE deleted_items FORCE ROW LEVEL SECURITY");
   });
 
   it("supports visual references with product-lock QA, transactional search outbox, and cross-tenant search isolation", async () => {

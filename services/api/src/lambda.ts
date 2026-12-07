@@ -5,7 +5,7 @@ import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { handle } from "hono/aws-lambda";
 import { createApp } from "./app.js";
-import { isRemovalEvent, removeExpiredOrgs } from "./org-removal.js";
+import { isRemovalEvent, removeExpiredDeletedItems, removeExpiredOrgs } from "./org-removal.js";
 import { createCognitoMfaChecker, createCognitoMfaRecovery } from "./auth/mfa.js";
 import { createKmsOAuthSealer } from "./auth/oauth.js";
 import { createAppClientReader } from "./auth/app-clients.js";
@@ -178,12 +178,17 @@ const config: Parameters<typeof createApp>[0] = {
             const safeKeys = keys.filter((k) => /^obj\/[a-f0-9-]+\.(png|jpg|jpeg|webp|json|zip)$/.test(k));
             for (let i = 0; i < safeKeys.length; i += 1000) {
               const chunk = safeKeys.slice(i, i + 1000);
-              await s3.send(
+              const res = await s3.send(
                 new DeleteObjectsCommand({
                   Bucket: mediaBucketName,
                   Delete: { Objects: chunk.map((Key) => ({ Key })), Quiet: true },
                 }),
               );
+              // A fulfilled call can still name files it did not delete. The caller keeps its records and tries again.
+              if (res.Errors?.length) {
+                const first = res.Errors[0];
+                throw new Error(`media_delete_failed ${res.Errors.length} ${first?.Code ?? ""} ${first?.Key ?? ""}`);
+              }
             }
           },
         }
@@ -196,12 +201,22 @@ const http = handle(app);
 export const handler: typeof http = async (event, context) => {
   if (isRemovalEvent(event)) {
     if (!store) throw new Error("No database is set for the removal of closed workspaces.");
-    const removed = await removeExpiredOrgs({
-      store,
-      deleteMediaKeys: config.exportStorage ? (keys) => config.exportStorage!.deleteMediaKeys(keys) : undefined,
-      purgeSearch: config.enqueueSearchIndex ? (orgId) => config.enqueueSearchIndex!(orgId, { purgeOrg: true }) : undefined,
-    });
-    console.log(`closed_workspaces_removed ${removed}`);
+    const deleteMediaKeys = config.exportStorage ? (keys: string[]) => config.exportStorage!.deleteMediaKeys(keys) : undefined;
+    // A fault in one removal must not stop the other. Both faults reach the function's alarm.
+    const runs = await Promise.allSettled([
+      removeExpiredDeletedItems({ store, deleteMediaKeys }),
+      removeExpiredOrgs({
+        store,
+        deleteMediaKeys,
+        purgeSearch: config.enqueueSearchIndex ? (orgId) => config.enqueueSearchIndex!(orgId, { purgeOrg: true }) : undefined,
+      }),
+    ]);
+    const [items, orgs] = runs;
+    if (items.status === "fulfilled") console.log(`deleted_items_removed ${items.value}`);
+    if (orgs.status === "fulfilled") console.log(`closed_workspaces_removed ${orgs.value}`);
+    const faults = runs.flatMap((run) => (run.status === "rejected" ? [run.reason as unknown] : []));
+    if (faults.length > 1) throw new AggregateError(faults, faults.map((fault) => String(fault)).join("; "));
+    if (faults.length === 1) throw faults[0];
     return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
   }
   return http(event, context);

@@ -54,6 +54,8 @@ export const brands = pgTable("brands", {
   fontFamily: text("font_family"),
   status: text("status").notNull().default("active"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  // Set while the row is deleted and kept for 30 days: see 0017_item_recovery.sql.
+  binId: uuid("bin_id"),
 });
 
 export const brandProducts = pgTable("brand_products", {
@@ -70,6 +72,8 @@ export const brandProducts = pgTable("brand_products", {
   summary: text("summary").notNull().default(""),
   status: text("status").notNull().default("active"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  // Set while the row is deleted and kept for 30 days: see 0017_item_recovery.sql.
+  binId: uuid("bin_id"),
 });
 
 export const brandFacts = pgTable("brand_facts", {
@@ -86,6 +90,8 @@ export const brandFacts = pgTable("brand_facts", {
   sourceQuote: text("source_quote"),
   verified: boolean("verified").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  // Set while the row is deleted and kept for 30 days: see 0017_item_recovery.sql.
+  binId: uuid("bin_id"),
 });
 
 export const providerCredentials = pgTable(
@@ -148,6 +154,8 @@ export const campaigns = pgTable("campaigns", {
   status: text("status").notNull().default("active"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  // Set while the row is deleted and kept for 30 days: see 0017_item_recovery.sql.
+  binId: uuid("bin_id"),
 });
 
 export const creativeBatches = pgTable("creative_batches", {
@@ -172,6 +180,8 @@ export const creativeBatches = pgTable("creative_batches", {
   campaignId: uuid("campaign_id"),
   productionState: text("production_state").notNull().default("validated"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  // Set while the row is deleted and kept for 30 days: see 0017_item_recovery.sql.
+  binId: uuid("bin_id"),
 });
 
 export const creatives = pgTable("creatives", {
@@ -203,6 +213,8 @@ export const creatives = pgTable("creatives", {
   previousMediaKey: text("previous_media_key"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  // Set while the row is deleted and kept for 30 days: see 0017_item_recovery.sql.
+  binId: uuid("bin_id"),
 });
 
 export const changeRequests = pgTable("change_requests", {
@@ -221,6 +233,8 @@ export const changeRequests = pgTable("change_requests", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   resolvedAt: timestamp("resolved_at", { withTimezone: true }),
   resolvedBy: text("resolved_by"),
+  // Set while the row is deleted and kept for 30 days: see 0017_item_recovery.sql.
+  binId: uuid("bin_id"),
 });
 
 export const jobs = pgTable("jobs", {
@@ -252,6 +266,8 @@ export const shareLinks = pgTable("share_links", {
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  // Set while the row is deleted and kept for 30 days: see 0017_item_recovery.sql.
+  binId: uuid("bin_id"),
 });
 
 export const exportRequests = pgTable("export_requests", {
@@ -265,6 +281,8 @@ export const exportRequests = pgTable("export_requests", {
   artifactKey: text("artifact_key"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   completedAt: timestamp("completed_at", { withTimezone: true }),
+  // Set while the row is deleted and kept for 30 days: see 0017_item_recovery.sql.
+  binId: uuid("bin_id"),
 });
 
 export const visualReferences = pgTable("visual_references", {
@@ -285,6 +303,8 @@ export const visualReferences = pgTable("visual_references", {
   aspectRatio: text("aspect_ratio"),
   status: text("status").notNull().default("pending_upload"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  // Set while the row is deleted and kept for 30 days: see 0017_item_recovery.sql.
+  binId: uuid("bin_id"),
 });
 
 export const searchOutbox = pgTable("search_outbox", {
@@ -355,4 +375,17 @@ export const trustedDevices = pgTable(
 export const mfaRecoveryAttempts = pgTable("mfa_recovery_attempts", {
   emailHash: text("email_hash").notNull(),
   attemptedAt: timestamp("attempted_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+/** One delete of a brand, a product or an ad. The rows it hides hold its id in bin_id. */
+export const deletedItems = pgTable("deleted_items", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  orgId: uuid("org_id")
+    .notNull()
+    .references(() => organisations.id, { onDelete: "cascade" }),
+  kind: text("kind").notNull(),
+  itemId: uuid("item_id").notNull(),
+  label: text("label").notNull(),
+  deletedBy: text("deleted_by").notNull(),
+  deletedAt: timestamp("deleted_at", { withTimezone: true }).defaultNow().notNull(),
 });

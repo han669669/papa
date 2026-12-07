@@ -242,6 +242,16 @@ export async function completeCognitoPkceCallback(config: LiveAuthConfig): Promi
   return payload.access_token;
 }
 
+/** One deleted brand, product or ad, as the list of deleted items names it. */
+export interface DeletedItem {
+  id: string;
+  kind: "brand" | "product" | "creative";
+  itemId: string;
+  label: string;
+  deletedAt: string;
+  removeAfter: string;
+}
+
 export class ApiRequestError extends Error {
   constructor(
     readonly status: number,
@@ -405,6 +415,20 @@ export class PapaApiClient {
   /** Deletes a workspace: closed at once, kept for 30 days. */
   closeOrg(orgId: string, confirmSlug: string) {
     return this.request<{ ok: true; removeAfter: string }>(`/v1/orgs/${orgId}`, { method: "DELETE", body: JSON.stringify({ confirmSlug }) });
+  }
+
+  /** Deletes one brand, product or ad: hidden at once, kept for 30 days. */
+  deleteItem(orgId: string, kind: "brand" | "product" | "creative", itemId: string) {
+    const path = { brand: "brands", product: "products", creative: "creatives" }[kind];
+    return this.request<{ deleted: DeletedItem }>(`/v1/orgs/${orgId}/${path}/${itemId}`, { method: "DELETE" });
+  }
+
+  listDeletedItems(orgId: string) {
+    return this.request<{ deleted: DeletedItem[]; truncated: boolean }>(`/v1/orgs/${orgId}/deleted`);
+  }
+
+  restoreDeletedItem(orgId: string, deletedId: string) {
+    return this.request<{ restored: DeletedItem }>(`/v1/orgs/${orgId}/deleted/${deletedId}/restore`, { method: "POST" });
   }
 
   restoreOrg(orgId: string) {

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { CognitoJwtVerifier } from "aws-jwt-verify";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import {
   AddBrandFactInputSchema,
@@ -59,7 +59,7 @@ import { appLinkOf, appOfRequest, mountOAuthLayer, type OAuthLayerConfig } from 
 import { handleMcpMessage } from "./mcp/server.js";
 import type { InviteMailer, MfaMailer } from "./providers/mail.js";
 import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
-import { SlugConflictError, type PapaStore } from "./store/repository.js";
+import { DELETED_LIST_MAX, SlugConflictError, type DeletableKind, type PapaStore } from "./store/repository.js";
 import {
   BROWSER_LINK_SECONDS,
   createExport,
@@ -862,6 +862,54 @@ export function createApp(config: AppConfig) {
     const revoked = await store!.revokeAgentGrant(member.orgId, user.sub, grantId);
     if (!revoked) return c.json({ error: "not_found" }, 404);
     return c.json({ revoked: true });
+  });
+
+  // --- Delete and restore one brand, product or ad. It is hidden at once and kept for 30 days. ---
+
+  /** A brand or a product takes much with it, so only an Owner or an Admin deletes or restores one. */
+  const mayDelete = (role: OrgRole, kind: DeletableKind) =>
+    kind === "creative" ? canEditWorkspaceEntities(role) : canManageSecretsAndGrants(role);
+
+  const deleteItemRoute = (kind: DeletableKind) => async (c: Context) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId") ?? "", user.sub);
+    if (!member || !mayDelete(member.role, kind)) return c.json({ error: "forbidden" }, 403);
+    const itemId = c.req.param("itemId") ?? "";
+    if (!UUID_RE.test(itemId)) return c.json({ error: "not_found" }, 404);
+    const res = await store!.deleteItem(member.orgId, user.sub, kind, itemId);
+    if (!res.ok) return c.json({ error: res.reason }, res.reason === "busy" ? 409 : 404);
+    if (kind !== "creative" && config.enqueueSearchIndex) {
+      await config.enqueueSearchIndex(member.orgId).catch(() => {});
+    }
+    return c.json({ deleted: res.deleted });
+  };
+  app.delete("/v1/orgs/:orgId/brands/:itemId", deleteItemRoute("brand"));
+  app.delete("/v1/orgs/:orgId/products/:itemId", deleteItemRoute("product"));
+  app.delete("/v1/orgs/:orgId/creatives/:itemId", deleteItemRoute("creative"));
+
+  app.get("/v1/orgs/:orgId/deleted", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const found = await store!.listDeletedItems(member.orgId);
+    return c.json({ deleted: found.slice(0, DELETED_LIST_MAX), truncated: found.length > DELETED_LIST_MAX });
+  });
+
+  app.post("/v1/orgs/:orgId/deleted/:deletedId/restore", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const deletedId = c.req.param("deletedId");
+    if (!UUID_RE.test(deletedId)) return c.json({ error: "not_found" }, 404);
+    const res = await store!.restoreItem(member.orgId, user.sub, deletedId, (kind) => mayDelete(member.role, kind));
+    if (!res.ok) return c.json({ error: res.reason }, res.reason === "not_found" ? 404 : res.reason === "forbidden" ? 403 : 409);
+    if (res.restored.kind !== "creative" && config.enqueueSearchIndex) {
+      await config.enqueueSearchIndex(member.orgId).catch(() => {});
+    }
+    return c.json({ restored: res.restored });
   });
 
   app.get("/v1/orgs/:orgId/audit", async (c) => {
