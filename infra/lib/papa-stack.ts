@@ -46,7 +46,7 @@ const REPO_ROOT = path.resolve(__dirname, "../..");
  * a token for the connector address with the link as its client, and a refresh. Proof inside the app itself comes
  * after (docs/progress.md); a listed app still reaches nothing until an Owner connects it.
  * No wildcard: a wide pattern accepts apps nobody checked.
- * This is the older path, straight to Cognito. It stays until the sign-in layer (MCP_APPS) is proven live.
+ * This is the older path, straight to Cognito. It stays until one real app has connected through the sign-in layer (MCP_APPS).
  */
 const MCP_CLIENT_LINKS = [
   "https://claude.ai/oauth/claude-code-client-metadata",
