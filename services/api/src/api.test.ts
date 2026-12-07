@@ -2248,6 +2248,57 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(reads).toBe(0);
   });
 
+  it("does not trust a kept yes on another warm instance after a recovery", async () => {
+    // Found by the live test on a11-dev. Ways this could fail:
+    //  1. an instance that did not serve the recovery keeps its "yes" and asks for codes, not for a new app
+    //  2. that instance makes new codes for an app that is already off
+    //  3. the fresh read costs a call to the user pool on every request of a person in good standing
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const org = await store.createOrg("owner", "o@example.test", { name: "Mine", slug: "mine" });
+    const settings = new Map<string, string[]>([["owner", ["SOFTWARE_TOKEN_MFA"]]]);
+    let reads = 0;
+    const instance = () =>
+      createApp({
+        stage: "test",
+        region: "ap-southeast-2",
+        store,
+        webClientId: "web",
+        verifyToken: async (t) => ({ sub: t, scope: "papa/org", clientId: "web" }),
+        hasMfa: createCognitoMfaChecker({
+          region: "ap-southeast-2",
+          userPoolId: "pool",
+          readSettings: async (sub) => {
+            reads += 1;
+            return settings.get(sub) ?? [];
+          },
+        }),
+        mfaRecovery: { findUserSub: async () => "owner", switchOff: async (sub) => void settings.delete(sub) },
+      });
+    const [a, b] = [instance(), instance()];
+    const auth = { authorization: "Bearer owner" };
+    const brands = (app: typeof a) => app.request(`/v1/orgs/${org.id}/brands`, { headers: auth });
+    const make = (app: typeof a) => app.request("/v1/mfa/recovery-codes", { method: "POST", headers: auth });
+
+    const codes = ((await (await make(a)).json()) as { codes: string[] }).codes;
+    expect((await brands(a)).status).toBe(200);
+    expect((await brands(b)).status).toBe(200);
+    const before = reads;
+    expect((await brands(b)).status).toBe(200);
+    expect(reads).toBe(before);
+
+    const res = await a.request("/v1/mfa/recover", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "o@example.test", code: codes[0] }),
+    });
+    expect(res.status).toBe(200);
+    const refused = await brands(b);
+    expect(refused.status).toBe(403);
+    expect(((await refused.json()) as { error: string }).error).toBe("mfa_required");
+    expect((await make(b)).status).toBe(409);
+    expect(await store.countMfaRecoveryCodes("owner")).toBe(0);
+  });
+
   it("lets a person with a recovery code switch a lost authenticator app off, once per code", async () => {
     // Ways this could fail, written before the code:
     //  1. codes are made for a person with no authenticator app (codes with nothing to recover)
