@@ -18,6 +18,15 @@ function claimsOf(token: string): { iss?: string; scope?: string } {
 
 const ASKED_KEY = "papa.auth.mfa_setup_asked";
 
+/** True while a set-up is under way in this tab: the round trip to the sign-in service must come back to it. */
+export function mfaSetupAsked(): boolean {
+  try {
+    return sessionStorage.getItem(ASKED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 /** Call at sign-out: the flag belongs to one person's attempt, not to the tab. */
 export function clearMfaSetupAsked(): void {
   try {
@@ -44,7 +53,8 @@ async function signInService(token: string, action: string, body: Record<string,
 }
 
 /**
- * An Owner or Admin sets up an authenticator app here before the workspace opens.
+ * An Owner or Admin sets up an authenticator app here, the first time they store a key, connect an AI app or
+ * invite a person.
  * Three calls to the sign-in service: get a secret, prove a code from it, switch the second step on.
  */
 export function MfaSetup(props: {
@@ -56,6 +66,8 @@ export function MfaSetup(props: {
   onDone: () => void;
   onSignInAgain: () => void;
   onSignOut: () => void;
+  /** Leaves with no app set up. Absent when the screen shows recovery codes only. */
+  onNotNow?: () => void;
 }) {
   const { accessToken, makeCodes, codesOnly = false } = props;
   const [codes, setCodes] = useState<string[] | null>(null);
@@ -149,17 +161,23 @@ export function MfaSetup(props: {
     <div className="flex min-h-screen flex-col bg-[#0B0C0B]">
       <header className="mx-auto flex min-h-16 w-full max-w-[1320px] items-center justify-between px-4 py-3 text-[#FBFAF7] sm:px-8">
         <Logo className="h-5 w-auto" dot="#85CED1" />
-        <Button variant="ghost" size="compact" className="text-[#FBFAF7]" onClick={props.onSignOut}>
-          Sign out
-        </Button>
+        {props.onNotNow && !showCodes ? (
+          <Button variant="ghost" size="compact" className="text-[#FBFAF7]" onClick={props.onNotNow}>
+            Not now
+          </Button>
+        ) : (
+          <Button variant="ghost" size="compact" className="text-[#FBFAF7]" onClick={props.onSignOut}>
+            Sign out
+          </Button>
+        )}
       </header>
       <div className="flex flex-1 flex-col rounded-t-[28px] bg-background">
         <main className="mx-auto w-full max-w-[440px] flex-1 px-4 py-10 sm:py-14">
           {!redirecting && !showCodes && (
             <>
-              <h1 className="text-2xl font-semibold tracking-tight text-foreground">Add a second sign-in step</h1>
+              <h1 className="text-2xl font-semibold tracking-tight text-foreground">Add an authenticator app</h1>
               <p className="mt-2 text-sm text-muted-foreground">
-                Owners and Admins hold the keys and the people of a workspace. A password alone is not enough.
+                One minute, once. It guards your keys, your AI apps and your people.
               </p>
             </>
           )}

@@ -43,7 +43,7 @@ import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SyntheticAdPreview } from "@/components/SyntheticAdPreview";
 import { ConnectApp } from "@/components/ConnectApp";
-import { clearMfaSetupAsked, MfaSetup } from "@/components/MfaSetup";
+import { clearMfaSetupAsked, MfaSetup, mfaSetupAsked } from "@/components/MfaSetup";
 import { ChangeKindPicker, changeKindLabel, changePoints } from "@/components/ChangeKinds";
 import { Logo } from "@/components/Logo";
 import {
@@ -333,6 +333,18 @@ const DEMO_CREATIVES: CreativeItem[] = [
   },
 ];
 
+/** One quiet row in place of a form: the authenticator app comes first, once. */
+function AddAppFirst({ what, onAdd }: { what: string; onAdd: () => void }) {
+  return (
+    <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-2xl bg-card p-3.5">
+      <p className="min-w-0 text-[13px] text-muted-foreground">Add an authenticator app to {what}. One minute, once.</p>
+      <Button variant="secondary" className="shrink-0" onClick={onAdd}>
+        Add app
+      </Button>
+    </div>
+  );
+}
+
 export function App() {
   const [tab, setTab] = useState<TabId>("studio");
   const [studioFilter, setStudioFilter] = useState<StudioFilter>("all");
@@ -464,8 +476,11 @@ export function App() {
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<MemberRole>("member");
   const authSessionRef = useRef(0);
-  // An Owner or Admin with no authenticator app: the server refuses the workspace, and the set-up screen shows.
-  const [needsMfa, setNeedsMfa] = useState(false);
+  // An Owner or Admin with no authenticator app: the server refuses a key, an AI app and people, and the set-up
+  // screen shows. A set-up that left for the sign-in service comes back to it.
+  const [needsMfa, setNeedsMfa] = useState(mfaSetupAsked);
+  // Null until the server has said. False: ask for the app before the person types a key or an invite.
+  const [mfaOn, setMfaOn] = useState<boolean | null>(null);
   // The authenticator app is on but the person has no recovery code left: they get new ones before the workspace.
   const [needsCodes, setNeedsCodes] = useState(false);
   const [codesLeft, setCodesLeft] = useState<number | null>(null);
@@ -625,10 +640,11 @@ export function App() {
               if (res.yourRole !== "owner" && res.yourRole !== "admin") return;
               void api
                 .countRecoveryCodes()
-                .then(({ remaining }) => {
+                .then(({ remaining, on }) => {
                   if (isStale()) return;
                   setCodesLeft(remaining);
-                  if (remaining === 0) setNeedsCodes(true);
+                  setMfaOn(on);
+                  if (on && remaining === 0) setNeedsCodes(true);
                 })
                 .catch(() => undefined);
             })
@@ -947,6 +963,7 @@ export function App() {
     setNeedsMfa(false);
     setNeedsCodes(false);
     setCodesLeft(null);
+    setMfaOn(null);
     setAccessToken(null);
     setActiveOrgId(null);
     setBrands([]);
@@ -1885,6 +1902,9 @@ export function App() {
   // After your own role drops, an earlier choice may be one you can no longer give. Fall back to Member.
   const shownInviteRole: MemberRole = canManage(yourRole, inviteRole) ? inviteRole : "member";
 
+  // An Owner or Admin with no authenticator app yet. The server refuses these acts too; this asks before they type.
+  const needsApp = Boolean(liveConfig && accessToken && mfaOn === false && (yourRole === "owner" || yourRole === "admin"));
+
   async function handleInvite(e: FormEvent) {
     e.preventDefault();
     const email = inviteEmail.trim().toLowerCase();
@@ -2135,6 +2155,14 @@ export function App() {
         // The token in this tab stays good, so a reload opens the workspace.
         onDone={() => window.location.reload()}
         onSignInAgain={() => void startCognitoPkceLogin(liveConfig, { forSignInSettings: true })}
+        onNotNow={
+          needsMfa
+            ? () => {
+                clearMfaSetupAsked();
+                setNeedsMfa(false);
+              }
+            : undefined
+        }
         onSignOut={() => {
           clearStoredAccessToken();
           clearMfaSetupAsked();
@@ -3385,6 +3413,9 @@ export function App() {
                   </p>
                 </div>
 
+                {needsApp ? (
+                  <AddAppFirst what="store a key" onAdd={() => setNeedsMfa(true)} />
+                ) : (
                 <div className="space-y-3">
                   <div className="space-y-1.5">
                     <Label htmlFor="fal-key">fal.ai key · needed to make images</Label>
@@ -3442,6 +3473,7 @@ export function App() {
                     </div>
                   </div>
                 </div>
+                )}
 
                 <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card">
                   {byok.length === 0 ? (
@@ -3538,7 +3570,7 @@ export function App() {
             </div>
             )}
 
-            {codesLeft !== null && accessToken && (yourRole === "owner" || yourRole === "admin") && (
+            {codesLeft !== null && mfaOn && accessToken && (yourRole === "owner" || yourRole === "admin") && (
               <div className="min-w-0 rounded-[20px] bg-secondary p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">
@@ -3563,7 +3595,10 @@ export function App() {
                 </p>
               </div>
 
-              {canManage(yourRole, "member") && (
+              {canManage(yourRole, "member") && needsApp && (
+                <AddAppFirst what="invite a person" onAdd={() => setNeedsMfa(true)} />
+              )}
+              {canManage(yourRole, "member") && !needsApp && (
                 <form onSubmit={(e) => void handleInvite(e)} className="flex min-w-0 flex-col gap-2 sm:flex-row">
                   <Input
                     type="email"

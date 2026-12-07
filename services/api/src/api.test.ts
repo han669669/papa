@@ -2094,9 +2094,12 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect((await ask("bound", second.id)).status).toBe(200);
   });
 
-  it("refuses an Owner or Admin with no second sign-in step, in every workspace route and in MCP", async () => {
+  it("asks an Owner or Admin for a second sign-in step at the sensitive acts and in MCP, and nowhere else", async () => {
     // Ways this could fail, written before the code:
-    //  1. an Owner or Admin with no authenticator app still reads or writes a workspace
+    //  1. an Owner or Admin with no authenticator app stores a key, allows an AI app, changes people or ends the
+    //     workspace
+    //  9. a new Owner is asked before the first brief, so sign-up is not free of the set-up
+    // 10. a sensitive route is added to the list in name only, and the act still happens
     //  2. the same person gets in through a connected AI app instead of the web app
     //  3. a Member or a client reviewer is locked out (the rule is for Owner and Admin only)
     //  4. the person cannot list or make a workspace, so the set-up screen can never show
@@ -2140,18 +2143,48 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "workspace_ping", arguments: {} } }),
       });
 
+    const send = (who: string, method: string, path: string, body?: unknown) =>
+      app.request(`/v1/orgs/${org.id}${path}`, {
+        method,
+        headers: { authorization: `Bearer ${who}`, "content-type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    // A bad body: 400 once the person is let through, so nothing is written by this probe.
+    const key = (who: string) => send(who, "PUT", "/byok/fal", {});
+    const sensitive: Array<[string, string, unknown]> = [
+      ["PUT", "/byok/fal", { apiKey: "fal-key-of-a-test-0123456789" }],
+      ["DELETE", "/byok/fal", undefined],
+      ["POST", "/agent-grants", { clientIdUrl: "https://chatgpt.com/oauth/client.json", scopeMode: "read_only" }],
+      ["POST", "/agent-grants/approve", { request: "x", scopeMode: "read_only" }],
+      ["POST", "/invites", { email: "new@example.test", role: "member" }],
+      ["PATCH", "/members/member", { role: "admin" }],
+      ["DELETE", "/members/member", undefined],
+    ];
     for (const who of ["owner", "admin"]) {
-      const res = await brands(who);
-      expect(res.status, who).toBe(403);
-      expect(((await res.json()) as { error: string }).error, who).toBe("mfa_required");
+      for (const [method, path, body] of sensitive) {
+        const res = await send(who, method, path, body);
+        expect(res.status, `${who} ${method} ${path}`).toBe(403);
+        expect(((await res.json()) as { error: string }).error, `${who} ${method} ${path}`).toBe("mfa_required");
+      }
     }
-    const write = await app.request(`/v1/orgs/${org.id}/brands`, {
-      method: "POST",
-      headers: { authorization: "Bearer owner", "content-type": "application/json" },
-      body: JSON.stringify({ name: "Kopi", slug: "kopi" }),
-    });
-    expect(write.status).toBe(403);
-    expect(await store.listBrands(org.id)).toHaveLength(0);
+    const end = await send("owner", "DELETE", "", { confirmSlug: "mine" });
+    expect(((await end.json()) as { error: string }).error).toBe("mfa_required");
+    expect(await store.listByokKeys(org.id)).toHaveLength(0);
+    expect(await store.listAgentGrants(org.id)).toHaveLength(1);
+    expect(await store.listInvites(org.id)).toHaveLength(0);
+    expect((await store.getMembership(org.id, "member"))?.role).toBe("member");
+
+    // The everyday workspace is open with no set-up: read, write, and take access away.
+    for (const who of ["owner", "admin"]) expect((await brands(who)).status, who).toBe(200);
+    const write = await send("owner", "POST", "/brands", { name: "Kopi", slug: "kopi" });
+    expect(write.status).toBe(201);
+    expect((await get("owner", `/v1/orgs/${org.id}/byok`)).status).toBe(200);
+    expect((await get("owner", `/v1/orgs/${org.id}/members`)).status).toBe(200);
+    // A Member's refusal is about the role, not the app.
+    expect(((await (await key("member")).json()) as { error: string }).error).toBe("forbidden");
+    // An Admin may leave with no set-up.
+    expect((await send("admin", "DELETE", "/members/admin")).status).toBe(200);
+    await add(org.id, "admin", "admin");
     const viaAi = await mcp("owner");
     expect(viaAi.status).toBe(403);
     expect(((await viaAi.json()) as { error: string }).error).toBe("mfa_required");
@@ -2163,22 +2196,23 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
 
     // The app is on, but with no recovery code a lost phone would have no way back: still refused.
     on.add("owner");
-    for (const res of [await brands("owner"), await mcp("owner")]) {
+    for (const res of [await key("owner"), await mcp("owner")]) {
       expect(res.status).toBe(403);
       expect(((await res.json()) as { error: string }).error).toBe("recovery_codes_required");
     }
     await store.replaceMfaRecoveryCodes("owner", ["hash-of-a-code"]);
-    expect((await brands("owner")).status).toBe(200);
+    expect((await key("owner")).status).toBe(400);
     expect((await mcp("owner")).status).toBe(200);
-    expect((await brands("admin")).status).toBe(403);
+    expect((await key("admin")).status).toBe(403);
     // The last code is spent: refused again until new ones are made.
     expect(await store.useMfaRecoveryCode("owner", "hash-of-a-code")).toBe(true);
-    expect(((await (await brands("owner")).json()) as { error: string }).error).toBe("recovery_codes_required");
+    expect(((await (await key("owner")).json()) as { error: string }).error).toBe("recovery_codes_required");
     await store.replaceMfaRecoveryCodes("owner", ["hash-of-a-new-code"]);
 
     broken = true;
-    expect((await brands("owner")).status).toBe(500);
+    expect((await key("owner")).status).toBe(500);
     expect((await mcp("owner")).status).toBe(500);
+    expect((await brands("owner")).status).toBe(200);
     expect((await brands("member")).status).toBe(200);
   });
 
@@ -2276,14 +2310,18 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       });
     const [a, b] = [instance(), instance()];
     const auth = { authorization: "Bearer owner" };
-    const brands = (app: typeof a) => app.request(`/v1/orgs/${org.id}/brands`, { headers: auth });
+    // A sensitive act with a bad body: 400 when the person is let through, so nothing is written.
+    const sensitive = async (app: typeof a) => {
+      const res = await app.request(`/v1/orgs/${org.id}/byok/fal`, { method: "PUT", headers: { ...auth, "content-type": "application/json" }, body: "{}" });
+      return res.status === 400 ? new Response(null, { status: 200 }) : res;
+    };
     const make = (app: typeof a) => app.request("/v1/mfa/recovery-codes", { method: "POST", headers: auth });
 
     const codes = ((await (await make(a)).json()) as { codes: string[] }).codes;
-    expect((await brands(a)).status).toBe(200);
-    expect((await brands(b)).status).toBe(200);
+    expect((await sensitive(a)).status).toBe(200);
+    expect((await sensitive(b)).status).toBe(200);
     const before = reads;
-    expect((await brands(b)).status).toBe(200);
+    expect((await sensitive(b)).status).toBe(200);
     expect(reads).toBe(before);
 
     const res = await a.request("/v1/mfa/recover", {
@@ -2292,7 +2330,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       body: JSON.stringify({ email: "o@example.test", code: codes[0] }),
     });
     expect(res.status).toBe(200);
-    const refused = await brands(b);
+    const refused = await sensitive(b);
     expect(refused.status).toBe(403);
     expect(((await refused.json()) as { error: string }).error).toBe("mfa_required");
     expect((await make(b)).status).toBe(409);
@@ -2373,8 +2411,9 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(ok.status).toBe(200);
     expect(on.has("owner")).toBe(false);
     expect(await remaining("owner")).toBe(0);
-    // The code switched the app off and nothing else: the Owner is refused until a new app is set up.
-    expect((await app.request(`/v1/orgs/${org.id}/brands`, { headers: { authorization: "Bearer owner" } })).status).toBe(403);
+    // The code switched the app off and nothing else: the Owner is refused a sensitive act until a new app is set up.
+    const key = await app.request(`/v1/orgs/${org.id}/byok/fal`, { method: "PUT", headers: { authorization: "Bearer owner", "content-type": "application/json" }, body: "{}" });
+    expect(key.status).toBe(403);
     expect((await store.listAuditEvents(org.id)).map((e) => e.action)).toContain("mfa.recovery_code_used");
 
     // The fifth try of the hour was the good one. The next is refused, even with a good code.
