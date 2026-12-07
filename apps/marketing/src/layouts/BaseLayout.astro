@@ -139,8 +139,22 @@ const footerGroups = [
               <span class="centred-label">Get started</span>
             </a>
             {/* Signed in, one action is left: the workspace, in the place and the look of "Get started" (owner, 07-12-2026). */}
-            <a href={signInUrl} class:list={["when-signed-in btn !h-11 !px-4 !text-[15px] xl:!h-9 xl:!px-3.5 xl:!text-[14px]", darkHero ? "btn-chalk" : "btn-ink"]}>
+            <a href={signInUrl} class:list={["when-signed-in btn hidden !h-11 !px-4 !text-[15px] sm:inline-flex xl:!h-9 xl:!px-3.5 xl:!text-[14px]", darkHero ? "btn-chalk" : "btn-ink"]}>
               <span class="centred-label">Open workspace</span>
+            </a>
+            {/* On a phone the words took half the bar, so a round profile mark stands in for them (owner, 07-12-2026). */}
+            <a
+              href={signInUrl}
+              aria-label="Open workspace"
+              class:list={[
+                "when-signed-in flex h-11 w-11 items-center justify-center rounded-full transition-colors sm:hidden",
+                darkHero ? "bg-[#FBFAF7] text-[#191B19] active:bg-[#E9E6DF]" : "bg-[#191B19] text-[#FBFAF7] active:bg-[#2E2F2B]",
+              ]}
+            >
+              <svg class="h-[18px] w-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="8" r="4" />
+                <path d="M4 20c0-3.6 3.6-6 8-6s8 2.4 8 6" />
+              </svg>
             </a>
 
             <div class="xl:hidden" data-menu>
