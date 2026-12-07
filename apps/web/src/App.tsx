@@ -45,6 +45,7 @@ import { Separator } from "@/components/ui/separator";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SyntheticAdPreview } from "@/components/SyntheticAdPreview";
+import { ClosedWorkspace, ClosedWorkspaceRow, type ClosedOrg } from "@/components/ClosedWorkspace";
 import { ConnectApp } from "@/components/ConnectApp";
 import { clearMfaSetupAsked, MfaSetup, mfaSetupAsked } from "@/components/MfaSetup";
 import { ChangeKindPicker, changeKindLabel, changePoints } from "@/components/ChangeKinds";
@@ -281,6 +282,8 @@ const ACTIVITY_LABELS: Record<string, string> = {
   "export.create": "Export made",
   "export.download": "Export downloaded",
   "auth.sign_in": "Signed in",
+  "org.close": "Workspace deleted",
+  "org.restore": "Workspace restored",
   "brand.create": "Brand added",
   "product.create": "Product added",
   "brand_fact.add": "Fact added",
@@ -468,6 +471,10 @@ export function App() {
   const [liveConfig] = useState(() => readLiveAuthConfig());
   const [accessToken, setAccessToken] = useState<string | null>(() => getStoredAccessToken());
   const [activeOrgId, setActiveOrgId] = useState<string | null>(null);
+  const [activeOrgSlug, setActiveOrgSlug] = useState<string | null>(null);
+  const [closedOrgs, setClosedOrgs] = useState<ClosedOrg[]>([]);
+  const [deleteAsked, setDeleteAsked] = useState(false);
+  const [deleteNote, setDeleteNote] = useState<string | null>(null);
   const [authStatusNote, setAuthStatusNote] = useState<string | null>(() =>
     liveConfig && !getStoredAccessToken() && hasInviteToken()
       ? "You have an invite. Sign in or sign up with the invited email address to join."
@@ -606,12 +613,16 @@ export function App() {
           }
           if (isStale()) return;
         }
-        const { orgs } = await api.listOrgs();
+        const { orgs, closed = [] } = await api.listOrgs();
         if (isStale()) return;
+        setClosedOrgs(closed);
         const wantedOrgId = joinedOrgId ?? readOrgId();
         let firstOrgId = orgs.find((o) => o.id === wantedOrgId)?.id ?? orgs[0]?.id;
+        // A person whose only workspace is deleted chooses what comes next. No new workspace is made for them.
+        if (!firstOrgId && closed.length > 0) return;
+        let created: Awaited<ReturnType<typeof api.createOrg>> | undefined;
         if (!firstOrgId) {
-          const created = await api.createOrg(
+          created = await api.createOrg(
             "My Studio",
             `studio-${Math.random().toString(36).slice(2, 8)}`,
           );
@@ -619,6 +630,7 @@ export function App() {
         }
         if (isStale()) return;
         setActiveOrgId(firstOrgId);
+        setActiveOrgSlug(orgs.find((o) => o.id === firstOrgId)?.slug ?? created?.org.slug ?? null);
         const [
           brandRes,
           prodRes,
@@ -1031,6 +1043,8 @@ export function App() {
     setMfaOn(null);
     setAccessToken(null);
     setActiveOrgId(null);
+    setActiveOrgSlug(null);
+    setClosedOrgs([]);
     setBrands([]);
     setActiveBrandId("");
     setProducts([]);
@@ -1975,6 +1989,34 @@ export function App() {
 
   const signedInManager = Boolean(liveConfig && accessToken && (yourRole === "owner" || yourRole === "admin"));
 
+  // After each of these the page loads again, so every list comes from the server as it now is.
+  async function handleDeleteWorkspace() {
+    if (!liveConfig || !accessToken || !activeOrgId || !activeOrgSlug) return;
+    try {
+      await new PapaApiClient(liveConfig.apiUrl, accessToken).closeOrg(activeOrgId, activeOrgSlug);
+      window.location.reload();
+    } catch {
+      setDeleteNote("That did not work. Try again.");
+    }
+  }
+  async function handleRestoreWorkspace(org: ClosedOrg) {
+    if (!liveConfig || !accessToken) return;
+    await new PapaApiClient(liveConfig.apiUrl, accessToken).restoreOrg(org.id);
+    rememberOrgId(org.id);
+    window.location.reload();
+  }
+  async function handleRemoveWorkspace(org: ClosedOrg) {
+    if (!liveConfig || !accessToken) return;
+    await new PapaApiClient(liveConfig.apiUrl, accessToken).removeClosedOrg(org.id, org.slug);
+    window.location.reload();
+  }
+  async function handleStartNewWorkspace() {
+    if (!liveConfig || !accessToken) return;
+    const made = await new PapaApiClient(liveConfig.apiUrl, accessToken).createOrg("My Studio", `studio-${Math.random().toString(36).slice(2, 8)}`);
+    rememberOrgId(made.org.id);
+    window.location.reload();
+  }
+
   const [devicesNote, setDevicesNote] = useState<string | null>(null);
   async function handleForgetDevices() {
     if (!liveConfig || !accessToken) return;
@@ -2245,6 +2287,22 @@ export function App() {
               }
             : undefined
         }
+        onSignOut={() => {
+          clearStoredAccessToken();
+          clearMfaSetupAsked();
+          endCognitoSession(liveConfig);
+        }}
+      />
+    );
+  }
+
+  if (liveConfig && accessToken && !activeOrgId && closedOrgs.length > 0) {
+    return (
+      <ClosedWorkspace
+        orgs={closedOrgs}
+        onRestore={handleRestoreWorkspace}
+        onRemove={handleRemoveWorkspace}
+        onStartNew={handleStartNewWorkspace}
         onSignOut={() => {
           clearStoredAccessToken();
           clearMfaSetupAsked();
@@ -3787,6 +3845,56 @@ export function App() {
                 ))}
               </div>
             </div>
+            {liveConfig && accessToken && activeOrgId && (yourRole === "owner" || closedOrgs.length > 0) && (
+              <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-5">
+                <div>
+                  <h2 className="text-[17px] font-medium tracking-[-0.01em]">Delete workspace</h2>
+                  <p className="text-[13px] text-muted-foreground">
+                    A deleted workspace closes for everyone at once. Papa. keeps it for 30 days, so an Owner can restore it. Then it is removed for good.
+                  </p>
+                </div>
+                <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card">
+                  {yourRole === "owner" && (
+                    <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 p-3.5">
+                      <div className="min-w-0">
+                        <p className="text-[14px] font-medium">This workspace</p>
+                        <p className="text-[13px] text-muted-foreground" role={deleteNote || deleteAsked ? "status" : undefined}>
+                          {deleteNote ??
+                            (deleteAsked
+                              ? "People, AI apps and review links lose access now. Provider keys are removed now."
+                              : "Every brand, ad, photo and export in it.")}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        {deleteAsked ? (
+                          <>
+                            <Button variant="secondary" onClick={() => setDeleteAsked(false)}>
+                              Keep it
+                            </Button>
+                            <Button variant="destructive" onClick={() => void handleDeleteWorkspace()}>
+                              Delete workspace
+                            </Button>
+                          </>
+                        ) : (
+                          <Button
+                            variant="destructive"
+                            onClick={() => {
+                              setDeleteNote(null);
+                              setDeleteAsked(true);
+                            }}
+                          >
+                            Delete
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  {closedOrgs.map((org) => (
+                    <ClosedWorkspaceRow key={org.id} org={org} onRestore={handleRestoreWorkspace} onRemove={handleRemoveWorkspace} />
+                  ))}
+                </div>
+              </div>
+            )}
           </section>
         )}
       </main>

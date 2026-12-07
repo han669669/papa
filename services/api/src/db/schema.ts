@@ -6,6 +6,8 @@ export const organisations = pgTable("organisations", {
   slug: text("slug").notNull().unique(),
   planTier: text("plan_tier").notNull().default("byok"),
   status: text("status").notNull().default("active"),
+  closedAt: timestamp("closed_at", { withTimezone: true }),
+  closedBy: text("closed_by"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 

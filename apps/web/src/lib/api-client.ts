@@ -396,7 +396,24 @@ export class PapaApiClient {
   }
 
   listOrgs() {
-    return this.request<{ orgs: Array<{ id: string; name: string; slug: string; role: string }> }>("/v1/orgs");
+    return this.request<{
+      orgs: Array<{ id: string; name: string; slug: string; role: string }>;
+      closed?: Array<{ id: string; name: string; slug: string; removeAfter: string }>;
+    }>("/v1/orgs");
+  }
+
+  /** Deletes a workspace: closed at once, kept for 30 days. */
+  closeOrg(orgId: string, confirmSlug: string) {
+    return this.request<{ ok: true; removeAfter: string }>(`/v1/orgs/${orgId}`, { method: "DELETE", body: JSON.stringify({ confirmSlug }) });
+  }
+
+  restoreOrg(orgId: string) {
+    return this.request<{ ok: true }>(`/v1/orgs/${orgId}/restore`, { method: "POST" });
+  }
+
+  /** Removes a deleted workspace for good, before its 30 days end. */
+  removeClosedOrg(orgId: string, confirmSlug: string) {
+    return this.request<{ ok: true }>(`/v1/orgs/${orgId}/closed`, { method: "DELETE", body: JSON.stringify({ confirmSlug }) });
   }
 
   createOrg(name: string, slug: string) {

@@ -916,6 +916,11 @@ function handler(event) {
       schedule: events.Schedule.rate(Duration.days(1)),
       targets: [new eventTargets.LambdaFunction(passwordResetFunction, { event: events.RuleTargetInput.fromObject({ prune: true }) })],
     });
+    // A deleted workspace is kept 30 days. The API function holds the rights to its files, so it removes it.
+    new events.Rule(this, "ClosedWorkspaceRemovalSchedule", {
+      schedule: events.Schedule.rate(Duration.days(1)),
+      targets: [new eventTargets.LambdaFunction(apiFunction, { event: events.RuleTargetInput.fromObject({ removeClosedOrgs: true }) })],
+    });
     // A sign-in that could not be queued for Activity still lets the person in; the function logs this word.
     const signInNotQueued = new logs.MetricFilter(this, "SignInNotQueuedFilter", {
       logGroup: passwordResetLogs,
@@ -1157,6 +1162,7 @@ function handler(event) {
     new CfnOutput(this, "DbClusterArn", { value: dbClusterArn });
     new CfnOutput(this, "DbSecretArn", { value: dbSecretArn });
     new CfnOutput(this, "MediaBucketName", { value: mediaBucket.bucketName });
+    new CfnOutput(this, "ApiFunctionName", { value: apiFunction.functionName });
     new CfnOutput(this, "PixelFunctionName", { value: pixelFunction.functionName });
     new CfnOutput(this, "PasswordResetFunctionName", { value: passwordResetFunction.functionName });
     new CfnOutput(this, "RenderQueueUrl", { value: renderQueue.queueUrl });

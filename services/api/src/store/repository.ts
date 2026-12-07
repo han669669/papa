@@ -81,6 +81,20 @@ export interface OrgRecord {
   createdAt: string;
 }
 
+type Tx = Parameters<Parameters<PapaDb["transaction"]>[0]>[0];
+
+export interface ClosedOrgRecord {
+  id: string;
+  name: string;
+  slug: string;
+  closedAt: string;
+  removeAfter: string;
+}
+
+/** A closed workspace is kept this long, then removed for good. The row rule in migration 0016 names the same days. */
+export const ORG_KEEP_DAYS = 30;
+const ORG_KEEP_MS = ORG_KEEP_DAYS * 24 * 60 * 60 * 1000;
+
 export interface MembershipRecord {
   orgId: string;
   userSub: string;
@@ -804,7 +818,21 @@ export interface PapaStore {
     batchId: string | null,
   ): Promise<Record<string, unknown>>;
   collectOrgMediaKeys(orgId: string): Promise<string[]>;
+  /**
+   * Closes a workspace: nobody can open it, its provider keys are removed at once, and it is kept for
+   * 30 days. Only an Owner can, and only with the workspace's slug.
+   */
+  closeOrg(orgId: string, actorSub: string, confirmSlug: string): Promise<{ ok: true; removeAfter: string } | { ok: false; reason: string }>;
+  /** The closed workspaces this person is an Owner of, with the day each is removed for good. */
+  listClosedOrgs(userSub: string): Promise<ClosedOrgRecord[]>;
+  /** Opens a closed workspace again. Only an Owner can, and only inside the 30 days. */
+  restoreOrg(orgId: string, actorSub: string): Promise<boolean>;
+  /** Removes a closed workspace for good, before its 30 days end. Only an Owner can, and only with the slug. */
   deleteOrg(orgId: string, actorSub: string, confirmSlug: string): Promise<{ ok: true } | { ok: false; reason: string }>;
+  /** The workspaces closed for more than 30 days, of every person. At most 50 a call. */
+  listOrgsPastKeep(): Promise<string[]>;
+  /** Removes one workspace for good, only if it is still closed and its 30 days are over. */
+  removeExpiredOrg(orgId: string): Promise<boolean>;
 
   listAuditEvents(orgId: string, limit?: number): Promise<AuditEventRecord[]>;
   /** Writes "Signed in" to Activity of each workspace the person is in. */
@@ -850,6 +878,8 @@ export interface PapaStore {
  */
 export class MemoryPapaStore implements PapaStore {
   private orgs = new Map<string, Omit<OrgRecord, "role">>();
+  /** The closed workspaces, with the moment each was closed. */
+  private closedOrgs = new Map<string, number>();
   private memberships: MembershipRecord[] = [];
   /** Per removed person: the invites that existed at the removal. None of them can bring the person back. */
   private barredInvites = new Map<string, Set<string>>();
@@ -1008,6 +1038,7 @@ export class MemoryPapaStore implements PapaStore {
   }
 
   async getMembership(orgId: string, userSub: string): Promise<MembershipRecord | null> {
+    if (this.closedOrgs.has(orgId)) return null;
     return (
       this.memberships.find((m) => m.orgId === orgId && m.userSub === userSub && m.status === "active") ?? null
     );
@@ -1018,7 +1049,7 @@ export class MemoryPapaStore implements PapaStore {
     for (const m of this.memberships) {
       if (m.userSub === userSub && m.status === "active") {
         const org = this.orgs.get(m.orgId);
-        if (org) out.push({ ...org, role: m.role });
+        if (org && !this.closedOrgs.has(org.id)) out.push({ ...org, role: m.role });
       }
     }
     return out;
@@ -1696,7 +1727,7 @@ export class MemoryPapaStore implements PapaStore {
   async acceptInvite(rawToken: string, userSub: string, verifiedEmail: string): Promise<InviteAcceptance> {
     const hash = hashShareToken(rawToken);
     const invite = this.invitesList.find(
-      (i) => i.tokenHash === hash && i.status === "pending" && new Date(i.expiresAt).getTime() > Date.now(),
+      (i) => !this.closedOrgs.has(i.orgId) && i.tokenHash === hash && i.status === "pending" && new Date(i.expiresAt).getTime() > Date.now(),
     );
     if (!invite) return null;
     if (invite.email !== verifiedEmail.trim().toLowerCase()) return "email_mismatch";
@@ -1773,7 +1804,7 @@ export class MemoryPapaStore implements PapaStore {
   async getPublicShareView(rawToken: string): Promise<PublicShareView | null> {
     const hash = hashShareToken(rawToken);
     const share = this.sharesList.find(
-      (s) => s.tokenHash === hash && s.status === "active" && new Date(s.expiresAt).getTime() > Date.now(),
+      (s) => !this.closedOrgs.has(s.orgId) && s.tokenHash === hash && s.status === "active" && new Date(s.expiresAt).getTime() > Date.now(),
     );
     if (!share) return null;
     const batch = this.batches.find((b) => b.orgId === share.orgId && b.id === share.batchId);
@@ -1813,7 +1844,7 @@ export class MemoryPapaStore implements PapaStore {
   ): Promise<CreativeRecord | "stale" | "view_only" | null> {
     const hash = hashShareToken(rawToken);
     const share = this.sharesList.find(
-      (s) => s.tokenHash === hash && s.status === "active" && new Date(s.expiresAt).getTime() > Date.now(),
+      (s) => !this.closedOrgs.has(s.orgId) && s.tokenHash === hash && s.status === "active" && new Date(s.expiresAt).getTime() > Date.now(),
     );
     if (!share) return null;
     if (!share.canApprove) return "view_only";
@@ -1921,9 +1952,68 @@ export class MemoryPapaStore implements PapaStore {
     confirmSlug: string,
   ): Promise<{ ok: true } | { ok: false; reason: string }> {
     const org = this.orgs.get(orgId);
-    if (!org) return { ok: false, reason: "Organisation not found." };
+    if (!org || !this.closedOrgs.has(orgId)) return { ok: false, reason: "Organisation not found." };
     if (this.activeRole(orgId, actorSub) !== "owner") return { ok: false, reason: "forbidden" };
     if (org.slug !== confirmSlug) return { ok: false, reason: "confirmSlug does not match organisation slug." };
+    this.dropOrg(orgId);
+    return { ok: true };
+  }
+
+  async closeOrg(
+    orgId: string,
+    actorSub: string,
+    confirmSlug: string,
+  ): Promise<{ ok: true; removeAfter: string } | { ok: false; reason: string }> {
+    const org = this.orgs.get(orgId);
+    if (!org || this.closedOrgs.has(orgId)) return { ok: false, reason: "Organisation not found." };
+    if (this.activeRole(orgId, actorSub) !== "owner") return { ok: false, reason: "forbidden" };
+    if (org.slug !== confirmSlug) return { ok: false, reason: "confirmSlug does not match organisation slug." };
+    const at = Date.now();
+    this.closedOrgs.set(orgId, at);
+    org.status = "closed";
+    for (const k of Array.from(this.byok.keys())) {
+      if (k.startsWith(`${orgId}:`)) this.byok.delete(k);
+    }
+    this.logAudit(orgId, "org.close", "organisation", orgId, "ok", { actorSub });
+    return { ok: true, removeAfter: new Date(at + ORG_KEEP_MS).toISOString() };
+  }
+
+  async listClosedOrgs(userSub: string): Promise<ClosedOrgRecord[]> {
+    const out: ClosedOrgRecord[] = [];
+    for (const [orgId, at] of this.closedOrgs) {
+      const org = this.orgs.get(orgId);
+      if (!org || this.activeRole(orgId, userSub) !== "owner") continue;
+      out.push({ id: org.id, name: org.name, slug: org.slug, closedAt: new Date(at).toISOString(), removeAfter: new Date(at + ORG_KEEP_MS).toISOString() });
+    }
+    return out;
+  }
+
+  async restoreOrg(orgId: string, actorSub: string): Promise<boolean> {
+    const org = this.orgs.get(orgId);
+    const closedAt = this.closedOrgs.get(orgId);
+    if (!org || closedAt === undefined || this.activeRole(orgId, actorSub) !== "owner") return false;
+    // After its 30 days a workspace belongs to the daily removal, which may have taken its files already.
+    if (closedAt <= Date.now() - ORG_KEEP_MS) return false;
+    this.closedOrgs.delete(orgId);
+    org.status = "active";
+    this.logAudit(orgId, "org.restore", "organisation", orgId, "ok", { actorSub });
+    return true;
+  }
+
+  async listOrgsPastKeep(): Promise<string[]> {
+    const cut = Date.now() - ORG_KEEP_MS;
+    return [...this.closedOrgs].filter(([, at]) => at < cut).map(([orgId]) => orgId).slice(0, 50);
+  }
+
+  async removeExpiredOrg(orgId: string): Promise<boolean> {
+    const at = this.closedOrgs.get(orgId);
+    if (at === undefined || at >= Date.now() - ORG_KEEP_MS) return false;
+    this.dropOrg(orgId);
+    return true;
+  }
+
+  private dropOrg(orgId: string): void {
+    this.closedOrgs.delete(orgId);
     this.orgs.delete(orgId);
     this.memberships = this.memberships.filter((m) => m.orgId !== orgId);
     this.brands = this.brands.filter((b) => b.orgId !== orgId);
@@ -1931,6 +2021,7 @@ export class MemoryPapaStore implements PapaStore {
     this.facts = this.facts.filter((f) => f.orgId !== orgId);
     this.grants = this.grants.filter((g) => g.orgId !== orgId);
     this.batches = this.batches.filter((b) => b.orgId !== orgId);
+    this.jobsList = this.jobsList.filter((j) => j.orgId !== orgId);
     this.campaignsList = this.campaignsList.filter((c) => c.orgId !== orgId);
     this.changeRequestsList = this.changeRequestsList.filter((r) => r.orgId !== orgId);
     this.creativesList = this.creativesList.filter((c) => c.orgId !== orgId);
@@ -1943,8 +2034,6 @@ export class MemoryPapaStore implements PapaStore {
     for (const k of Array.from(this.byok.keys())) {
       if (k.startsWith(`${orgId}:`)) this.byok.delete(k);
     }
-    void actorSub;
-    return { ok: true };
   }
 
   async listAuditEvents(orgId: string, limit = 50): Promise<AuditEventRecord[]> {
@@ -2143,6 +2232,8 @@ export class PgPapaStore implements PapaStore {
 
   async getMembership(orgId: string, userSub: string): Promise<MembershipRecord | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
+      // A closed workspace has no members for any request: this one check shuts the web routes and the AI apps.
+      if (!(await this.orgIsOpen(tx, orgId))) return null;
       const rows = await tx
         .select()
         .from(orgMemberships)
@@ -2403,7 +2494,7 @@ export class PgPapaStore implements PapaStore {
         })
         .from(orgMemberships)
         .innerJoin(organisations, eq(organisations.id, orgMemberships.orgId))
-        .where(and(eq(orgMemberships.userSub, userSub), eq(orgMemberships.status, "active")));
+        .where(and(eq(orgMemberships.userSub, userSub), eq(orgMemberships.status, "active"), eq(organisations.status, "active")));
       return rows.map((r) => ({
         ...r,
         role: r.role as OrgRole,
@@ -3779,6 +3870,7 @@ export class PgPapaStore implements PapaStore {
       if (!invite || invite.status !== "pending" || invite.expiresAt.getTime() <= Date.now()) return null;
       if (invite.email !== verifiedEmail.trim().toLowerCase()) return "email_mismatch";
       await tx.execute(sql`SELECT set_config('app.org_id', ${invite.orgId}, true)`);
+      if (!(await this.orgIsOpen(tx, invite.orgId))) return null;
       // Two invites for one person, accepted at the same moment, run one after the other. Only one adds the membership.
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${invite.orgId}:${userSub}`}, 0))`);
       const [existing] = await tx
@@ -3940,6 +4032,7 @@ export class PgPapaStore implements PapaStore {
         return null;
       }
       await tx.execute(sql`SELECT set_config('app.org_id', ${share.orgId}, true)`);
+      if (!(await this.orgIsOpen(tx, share.orgId))) return null;
       const [batch] = await tx
         .select()
         .from(creativeBatches)
@@ -3989,6 +4082,7 @@ export class PgPapaStore implements PapaStore {
       if (!share || share.status !== "active" || share.expiresAt.getTime() <= Date.now()) return null;
       if (!share.canApprove) return "view_only";
       await tx.execute(sql`SELECT set_config('app.org_id', ${share.orgId}, true)`);
+      if (!(await this.orgIsOpen(tx, share.orgId))) return null;
       // Hold the link row until this decision commits, so a revoke cannot land between the check and the write.
       const [live] = await tx
         .select({ id: shareLinks.id })
@@ -4248,18 +4342,120 @@ export class PgPapaStore implements PapaStore {
     confirmSlug: string,
   ): Promise<{ ok: true } | { ok: false; reason: string }> {
     return withTenantTx(this.db, orgId, async (tx) => {
-      const [org] = await tx.select().from(organisations).where(eq(organisations.id, orgId)).limit(1);
-      if (!org) return { ok: false, reason: "Organisation not found." };
-      // Read the Owner rows again under the lock a role change takes. A person demoted a moment ago cannot delete.
-      const owners = await tx
-        .select({ userSub: orgMemberships.userSub })
-        .from(orgMemberships)
-        .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.status, "active"), eq(orgMemberships.role, "owner")))
-        .for("update");
-      if (!owners.some((o) => o.userSub === actorSub)) return { ok: false, reason: "forbidden" };
+      const org = await this.orgForOwner(tx, orgId, actorSub, "closed");
+      if (typeof org === "string") return { ok: false, reason: org };
       if (org.slug !== confirmSlug) return { ok: false, reason: "confirmSlug does not match organisation slug." };
       await tx.delete(organisations).where(eq(organisations.id, orgId));
       return { ok: true };
+    });
+  }
+
+  /** Reads a workspace in the wanted state for one of its Owners, under a lock, or says why not. */
+  private async orgForOwner(tx: Tx, orgId: string, actorSub: string, status: "active" | "closed") {
+    // The lock makes a close, a restore and a removal of one workspace run one after the other.
+    const [org] = await tx.select().from(organisations).where(eq(organisations.id, orgId)).limit(1).for("update");
+    if (!org || org.status !== status) return "Organisation not found.";
+    // Read the Owner rows again under the lock a role change takes. A person demoted a moment ago cannot delete.
+    const owners = await tx
+      .select({ userSub: orgMemberships.userSub })
+      .from(orgMemberships)
+      .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.status, "active"), eq(orgMemberships.role, "owner")))
+      .for("update");
+    if (!owners.some((o) => o.userSub === actorSub)) return "forbidden";
+    return org;
+  }
+
+  private async orgIsOpen(tx: Tx, orgId: string): Promise<boolean> {
+    const [org] = await tx.select({ status: organisations.status }).from(organisations).where(eq(organisations.id, orgId)).limit(1);
+    return org?.status === "active";
+  }
+
+  async closeOrg(
+    orgId: string,
+    actorSub: string,
+    confirmSlug: string,
+  ): Promise<{ ok: true; removeAfter: string } | { ok: false; reason: string }> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const org = await this.orgForOwner(tx, orgId, actorSub, "active");
+      if (typeof org === "string") return { ok: false, reason: org };
+      if (org.slug !== confirmSlug) return { ok: false, reason: "confirmSlug does not match organisation slug." };
+      const closedAt = new Date();
+      await tx.update(organisations).set({ status: "closed", closedAt, closedBy: actorSub }).where(eq(organisations.id, orgId));
+      // A key for a workspace nobody can open is only a risk. A restored workspace asks for its keys again.
+      await tx.delete(providerCredentials).where(eq(providerCredentials.orgId, orgId));
+      await tx.insert(auditEvents).values({ orgId, action: "org.close", targetType: "organisation", targetId: orgId, outcome: "ok", metadata: { actorSub } });
+      return { ok: true, removeAfter: new Date(closedAt.getTime() + ORG_KEEP_MS).toISOString() };
+    });
+  }
+
+  async listClosedOrgs(userSub: string): Promise<ClosedOrgRecord[]> {
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
+      const rows = await tx
+        .select({ id: organisations.id, name: organisations.name, slug: organisations.slug, closedAt: organisations.closedAt })
+        .from(orgMemberships)
+        .innerJoin(organisations, eq(organisations.id, orgMemberships.orgId))
+        .where(
+          and(
+            eq(orgMemberships.userSub, userSub),
+            eq(orgMemberships.status, "active"),
+            eq(orgMemberships.role, "owner"),
+            eq(organisations.status, "closed"),
+          ),
+        );
+      return rows.flatMap((r) =>
+        r.closedAt
+          ? [{ id: r.id, name: r.name, slug: r.slug, closedAt: r.closedAt.toISOString(), removeAfter: new Date(r.closedAt.getTime() + ORG_KEEP_MS).toISOString() }]
+          : [],
+      );
+    });
+  }
+
+  async restoreOrg(orgId: string, actorSub: string): Promise<boolean> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const org = await this.orgForOwner(tx, orgId, actorSub, "closed");
+      if (typeof org === "string") return false;
+      // After its 30 days a workspace belongs to the daily removal, which may have taken its files already.
+      // The database's own clock decides, the same clock the removal reads.
+      const opened = await tx
+        .update(organisations)
+        .set({ status: "active", closedAt: null, closedBy: null })
+        .where(and(eq(organisations.id, orgId), sql`${organisations.closedAt} > now() - make_interval(days => ${ORG_KEEP_DAYS}::int)`))
+        .returning({ id: organisations.id });
+      if (opened.length === 0) return false;
+      await tx.insert(auditEvents).values({ orgId, action: "org.restore", targetType: "organisation", targetId: orgId, outcome: "ok", metadata: { actorSub } });
+      return true;
+    });
+  }
+
+  async listOrgsPastKeep(): Promise<string[]> {
+    return this.db.transaction(async (tx) => {
+      // With no workspace set, the tenant rule shows no row. The rule of migration 0016 shows this step the
+      // workspaces closed for more than 30 days, and no other.
+      await tx.execute(sql`SELECT set_config('app.org_purge', 'on', true)`);
+      const rows = await tx
+        .select({ id: organisations.id })
+        .from(organisations)
+        .where(and(eq(organisations.status, "closed"), sql`${organisations.closedAt} < now() - make_interval(days => ${ORG_KEEP_DAYS}::int)`))
+        .limit(50);
+      return rows.map((r) => r.id);
+    });
+  }
+
+  async removeExpiredOrg(orgId: string): Promise<boolean> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      // The check and the removal are one statement: a workspace restored a moment ago stays.
+      const gone = await tx
+        .delete(organisations)
+        .where(
+          and(
+            eq(organisations.id, orgId),
+            eq(organisations.status, "closed"),
+            sql`${organisations.closedAt} < now() - make_interval(days => ${ORG_KEEP_DAYS}::int)`,
+          ),
+        )
+        .returning({ id: organisations.id });
+      return gone.length > 0;
     });
   }
 

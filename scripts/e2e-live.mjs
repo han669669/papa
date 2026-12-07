@@ -1034,6 +1034,90 @@ try {
     expect(listed.json.campaigns?.some((c) => c.id === campaignId), "the campaign is not in the list");
   });
 
+  await step("delete: a deleted workspace closes for the web, an AI app and a review link, an Owner restores it, and one closed for 31 days is removed for good", async () => {
+    const brief = await post("/batches", { brandId, productId, campaignId, treatment: "wild", title: "E2E deleted workspace", prompt: "A bottle on wet black stone" });
+    expect(brief.status === 201, `brief -> ${brief.status}`);
+    const share = await post("/shares", { batchId: brief.json.batch.id, label: "E2E deleted workspace", canApprove: false });
+    expect(share.status === 201, `share -> ${share.status}`);
+    const link = `${API}${share.json.reviewPath}`;
+    const grant = await post("/agent-grants", { clientIdUrl: extClientId, scopeMode: "read_only" });
+    expect(grant.status === 201, `connect the AI app -> ${grant.status}`);
+    const aiReads = () => mcp(extToken, orgId, { jsonrpc: "2.0", id: 31, method: "tools/call", params: { name: "brands_list", arguments: {} } });
+    const ways = async () => [(await get("/brands")).status, (await aiReads()).status, (await fetch(link)).status].join(" ");
+    expect((await ways()) === "200 200 200", `before the delete, the web, the AI app and the review link answer ${await ways()}`);
+    const lists = async () => (await rest(webToken, "/v1/orgs")).json();
+    const del = (id, slug, tail = "") => rest(webToken, `/v1/orgs/${id}${tail}`, { method: "DELETE", body: JSON.stringify({ confirmSlug: slug }) });
+
+    // Deleted: closed at once for every way in, and kept for 30 days.
+    const closed = await del(orgId, orgSlug);
+    expect(closed.status === 200, `delete -> ${closed.status}`);
+    const kept = (await lists()).closed?.find((o) => o.id === orgId);
+    expect(kept, "the deleted workspace is not listed for its Owner");
+    const days = (Date.parse(kept.removeAfter) - Date.parse(kept.closedAt)) / 86_400_000;
+    expect(days === 30, `the deleted workspace is kept ${days} days`);
+    expect(!(await lists()).orgs.some((o) => o.id === orgId), "the deleted workspace is still listed as open");
+    const shut = await ways();
+    expect(shut === "403 403 404", `for a deleted workspace, the web, the AI app and the review link answer ${shut}`);
+
+    // Restored: all three ways in work again, and Activity names both acts.
+    expect((await post("/restore")).status === 200, "the Owner could not restore the workspace");
+    const open = await ways();
+    expect(open === "200 200 200", `for a restored workspace, the web, the AI app and the review link answer ${open}`);
+    const acts = (await get("/audit")).json.events.map((e) => e.action);
+    expect(acts.includes("org.close") && acts.includes("org.restore"), "Activity does not name the delete and the restore");
+    expect((await post(`/agent-grants/${grant.json.grant.id}/revoke`)).status < 300, "the AI app was not switched off again");
+
+    // The daily removal: an enabled schedule calls the API function, which removes only a workspace closed for more than 30 days.
+    const fn = outputs.ApiFunctionName;
+    const fnArn = aws("lambda", "get-function-configuration", "--function-name", fn).FunctionArn;
+    const daily = (aws("events", "list-rule-names-by-target", "--target-arn", fnArn).RuleNames ?? [])
+      .map((name) => aws("events", "describe-rule", "--name", name))
+      .filter((rule) => rule.State === "ENABLED" && rule.ScheduleExpression === "rate(1 day)");
+    expect(daily.length === 1, `the daily removal schedule is not there: ${daily.length} daily rule(s) call the function`);
+    const input = aws("events", "list-targets-by-rule", "--rule", daily[0].Name).Targets?.find((target) => target.Arn === fnArn)?.Input;
+    expect(input && JSON.parse(input).removeClosedOrgs === true, "the daily schedule does not ask for the removal");
+    const removal = () => {
+      const out = path.join(tmpdir(), `papa-e2e-removal-${process.pid}.json`);
+      try {
+        const res = aws("lambda", "invoke", "--function-name", fn, "--cli-binary-format", "raw-in-base64-out", "--payload", JSON.stringify({ removeClosedOrgs: true }), out);
+        expect(!res.FunctionError, `the removal failed: ${res.FunctionError}`);
+      } finally {
+        rmSync(out, { force: true });
+      }
+    };
+    const slug = `e2e-gone-${Date.now().toString(36)}`;
+    const made = await rest(webToken, "/v1/orgs", { method: "POST", body: JSON.stringify({ name: "E2E removed", slug }) });
+    expect(made.status === 201, `second workspace -> ${made.status}`);
+    const gone = (await made.json()).org.id;
+    const lateSlug = `e2e-late-${Date.now().toString(36)}`;
+    let late;
+    try {
+      expect((await del(gone, slug)).status === 200, "the second workspace was not deleted");
+      removal();
+      expect((await lists()).closed.some((o) => o.id === gone), "the removal took a workspace deleted a moment ago");
+      inDb("app.org_id", gone, "UPDATE organisations SET closed_at = now() - interval '31 days' WHERE id = :org::uuid", [["org", gone]]);
+      removal();
+      const after = await lists();
+      expect(!after.closed.some((o) => o.id === gone), "a workspace deleted 31 days ago is still there");
+      expect(after.orgs.some((o) => o.id === orgId), "the removal took the open workspace");
+      expect((await rest(webToken, `/v1/orgs/${gone}/restore`, { method: "POST" })).status === 403, "a removed workspace was restored");
+
+      // A workspace past its 30 days cannot be restored, even before the daily removal has run.
+      late = (await (await rest(webToken, "/v1/orgs", { method: "POST", body: JSON.stringify({ name: "E2E late", slug: lateSlug }) })).json()).org.id;
+      expect((await del(late, lateSlug)).status === 200, "the third workspace was not deleted");
+      inDb("app.org_id", late, "UPDATE organisations SET closed_at = now() - interval '31 days' WHERE id = :org::uuid", [["org", late]]);
+      expect((await rest(webToken, `/v1/orgs/${late}/restore`, { method: "POST" })).status === 403, "a workspace deleted 31 days ago was restored");
+      expect((await del(late, lateSlug, "/closed")).status === 200, "the third workspace was not removed");
+    } finally {
+      // A fault above must not leave the second workspace behind: remove it now, open or closed.
+      const left = await lists();
+      for (const [id, itsSlug] of [[gone, slug], [late, lateSlug]]) {
+        if (left.orgs.some((o) => o.id === id)) await del(id, itsSlug);
+        if (left.orgs.some((o) => o.id === id) || left.closed.some((o) => o.id === id)) await del(id, itsSlug, "/closed");
+      }
+    }
+  });
+
   // Production path. It spends a few cents on the image provider, so it runs only when a key is given.
   const FAL_KEY = process.env.PAPA_E2E_FAL_KEY;
   if (FAL_KEY) {
@@ -1651,7 +1735,10 @@ try {
         if (codes.status >= 300) problems.push(`new codes -> ${codes.status}`);
         res = await remove();
       }
-      if (res.status >= 300) problems.push(`delete workspace -> ${res.status}`);
+      // Deleted means kept for 30 days. The test leaves nothing behind: remove it for good now. A 403 may
+      // mean a step stopped with the workspace deleted already, so the removal is tried then too.
+      const gone = await rest(webToken, `/v1/orgs/${orgId}/closed`, { method: "DELETE", body: JSON.stringify({ confirmSlug: orgSlug }) });
+      if (gone.status >= 300) problems.push(`delete workspace -> ${res.status}, remove it for good -> ${gone.status}`);
     }
     for (const args of [
       extClientId && ["cognito-idp", "delete-user-pool-client", "--user-pool-id", POOL, "--client-id", extClientId],

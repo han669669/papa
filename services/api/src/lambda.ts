@@ -5,6 +5,7 @@ import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { handle } from "hono/aws-lambda";
 import { createApp } from "./app.js";
+import { isRemovalEvent, removeExpiredOrgs } from "./org-removal.js";
 import { createCognitoMfaChecker, createCognitoMfaRecovery } from "./auth/mfa.js";
 import { createKmsOAuthSealer } from "./auth/oauth.js";
 import { createAppClientReader } from "./auth/app-clients.js";
@@ -44,7 +45,7 @@ const store =
       )
     : undefined;
 
-const app = createApp({
+const config: Parameters<typeof createApp>[0] = {
   stage: process.env.PAPA_STAGE ?? "dev",
   region,
   cognitoIssuer: process.env.COGNITO_ISSUER,
@@ -187,6 +188,21 @@ const app = createApp({
           },
         }
       : undefined,
-});
+};
 
-export const handler = handle(app);
+const app = createApp(config);
+const http = handle(app);
+
+export const handler: typeof http = async (event, context) => {
+  if (isRemovalEvent(event)) {
+    if (!store) throw new Error("No database is set for the removal of closed workspaces.");
+    const removed = await removeExpiredOrgs({
+      store,
+      deleteMediaKeys: config.exportStorage ? (keys) => config.exportStorage!.deleteMediaKeys(keys) : undefined,
+      purgeSearch: config.enqueueSearchIndex ? (orgId) => config.enqueueSearchIndex!(orgId, { purgeOrg: true }) : undefined,
+    });
+    console.log(`closed_workspaces_removed ${removed}`);
+    return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
+  }
+  return http(event, context);
+};

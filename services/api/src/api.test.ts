@@ -15,7 +15,8 @@ import { buildSearchDocId, processSearchOutboxForOrg, sanitizeSearchDocument } f
 import { createTestEnvelopeVault, maskKeyHint } from "./security/kms-vault.js";
 import { renderInviteMail, type InviteMail, type MfaMail } from "./providers/mail.js";
 import type { ProductionDeps } from "./services/production.js";
-import { INVITES_PER_DAY, MemoryPapaStore, type CampaignRecord, type ChangeRequestRecord, type CreatedBatch, type CreativeRecord, type MembershipRecord, type RenderJobRecord } from "./store/repository.js";
+import { isRemovalEvent, removeExpiredOrgs } from "./org-removal.js";
+import { INVITES_PER_DAY, MemoryPapaStore, ORG_KEEP_DAYS, type CampaignRecord, type ChangeRequestRecord, type CreatedBatch, type CreativeRecord, type MembershipRecord, type RenderJobRecord } from "./store/repository.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -830,8 +831,79 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       body: JSON.stringify({ confirmSlug: "roast-co" }),
     });
     expect(okDel.status).toBe(200);
+
+    // Deleted means closed and kept for 30 days: nothing opens, the provider keys are gone, no file is removed.
+    const asOwner = (method: string, path: string, body?: unknown) =>
+      app.request(`https://api.example.test${path}`, {
+        method,
+        headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    type Listed = { orgs: Array<{ id: string }>; closed: Array<{ id: string; closedAt: string; removeAfter: string }> };
+    const listed = async () => (await (await asOwner("GET", "/v1/orgs")).json()) as Listed;
+    const one = `/v1/orgs/${org.id}`;
+    const closedNow = await listed();
+    expect(closedNow.orgs).toEqual([]);
+    expect(closedNow.closed.map((o) => o.id)).toEqual([org.id]);
+    expect(Date.parse(closedNow.closed[0]!.removeAfter) - Date.parse(closedNow.closed[0]!.closedAt)).toBe(ORG_KEEP_DAYS * 24 * 3600_000);
+    expect((await asOwner("GET", `${one}/brands`)).status).toBe(403);
+    expect((await asOwner("DELETE", one, { confirmSlug: "roast-co" })).status).toBe(403);
+    expect((await app.request(`https://api.example.test/r/${viewOnly.token}`)).status).toBe(404);
+    expect(await store.listByokKeys(org.id)).toEqual([]);
+    expect(deletedMedia).toEqual([]);
+    const removal = { store, deleteMediaKeys: async (keys: string[]) => void deletedMedia.push(...keys) };
+    expect(await removeExpiredOrgs(removal)).toBe(0);
+
+    // Only an Owner of that closed workspace opens it again; then all is as it was, with both acts in Activity.
+    expect((await app.request(`https://api.example.test${one}/restore`, { method: "POST", headers: { authorization: "Bearer stranger" } })).status).toBe(401);
+    expect(await store.restoreOrg(org.id, "sub-stranger")).toBe(false);
+    expect((await asOwner("POST", `${one}/restore`)).status).toBe(200);
+    expect((await asOwner("POST", `${one}/restore`)).status).toBe(403);
+    expect((await listed()).orgs.map((o) => o.id)).toEqual([org.id]);
+    expect((await asOwner("GET", `${one}/brands`)).status).toBe(200);
+    expect((await app.request(`https://api.example.test/r/${viewOnly.token}`)).status).toBe(200);
+    const acts = (await store.listAuditEvents(org.id)).map((ev) => ev.action);
+    expect(acts.slice(0, 2)).toEqual(["org.restore", "org.close"]);
+    // An open workspace cannot be removed for good in one step.
+    expect((await asOwner("DELETE", `${one}/closed`, { confirmSlug: "roast-co" })).status).toBe(403);
+
+    // The daily removal takes a workspace only after its 30 days, with its files.
+    expect((await asOwner("DELETE", one, { confirmSlug: "roast-co" })).status).toBe(200);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + ORG_KEEP_DAYS * 24 * 3600_000 - 60_000);
+      expect(await removeExpiredOrgs(removal)).toBe(0);
+      expect(await store.removeExpiredOrg(org.id)).toBe(false);
+      expect(deletedMedia).toEqual([]);
+      vi.setSystemTime(Date.now() + 120_000);
+      // Past its 30 days it cannot be restored. A fault with the files leaves it for the next day.
+      expect((await asOwner("POST", `${one}/restore`)).status).toBe(403);
+      await expect(removeExpiredOrgs({ store, deleteMediaKeys: async () => Promise.reject(new Error("storage")) })).rejects.toThrow("storage");
+      expect(await store.listOrgsPastKeep()).toEqual([org.id]);
+      expect(await removeExpiredOrgs(removal)).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
     expect(deletedMedia).toContain(exportBody.export.artifactKey);
     expect(deletedMedia).toContain(updatedCreatives[0]?.mediaKey);
+    expect(await listed()).toEqual({ orgs: [], closed: [] });
+    expect((await asOwner("POST", `${one}/restore`)).status).toBe(403);
+
+    // An Owner can skip the wait: a closed workspace is removed for good at once, with the slug.
+    const second = ((await (await asOwner("POST", "/v1/orgs", { name: "Second", slug: "second-co" })).json()) as { org: { id: string } }).org;
+    const gone = `/v1/orgs/${second.id}`;
+    expect((await asOwner("DELETE", gone, { confirmSlug: "second-co" })).status).toBe(200);
+    expect((await asOwner("DELETE", `${gone}/closed`, { confirmSlug: "wrong-slug" })).status).toBe(400);
+    expect((await asOwner("DELETE", `${gone}/closed`, { confirmSlug: "second-co" })).status).toBe(200);
+    expect(await listed()).toEqual({ orgs: [], closed: [] });
+
+    // The database file: one figure for the days, and a rule that only reads.
+    const recoverySql = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "db/migrations/0016_workspace_recovery.sql"), "utf8");
+    expect(recoverySql).toContain(`closed_at < now() - interval '${ORG_KEEP_DAYS} days'`);
+    expect(recoverySql.match(/CREATE POLICY[^;]*/g)).toEqual([expect.stringContaining("FOR SELECT")]);
+    expect(isRemovalEvent({ removeClosedOrgs: true })).toBe(true);
+    expect(isRemovalEvent({ removeClosedOrgs: true, requestContext: {} })).toBe(false);
+    expect(isRemovalEvent({ body: '{"removeClosedOrgs":true}', requestContext: {} })).toBe(false);
   });
 
   it("supports visual references with product-lock QA, transactional search outbox, and cross-tenant search isolation", async () => {
@@ -1497,6 +1569,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(snapshot.changeRequests.length).toBe(4);
     const pack = (await store.buildExportBundle(org.id, "batch_pack", mine.second.batch.id)) as { changeRequests: ChangeRequestRecord[] };
     expect(pack.changeRequests).toEqual([]);
+    expect((await store.closeOrg(org.id, "user-a", "change-studio")).ok).toBe(true);
     expect((await store.deleteOrg(org.id, "user-a", "change-studio")).ok).toBe(true);
     expect(await store.listChangeRequests(org.id)).toEqual([]);
 
@@ -1922,7 +1995,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect((await call("PATCH", `${base}/members/user-viewer`, "owner-token", { role: "member" })).status).toBe(200);
 
     // Only a person who is an Owner at that moment deletes the workspace.
-    expect(await store.deleteOrg(org.id, "user-admin", "team-studio")).toEqual({ ok: false, reason: "forbidden" });
+    expect(await store.closeOrg(org.id, "user-admin", "team-studio")).toEqual({ ok: false, reason: "forbidden" });
 
     // A removed person cannot come back with an older open link.
     people["again-token"] = { sub: "user-again", email: "again@example.test" };
