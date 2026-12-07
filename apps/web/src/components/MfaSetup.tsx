@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import qrcode from "qrcode-generator";
 import { Logo } from "@/components/Logo";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ApiRequestError, SIGN_IN_SETTINGS_SCOPE } from "@/lib/api-client";
@@ -411,7 +412,7 @@ function RecoveryCodes(props: { codes: string[] | null; failed: boolean; onRetry
             </p>
           )}
           <label className="mt-6 flex min-h-11 cursor-pointer items-center gap-3 text-sm text-foreground">
-            <input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} className="h-5 w-5 accent-[#1F7A7E]" />
+            <Checkbox checked={saved} onCheckedChange={setSaved} className="size-5" />
             I saved these codes
           </label>
           <Button className="mt-4" disabled={!saved} onClick={props.onDone}>

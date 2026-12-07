@@ -3,6 +3,7 @@ import { readLiveAuthConfig } from "./lib/api-client.js";
 import type { ChangeCategory } from "@papa/domain";
 import { ChangeKindPicker, changePoints } from "@/components/ChangeKinds";
 import { Logo } from "@/components/Logo";
+import { Textarea } from "@/components/ui/textarea";
 
 type Decision = "approved" | "changes_requested";
 
@@ -262,7 +263,7 @@ export function ReviewPage({ token }: { token: string }) {
             <p className="text-[14px] text-[#6B6D66]">What is it about?</p>
             <ChangeKindPicker value={kinds} onChange={setKinds} />
             <label htmlFor="review-note" className="block pt-1 text-[14px] text-[#6B6D66]">What should change?</label>
-            <textarea
+            <Textarea
               id="review-note"
               value={note}
               onChange={(event) => setNote(event.target.value)}
@@ -270,7 +271,7 @@ export function ReviewPage({ token }: { token: string }) {
               rows={3}
               autoFocus
               required={kinds.length === 0}
-              className="block w-full rounded-2xl border border-[#E6E3DB] bg-white p-3 text-[16px] outline-none focus-visible:border-[#191B19]"
+              className="block max-h-none min-h-24 rounded-2xl border-[#E6E3DB] bg-white p-3 text-[16px] leading-6 text-[#191B19]"
             />
             <div className="grid grid-cols-2 gap-2">
               <button
