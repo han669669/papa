@@ -480,7 +480,8 @@ export function App() {
   // screen shows. A set-up that left for the sign-in service comes back to it.
   const [needsMfa, setNeedsMfa] = useState(mfaSetupAsked);
   // Null until the server has said. False: ask for the app before the person types a key or an invite.
-  const [mfaOn, setMfaOn] = useState<boolean | null>(null);
+  // "unknown": the server could not say.
+  const [mfaOn, setMfaOn] = useState<boolean | "unknown" | null>(null);
   // The authenticator app is on but the person has no recovery code left: they get new ones before the workspace.
   const [needsCodes, setNeedsCodes] = useState(false);
   const [codesLeft, setCodesLeft] = useState<number | null>(null);
@@ -638,15 +639,23 @@ export function App() {
               setInvites(res.invites);
               setYourRole(res.yourRole);
               if (res.yourRole !== "owner" && res.yourRole !== "admin") return;
-              void api
-                .countRecoveryCodes()
-                .then(({ remaining, on }) => {
-                  if (isStale()) return;
-                  setCodesLeft(remaining);
-                  setMfaOn(on);
-                  if (on && remaining === 0) setNeedsCodes(true);
-                })
-                .catch(() => undefined);
+              // A busy stage gets two more tries. With no answer the key and invite forms stay away.
+              const readApp = (triesLeft: number): Promise<void> =>
+                api
+                  .countRecoveryCodes()
+                  .then(({ remaining, on }) => {
+                    if (isStale()) return;
+                    setCodesLeft(remaining);
+                    setMfaOn(on);
+                    if (on && remaining === 0) setNeedsCodes(true);
+                  })
+                  .catch(async () => {
+                    if (isStale()) return;
+                    if (triesLeft === 0) return setMfaOn("unknown");
+                    await new Promise((resolve) => setTimeout(resolve, 1500));
+                    return readApp(triesLeft - 1);
+                  });
+              void readApp(2);
             })
             .catch(() => {
               // Without the answer the role stays the least one, so a busy stage gets two more tries.
@@ -785,6 +794,12 @@ export function App() {
       } catch {
         if (!cancelled) {
           clearStoredAccessToken();
+          // The set-up belongs to this person's attempt: the next person in this tab must not meet it.
+          clearMfaSetupAsked();
+          setNeedsMfa(false);
+          setNeedsCodes(false);
+          setCodesLeft(null);
+          setMfaOn(null);
           setAccessToken(null);
           setActiveOrgId(null);
           setAuthStatusNote("You were signed out. Sign in again.");
@@ -1903,7 +1918,15 @@ export function App() {
   const shownInviteRole: MemberRole = canManage(yourRole, inviteRole) ? inviteRole : "member";
 
   // An Owner or Admin with no authenticator app yet. The server refuses these acts too; this asks before they type.
-  const needsApp = Boolean(liveConfig && accessToken && mfaOn === false && (yourRole === "owner" || yourRole === "admin"));
+  // Until the server has said, neither the forms nor the ask show: a key typed now could be lost to the set-up.
+  const signedInManager = Boolean(liveConfig && accessToken && (yourRole === "owner" || yourRole === "admin"));
+  const needsApp = signedInManager && mfaOn === false;
+  const appNotKnown = signedInManager && mfaOn !== true && mfaOn !== false;
+  const appNotKnownNote = appNotKnown ? (
+    <p className="rounded-2xl bg-card p-3.5 text-[13px] text-muted-foreground" role={mfaOn === "unknown" ? "alert" : undefined}>
+      {mfaOn === "unknown" ? "No connection. Reload the page to try again." : "One moment"}
+    </p>
+  ) : null;
 
   async function handleInvite(e: FormEvent) {
     e.preventDefault();
@@ -3413,7 +3436,8 @@ export function App() {
                   </p>
                 </div>
 
-                {needsApp ? (
+                {appNotKnownNote ??
+                (needsApp ? (
                   <AddAppFirst what="store a key" onAdd={() => setNeedsMfa(true)} />
                 ) : (
                 <div className="space-y-3">
@@ -3473,7 +3497,7 @@ export function App() {
                     </div>
                   </div>
                 </div>
-                )}
+                ))}
 
                 <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card">
                   {byok.length === 0 ? (
@@ -3570,7 +3594,7 @@ export function App() {
             </div>
             )}
 
-            {codesLeft !== null && mfaOn && accessToken && (yourRole === "owner" || yourRole === "admin") && (
+            {codesLeft !== null && mfaOn === true && accessToken && (yourRole === "owner" || yourRole === "admin") && (
               <div className="min-w-0 rounded-[20px] bg-secondary p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">
@@ -3595,10 +3619,11 @@ export function App() {
                 </p>
               </div>
 
+              {canManage(yourRole, "member") && appNotKnownNote}
               {canManage(yourRole, "member") && needsApp && (
                 <AddAppFirst what="invite a person" onAdd={() => setNeedsMfa(true)} />
               )}
-              {canManage(yourRole, "member") && !needsApp && (
+              {canManage(yourRole, "member") && !needsApp && !appNotKnown && (
                 <form onSubmit={(e) => void handleInvite(e)} className="flex min-w-0 flex-col gap-2 sm:flex-row">
                   <Input
                     type="email"

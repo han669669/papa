@@ -2170,7 +2170,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const end = await send("owner", "DELETE", "", { confirmSlug: "mine" });
     expect(((await end.json()) as { error: string }).error).toBe("mfa_required");
     expect(await store.listByokKeys(org.id)).toHaveLength(0);
-    expect(await store.listAgentGrants(org.id)).toHaveLength(1);
+    expect((await store.listAgentGrants(org.id)).filter((g) => g.status === "active")).toHaveLength(1);
     expect(await store.listInvites(org.id)).toHaveLength(0);
     expect((await store.getMembership(org.id, "member"))?.role).toBe("member");
 
@@ -2180,6 +2180,11 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(write.status).toBe(201);
     expect((await get("owner", `/v1/orgs/${org.id}/byok`)).status).toBe(200);
     expect((await get("owner", `/v1/orgs/${org.id}/members`)).status).toBe(200);
+    // Taking access away needs no app: disconnect an AI app, then put it back for the checks below.
+    const [connected] = await store.listAgentGrants(org.id);
+    expect((await send("admin", "POST", `/agent-grants/${connected!.id}/revoke`)).status).toBe(200);
+    expect(await store.findActiveAgentGrant(org.id, APP)).toBeNull();
+    await store.createAgentGrant(org.id, "owner", { clientIdUrl: APP, scopeMode: "owner_equivalent" });
     // A Member's refusal is about the role, not the app.
     expect(((await (await key("member")).json()) as { error: string }).error).toBe("forbidden");
     // An Admin may leave with no set-up.
