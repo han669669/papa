@@ -51,12 +51,30 @@ export function renderInviteMail(mail: InviteMail): { subject: string; text: str
 export type MfaMail =
   | { kind: "inbox_code"; to: string; code: string; link: string }
   | { kind: "app_added"; to: string; link: string }
-  | { kind: "undo_link"; to: string; link: string };
+  | { kind: "undo_link"; to: string; link: string }
+  | { kind: "act_code"; to: string; code: string };
 
 /** Sends it. It resolves to false when the mail was not handed to the mail service. */
 export type MfaMailer = (mail: MfaMail) => Promise<boolean>;
 
 export function renderMfaMail(mail: MfaMail): { subject: string; text: string; html: string } {
+  if (mail.kind === "act_code") {
+    const lines = [
+      `Your Papa. code is ${mail.code}. It works for 10 minutes.`,
+      "Somebody signed in to your Papa. account on a new device and wants to change keys, AI apps or people.",
+    ];
+    const quiet = 'Not you? Do not share the code. Set a new password with "Forgot your password?" on the sign-in page.';
+    return {
+      subject: `${mail.code} is your Papa. code`,
+      text: [...lines, "", quiet].join("\n"),
+      html: [
+        '<div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;font-size:16px;line-height:1.5;color:#191B19">',
+        ...lines.map((line) => `<p>${escapeHtml(line)}</p>`),
+        `<p style="color:#5b5f5b;font-size:14px">${escapeHtml(quiet)}</p>`,
+        "</div>",
+      ].join(""),
+    };
+  }
   const notMe = "This was not me";
   const subject =
     mail.kind === "inbox_code"

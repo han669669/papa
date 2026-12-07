@@ -64,6 +64,7 @@ import {
   mfaRecoveryAttempts,
   mfaRecoveryCodes,
   mfaUndoLinks,
+  trustedDevices,
   orgInvites,
   shareLinks,
   visualReferences,
@@ -639,6 +640,12 @@ export interface PapaStore {
   restoreMfaInboxCode(userSub: string, codeHash: string): Promise<void>;
   /** Keeps a "This was not me" link, by its hash, for this long. */
   addMfaUndoLink(userSub: string, tokenHash: string, ttlMs: number): Promise<void>;
+  /** Remembers a proved device, by its hash, for this long. A person keeps the newest `max`. */
+  addTrustedDevice(userSub: string, tokenHash: string, ttlMs: number, max: number): Promise<void>;
+  /** True when this person proved this device and it has not ended. */
+  hasTrustedDevice(userSub: string, tokenHash: string): Promise<boolean>;
+  /** Forgets every device of this person. */
+  clearTrustedDevices(userSub: string): Promise<void>;
   /**
    * Claims a good link of this person for one request, for 60 seconds: a second call in that time answers false.
    * `finishMfaUndo` ends the link; `releaseMfaUndoLink` gives it back.
@@ -898,6 +905,23 @@ export class MemoryPapaStore implements PapaStore {
   }
 
   private undoClaims = new Map<string, number>();
+
+  private devices = new Map<string, Map<string, number>>();
+
+  async addTrustedDevice(userSub: string, tokenHash: string, ttlMs: number, max: number): Promise<void> {
+    const now = Date.now();
+    const live = [...(this.devices.get(userSub) ?? [])].filter(([, until]) => until > now);
+    live.push([tokenHash, now + ttlMs]);
+    this.devices.set(userSub, new Map(live.slice(-max)));
+  }
+
+  async hasTrustedDevice(userSub: string, tokenHash: string): Promise<boolean> {
+    return (this.devices.get(userSub)?.get(tokenHash) ?? 0) > Date.now();
+  }
+
+  async clearTrustedDevices(userSub: string): Promise<void> {
+    this.devices.delete(userSub);
+  }
 
   async claimMfaUndoLink(userSub: string, tokenHash: string): Promise<boolean> {
     const now = Date.now();
@@ -2163,6 +2187,40 @@ export class PgPapaStore implements PapaStore {
       // A link from the set-up of the lost app must not switch the next app off.
       await tx.delete(mfaUndoLinks).where(eq(mfaUndoLinks.userSub, userSub));
       await this.auditInEachOrg(tx, userSub, "mfa.recovery_code_used");
+    });
+  }
+
+  async addTrustedDevice(userSub: string, tokenHash: string, ttlMs: number, max: number): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
+      await tx.insert(trustedDevices).values({ userSub, tokenHash, expiresAt: new Date(Date.now() + ttlMs) });
+      // Ended devices go, and so do the oldest past the limit.
+      await tx.execute(sql`
+        DELETE FROM trusted_devices
+        WHERE user_sub = ${userSub}
+          AND (expires_at <= now() OR token_hash NOT IN (
+            SELECT token_hash FROM trusted_devices WHERE user_sub = ${userSub} ORDER BY created_at DESC LIMIT ${max}
+          ))
+      `);
+    });
+  }
+
+  async hasTrustedDevice(userSub: string, tokenHash: string): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
+      const rows = await tx
+        .select({ tokenHash: trustedDevices.tokenHash })
+        .from(trustedDevices)
+        .where(and(eq(trustedDevices.userSub, userSub), eq(trustedDevices.tokenHash, tokenHash), gt(trustedDevices.expiresAt, new Date())))
+        .limit(1);
+      return rows.length > 0;
+    });
+  }
+
+  async clearTrustedDevices(userSub: string): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
+      await tx.delete(trustedDevices).where(eq(trustedDevices.userSub, userSub));
     });
   }
 

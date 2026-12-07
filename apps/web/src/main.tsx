@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 import { App } from "./App.js";
+import { EmailCodeDialog } from "./components/EmailCodeDialog.js";
 import { rememberConnectRequest, rememberInviteToken } from "./lib/api-client.js";
 import { NotMePage, RecoverPage } from "./RecoverPage.js";
 import { ReviewPage } from "./ReviewPage.js";
@@ -30,5 +31,11 @@ const isRecover = /^\/recover\/?$/.test(window.location.pathname);
 const isNotMe = /^\/not-me\/?$/.test(window.location.pathname);
 
 createRoot(document.getElementById("root")!).render(
-  <StrictMode>{reviewToken ? <ReviewPage token={reviewToken} /> : isRecover ? <RecoverPage /> : isNotMe ? <NotMePage /> : <App />}</StrictMode>,
+  <StrictMode>{reviewToken ? <ReviewPage token={reviewToken} /> : isRecover ? <RecoverPage /> : isNotMe ? <NotMePage /> : (
+      <>
+        <App />
+        <EmailCodeDialog />
+      </>
+    )}
+  </StrictMode>,
 );

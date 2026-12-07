@@ -66,8 +66,6 @@ import {
   readOrgId,
   readLiveAuthConfig,
   startCognitoPkceLogin,
-  MFA_REQUIRED,
-  MFA_REQUIRED_EVENT,
   RECOVERY_CODES_REQUIRED_EVENT,
   endCognitoSession,
 } from "./lib/api-client.js";
@@ -185,7 +183,7 @@ function memberNote(err: unknown, fallback: string): string {
   if (code === "not_found") return "This invite has ended or was used. Ask for a new one.";
   if (code === "rate_limited") return "This workspace reached 20 invites in 24 hours. Try again later.";
   if (code === "forbidden") return "Your role cannot do this.";
-  if (code === "mfa_required") return "Add an authenticator app first. It guards changes to people.";
+  if (code === "email_code_required") return "Type the code from your email to change people.";
   if (code === "recovery_codes_required") return "Make new recovery codes first, then try again.";
   return fallback;
 }
@@ -337,18 +335,6 @@ const DEMO_CREATIVES: CreativeItem[] = [
   },
 ];
 
-/** One quiet row in place of a form: the authenticator app comes first, once. */
-function AddAppFirst({ what, onAdd }: { what: string; onAdd: () => void }) {
-  return (
-    <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-2xl bg-card p-3.5">
-      <p className="min-w-0 text-[13px] text-muted-foreground">Add an authenticator app to {what}. One minute, once.</p>
-      <Button variant="secondary" className="shrink-0" onClick={onAdd}>
-        Add app
-      </Button>
-    </div>
-  );
-}
-
 /** The page opens signed in, or on the way back from the sign-in page: it must not show the sample workspace first. */
 const DEMO_BRANDS: BrandItem[] = [{ id: "b-1", name: "Kopi Lab", slug: "kopi-lab" }];
 const DEMO_AUDITS: AuditItem[] = [{ id: "a-1", action: "Workspace ready", target: "Demo", at: "Just now" }];
@@ -484,11 +470,10 @@ export function App() {
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<MemberRole>("member");
   const authSessionRef = useRef(0);
-  // An Owner or Admin with no authenticator app: the server refuses a key, an AI app and people, and the set-up
-  // screen shows. A set-up that left for the sign-in service comes back to it.
+  // The person asked to turn the authenticator app on, in Settings. Nothing else asks for it. A set-up that left
+  // for the sign-in service comes back to it.
   const [needsMfa, setNeedsMfa] = useState(mfaSetupAsked);
-  // Null until the server has said. False: ask for the app before the person types a key or an invite.
-  // "unknown": the server could not say.
+  // Null until the server has said. "unknown": the server could not say.
   const [mfaOn, setMfaOn] = useState<boolean | "unknown" | null>(null);
   // The authenticator app is on but the person has no recovery code left: they get new ones before the workspace.
   const [needsCodes, setNeedsCodes] = useState(false);
@@ -505,13 +490,10 @@ export function App() {
     await new PapaApiClient(liveConfig.apiUrl, accessToken).sendInboxCode();
   }, [liveConfig, accessToken]);
   useEffect(() => {
-    const onRefused = () => setNeedsMfa(true);
     // The API refuses the workspace itself, so this screen is not the only guard.
     const onNoCodes = () => setNeedsCodes(true);
-    window.addEventListener(MFA_REQUIRED_EVENT, onRefused);
     window.addEventListener(RECOVERY_CODES_REQUIRED_EVENT, onNoCodes);
     return () => {
-      window.removeEventListener(MFA_REQUIRED_EVENT, onRefused);
       window.removeEventListener(RECOVERY_CODES_REQUIRED_EVENT, onNoCodes);
     };
   }, []);
@@ -648,13 +630,6 @@ export function App() {
           api.listCampaigns(firstOrgId),
         ]);
         if (isStale()) return;
-        const refusedForMfa = [brandRes, prodRes, batchRes, creativeRes, shareRes, exportRes, byokRes, grantRes, auditRes, campaignRes].some(
-          (r) => r.status === "rejected" && r.reason instanceof ApiRequestError && r.reason.code === MFA_REQUIRED,
-        );
-        if (refusedForMfa) {
-          setNeedsMfa(true);
-          return;
-        }
         if (campaignRes.status === "fulfilled") setCampaigns(campaignRes.value.campaigns);
         // People load after the first batch, not with it. The stage runs 10 requests at a time, and one more is refused.
         const loadPeople = (triesLeft: number): void => {
@@ -666,7 +641,7 @@ export function App() {
               setInvites(res.invites);
               setYourRole(res.yourRole);
               if (res.yourRole !== "owner" && res.yourRole !== "admin") return;
-              // A busy stage gets two more tries. With no answer the key and invite forms stay away.
+              // A busy stage gets two more tries.
               const readApp = (triesLeft: number): Promise<void> =>
                 api
                   .countRecoveryCodes()
@@ -1947,16 +1922,18 @@ export function App() {
   // After your own role drops, an earlier choice may be one you can no longer give. Fall back to Member.
   const shownInviteRole: MemberRole = canManage(yourRole, inviteRole) ? inviteRole : "member";
 
-  // An Owner or Admin with no authenticator app yet. The server refuses these acts too; this asks before they type.
-  // Until the server has said, neither the forms nor the ask show: a key typed now could be lost to the set-up.
   const signedInManager = Boolean(liveConfig && accessToken && (yourRole === "owner" || yourRole === "admin"));
-  const needsApp = signedInManager && mfaOn === false;
-  const appNotKnown = signedInManager && mfaOn !== true && mfaOn !== false;
-  const appNotKnownNote = appNotKnown ? (
-    <p className="rounded-2xl bg-card p-3.5 text-[13px] text-muted-foreground" role={mfaOn === "unknown" ? "alert" : undefined}>
-      {mfaOn === "unknown" ? "No connection. Reload the page to try again." : "One moment"}
-    </p>
-  ) : null;
+
+  const [devicesNote, setDevicesNote] = useState<string | null>(null);
+  async function handleForgetDevices() {
+    if (!liveConfig || !accessToken) return;
+    try {
+      await new PapaApiClient(liveConfig.apiUrl, accessToken).forgetDevices();
+      setDevicesNote("Done. Every device is asked for a code again.");
+    } catch {
+      setDevicesNote("That did not work. Try again.");
+    }
+  }
 
   async function handleInvite(e: FormEvent) {
     e.preventDefault();
@@ -3429,10 +3406,6 @@ export function App() {
                   </p>
                 </div>
 
-                {appNotKnownNote ??
-                (needsApp ? (
-                  <AddAppFirst what="store a key" onAdd={() => setNeedsMfa(true)} />
-                ) : (
                 <div className="space-y-3">
                   <div className="space-y-1.5">
                     <Label htmlFor="fal-key">fal.ai key · needed to make images</Label>
@@ -3490,7 +3463,6 @@ export function App() {
                     </div>
                   </div>
                 </div>
-                ))}
 
                 <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card">
                   {byok.length === 0 ? (
@@ -3587,6 +3559,49 @@ export function App() {
             </div>
             )}
 
+            {signedInManager && (
+              <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-4">
+                <div>
+                  <h2 className="text-[17px] font-medium tracking-[-0.01em]">Sign-in safety</h2>
+                  <p className="text-[13px] text-muted-foreground">
+                    On a new device, Papa. emails you 6 digits before a change to keys, AI apps or people. Then not for 30 days.
+                  </p>
+                </div>
+                <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card">
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 p-3.5">
+                    <div className="min-w-0">
+                      <p className="text-[14px] font-medium">Remembered devices</p>
+                      <p className="text-[13px] text-muted-foreground" role={devicesNote ? "status" : undefined}>
+                        {devicesNote ?? "Lost a device, or set a new password? Ask every device for a code again."}
+                      </p>
+                    </div>
+                    <Button variant="secondary" className="shrink-0" onClick={() => void handleForgetDevices()}>
+                      Forget devices
+                    </Button>
+                  </div>
+                  {mfaOn === false && (
+                    <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 p-3.5">
+                      <div className="min-w-0">
+                        <p className="text-[14px] font-medium">Authenticator app (optional)</p>
+                        <p className="text-[13px] text-muted-foreground">
+                          A code from your phone at each sign-in, in place of the email code.
+                        </p>
+                      </div>
+                      <Button variant="secondary" className="shrink-0" onClick={() => setNeedsMfa(true)}>
+                        Turn on
+                      </Button>
+                    </div>
+                  )}
+                  {mfaOn === true && (
+                    <div className="p-3.5">
+                      <p className="text-[14px] font-medium">Authenticator app</p>
+                      <p className="text-[13px] text-muted-foreground">On. Papa. asks for its code at each sign-in.</p>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
             {codesLeft !== null && mfaOn === true && accessToken && (yourRole === "owner" || yourRole === "admin") && (
               <div className="min-w-0 rounded-[20px] bg-secondary p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -3612,11 +3627,7 @@ export function App() {
                 </p>
               </div>
 
-              {canManage(yourRole, "member") && appNotKnownNote}
-              {canManage(yourRole, "member") && needsApp && (
-                <AddAppFirst what="invite a person" onAdd={() => setNeedsMfa(true)} />
-              )}
-              {canManage(yourRole, "member") && !needsApp && !appNotKnown && (
+              {canManage(yourRole, "member") && (
                 <form onSubmit={(e) => void handleInvite(e)} className="flex min-w-0 flex-col gap-2 sm:flex-row">
                   <Input
                     type="email"

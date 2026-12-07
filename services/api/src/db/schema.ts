@@ -337,6 +337,18 @@ export const mfaUndoLinks = pgTable(
   (t) => [primaryKey({ columns: [t.userSub, t.tokenHash] })],
 );
 
+/** A device a person proved from their inbox, by the hash of its secret: the policy reads app.user_sub. */
+export const trustedDevices = pgTable(
+  "trusted_devices",
+  {
+    userSub: text("user_sub").notNull(),
+    tokenHash: text("token_hash").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userSub, t.tokenHash] })],
+);
+
 /** One row per try of the "lost your phone" form: the policy reads app.recovery_email_hash. */
 export const mfaRecoveryAttempts = pgTable("mfa_recovery_attempts", {
   emailHash: text("email_hash").notNull(),
