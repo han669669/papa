@@ -788,6 +788,15 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(linkLives.length).toBeGreaterThan(0);
     expect(new Set(linkLives)).toEqual(new Set([60]));
 
+    // Activity names each download link handed out, and who asked for it.
+    const activity = (await (
+      await app.request(`https://api.example.test/v1/orgs/${org.id}/audit`, { headers: { authorization: "Bearer owner-web" } })
+    ).json()) as { events: Array<{ action: string; targetId: string; metadata: Record<string, unknown> }> };
+    const downloads = activity.events.filter((ev) => ev.action === "export.download");
+    expect(downloads).toHaveLength(1);
+    expect(downloads[0]).toMatchObject({ targetId: exportBody.export.id, metadata: { via: "workspace" } });
+    expect(typeof downloads[0]?.metadata.actorSub).toBe("string");
+
     // Org deletion requires owner role + exact confirmSlug and sweeps S3 media + export keys
     const badDel = await app.request(`https://api.example.test/v1/orgs/${org.id}`, {
       method: "DELETE",

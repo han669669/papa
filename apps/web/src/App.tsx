@@ -279,6 +279,8 @@ const ACTIVITY_LABELS: Record<string, string> = {
   "share.create": "Review link made",
   "share.revoke": "Review link switched off",
   "export.create": "Export made",
+  "export.download": "Export downloaded",
+  "auth.sign_in": "Signed in",
   "brand.create": "Brand added",
   "product.create": "Product added",
   "brand_fact.add": "Fact added",
