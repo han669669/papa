@@ -144,7 +144,9 @@ page.on("console", (m) => m.type() === "error" && !bareStatus(m) && consoleError
 // A page load can drop a body before it is read, so the steps also say when the Owner is expected to be refused.
 const MFA_REFUSALS = new Set(["mfa_required", "recovery_codes_required"]);
 let ownerRefused = true;
-page.on("response", async (r) => {
+const responseChecks = [];
+page.on("response", (r) => responseChecks.push(judgeResponse(r)));
+async function judgeResponse(r) {
   if (r.status() < 400) return;
   const url = new URL(r.url());
   const where = `${r.status()} ${r.request().method()} ${url.hostname.endsWith(".amazonaws.com") || url.hostname.endsWith(".amazoncognito.com") ? "cognito" : ""}${url.pathname}`;
@@ -155,12 +157,14 @@ page.on("response", async (r) => {
   if (expected && r.status() === 400 && /^cognito-idp\.[a-z0-9-]+\.amazonaws\.com$/.test(url.hostname)) return;
   if (r.status() === 403) {
     const body = await r.json().catch(() => null);
-    if (body ? MFA_REFUSALS.has(body.error) : expected) return;
+    // A page load can drop the body. Then only the API, in a window where the Owner is refused, is taken as expected.
+    const ours = url.origin === new URL(API).origin;
+    if (expected && ours && (!body || MFA_REFUSALS.has(body.error))) return;
     consoleErrors.push(`${where} ${String(body?.error ?? "body not read").slice(0, 60)}`);
     return;
   }
   consoleErrors.push(where);
-});
+}
 
 try {
   await step("setup: temporary Cognito user", async () => {
@@ -1081,6 +1085,7 @@ try {
   });
 
   await step("web: no browser console errors", async () => {
+    await Promise.all(responseChecks);
     expect(consoleErrors.length === 0, consoleErrors.slice(0, 3).join(" | "));
   });
 } finally {
