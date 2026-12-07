@@ -243,12 +243,14 @@ a, button, select, summary, label, [role="tab"] {
 @keyframes sf-reveal-start { from { --sf-start: 1; } to { --sf-start: 0; } }
 @keyframes sf-reveal-end { from { --sf-end: 0; } to { --sf-end: 1; } }
 .scroll-fade { --scroll-fade-size: 48px; }
-@supports (animation-timeline: scroll()) {
-  .scroll-fade {
-    mask-image: linear-gradient(to bottom, rgba(0, 0, 0, var(--sf-start)) 0, #000 var(--scroll-fade-size), #000 calc(100% - var(--scroll-fade-size)), rgba(0, 0, 0, var(--sf-end)) 100%);
-    animation: sf-reveal-start both linear, sf-reveal-end both linear;
-    animation-timeline: scroll(self), scroll(self);
-    animation-range-start: 0, calc(100% - var(--scroll-fade-size));
-    animation-range-end: var(--scroll-fade-size), 100%;
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: scroll()) {
+    .scroll-fade {
+      mask-image: linear-gradient(to bottom, rgba(0, 0, 0, var(--sf-start)) 0, #000 var(--scroll-fade-size), #000 calc(100% - var(--scroll-fade-size)), rgba(0, 0, 0, var(--sf-end)) 100%);
+      animation: sf-reveal-start both linear, sf-reveal-end both linear;
+      animation-timeline: scroll(self), scroll(self);
+      animation-range-start: 0, calc(100% - var(--scroll-fade-size));
+      animation-range-end: var(--scroll-fade-size), 100%;
+    }
   }
 }

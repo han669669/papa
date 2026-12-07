@@ -5,6 +5,7 @@ import {
   SelectTrigger,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
+import { MotionConfig } from "motion/react";
 
 export interface DropdownOption {
   value: string;
@@ -12,8 +13,12 @@ export interface DropdownOption {
   disabled?: boolean;
 }
 
-/** The kit's Select reads "" as "nothing picked". This stands in for a real choice whose value is "". */
-const EMPTY = "__empty__";
+/**
+ * The kit's Select reads "" as "nothing picked", and "No campaign" is a real choice whose value is "".
+ * So every value goes to the kit behind a mark, and comes back without it.
+ */
+const toKit = (value: string) => `v:${value}`;
+const fromKit = (value: string) => value.slice(2);
 
 /**
  * One dropdown for the workspace: the kit's Select, given a plain list of choices.
@@ -46,10 +51,11 @@ export function Dropdown({
   // As a browser dropdown does: a value that is not in the list shows the first choice.
   const shown = options.some((o) => o.value === value) ? value : (options[0]?.value ?? "");
   return (
+    <MotionConfig reducedMotion="user">
     <div className={cn("w-full min-w-0", className)}>
       <Select
-        value={shown === "" ? EMPTY : shown}
-        onValueChange={(v) => onChange(v === EMPTY ? "" : v)}
+        value={toKit(shown)}
+        onValueChange={(v) => onChange(fromKit(v))}
         disabled={disabled}
       >
         <SelectTrigger
@@ -68,7 +74,7 @@ export function Dropdown({
           {options.map((o, index) => (
             <SelectItem
               key={o.value}
-              value={o.value === "" ? EMPTY : o.value}
+              value={toKit(o.value)}
               index={index}
               disabled={o.disabled}
             >
@@ -78,5 +84,6 @@ export function Dropdown({
         </SelectContent>
       </Select>
     </div>
+    </MotionConfig>
   );
 }
