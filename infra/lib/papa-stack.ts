@@ -752,6 +752,8 @@ function handler(event) {
       architecture: lambda.Architecture.ARM_64,
       memorySize: 512,
       timeout: Duration.seconds(240),
+      // At most 3 images are made at a time, however the worker is started (the queue or the state machine).
+      reservedConcurrentExecutions: 3,
       logGroup: renderWorkerLogGroup,
       environment: {
         PAPA_STAGE: props.stage,
@@ -792,8 +794,15 @@ function handler(event) {
     });
     // A worker that throws has already marked the job failed, so a retry would find nothing to do and
     // report success. Retry only when the worker did not start or gave no answer, and let a thrown error fail the run.
+    // A worker that is busy with 3 images refuses the 4th. That one waits its turn: up to 10 minutes.
     invokeRenderStep.addRetry({
-      errors: [sfn.Errors.TIMEOUT, "Lambda.Unknown", "Lambda.TooManyRequestsException"],
+      errors: ["Lambda.TooManyRequestsException"],
+      maxAttempts: 40,
+      interval: Duration.seconds(15),
+      backoffRate: 1,
+    });
+    invokeRenderStep.addRetry({
+      errors: [sfn.Errors.TIMEOUT, "Lambda.Unknown"],
       maxAttempts: 2,
       interval: Duration.seconds(120),
       backoffRate: 1.5,
@@ -808,7 +817,8 @@ function handler(event) {
       stateMachineName: `papa-${props.stage}-render-orchestrator`,
       stateMachineType: sfn.StateMachineType.STANDARD,
       definitionBody: sfn.DefinitionBody.fromChainable(invokeRenderStep),
-      timeout: Duration.minutes(5),
+      // 10 minutes of waiting for a turn, then one image of up to 4 minutes.
+      timeout: Duration.minutes(15),
     });
     apiFunction.addEnvironment("RENDER_STATE_MACHINE_ARN", renderStateMachine.stateMachineArn);
     renderStateMachine.grantStartExecution(apiFunction);

@@ -194,6 +194,11 @@ export const UpdateCampaignInputSchema = z
   });
 export type UpdateCampaignInput = z.infer<typeof UpdateCampaignInputSchema>;
 
+/** A headline for one idea or one revised ad: placeable, and 2 characters or more. */
+const RevisedHeadlineSchema = placeableCopy(120).refine((text) => text.length >= 2, {
+  message: "A headline needs 2 characters or more.",
+});
+
 /** A brief makes 2, 6 or 10 drafts: 2 for each of 1, 3 or 5 ideas. */
 export const DRAFT_COUNTS = [2, 6, 10] as const;
 export const DRAFTS_PER_IDEA = 2;
@@ -205,9 +210,7 @@ export const IDEA_COUNTS = DRAFT_COUNTS.map((n) => n / DRAFTS_PER_IDEA);
  */
 export const BriefIdeaSchema = z.object({
   scene: z.string().trim().min(10).max(2000),
-  headline: placeableCopy(120)
-    .refine((text) => text.length >= 2, { message: "A headline needs 2 characters or more." })
-    .optional(),
+  headline: RevisedHeadlineSchema.optional(),
   subline: placeableCopy(200).optional(),
   /** This idea's own look. With none, the brief's look is used. */
   look: LookSchema.optional(),
@@ -279,9 +282,7 @@ export const INCLUDED_REFINEMENT_ROUNDS = 1;
 export const RefineCreativeInputSchema = z
   .object({
     scene: z.string().trim().min(10).max(2000).optional(),
-    headline: placeableCopy(120)
-      .refine((text) => text.length >= 2, { message: "A headline needs 2 characters or more." })
-      .optional(),
+    headline: RevisedHeadlineSchema.optional(),
     /** An empty subline removes it. */
     subline: placeableCopy(200).optional(),
     /** The open change requests of this ad that the round answers. They are marked done. */

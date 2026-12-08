@@ -218,7 +218,7 @@ const MCP_TOOLS = [
   {
     name: "batch_create",
     description:
-      "Create a brief and its 1024x1280 4:5 drafts: 2 for each of 1, 3 or 5 ideas (2, 6 or 10 drafts), or 2 from the prompt when you send no ideas. No image is made yet and nothing is charged: call creative_render for each draft you want, about US$0.02 each on the workspace's fal.ai key. treatment wild is image only; treatment headline places the exact headline and subline by code.",
+      "Create a brief and its 1024x1280 4:5 drafts: 2 for each of 1, 3 or 5 ideas (2, 6 or 10 drafts). With no ideas, draftCount 2, 6 or 10 drafts from the prompt (2 when you send none). No image is made yet and nothing is charged: call creative_render for each draft you want, about US$0.02 each on the workspace's fal.ai key. treatment wild is image only; treatment headline places the exact headline and subline by code.",
     inputSchema: {
       type: "object",
       properties: {
@@ -746,7 +746,9 @@ export async function handleMcpMessage(
       if (isReadOnly) return toolError(id, "forbidden", "Agent grant is read-only.");
       const parsed = CreateBatchInputSchema.safeParse(args);
       if (!parsed.success) return toolError(id, "invalid_arguments", issueText(parsed.error.issues[0]));
-      if (ctx.copyIsPlaceable && !(await briefCopyIsPlaceable(parsed.data, ctx.copyIsPlaceable))) {
+      const copy = ctx.copyIsPlaceable ? await briefCopyIsPlaceable(parsed.data, ctx.copyIsPlaceable) : "ok";
+      if (copy === "unavailable") return toolError(id, "unavailable", "The words could not be checked. Try again.");
+      if (copy === "not_placeable") {
         return toolError(id, "invalid_arguments", "A headline has a character or a word that cannot be placed.");
       }
       const created = await ctx.store.createBatch(ctx.orgId, ctx.actorSub, parsed.data);

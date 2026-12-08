@@ -260,6 +260,20 @@ export interface DeletedItem {
   removeAfter: string;
 }
 
+/** One draft of a new brief, as the API returns it. */
+export type CreatedDraft = {
+  id: string;
+  batchId: string;
+  stage: "draft";
+  treatment: Treatment;
+  width: number;
+  height: number;
+  productionState: ProductionState;
+  qaStatus: QaStatus;
+  approvalState: ApprovalState;
+  approvalNote?: string | null;
+} & RefinedCreative;
+
 export class ApiRequestError extends Error {
   constructor(
     readonly status: number,
@@ -560,24 +574,15 @@ export class PapaApiClient {
       look?: Look;
       campaignId?: string;
       /** 2, 6 or 10. With none, the brief makes 2 drafts. */
-      draftCount?: number;
+      draftCount?: 2 | 6 | 10;
     },
   ) {
     return this.request<{
       batch: { id: string; title: string; treatment: Treatment; prompt: string; headline: string | null; subline: string | null };
       /** Every draft of the brief, in order. No image is made yet. */
-      drafts: Array<{
-        id: string;
-        batchId: string;
-        stage: "draft";
-        treatment: Treatment;
-        width: number;
-        height: number;
-        productionState: ProductionState;
-        qaStatus: QaStatus;
-        approvalState: ApprovalState;
-        approvalNote?: string | null;
-      } & RefinedCreative>;
+      drafts: CreatedDraft[];
+      /** @deprecated The first draft, from before a brief made several. Use `drafts`. */
+      draft: CreatedDraft;
     }>(`/v1/orgs/${orgId}/batches`, { method: "POST", body: JSON.stringify(input) });
   }
 

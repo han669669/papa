@@ -17,11 +17,25 @@ ALTER TABLE creatives
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'creatives_draft_number_check') THEN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'creatives_draft_number_check' AND conrelid = 'creatives'::regclass
+  ) THEN
     ALTER TABLE creatives
-      ADD CONSTRAINT creatives_draft_number_check CHECK (draft_number IS NULL OR draft_number BETWEEN 1 AND 10),
+      ADD CONSTRAINT creatives_draft_number_check CHECK (draft_number IS NULL OR draft_number BETWEEN 1 AND 10);
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'creatives_idea_index_check' AND conrelid = 'creatives'::regclass
+  ) THEN
+    ALTER TABLE creatives
       ADD CONSTRAINT creatives_idea_index_check CHECK (idea_index IS NULL OR idea_index BETWEEN 0 AND 4);
   END IF;
 END $$;
+
+-- A number is used once in a brief, so the order of its drafts cannot be in doubt.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_creatives_one_draft_per_number
+  ON creatives (org_id, batch_id, draft_number)
+  WHERE stage = 'draft' AND draft_number IS NOT NULL;
 
 COMMIT;

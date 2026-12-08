@@ -35,23 +35,27 @@ type Result<T> = ({ ok: true } & T) | Failure;
 const UPLOAD_SECONDS = 300;
 
 /**
- * True when every headline and subline a brief can place fits the font: the brief's own, and each idea's
- * with the brief's words where the idea has none.
+ * "ok" when every headline and subline a brief can place fits the font: the brief's own, and each idea's
+ * with the brief's words where the idea has none. An ad with no headline (wild) places no words, so nothing is checked.
+ * "unavailable" when the check itself could not run.
  */
 export async function briefCopyIsPlaceable(
-  input: Pick<CreateBatchInput, "headline" | "subline" | "ideas">,
+  input: Pick<CreateBatchInput, "treatment" | "headline" | "subline" | "ideas">,
   check: (headline: string, subline?: string | null) => Promise<boolean>,
-): Promise<boolean> {
+): Promise<"ok" | "not_placeable" | "unavailable"> {
+  if (input.treatment !== "headline") return "ok";
   const pairs = new Map<string, [string, string | undefined]>();
   for (const words of [input, ...(input.ideas ?? [])]) {
     const headline = words.headline ?? input.headline;
     const subline = words.subline ?? input.subline;
     if (headline) pairs.set(`${headline}\n${subline ?? ""}`, [headline, subline]);
   }
-  for (const [headline, subline] of pairs.values()) {
-    if (!(await check(headline, subline))) return false;
+  try {
+    const answers = await Promise.all([...pairs.values()].map(([headline, subline]) => check(headline, subline)));
+    return answers.every(Boolean) ? "ok" : "not_placeable";
+  } catch {
+    return "unavailable";
   }
-  return true;
 }
 
 const fail = (status: Failure["status"], error: string, message?: string): Failure => ({ ok: false, status, error, message });

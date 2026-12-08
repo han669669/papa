@@ -2085,8 +2085,12 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const store = new MemoryPapaStore(createTestEnvelopeVault());
     const enqueued: Array<{ orgId: string; jobId: string; creativeId: string }> = [];
     const checkedWords: string[] = [];
+    let pixelsDown = false;
     const invokePixels = async (payload: Record<string, unknown>) => {
-      if (payload.action === "check_copy") checkedWords.push(String(payload.headline));
+      if (payload.action === "check_copy") {
+        if (pixelsDown) throw new Error("pixels are down");
+        checkedWords.push(String(payload.headline));
+      }
       return { ok: true, placeable: !String(payload.headline).includes("###"), passes_product_lock: true, copy_exact: true };
     };
     const enqueueRender = async (msg: { orgId: string; jobId: string; creativeId: string }) => {
@@ -2151,6 +2155,15 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(bad.body.error).toBe("copy_not_placeable");
     expect(checkedWords).toContain("Bad ### words");
     expect((await store.listBatches(org.id)).length).toBe(briefsBefore);
+    // A check that cannot run asks for a new try and saves nothing. An ad with no words is not checked at all.
+    pixelsDown = true;
+    const down = await post(headline);
+    expect([down.status, down.body.error]).toEqual([503, "pixel_service_unavailable"]);
+    expect((await store.listBatches(org.id)).length).toBe(briefsBefore);
+    pixelsDown = false;
+    checkedWords.length = 0;
+    expect((await post({ ...wild, ideas: [{ ...idea(1), headline: "Bad ### words" }] })).status).toBe(201);
+    expect(checkedWords).toEqual([]);
 
     // 4. and 5.
     enqueued.length = 0;
@@ -2207,8 +2220,8 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const fifth = ten.body.drafts[4]!;
     await call("POST", `${base}/creatives/${fifth.id}/render`, "a");
     failNext = true;
-    await processRenderMessage(worker, enqueued.shift()!).catch(() => {});
-    expect((await read(fifth.id)).mediaKey).toBeNull();
+    await processRenderMessage(worker, enqueued.shift()!);
+    expect(await read(fifth.id)).toMatchObject({ mediaKey: null, productionState: "failed" });
     expect((await call("POST", `${base}/creatives/${fifth.id}/render`, "a")).status).toBe(202);
     expect(enqueued.map((m) => m.creativeId)).toEqual([fifth.id]);
     await processRenderMessage(worker, enqueued.shift()!);

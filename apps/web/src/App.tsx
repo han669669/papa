@@ -1149,6 +1149,12 @@ export function App() {
       let campaignId = campaigns.find(
         (c) => c.id === batchCampaign && c.productId === targetProduct.id && c.status === "active",
       )?.id;
+      // Checked before the campaign is saved, so a refused brief leaves nothing behind.
+      const scene = batchScene.trim();
+      if (scene && scene.length < 10) {
+        setAuthStatusNote("Say a little more about the scene: 10 characters or more. Or leave it empty.");
+        return;
+      }
       if (batchCampaign === NEW_CAMPAIGN) {
         const name = campaignName.trim();
         if (name.length < 2) {
@@ -1187,11 +1193,6 @@ export function App() {
             .catch(() => undefined);
           return;
         }
-      }
-      const scene = batchScene.trim();
-      if (scene && scene.length < 10) {
-        setAuthStatusNote("Say a little more about the scene: 10 characters or more. Or leave it empty.");
-        return;
       }
       try {
         const res = await api.createBatch(activeOrgId, {
