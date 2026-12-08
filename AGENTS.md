@@ -43,6 +43,7 @@ Keep it current without being asked. Update it in the same pull request as your 
 - **Niche:** food, drink, beauty and wellness: packaged products with real labels and checkable claims. Every main page states it.
 - **Agent native:** say "do the work from your AI". Never say the web app is not needed.
 - **True claims only:** describe only what the product does today (for example "review every detail", not "refine and regenerate").
+- **One switch for paid plans:** `PAID_PLANS_OPEN` in `apps/marketing/src/data/launch.ts` is false until Stripe Checkout is open on production. Set it to true in the pull request that opens Checkout. The Pricing page and `/llms.txt` read it. Put any other "open soon" or launch-only wording on the site behind this switch, never behind a second one. When a site claim changes, change `apps/marketing/src/pages/llms.txt.ts` in the same pull request.
 - **Short copy:** a visitor must get each line at a glance. Cut words before you add them. Plain words, no jargon (not "pack", "job"), no em dashes.
 - **One name per thing:** "How it works" (nav, title, footer); the paid plan is "Team"; "Studio" is only the app screen and a11 Studio.
 - **About page:** do not change it without the owner's yes.

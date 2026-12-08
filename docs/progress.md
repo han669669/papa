@@ -122,6 +122,7 @@ Settled. Do not ask again; follow them.
 - The AWS account is on a paid plan (owner, 08-12-2026).
 - Stripe: one organisation, "a11 Studio & han", holds two accounts, "a11 Studio" and "Papa.". Papa. uses only the "Papa." account, sandbox for a11-dev and live for production, with managed payments (08-12-2026).
 - Billing rules (08-12-2026). None is built yet; the agent who builds billing follows them:
+  - When Checkout opens on production, set `PAID_PLANS_OPEN` to true in the same pull request (see "Facts an agent needs"). The site and `/llms.txt` then state the plans, the prices and the Solo trial.
   - A new account is locked until Stripe Checkout is done with a card: it sees one screen, "Start your 30 days free". Today a new account can do everything; the lock is new work.
   - Free trial: 30 days on Solo only, card needed, then US$49 a month. One trial per workspace. An upgrade in the trial ends it and bills at once. A cancellation in the trial ends access at day 30 with no charge. The Solo card on the pricing page says "First 30 days free", and only once Checkout is open.
   - A workspace that paid before and has no plan now (cancelled, payment failed past 7 days, refund) is read-only: see, download, delete. Billing never deletes data. A dispute makes it read-only at once until it closes, with an email to the Owner.
@@ -164,6 +165,7 @@ Buying media. Publishing to ad accounts. Claims invented by Papa. A generic imag
 - The deploy from `main` applies new files in `services/api/src/db/migrations/` to a11-dev (`docs/deploy.md`). Production is by hand.
 - Never deploy a11-dev from a branch. Only the workflow deploys, from `main`.
 - Search tools (owner, 08-12-2026): the ownership proof for Google Search Console is a TXT value at the root of `heypapa.pro`, from the list `siteVerifications` in `infra/cdk.json`. A proof for Bing Webmaster Tools goes into the same list, or Bing imports the site from Google Search Console.
+- `/llms.txt` (owner, 08-12-2026): a short, true summary of Papa. for AI apps, built from `apps/marketing/src/pages/llms.txt.ts`. It has two wordings for plans. The switch `PAID_PLANS_OPEN` in `apps/marketing/src/data/launch.ts` picks one, and the same switch removes "Paid plans open soon" from the Pricing page. The agent who opens Checkout on production sets it to true in that pull request; the owner must not have to remember it. The launch wording is pricing copy: the owner reviews it before the switch goes on.
 - a11-dev keeps 1 day of database backups. Production is set to 35 days.
 - The AWS account runs 1,000 Lambda requests at a time (AWS raised the limit, 06-12-2026).
 - Sign-in rules live in two places. Cognito holds the password and the authenticator app; Papa. holds the role rule and the recovery codes. The web app's everyday token cannot change sign-in settings: only the set-up screen asks for the scope `aws.cognito.signin.user.admin`. An MCP client never gets it.
