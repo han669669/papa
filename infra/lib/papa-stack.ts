@@ -790,7 +790,8 @@ function handler(event) {
       lambdaFunction: renderWorker,
       payloadResponseOnly: true,
       retryOnServiceExceptions: true,
-      taskTimeout: sfn.Timeout.duration(Duration.minutes(2)),
+      // Longer than the worker's own 240 seconds, so the worker ends first and records the failure.
+      taskTimeout: sfn.Timeout.duration(Duration.seconds(270)),
     });
     // A worker that throws has already marked the job failed, so a retry would find nothing to do and
     // report success. Retry only when the worker did not start or gave no answer, and let a thrown error fail the run.
@@ -817,7 +818,7 @@ function handler(event) {
       stateMachineName: `papa-${props.stage}-render-orchestrator`,
       stateMachineType: sfn.StateMachineType.STANDARD,
       definitionBody: sfn.DefinitionBody.fromChainable(invokeRenderStep),
-      // 10 minutes of waiting for a turn, then one image of up to 4 minutes.
+      // 10 minutes of waiting for a turn, then one image of up to 270 seconds.
       timeout: Duration.minutes(15),
     });
     apiFunction.addEnvironment("RENDER_STATE_MACHINE_ARN", renderStateMachine.stateMachineArn);
