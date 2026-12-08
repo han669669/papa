@@ -24,6 +24,7 @@ What the marketing site says must be true in the signed-in product (owner, 08-12
 | Item | State |
 |---|---|
 | Proof inside the real AI apps (Claude desktop, web and Code; ChatGPT web and desktop; Grok; Devin desktop and web) | Waits for the owner's clicks in each app. The sign-in layer and the approval screen are live (see "Done and live"). For each app record: works, needs a change, or cannot; propose to remove the logo of an app that cannot work. |
+| `/llms.txt` and one switch for paid plans (PR #119) | Deployed to a11-dev; the live test after this deploy has not run yet (the AWS sign-in of the agent had expired). Run `npm run test:e2e:live`, then move this row to "Done and live". Checked on the site on 08-12-2026: `/llms.txt` answers as plain text with today's wording, the Pricing cards say "briefs at a time", and the sitemap still lists 18 pages. The launch wording is not served until `PAID_PLANS_OPEN` is true. |
 
 ## Next, in this order
 
