@@ -9,6 +9,8 @@ export interface PapaDnsStackProps extends StackProps {
   certificateValidationRecords?: Record<string, string>;
   /** The TXT value Purelymail gives to prove the domain is ours. It is a public DNS record, not a secret. */
   mailboxOwnershipProof?: string;
+  /** Ownership proofs for search tools (Google Search Console, Bing), one TXT value each. */
+  siteVerifications?: string[];
 }
 
 /** Public hosted zone. The registrar must point the domain at this zone's name servers. */
@@ -37,7 +39,11 @@ export class PapaDnsStack extends Stack {
     });
     new route53.TxtRecord(this, "MailboxTxt", {
       zone,
-      values: ["v=spf1 include:_spf.purelymail.com ~all", ...(props.mailboxOwnershipProof ? [props.mailboxOwnershipProof] : [])],
+      values: [
+        "v=spf1 include:_spf.purelymail.com ~all",
+        ...(props.mailboxOwnershipProof ? [props.mailboxOwnershipProof] : []),
+        ...(props.siteVerifications ?? []),
+      ],
     });
     [1, 2, 3].forEach((n) => {
       new route53.CnameRecord(this, `MailboxDkim${n}`, {

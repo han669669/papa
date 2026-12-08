@@ -25,6 +25,7 @@ After a deploy, run the live test: `PAPA_E2E_STACK=PapaDevStack npm run test:e2e
 - **Receiving:** the owner's one mailbox, `han@heypapa.pro`, is at Purelymail. `PapaDnsStack` holds the records Purelymail asks for (MX, SPF, 3 DKIM, DMARC, ownership, autoconfig, autodiscover). The ownership value is in `infra/cdk.json`; it is a public DNS record, not a secret.
 - **DMARC** is Purelymail's record, with policy "reject". SES mail passes it because SES signs with the domain's own DKIM keys.
 - `cdk deploy PapaDevStack` also deploys `PapaDnsStack`, so the deploy from `main` removes anything in the DNS stack that `main` does not have. Merge a DNS stack change before you rely on it. Never deploy a11-dev from a branch.
+- **Search tools:** the ownership proofs for Google Search Console and Bing Webmaster Tools are TXT values at the root of the domain. They are the list `siteVerifications` in `infra/cdk.json`; add a value there, never in the AWS console.
 - **Daily check:** the Mail DNS check workflow looks up the mail records each morning and opens an issue if one is missing. Run it by hand from the Actions tab after any DNS change.
 
 ## Database changes

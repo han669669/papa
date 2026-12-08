@@ -163,6 +163,7 @@ Buying media. Publishing to ad accounts. Claims invented by Papa. A generic imag
 
 - The deploy from `main` applies new files in `services/api/src/db/migrations/` to a11-dev (`docs/deploy.md`). Production is by hand.
 - Never deploy a11-dev from a branch. Only the workflow deploys, from `main`.
+- Search tools (owner, 08-12-2026): the ownership proof for Google Search Console is a TXT value at the root of `heypapa.pro`, from the list `siteVerifications` in `infra/cdk.json`. A proof for Bing Webmaster Tools goes into the same list, or Bing imports the site from Google Search Console.
 - a11-dev keeps 1 day of database backups. Production is set to 35 days.
 - The AWS account runs 1,000 Lambda requests at a time (AWS raised the limit, 06-12-2026).
 - Sign-in rules live in two places. Cognito holds the password and the authenticator app; Papa. holds the role rule and the recovery codes. The web app's everyday token cannot change sign-in settings: only the set-up screen asks for the scope `aws.cognito.signin.user.admin`. An MCP client never gets it.
