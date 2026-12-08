@@ -1,14 +1,72 @@
 # Progress and scope
 
-Read this after `AGENTS.md`. It says what is done, what is in work, what is next and what is parked. Update it in the same pull request as your change. Dates are day-month-year.
+Read this after `AGENTS.md`. It is the one place that says where Papa. stands: every agent and every person who joins reads it first. Dates are day-month-year.
 
 Last update: 08-12-2026.
 
-## The goal now
+## How to keep this file
 
-The owner will use Papa. himself first, then decide on a public launch. He wants every item below built (owner, 04-12-2026). Build them one pull request at a time, in the order given.
+- Update it in the same pull request as your change. A change with no line here is not finished.
+- Each item sits in one section only. Move it when its state changes: "Next" to "In work" when you start, "In work" to "Done and live" only after a tool confirmed the deploy and the live test passed.
+- Say the state in plain words: "in work", "in review, not live", "live on a11-dev" with the pull request, the date and the live test count. Never write "live" from memory.
+- When the owner decides something, write it under "Decisions the owner made" with the date, and remove it from "Needs the owner".
+- When you find a gap you do not fix, write it under "Known gaps, not yet planned". When something needs the owner, write it under "Needs the owner" and tell him.
+- Change "Last update" each time.
+
+## The goal
+
+Papa. is a public, self-serve workspace for agencies and in-house teams that make truthful, on-brand static 4:5 ads for paid social. The owner will use it himself first, then decide on a public launch. He wants every item below built (owner, 04-12-2026), one pull request at a time, in the order given.
+
+What the marketing site says must be true in the signed-in product (owner, 08-12-2026). Where it is not, build it or correct the line.
+
+## In work
+
+| Item | State |
+|---|---|
+| Finals, part 1: a final belongs to its draft, and a change after a final | In review, not live. The site says "Papa. makes 2, 6, or 10 drafts" and "makes each approved draft at full size"; signed in, a brief made one draft and one final. The owner wants both true, and a way to change an ad after its final (08-12-2026). Built in three pull requests; this is the first. A final names its draft and that draft's refinement round (`source_draft_id`, `source_round`, migration `0018_finals_per_draft.sql`), so each draft has its own finals and the render worker makes a final from its own draft. A draft has one refinement round; after that, a round is free only when the draft's current image has a final. So after a final, a person changes the draft once, approves the new image and makes a new final, and the next change waits for that final. The earlier final stays and reads "Earlier final"; a review link and a ZIP take the newest of each draft, and an earlier final cannot be made again (`earlier_final`). |
+| Proof inside the real AI apps (Claude desktop, web and Code; ChatGPT web and desktop; Grok; Devin desktop and web) | Waits for the owner's clicks in each app. The sign-in layer and the approval screen are live (see "Done and live"). For each app record: works, needs a change, or cannot; propose to remove the logo of an app that cannot work. |
+
+## Next, in this order
+
+1. Finals, part 2: a brief makes 2, 6 or 10 drafts (owner, 08-12-2026). An AI app sends 1, 3 or 5 ideas and Papa. makes 2 drafts for each. The web form offers 2, 6 or 10 drafts from the brief's one line, with an optional scene box, and shows the cost first. A final is made only when a person presses "Make final". A large brief is made a few images at a time.
+2. Finals, part 3: read every line of the site about drafts and finals against the signed-in product and correct what is not true. Known: "Add your logo, or say you have none. List anything the ads must not say." (neither exists); "uploading your product photo and logo" stays in the app (an AI app can upload now); the quick-start guide does not say that a person adds a fal.ai key first.
+3. Activity names the AI app. The site says "Every action an AI takes is logged"; an act through MCP is on record under the person's name, and only an export download says it came from an AI app.
+4. Audit gap: export with uploads.
+5. An email to the team when a client approves or asks for changes on a review link.
+6. An account page: change the password while signed in, change the email address, delete one's own account.
+7. Client reviewer as a signed-in role. Access to chosen brands only for a Member. Ownership transfer as its own flow.
+8. Narrow the CDK bootstrap and the deploy role before a production stage exists.
+9. Security and code-quality review of the whole codebase. It includes same-workspace foreign keys (`(org_id, id)`) on the older tenant tables; campaigns have them, and elsewhere the store checks and the row rules keep a link inside one workspace. It also includes a separate function for the lost-phone route, so the main API function does not hold `AdminSetUserMFAPreference`.
+
+## Needs the owner
+
+A decision, a click or an account that only the owner can give. Tell him when you add a line.
+
+Decisions:
+
+- An Owner or Admin with no phone and no recovery code left stays locked out. The owner does not want to be the recovery desk (07-12-2026). Propose a rule to him (for example a reset by another Owner of the same workspace) before you build one.
+- In production, a deleted file stays recoverable for 7 more days (the versioned bucket guards against a faulty delete). Shorten it, or say it on the Privacy page. Raise it before the production launch.
+- The Activity clean-up uses the main database sign-in. A sign-in of its own is safer; decide it in the whole-codebase review.
+
+His clicks or his accounts:
+
+- Connect Papa. inside each real AI app (see "In work").
+- Stripe billing, plans and brand limits. Needs the owner's Stripe account.
+- The spend cap and usage ledger. Follows billing.
+- The production stage: his yes for each production deploy. Before it, upgrade the AWS account to a paid plan (the Free plan closes on 21-05-2027 or when the credits end).
+- Production launch: the connector gets a short address on `heypapa.pro` (han, 07-12-2026). On a11-dev it is the API Gateway address.
+
+## Known gaps, not yet planned
+
+- Site against product, read on 08-12-2026. Still open after the items in "Next": the banned product types on the Acceptable use page are checked by nobody; the plans on the Pricing page (brands, batches at a time, the add-on, refunds) are not charged or enforced until billing exists; a Member sees every brand of a workspace.
+- When the brand list fails to load, the workspace shows sample data with no error. Older than the MFA change.
+- Not yet proven: a restore from backup, and a real alarm from a real fault.
+- A person in two workspaces cannot switch between them (with item 7 in "Next").
+- Some buttons in the ad pop-up are 36px high on a phone; the rule is 44px. Fix with the pop-up work in Finals, part 2.
 
 ## Done and live on a11-dev
+
+Deployed on a11-dev. Production does not exist yet.
 
 - Workspaces, brands, products, facts, visual references, the owner's own provider keys (encrypted).
 - Briefs with "Image only" and "Image with headline", drafts, finals, checks on the picture, approval.
@@ -23,8 +81,8 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 - Structured change requests: "Ask for changes" takes points. Each names one of eight kinds (composition, lighting, colour, product accuracy, typography, headline, brand fit, creative direction) and may carry a note. It works in the workspace, on the client review link and over MCP (`creative_set_approval` with `changes`, `change_requests_list`, `change_request_resolve`). Each point keeps who asked, the image version seen and its state (open, done, dismissed), and is in Activity and in the workspace download. Proven on 07-12-2026 (PR #71): the full live test passed 44 of 44 with the keys.
 - Refinement round: a draft with an image gets one round. A person or their AI gives the revised scene, headline or subline for that one ad and names the open change requests it answers (they are marked done); Papa. makes the image again and rewrites nothing itself. The image before the round is kept and shown as Before and After. A second round is refused (`refinement_used`) until billing exists. No decision lands on an ad while its new image is being made. The final takes the approved draft's revised words. Browser API (`POST /creatives/:id/refine`, `GET /creatives/:id/media?version=previous`), MCP (`creative_refine`, house rules needed) and the workspace form. The image call uses the workspace's own fal key. Proven on 07-12-2026 (PR #72): the full live test passed 45 of 45 with the keys. Known gap: the client review page still shows the brief's headline as text under a refined ad.
 - MCP refusals: a refused tool call answers a tool result with `isError`, the reason as text, and `structuredContent` `{ error, message }` where `error` is `forbidden`, `invalid_arguments`, `refused` or `unavailable` (a provider or storage outage; the call can be repeated). A JSON-RPC error is kept for the protocol: a bad request, an unknown method, an unknown tool. A bad argument names the argument where one argument is at fault, and never repeats the value sent. A fault that throws stays an HTTP 500, so the API alarm still sees it. Proven on 07-12-2026 (PR #73): the full live test passed 45 of 45 with the keys.
-- Automatic MCP client registration, the mechanism (the proof inside each real app is a separate item, in work below): an AI app registers itself by the https link of its own client document (OAuth Client ID Metadata Documents in Cognito). Papa. accepts only the links in `MCP_CLIENT_LINKS` (`infra/lib/papa-stack.ts`): Claude Code, Claude, Visual Studio Code and Visual Studio Code Insiders. Open dynamic registration stays off. The token carries the link as its client, so an Owner connects the app in Settings as before. The sign-in page is Cognito managed login (the classic page refuses a link). A token is issued for the connector address, and Papa. refuses a token issued for another address. An app that sends no workspace lands in the one workspace of that person that connected it; with none or more than one it is refused. Proven on 07-12-2026 (PRs #74 and #75): the full live test passed 46 of 46 with the keys, with the Claude Code link. The first deploy of #74 failed and rolled back on the name of the resource server; #75 fixed it. The other three links are proven by script on a throwaway user pool (sign-in, token for the connector address, refresh), not on a11-dev and not inside the apps.
-- MFA for Owner and Admin, with recovery codes: Since PR #86 (live on a11-dev, live test 49 of 49 on 07-12-2026) the app is asked at the sensitive moment (see In work for the acts). Before PR #86, an Owner or Admin with no authenticator app was refused in every workspace route and in MCP (`mfa_required`), and the web app showed the set-up screen at sign-up. A Member is not asked. The user pool keeps MFA optional; the API reads the person's own setting (`services/api/src/auth/mfa.ts`). Set-up ends with 10 one-time recovery codes, shown once; only their hashes are stored (`mfa_recovery_codes`). A person who lost the phone types the email and one code at `/recover` (no sign-in): the app is switched off, the other codes end, the password is still needed, and an Owner or Admin sets up a new app before a workspace opens. 5 tries an hour for one address; each use is in Activity. An Owner or Admin with the app on and no code left is refused (`recovery_codes_required`) until they make new ones in the web app. A warm API instance may keep a "yes" for up to a minute; with no code left it reads the setting again, so a recovery holds at once on every instance (PR #78). Proven on 07-12-2026 (PRs #77 and #78): the full live test passed 48 of 48 on a11-dev with the keys.
+- Automatic MCP client registration, the mechanism (the proof inside each real app is a separate item, in the table below): an AI app registers itself by the https link of its own client document (OAuth Client ID Metadata Documents in Cognito). Papa. accepts only the links in `MCP_CLIENT_LINKS` (`infra/lib/papa-stack.ts`): Claude Code, Claude, Visual Studio Code and Visual Studio Code Insiders. Open dynamic registration stays off. The token carries the link as its client, so an Owner connects the app in Settings as before. The sign-in page is Cognito managed login (the classic page refuses a link). A token is issued for the connector address, and Papa. refuses a token issued for another address. An app that sends no workspace lands in the one workspace of that person that connected it; with none or more than one it is refused. Proven on 07-12-2026 (PRs #74 and #75): the full live test passed 46 of 46 with the keys, with the Claude Code link. The first deploy of #74 failed and rolled back on the name of the resource server; #75 fixed it. The other three links are proven by script on a throwaway user pool (sign-in, token for the connector address, refresh), not on a11-dev and not inside the apps.
+- MFA for Owner and Admin, with recovery codes: Since PR #86 (live on a11-dev, live test 49 of 49 on 07-12-2026) the app is asked at the sensitive moment (see the table below for the acts). Before PR #86, an Owner or Admin with no authenticator app was refused in every workspace route and in MCP (`mfa_required`), and the web app showed the set-up screen at sign-up. A Member is not asked. The user pool keeps MFA optional; the API reads the person's own setting (`services/api/src/auth/mfa.ts`). Set-up ends with 10 one-time recovery codes, shown once; only their hashes are stored (`mfa_recovery_codes`). A person who lost the phone types the email and one code at `/recover` (no sign-in): the app is switched off, the other codes end, the password is still needed, and an Owner or Admin sets up a new app before a workspace opens. 5 tries an hour for one address; each use is in Activity. An Owner or Admin with the app on and no code left is refused (`recovery_codes_required`) until they make new ones in the web app. A warm API instance may keep a "yes" for up to a minute; with no code left it reads the setting again, so a recovery holds at once on every instance (PR #78). Proven on 07-12-2026 (PRs #77 and #78): the full live test passed 48 of 48 on a11-dev with the keys.
 - Downloads: PNG, JPEG, and a ZIP of approved finals.
 - MCP server: tools for the workspace, briefs, images, research and downloads.
 - Sign-in, the custom domain, the marketing site and the workspace.
@@ -32,7 +90,7 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 - A merge to `main` deploys a11-dev and publishes both sites. Production is manual and does not exist yet.
 - Live end-to-end test: `npm run test:e2e:live`.
 
-## In work
+Proven item by item, with the pull request and the live test:
 
 | Item | State |
 |---|---|
@@ -47,38 +105,24 @@ The owner will use Papa. himself first, then decide on a public launch. He wants
 | Fuller Activity | Live on a11-dev (PR #106 and PR #107, live test 53 of 53 with the keys on 07-12-2026: a real sign-in is on record, the clean-up removed a 13-month-old entry and kept an 11-month-old one, and the daily schedule is there). Activity now names a sign-in ("Signed in", in each workspace the person is in) and each download link handed out for an export ("Export downloaded", with who asked and whether it was the workspace or an AI app; the link that comes with a new export is under "Export made"). The sign-in service calls `services/api/src/sign-in-events.ts` after a sign-in; that call only queues the person, and the queue writes the entry with retries and the dead-letter alarm. A sign-in that cannot be queued still lets the person in and raises the alarm `SignInNotQueuedAlarm`. Activity is kept for 12 months: a daily schedule removes older entries (migration `0015_audit_retention.sql`; the row rules let the clean-up reach only entries older than 12 months). Limits: an entry does not name the device or the place, a sign-in renewed in silence is not a new entry, and a first sign-in before the person has a workspace is not on record. "Workspace deleted" waits for deletion and recovery: today a delete removes the workspace with its Activity. |
 | Deletion and recovery, part 1: the workspace | Live on a11-dev (PR #109, live test 54 of 54 with the keys on 07-12-2026: a deleted workspace refused the web, an AI app and a review link, came back after a restore, and one closed for 31 days was removed for good while one closed a moment ago stayed). A deleted workspace closes at once for the web, AI apps, review links and invite links, and is kept for 30 days. Its provider keys are removed at once. An Owner sees it after sign-in and in Settings, with the day it is removed, and can restore it or remove it for good now. A daily job removes it for good after 30 days, with its files and search entries (migration `0016`). Activity shows "Workspace deleted" and "Workspace restored". Part 2 is the next row. |
 | Deletion and recovery, part 2: one brand, product or ad | Live on a11-dev (PR #111). Proven on 07-12-2026: 55 of 55 with the keys. An Owner or Admin deletes a brand (with its products, facts, photos, campaigns, briefs and ads) or a product (with its campaigns, briefs and ads); a Member can also delete one ad. The item is hidden at once from the workspace, AI apps, review links, search and exports, and is kept for 30 days (migration `0017`: a database rule hides each such row from every read, and so from every change that must first find the row). Settings has "Recently deleted" with Restore and the day of removal. A product does not come back under a deleted brand, and a final does not come back beside a newer final. A daily job removes an item for good after 30 days, files first, records last. An ad that is being made cannot be deleted. Activity shows the delete and the restore of each kind. Limits: no "remove now" for one item (delete the workspace for that), and AI apps cannot delete or restore. |
-| Finals, part 1: a final belongs to its draft, and a change after a final | In review, not live. The site says "Papa. makes 2, 6, or 10 drafts" and "makes each approved draft at full size"; signed in, a brief made one draft and one final. The owner wants both true, and a way to change an ad after its final (08-12-2026). Built in three pull requests; this is the first. A final names its draft and that draft's refinement round (`source_draft_id`, `source_round`, migration `0018_finals_per_draft.sql`), so each draft has its own finals and the render worker makes a final from its own draft. A draft has one refinement round; after that, a round is free only when the draft's current image has a final. So after a final, a person changes the draft once, approves the new image and makes a new final, and the next change waits for that final. The earlier final stays and reads "Earlier final"; a review link and a ZIP take the newest of each draft, and an earlier final cannot be made again (`earlier_final`). |
 
-## Next, in this order
+## Decisions the owner made
 
-1. Finals, part 2: a brief makes 2, 6 or 10 drafts (owner, 08-12-2026). An AI app sends 1, 3 or 5 ideas and Papa. makes 2 drafts for each. The web form offers 2, 6 or 10 drafts from the brief's one line, with an optional scene box, and shows the cost first. A final is made only when a person presses "Make final". A large brief is made a few images at a time.
-2. Finals, part 3: read every line of the site about drafts and finals against the signed-in product and correct what is not true. Known: "Add your logo, or say you have none. List anything the ads must not say." (neither exists); "uploading your product photo and logo" stays in the app (an AI app can upload now); the quick-start guide does not say that a person adds a fal.ai key first.
-3. Activity names the AI app. The site says "Every action an AI takes is logged"; an act through MCP is on record under the person's name, and only an export download says it came from an AI app.
-4. Audit gap: export with uploads.
-5. An email to the team when a client approves or asks for changes on a review link.
-6. An account page: change the password while signed in, change the email address, delete one's own account.
-7. Client reviewer as a signed-in role. Access to chosen brands only for a Member. Ownership transfer as its own flow.
-8. Narrow the CDK bootstrap and the deploy role before a production stage exists.
-9. Security and code-quality review of the whole codebase. It includes same-workspace foreign keys (`(org_id, id)`) on the older tenant tables; campaigns have them, and elsewhere the store checks and the row rules keep a link inside one workspace. It also includes a separate function for the lost-phone route, so the main API function does not hold `AdminSetUserMFAPreference`.
+Settled. Do not ask again; follow them.
 
-Open decisions and follow-ups:
-
-- An Owner or Admin with no phone and no recovery code left stays locked out. The owner does not want to be the recovery desk (07-12-2026). Propose a rule to him (for example a reset by another Owner of the same workspace) before you build one.
-- Site against product, read on 08-12-2026. Still open after the items in "Next": the banned product types on the Acceptable use page are checked by nobody; the plans on the Pricing page (brands, batches at a time, the add-on, refunds) are not charged or enforced until billing exists; a Member sees every brand of a workspace; a restore from backup and a real alarm from a real fault are not proven.
-- When the brand list fails to load, the workspace shows sample data with no error. Older than the MFA change.
-- Production launch: the connector gets a short address on `heypapa.pro` (han, 07-12-2026). On a11-dev it is the API Gateway address.
-
-Not yet proven: a restore from backup, and a real alarm from a real fault.
-
-## Waits for the owner
-
-- Stripe billing, plans and brand limits. Needs the owner's Stripe account.
-- The spend cap and usage ledger. Follows billing.
-- The production stage.
+- Papa. runs no language model of its own. The customer's connected AI writes the ideas (confirmed 08-12-2026).
+- Finals (08-12-2026): the site's "2, 6, or 10 drafts" and "each approved draft at full size" must be true, and an ad can be changed after its final. Three pull requests. A final is made only when a person presses "Make final". A large brief is made a few images at a time. In the web form no ideas are needed.
+- Sign-in safety (07-12-2026): nothing extra at sign-up. An Owner or Admin gets a code by email the first time on a device for a sensitive act, remembered 30 days; an authenticator app is a choice. A stolen password is answered by an inbox code and a "This was not me" link.
+- An AI app is allowed on an approval screen during sign-in; nobody pastes a client link (07-12-2026).
+- Deletion (07-12-2026): a workspace, brand, product or ad is hidden at once, kept 30 days, then removed for good. Provider keys go at once. An AI app cannot delete or restore yet.
+- The owner is never the recovery desk (07-12-2026).
+- The live test may spend on fal.ai and Parallel without a yes (04-12-2026). Other spend needs his yes.
+- Devin merges its own pull requests when CI, the review and the live test are clean (see `AGENTS.md`).
+- The marketing site keeps the four AI app names until each app is proven (07-12-2026).
 
 ## Out of scope
 
-Buying media. Publishing to ad accounts. Claims invented by Papa. A generic image generator. Any language model run by Papa.
+Buying media. Publishing to ad accounts. Claims invented by Papa. A generic image generator. Any language model run by Papa. The repositories `a11-wild` and `a11-adgen`.
 
 ## Facts an agent needs
 
