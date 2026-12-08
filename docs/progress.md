@@ -150,6 +150,7 @@ Settled. Do not ask again; follow them.
   - A daily check compares each workspace's plan with Stripe and corrects it. An alarm sounds when Stripe's messages fail or arrive late.
   - A price change gets 30 days' notice by email and starts at the next renewal. The Terms say so.
   - No discount codes at launch.
+  - A deleted workspace that has a plan: on delete, the plan is set to end with the paid month, with no new charge. A restore within the 30 days lets the plan carry on. On "remove for good" the plan ends at once. No refund for unused days.
 - At the production launch the connector gets a short address on `heypapa.pro` (07-12-2026). On a11-dev it is the API Gateway address.
 - The marketing site keeps the four AI app names until each app is proven (07-12-2026).
 
