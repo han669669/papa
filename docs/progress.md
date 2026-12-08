@@ -50,7 +50,8 @@ Decisions still open:
 His clicks or his accounts:
 
 - Connect Papa. inside each real AI app (see "In work").
-- Stripe billing, plans and brand limits: not started. The owner's Stripe account for Papa. is verified, with a sandbox and a live account, both with managed payments, and he gave his billing brief on 08-12-2026 (it is not in this repository). He plans for a collaborator to build it. Open with him first: what a workspace with no paid plan can do, what an "active brand" and "at a time" count, and what happens to brands over the limit. The site promises to keep: brands per plan, the US$25 add-on, upgrade and downgrade timing, refunds, and "If an image job fails and gives you nothing you can use, you do not pay for it" (with the customer's own fal.ai key Papa. charges nothing per image, so this line needs the owner's look). Today nothing is charged or limited. The agent who starts moves this to "In work" with their pull request. Stripe keys never go into chat, a file or a pull request.
+- Stripe billing, plans and brand limits: not started. The owner's Stripe account for Papa. is verified, with a sandbox and a live account, both with managed payments. He gave his billing brief on 08-12-2026 (it is not in this repository) and settled the rules under "Decisions the owner made". He plans for a collaborator to build it; Devin reviewed the brief against the code and gave him the list of differences and edge cases, which he passes on. The site promises to keep: brands per plan, the US$25 add-on, upgrade and downgrade timing, refunds, and the failed-job line as reworded in the rules. Today nothing is charged or limited. To prove in the Stripe sandbox first: a trial with a card under managed payments, a plan change made in the app (only card, invoices and cancel open Stripe's own page), and what stops a second trial with a new email. The agent who starts moves this to "In work" with their pull request. Stripe keys never go into chat, a file or a pull request.
+- Tax and the owner's books: before the first live charge the owner asks his accountant about his income from Stripe and GST in Singapore. No agent settles this.
 - The spend cap and usage ledger. Follows billing.
 - The production stage: his yes for each production deploy.
 
@@ -119,6 +120,36 @@ Settled. Do not ask again; follow them.
 - Devin merges its own pull requests when CI, the review and the live test are clean (see `AGENTS.md`).
 - The AWS account is on a paid plan (owner, 08-12-2026).
 - Stripe: one organisation, "a11 Studio & han", holds two accounts, "a11 Studio" and "Papa.". Papa. uses only the "Papa." account, sandbox for a11-dev and live for production, with managed payments (08-12-2026).
+- Billing rules (08-12-2026). None is built yet; the agent who builds billing follows them:
+  - A new account is locked until Stripe Checkout is done with a card: it sees one screen, "Start your 30 days free". Today a new account can do everything; the lock is new work.
+  - Free trial: 30 days on Solo only, card needed, then US$49 a month. One trial per workspace. An upgrade in the trial ends it and bills at once. A cancellation in the trial ends access at day 30 with no charge. The Solo card on the pricing page says "First 30 days free", and only once Checkout is open.
+  - A workspace that paid before and has no plan now (cancelled, payment failed past 7 days, refund) is read-only: see, download, delete. Billing never deletes data. A dispute makes it read-only at once until it closes, with an email to the Owner.
+  - Sign-up: closed on production until launch. At launch the form gets a bot check, and accounts never confirmed are removed after 7 days. The bot check costs money each month and needs the owner's yes when it is built.
+  - Plan limits: Solo US$49 a month, 1 active brand and 1 brief at a time. Team US$129, 3 and 3. Agency US$299, 10 and 8. Agency Scale by contact only. Each extra brand is US$25 a month. Seats are not limited.
+  - An active brand is a brand that is not deleted. A restore that would pass the plan's limit is refused with a clear message.
+  - Over the limit after a downgrade or a removed add-on: the Owner picks which brands stay; the others are paused (read-only), never deleted. Until he picks, nothing new is made.
+  - "At a time" counts briefs whose images are being made at that moment, per workspace. The plan cards say "brief", not "batch".
+  - One subscription and one Stripe customer per workspace, never per person.
+  - Customers change plan in the app: "Plan and billing" in Settings, Owner only, with the email code. Each change shows the exact amount and date before one press. Card, invoices and cancel open Stripe's own page. An AI app can read the plan and never change it.
+  - Site copy: "If an image job fails ... you do not pay for it" becomes "Papa. charges nothing per image; fal.ai bills you direct". The Refunds, Subprocessors and Contact pages and the pricing questions are part of the billing copy work, each with the owner's yes before it is live.
+  - Production starts empty. The workspaces on a11-dev are test data and are removed before launch, with the owner's yes at that moment.
+  - Emails from Papa. to the Owner: trial started, day 3 of the trial when no image was made, 3 days before the first charge, payment failed, 2 days before read-only, plan changed, a dispute opened, and day 60 and day 83 of a read-only workspace. Stripe sends receipts only.
+  - One trial per card, to be proven in the Stripe sandbox.
+  - After Checkout the first screen is 3 steps: add your fal.ai key, add a brand, make your first drafts. An email on day 3 if no image was made.
+  - Team and Agency have no trial. The Solo trial screen says "Need more brands? Upgrade any time, your work comes with you".
+  - One optional question on cancel, on Stripe's page. No yearly price at launch; later as "2 months free". No report on product use at launch.
+  - Checkout charges in US dollars only. If managed payments does not allow that, the site says "Prices are in US dollars. Checkout may show your local money."
+  - When a customer has Stripe delete their data, Stripe cancels the plan. Papa. goes read-only for that workspace and does not break; a new Checkout makes a new customer.
+  - Trial reminder: Stripe's own reminder 7 days before the first charge, and Papa.'s mail 3 days before.
+  - A person who joins by invite never sees "Start your 30 days free" and never needs a card. Only a person who makes a new workspace does.
+  - A free "house" plan that only the owner can set by hand, for his own workspace, a11 Studio and test accounts, on record in Activity. The same switch serves Agency Scale.
+  - A client's review link: in the 7 days of grace it works in full. Read-only: the client still sees the ads, cannot decide, and sees no word about money.
+  - An AI app on a workspace with no plan can read. Each write is refused with: "This workspace has no active plan. The Owner can start one in Settings."
+  - A read-only workspace is kept 90 days, with mails to the Owner on day 60 and day 83, then the normal deletion (kept 30 more days, can be restored). The 90 days do not run while a dispute is open; they start when it closes. The Privacy page says so.
+  - The first charge after a trial is refunded in full if asked within 7 days, once per customer. The Refunds page says so.
+  - A daily check compares each workspace's plan with Stripe and corrects it. An alarm sounds when Stripe's messages fail or arrive late.
+  - A price change gets 30 days' notice by email and starts at the next renewal. The Terms say so.
+  - No discount codes at launch.
 - At the production launch the connector gets a short address on `heypapa.pro` (07-12-2026). On a11-dev it is the API Gateway address.
 - The marketing site keeps the four AI app names until each app is proven (07-12-2026).
 
