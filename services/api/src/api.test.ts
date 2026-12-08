@@ -435,11 +435,18 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(draft.width).toBe(1024);
     expect(draft.height).toBe(1280);
 
+    // A draft with no image cannot become a final, whatever its states say.
+    const imageless = await store.promoteToFinal(org.id, "owner-sub", draft.id);
+    expect(imageless.ok).toBe(false);
+    const firstJob = (await store.queueRenderJob(org.id, "owner-sub", draft.id)) as RenderJobRecord;
+    await store.claimRenderJob(org.id, firstJob.id);
+    await store.completeRenderJob(org.id, firstJob.id, draft.id, "media/launch-hero.png", [], "pass");
+
     // Client reviewer CAN approve a draft, but low APCA contrast (<40) still blocks final promotion
     const approveRes = await app.request(`https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/approval`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: "Bearer reviewer-web" },
-      body: JSON.stringify({ approvalState: "approved", note: "Love the composition" }),
+      body: JSON.stringify({ approvalState: "approved", note: "Love the composition", reviewedMediaKey: "media/launch-hero.png" }),
     });
     expect(approveRes.status).toBe(200);
 
@@ -1986,8 +1993,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect([third.status, third.body.creative.refinementRound, third.body.creative.approvalState]).toEqual([202, 2, "pending"]);
     // The draft keeps one earlier image; the file of the one before it is removed.
     expect(third.body.creative.previousMediaKey).toBe(shown);
-    expect(droppedMedia.length).toBe(1);
-    expect(droppedMedia[0]).not.toBe(shown);
+    expect(droppedMedia).toEqual([before]);
     await renderNext();
     // The draft has changed: its earlier final keeps its image and cannot be made again, and no new final before a new yes.
     const again = await call("POST", `${base}/creatives/${finalId}/render`, "a");

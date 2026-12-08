@@ -651,6 +651,7 @@ async function insertChangeRequests(
 }
 
 const FINAL_EXISTS = "This image of the draft already has a final. Change the draft to make a new one.";
+const NO_IMAGE_FOR_FINAL = "Final promotion blocked: this draft has no image yet.";
 
 /** Thrown inside the refinement transaction to undo it when a named change request does not fit. */
 class RefineRollback extends Error {}
@@ -1658,6 +1659,8 @@ export class MemoryPapaStore implements PapaStore {
       (c) => c.orgId === orgId && c.stage === "final" && c.sourceDraftId === source.id && c.sourceRound === source.refinementRound,
     );
     if (existingFinal) return { ok: false, reason: FINAL_EXISTS };
+    // A final is made from the image a person approved: no image, no final.
+    if (!source.mediaKey) return { ok: false, reason: NO_IMAGE_FOR_FINAL };
     if (
       !canPromoteToFinal({
         productionState: source.productionState,
@@ -3689,6 +3692,7 @@ export class PgPapaStore implements PapaStore {
         .limit(1);
       if (existingFinals.length > 0) return { ok: false, reason: FINAL_EXISTS };
 
+      if (!source.mediaKey) return { ok: false, reason: NO_IMAGE_FOR_FINAL };
       if (
         !canPromoteToFinal({
           productionState: source.productionState as ProductionState,
