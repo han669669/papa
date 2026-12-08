@@ -53,7 +53,7 @@ His clicks or his accounts:
 - Connect Papa. inside each real AI app (see "In work").
 - Stripe billing, plans and brand limits. Needs the owner's Stripe account.
 - The spend cap and usage ledger. Follows billing.
-- The production stage: his yes for each production deploy. Before it, upgrade the AWS account to a paid plan (the Free plan closes on 21-05-2027 or when the credits end).
+- The production stage: his yes for each production deploy.
 - Production launch: the connector gets a short address on `heypapa.pro` (han, 07-12-2026). On a11-dev it is the API Gateway address.
 
 ## Known gaps, not yet planned
@@ -118,6 +118,7 @@ Settled. Do not ask again; follow them.
 - The owner is never the recovery desk (07-12-2026).
 - The live test may spend on fal.ai and Parallel without a yes (04-12-2026). Other spend needs his yes.
 - Devin merges its own pull requests when CI, the review and the live test are clean (see `AGENTS.md`).
+- The AWS account is on a paid plan (owner, 08-12-2026).
 - The marketing site keeps the four AI app names until each app is proven (07-12-2026).
 
 ## Out of scope
