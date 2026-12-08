@@ -24,6 +24,7 @@ What the marketing site says must be true in the signed-in product (owner, 08-12
 | Item | State |
 |---|---|
 | Finals, part 2: a brief makes 2, 6 or 10 drafts | In work, no pull request yet. Owner, 08-12-2026. An AI app sends 1, 3 or 5 ideas and Papa. makes 2 drafts for each. The web form offers 2, 6 or 10 drafts from the brief's one line, with an optional scene box, and shows the cost first. A final is made only when a person presses "Make final". A large brief is made a few images at a time. |
+| Stripe billing, plans and brand limits | Not started; waits for the owner's billing brief. The owner's Stripe account for Papa. is verified, with a sandbox and a live account, both with managed payments (owner, 08-12-2026). He plans for a collaborator to build it from his brief; the agent who starts writes their name and pull request here first. The site promises to check: brands per plan, the US$25 add-on, refunds, and "If an image job fails and gives you nothing you can use, you do not pay for it". Today nothing is charged or limited. |
 | Proof inside the real AI apps (Claude desktop, web and Code; ChatGPT web and desktop; Grok; Devin desktop and web) | Waits for the owner's clicks in each app. The sign-in layer and the approval screen are live (see "Done and live"). For each app record: works, needs a change, or cannot; propose to remove the logo of an app that cannot work. |
 
 ## Next, in this order
@@ -50,7 +51,7 @@ Decisions still open:
 His clicks or his accounts:
 
 - Connect Papa. inside each real AI app (see "In work").
-- Stripe billing, plans and brand limits. Needs the owner's Stripe account.
+- Stripe billing: the owner's billing brief (see "In work"). It is not in this repository. Stripe keys never go into chat, a file or a pull request.
 - The spend cap and usage ledger. Follows billing.
 - The production stage: his yes for each production deploy.
 
@@ -118,6 +119,7 @@ Settled. Do not ask again; follow them.
 - The live test may spend on fal.ai and Parallel without a yes (04-12-2026). Other spend needs his yes.
 - Devin merges its own pull requests when CI, the review and the live test are clean (see `AGENTS.md`).
 - The AWS account is on a paid plan (owner, 08-12-2026).
+- Stripe: one organisation, "a11 Studio & han", holds two accounts, "a11 Studio" and "Papa.". Papa. uses only the "Papa." account, sandbox for a11-dev and live for production, with managed payments (08-12-2026).
 - At the production launch the connector gets a short address on `heypapa.pro` (07-12-2026). On a11-dev it is the API Gateway address.
 - The marketing site keeps the four AI app names until each app is proven (07-12-2026).
 
