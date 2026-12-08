@@ -1217,7 +1217,7 @@ try {
   // Production path. It spends a few cents on the image provider, so it runs only when a key is given.
   const FAL_KEY = process.env.PAPA_E2E_FAL_KEY;
   if (FAL_KEY) {
-    let batchId, creatives, draft, finalId;
+    let batchId, creatives, draft, spareDraftId, finalId;
 
     await step("make: product photograph uploads to private storage and verifies", async () => {
       const ref = await post(`/brands/${brandId}/references`, { productId, kind: "product_lock", label: "E2E pack shot", contentType: "image/png" });
@@ -1254,6 +1254,29 @@ try {
       creatives = batch.json.creatives ?? (await get(`/creatives?batchId=${batchId}`)).json.creatives;
       expect(creatives?.length >= 1, "no drafts");
       draft = creatives[0];
+      // A brief with no number makes 2 drafts, and writing it makes no image.
+      const made = batch.json.drafts ?? [];
+      expect(made.length === 2 && made[0].draftNumber === 1 && made[1].draftNumber === 2, `drafts -> ${JSON.stringify(made.map((d) => d.draftNumber))}`);
+      expect(made.every((d) => !d.mediaKey && !/queued|generating/.test(d.productionState)), "a draft started by itself");
+      draft = made[0];
+      spareDraftId = made[1].id;
+    });
+
+    await step("make: a brief of 3 ideas makes 6 drafts, 2 for each idea, and no image", async () => {
+      const idea = (n) => ({ scene: `Idea ${n}: the bottle on a different surface`, ...(n === 2 ? { look: "top_down", headline: "Brewed slow." } : {}) });
+      const body = { brandId, productId, campaignId, treatment: "headline", title: "E2E six drafts", headline: "Steeped 18 hours.", prompt: "A dark glass bottle of cold brew coffee" };
+      for (const bad of [{ draftCount: 4 }, { ideas: [idea(1), idea(2)] }, { ideas: [idea(1)], draftCount: 6 }]) {
+        const refused = await post("/batches", { ...body, ...bad });
+        expect(refused.status === 400, `${JSON.stringify(bad).slice(0, 60)} -> ${refused.status}`);
+      }
+      const six = await post("/batches", { ...body, ideas: [idea(1), idea(2), idea(3)] });
+      expect(six.status === 201, `six -> ${six.status} ${JSON.stringify(six.json).slice(0, 200)}`);
+      const listed = (await get(`/creatives?batchId=${six.json.batch.id}`)).json.creatives.sort((x, y) => x.draftNumber - y.draftNumber);
+      expect(JSON.stringify(listed.map((d) => [d.draftNumber, d.ideaIndex])) === "[[1,0],[2,0],[3,1],[4,1],[5,2],[6,2]]", `drafts -> ${JSON.stringify(listed.map((d) => [d.draftNumber, d.ideaIndex]))}`);
+      expect(listed[2].ideaHeadline === "Brewed slow." && listed[2].ideaLook === "top_down" && listed[0].ideaHeadline === null, "an idea's words or look were not kept");
+      expect(listed.every((d) => !d.mediaKey && !/queued|generating/.test(d.productionState)), "a draft started by itself");
+      const ten = await post("/batches", { ...body, title: "E2E ten drafts", draftCount: 10 });
+      expect(ten.status === 201 && ten.json.drafts.length === 10, `ten -> ${ten.status} ${ten.json.drafts?.length}`);
     });
 
     // A step that needs a sound draft. After a third refusal it is not run, so no further image is bought.
@@ -1302,6 +1325,9 @@ try {
       expect(!codes.includes("LOGO_MISSING"), "the saved logo was not placed");
       const direct = await fetch(media.json.url.split("?")[0]);
       expect(direct.status === 403, `unsigned storage address -> ${direct.status}`);
+      // The other draft of the brief was not asked for, so it has no image.
+      const spare = (await get(`/creatives?batchId=${batchId}`)).json.creatives.find((c) => c.id === spareDraftId);
+      expect(spare && !spare.mediaKey && !/queued|generating/.test(spare.productionState), "the second draft was made without a press");
     });
 
     await afterDraft("make: a draft that fails checks cannot become a final", async () => {

@@ -775,7 +775,9 @@ function handler(event) {
     mediaBucket.grantDelete(renderWorker, "obj/*");
     dataKey.grantEncryptDecrypt(renderWorker);
     pixelFunction.grantInvoke(renderWorker);
-    renderWorker.addEventSource(new lambdaEvents.SqsEventSource(renderQueue, { batchSize: 1 }));
+    // A brief can queue 10 drafts at once. At most 3 images are made at a time, so the other functions keep
+    // their room in the account's limit; the rest wait in the queue.
+    renderWorker.addEventSource(new lambdaEvents.SqsEventSource(renderQueue, { batchSize: 1, maxConcurrency: 3 }));
 
     // Allow API Lambda to invoke Python pixel verifier for visual references.
     apiFunction.addEnvironment("PIXEL_FUNCTION_NAME", pixelFunction.functionName);

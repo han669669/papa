@@ -8,6 +8,8 @@ import {
   type ApprovalState,
   type CreateAgentGrantInput,
   type CreateBatchInput,
+  plannedDrafts,
+  type PlannedDraft,
   type CreateCampaignInput,
   type UpdateCampaignInput,
   type TargetMarket,
@@ -230,7 +232,8 @@ export interface CreativeBatchRecord {
 }
 
 /** What createBatch answers when the brief is made. */
-export type CreatedBatch = { batch: CreativeBatchRecord; draft: CreativeRecord };
+/** `drafts` holds every draft in order; `draft` is the first, for callers from before a brief made several. */
+export type CreatedBatch = { batch: CreativeBatchRecord; draft: CreativeRecord; drafts: CreativeRecord[] };
 
 export interface CampaignRecord {
   id: string;
@@ -266,6 +269,15 @@ export interface CreativeRecord {
   refinementRound: number;
   /** The image before the refinement round, kept to compare. */
   previousMediaKey: string | null;
+  /** On a draft: its number in the brief from 1. Null on a final and on a draft from before briefs made several. */
+  draftNumber: number | null;
+  /** On a draft of a brief with ideas: its idea from 0, with that idea's scene and words. */
+  ideaIndex: number | null;
+  ideaScene: string | null;
+  ideaHeadline: string | null;
+  ideaSubline: string | null;
+  /** A Look. Kept as text, as the database holds it. */
+  ideaLook: string | null;
   /** On a final only: the draft it was made from, and that draft's refinement round at that moment. */
   sourceDraftId: string | null;
   sourceRound: number | null;
@@ -294,19 +306,22 @@ export function withoutEarlierFinals<T extends FinalSource>(list: T[]): T[] {
 export type RenderRefusal = "busy" | "final_made" | "earlier_final";
 export type RefineRefusal = "not_found" | "not_draft" | "no_image" | "round_used" | "busy" | "no_headline" | "change_request_not_found";
 
-/** The scene and words an ad is made from: its own revised ones first, then the brief. */
+/** The scene and words an ad is made from: its own revised ones first, then its idea, then the brief. */
 export function briefOf(
-  creative: Pick<CreativeRecord, "refinedScene" | "refinedHeadline" | "refinedSubline">,
-  batch: Pick<CreativeBatchRecord, "prompt" | "headline" | "subline">,
-): { scene: string; headline: string | null; subline: string | null } {
+  creative: Pick<CreativeRecord, "refinedScene" | "refinedHeadline" | "refinedSubline"> &
+    Partial<Pick<CreativeRecord, "ideaScene" | "ideaHeadline" | "ideaSubline" | "ideaLook">>,
+  batch: Pick<CreativeBatchRecord, "prompt" | "headline" | "subline"> & Partial<Pick<CreativeBatchRecord, "look">>,
+): { scene: string; headline: string | null; subline: string | null; look: Look | null } {
   return {
-    scene: creative.refinedScene ?? batch.prompt,
-    headline: creative.refinedHeadline ?? batch.headline,
-    subline: creative.refinedSubline === null ? batch.subline : creative.refinedSubline || null,
+    look: (creative.ideaLook as Look | null | undefined) ?? batch.look ?? null,
+    scene: creative.refinedScene ?? creative.ideaScene ?? batch.prompt,
+    headline: creative.refinedHeadline ?? creative.ideaHeadline ?? batch.headline,
+    subline:
+      creative.refinedSubline === null ? (creative.ideaSubline ?? batch.subline) : creative.refinedSubline || null,
   };
 }
 
-const NOT_REFINED = { refinedScene: null, refinedHeadline: null, refinedSubline: null, refinementRound: 0, previousMediaKey: null, sourceDraftId: null, sourceRound: null, sourceMediaKey: null };
+const NOT_REFINED = { refinedScene: null, refinedHeadline: null, refinedSubline: null, refinementRound: 0, previousMediaKey: null, draftNumber: null, ideaIndex: null, ideaScene: null, ideaHeadline: null, ideaSubline: null, ideaLook: null, sourceDraftId: null, sourceRound: null, sourceMediaKey: null };
 
 const RENDER_STUCK_AFTER_MS = 15 * 60 * 1000;
 
@@ -677,6 +692,18 @@ function refineRefusal(
   return null;
 }
 
+/** What a new draft keeps of its place in the brief: its number, and its idea with that idea's scene and words. */
+function ideaFields(planned: PlannedDraft) {
+  return {
+    draftNumber: planned.draftNumber,
+    ideaIndex: planned.ideaIndex,
+    ideaScene: planned.idea?.scene ?? null,
+    ideaHeadline: planned.idea?.headline ?? null,
+    ideaSubline: planned.idea?.subline ?? null,
+    ideaLook: planned.idea?.look ?? null,
+  };
+}
+
 /** The words a round gives. A field the round does not name is left out. */
 export function refinedWords(input: Pick<RefineCreativeInput, "headline" | "subline">) {
   return {
@@ -796,7 +823,7 @@ export interface PapaStore {
     orgId: string,
     actorSub: string,
     input: CreateBatchInput,
-  ): Promise<{ batch: CreativeBatchRecord; draft: CreativeRecord } | null | "campaign_not_found">;
+  ): Promise<CreatedBatch | null | "campaign_not_found">;
   listCreatives(orgId: string, batchId?: string): Promise<CreativeRecord[]>;
   recordQaResult(
     orgId: string,
@@ -1454,7 +1481,7 @@ export class MemoryPapaStore implements PapaStore {
     orgId: string,
     actorSub: string,
     input: CreateBatchInput,
-  ): Promise<{ batch: CreativeBatchRecord; draft: CreativeRecord } | null | "campaign_not_found"> {
+  ): Promise<CreatedBatch | null | "campaign_not_found"> {
     const product = this.products.find(
       (p) => p.orgId === orgId && p.id === input.productId && p.brandId === input.brandId,
     );
@@ -1503,7 +1530,7 @@ export class MemoryPapaStore implements PapaStore {
       productionState: "review_ready",
       createdAt: now,
     };
-    const draft: CreativeRecord = {
+    const drafts: CreativeRecord[] = plannedDrafts(input).map((planned) => ({
       id: randomUUID(),
       orgId,
       batchId: batch.id,
@@ -1518,17 +1545,19 @@ export class MemoryPapaStore implements PapaStore {
       qaStatus: "pending",
       qaDefects: [],
       ...NOT_REFINED,
+      ...ideaFields(planned),
       createdAt: now,
       updatedAt: now,
-    };
+    }));
     this.batches.unshift(batch);
-    this.creativesList.unshift(draft);
+    this.creativesList.unshift(...drafts);
     this.logAudit(orgId, "batch.create", "creative_batch", batch.id, "ok", {
       actorSub,
       treatment: input.treatment,
-      draftId: draft.id,
+      draftId: drafts[0]!.id,
+      drafts: drafts.length,
     });
-    return { batch, draft };
+    return { batch, draft: drafts[0]!, drafts };
   }
 
   async listCreatives(orgId: string, batchId?: string): Promise<CreativeRecord[]> {
@@ -3339,7 +3368,7 @@ export class PgPapaStore implements PapaStore {
     orgId: string,
     actorSub: string,
     input: CreateBatchInput,
-  ): Promise<{ batch: CreativeBatchRecord; draft: CreativeRecord } | null | "campaign_not_found"> {
+  ): Promise<CreatedBatch | null | "campaign_not_found"> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const prod = await tx
         .select({ id: brandProducts.id })
@@ -3410,22 +3439,43 @@ export class PgPapaStore implements PapaStore {
         .returning();
       if (!batchRow) throw new Error("Failed to insert creative batch.");
 
-      const [draftRow] = await tx
+      const draftRows = await tx
         .insert(creatives)
-        .values({
-          orgId,
-          batchId: batchRow.id,
-          stage: "draft",
-          treatment: input.treatment,
-          width: String(OUTPUT_TARGETS.draft.width),
-          height: String(OUTPUT_TARGETS.draft.height),
-          productionState: "review_ready",
-          approvalState: "pending",
-          qaStatus: "pending",
-          qaDefects: [],
-        })
+        .values(
+          plannedDrafts(input).map((planned) => ({
+            orgId,
+            batchId: batchRow.id,
+            stage: "draft",
+            treatment: input.treatment,
+            width: String(OUTPUT_TARGETS.draft.width),
+            height: String(OUTPUT_TARGETS.draft.height),
+            productionState: "review_ready",
+            approvalState: "pending",
+            qaStatus: "pending",
+            qaDefects: [],
+            ...ideaFields(planned),
+          })),
+        )
         .returning();
-      if (!draftRow) throw new Error("Failed to insert draft creative.");
+      const drafts = draftRows
+        .map(
+          (row): CreativeRecord => ({
+            ...row,
+            stage: row.stage as CreativeStage,
+            treatment: row.treatment as Treatment,
+            width: Number(row.width),
+            height: Number(row.height),
+            productionState: row.productionState as ProductionState,
+            approvalState: row.approvalState as ApprovalState,
+            qaStatus: row.qaStatus as QaStatus,
+            qaDefects: row.qaDefects as QaDefect[],
+            createdAt: row.createdAt.toISOString(),
+            updatedAt: row.updatedAt.toISOString(),
+          }),
+        )
+        .sort((x, y) => (x.draftNumber ?? 0) - (y.draftNumber ?? 0));
+      const first = drafts[0];
+      if (!first) throw new Error("Failed to insert draft creative.");
 
       await tx.insert(auditEvents).values({
         orgId,
@@ -3433,7 +3483,7 @@ export class PgPapaStore implements PapaStore {
         targetType: "creative_batch",
         targetId: batchRow.id,
         outcome: "ok",
-        metadata: { actorSub, treatment: input.treatment, draftId: draftRow.id },
+        metadata: { actorSub, treatment: input.treatment, draftId: first.id, drafts: drafts.length },
       });
 
       return {
@@ -3444,19 +3494,8 @@ export class PgPapaStore implements PapaStore {
           productionState: batchRow.productionState as ProductionState,
           createdAt: batchRow.createdAt.toISOString(),
         },
-        draft: {
-          ...draftRow,
-          stage: draftRow.stage as CreativeStage,
-          treatment: draftRow.treatment as Treatment,
-          width: Number(draftRow.width),
-          height: Number(draftRow.height),
-          productionState: draftRow.productionState as ProductionState,
-          approvalState: draftRow.approvalState as ApprovalState,
-          qaStatus: draftRow.qaStatus as QaStatus,
-          qaDefects: draftRow.qaDefects as QaDefect[],
-          createdAt: draftRow.createdAt.toISOString(),
-          updatedAt: draftRow.updatedAt.toISOString(),
-        },
+        draft: first,
+        drafts,
       };
     });
   }
@@ -3471,7 +3510,7 @@ export class PgPapaStore implements PapaStore {
             ? and(eq(creatives.orgId, orgId), eq(creatives.batchId, batchId))
             : eq(creatives.orgId, orgId),
         )
-        .orderBy(desc(creatives.createdAt));
+        .orderBy(desc(creatives.createdAt), asc(creatives.draftNumber));
       return rows.map((r) => ({
         ...r,
         stage: r.stage as CreativeStage,

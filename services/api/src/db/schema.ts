@@ -211,6 +211,13 @@ export const creatives = pgTable("creatives", {
   refinedSubline: text("refined_subline"),
   refinementRound: integer("refinement_round").notNull().default(0),
   previousMediaKey: text("previous_media_key"),
+  // On a draft: its number in the brief from 1, and its idea when the brief has ideas. See 0019_drafts_per_brief.sql.
+  draftNumber: integer("draft_number"),
+  ideaIndex: integer("idea_index"),
+  ideaScene: text("idea_scene"),
+  ideaHeadline: text("idea_headline"),
+  ideaSubline: text("idea_subline"),
+  ideaLook: text("idea_look"),
   // On a final only: the draft it was made from, and that draft's refinement round at that moment.
   sourceDraftId: uuid("source_draft_id"),
   sourceRound: integer("source_round"),

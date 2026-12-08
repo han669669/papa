@@ -221,8 +221,8 @@ export const FLOW = `## Flow: HEADLINE (engine v2), a set of 3 ads
 3. The writer: facts and research, then the idea burst (at least 8 per stage).
 4. The critic, in a fresh context: 1 tof, 1 mof, 1 bof, and 2 spares per stage.
 5. COPY REVIEW: stop. Show the person who approves the headline and subline of each pick and the spares, as text only. Wait for their approval of the exact words.
-6. The art director: 3 scenes per pick, each with a different look. For each scene, batch_create (treatment headline, the approved words exactly, the scene, the look, verifiedFactIds, rulesVersion), then creative_render on its draft (rulesVersion).
-7. Read creatives_list until each draft is review_ready or failed. Look at each with creative_media_url at full size. The critic records the defects of each with creative_record_qa (rulesVersion). A draft with a D item gets one new render; then it stays as it is, named.
+6. The art director: 3 scenes per pick, each with a different look. For each pick, one batch_create (treatment headline, the approved words exactly, verifiedFactIds, rulesVersion, and ideas: the 3 scenes, each with its look). Papa makes 2 drafts per scene and no image yet. creative_render (rulesVersion) on draft 1 of each scene; draft 2 is the spare.
+7. Read creatives_list until each draft is review_ready or failed. Look at each with creative_media_url at full size. The critic records the defects of each with creative_record_qa (rulesVersion). For a draft with a D item, render the spare of its scene once; then it stays as it is, named. When the person asks for more to choose from, render the spares.
 8. STOP. Show the 9 drafts: one group per idea, numbered left to right, no rank, each D item named. They pick 1 draft per idea. Save each pick with creative_set_approval (approved, the reviewed mediaKey, their exact words in note). Reject the others with their words when they give them.
 9. creative_promote_final on each picked draft, then creative_render on the final (rulesVersion). Check each final at full size against its draft (shape, print, light) and record its defects. Show the finals. Save each verdict with creative_set_approval and their exact words.
 10. When they approve, export_create for the batches, or share_link_create for a client review.
@@ -231,7 +231,7 @@ export const FLOW = `## Flow: HEADLINE (engine v2), a set of 3 ads
 1. As HEADLINE steps 1 and 2 (no font needed: there are no words).
 2. The writer: 6 to 10 concepts (WI).
 3. The critic, in a fresh context: the 3 strongest. No copy review.
-4. For each concept: batch_create (treatment wild, the concept as the prompt, a look, rulesVersion), then creative_render (rulesVersion). Redo a failed draft once.
+4. One batch_create (treatment wild, rulesVersion, and ideas: the 3 concepts, each with its look). Papa makes 2 drafts per concept and no image yet. creative_render (rulesVersion) on draft 1 of each concept; draft 2 is the spare. For a failed draft, render the spare once.
 5. Check and record each draft as HEADLINE step 7. STOP: show the 3 drafts, numbered. They give a verdict on each: save it with creative_set_approval and their exact words.
 6. A chosen draft can be the final as it is (WI10). Make a final only when they ask: creative_promote_final, then creative_render.`;
 

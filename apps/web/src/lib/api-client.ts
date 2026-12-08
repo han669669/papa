@@ -9,6 +9,12 @@ export interface RefinedCreative {
   refinedScene: string | null;
   refinedHeadline: string | null;
   refinedSubline: string | null;
+  /** On a draft: its number in the brief from 1, and its idea (from 0) with that idea's scene and words. */
+  draftNumber?: number | null;
+  ideaIndex?: number | null;
+  ideaScene?: string | null;
+  ideaHeadline?: string | null;
+  ideaSubline?: string | null;
 }
 
 /** One point a person asked to change on one ad. */
@@ -553,11 +559,14 @@ export class PapaApiClient {
       prompt: string;
       look?: Look;
       campaignId?: string;
+      /** 2, 6 or 10. With none, the brief makes 2 drafts. */
+      draftCount?: number;
     },
   ) {
     return this.request<{
-      batch: { id: string; title: string; treatment: Treatment };
-      draft: {
+      batch: { id: string; title: string; treatment: Treatment; prompt: string; headline: string | null; subline: string | null };
+      /** Every draft of the brief, in order. No image is made yet. */
+      drafts: Array<{
         id: string;
         batchId: string;
         stage: "draft";
@@ -568,7 +577,7 @@ export class PapaApiClient {
         qaStatus: QaStatus;
         approvalState: ApprovalState;
         approvalNote?: string | null;
-      };
+      } & RefinedCreative>;
     }>(`/v1/orgs/${orgId}/batches`, { method: "POST", body: JSON.stringify(input) });
   }
 

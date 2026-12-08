@@ -1,6 +1,6 @@
 // Production steps that the web routes and the MCP tools both run. One place, so the two cannot drift.
 import { randomUUID } from "node:crypto";
-import type { CreateExportInput, CreateVisualReferenceInput, RefineCreativeInput } from "@papa/domain";
+import type { CreateBatchInput, CreateExportInput, CreateVisualReferenceInput, RefineCreativeInput } from "@papa/domain";
 import type { ExportStorage } from "../app.js";
 import type { ParallelClient } from "../providers/parallel.js";
 import {
@@ -33,6 +33,26 @@ export type Failure = { ok: false; status: 400 | 404 | 409 | 502 | 503; error: s
 type Result<T> = ({ ok: true } & T) | Failure;
 
 const UPLOAD_SECONDS = 300;
+
+/**
+ * True when every headline and subline a brief can place fits the font: the brief's own, and each idea's
+ * with the brief's words where the idea has none.
+ */
+export async function briefCopyIsPlaceable(
+  input: Pick<CreateBatchInput, "headline" | "subline" | "ideas">,
+  check: (headline: string, subline?: string | null) => Promise<boolean>,
+): Promise<boolean> {
+  const pairs = new Map<string, [string, string | undefined]>();
+  for (const words of [input, ...(input.ideas ?? [])]) {
+    const headline = words.headline ?? input.headline;
+    const subline = words.subline ?? input.subline;
+    if (headline) pairs.set(`${headline}\n${subline ?? ""}`, [headline, subline]);
+  }
+  for (const [headline, subline] of pairs.values()) {
+    if (!(await check(headline, subline))) return false;
+  }
+  return true;
+}
 
 const fail = (status: Failure["status"], error: string, message?: string): Failure => ({ ok: false, status, error, message });
 

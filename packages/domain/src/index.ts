@@ -194,6 +194,26 @@ export const UpdateCampaignInputSchema = z
   });
 export type UpdateCampaignInput = z.infer<typeof UpdateCampaignInputSchema>;
 
+/** A brief makes 2, 6 or 10 drafts: 2 for each of 1, 3 or 5 ideas. */
+export const DRAFT_COUNTS = [2, 6, 10] as const;
+export const DRAFTS_PER_IDEA = 2;
+export const IDEA_COUNTS = DRAFT_COUNTS.map((n) => n / DRAFTS_PER_IDEA);
+
+/**
+ * One idea of a brief: its own scene and look, and for an ad with a headline, its own words. A person or their AI
+ * writes it. The text is untrusted, as the brief is.
+ */
+export const BriefIdeaSchema = z.object({
+  scene: z.string().trim().min(10).max(2000),
+  headline: placeableCopy(120)
+    .refine((text) => text.length >= 2, { message: "A headline needs 2 characters or more." })
+    .optional(),
+  subline: placeableCopy(200).optional(),
+  /** This idea's own look. With none, the brief's look is used. */
+  look: LookSchema.optional(),
+});
+export type BriefIdea = z.infer<typeof BriefIdeaSchema>;
+
 export const CreateBatchInputSchema = z
   .object({
     brandId: z.string().uuid(),
@@ -207,6 +227,10 @@ export const CreateBatchInputSchema = z
     verifiedFactIds: z.array(z.string().uuid()).default([]),
     /** The campaign this brief belongs to. It must be an active campaign for the same brand and product. */
     campaignId: z.string().uuid().optional(),
+    /** 1, 3 or 5 ideas. Each idea gets 2 drafts. With no ideas, every draft is made from the prompt. */
+    ideas: z.array(BriefIdeaSchema).optional(),
+    /** 2, 6 or 10. With no ideas and no count, a brief makes 2 drafts. */
+    draftCount: z.number().int().optional(),
   })
   .superRefine((val, ctx) => {
     if (val.treatment === "headline" && (!val.headline || val.headline.trim().length < 2)) {
@@ -216,8 +240,34 @@ export const CreateBatchInputSchema = z
         message: "HEADLINE batches require non-empty headline copy (at least 2 characters).",
       });
     }
+    if (val.ideas && !IDEA_COUNTS.includes(val.ideas.length)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["ideas"], message: "Give 1, 3 or 5 ideas." });
+    }
+    if (val.draftCount !== undefined && !(DRAFT_COUNTS as readonly number[]).includes(val.draftCount)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["draftCount"], message: "A brief makes 2, 6 or 10 drafts." });
+    }
+    if (val.ideas && val.draftCount !== undefined && val.draftCount !== val.ideas.length * DRAFTS_PER_IDEA) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["draftCount"],
+        message: "Each idea gets 2 drafts. Leave draftCount out, or give 2 for each idea.",
+      });
+    }
   });
 export type CreateBatchInput = z.infer<typeof CreateBatchInputSchema>;
+
+/** One draft a brief makes: its number in the brief from 1, and its idea when the brief has ideas. */
+export type PlannedDraft = { draftNumber: number; ideaIndex: number | null; idea: BriefIdea | null };
+
+/** The drafts a brief makes, in order: 2 for each idea, or the count asked for, or 2. */
+export function plannedDrafts(input: Pick<CreateBatchInput, "ideas" | "draftCount">): PlannedDraft[] {
+  if (input.ideas?.length) {
+    return input.ideas.flatMap((idea, ideaIndex) =>
+      Array.from({ length: DRAFTS_PER_IDEA }, (_, k) => ({ draftNumber: ideaIndex * DRAFTS_PER_IDEA + k + 1, ideaIndex, idea })),
+    );
+  }
+  return Array.from({ length: input.draftCount ?? DRAFT_COUNTS[0] }, (_, k) => ({ draftNumber: k + 1, ideaIndex: null, idea: null }));
+}
 
 /** How many refinement rounds one draft gets. */
 export const INCLUDED_REFINEMENT_ROUNDS = 1;
