@@ -2,7 +2,9 @@
 
 Operating rules for AI agents working on `han669669/papa` (Papa.). Plain words, short sentences, British spelling.
 
-Read `docs/progress.md` next: what is done, in work, next and parked. Update it in the same pull request as your change.
+Read `docs/progress.md` next. It is the one record of where Papa. stands: the goal, what is in work, what is next, what needs the owner, known gaps, what is done and live, the owner's decisions, what is out of scope, and facts an agent needs.
+
+Keep it current without being asked. Update it in the same pull request as your change, and follow "How to keep this file" at its top. Also update it when the owner decides something, when a plan or its order changes, and when you find a gap you do not fix. If a rule in this file changes, change this file in the same pull request.
 
 ## 1. Product boundaries
 

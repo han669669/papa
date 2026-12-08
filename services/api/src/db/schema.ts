@@ -211,6 +211,10 @@ export const creatives = pgTable("creatives", {
   refinedSubline: text("refined_subline"),
   refinementRound: integer("refinement_round").notNull().default(0),
   previousMediaKey: text("previous_media_key"),
+  // On a final only: the draft it was made from, and that draft's refinement round at that moment.
+  sourceDraftId: uuid("source_draft_id"),
+  sourceRound: integer("source_round"),
+  sourceMediaKey: text("source_media_key"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   // Set while the row is deleted and kept for 30 days: see 0017_item_recovery.sql.

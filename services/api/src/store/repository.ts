@@ -266,11 +266,32 @@ export interface CreativeRecord {
   refinementRound: number;
   /** The image before the refinement round, kept to compare. */
   previousMediaKey: string | null;
+  /** On a final only: the draft it was made from, and that draft's refinement round at that moment. */
+  sourceDraftId: string | null;
+  sourceRound: number | null;
+  /** On a final only: the image of the draft that a person approved, at the moment the final was made. */
+  sourceMediaKey: string | null;
   createdAt: string;
   updatedAt: string;
 }
 
+type FinalSource = { stage: string; sourceDraftId: string | null; sourceRound: number | null };
+
+/**
+ * The list without the earlier finals of a draft: where a draft has several finals, only the one of its
+ * newest round stays. Drafts, and a final with no known draft, stay.
+ */
+export function withoutEarlierFinals<T extends FinalSource>(list: T[]): T[] {
+  return list.filter(
+    (c) =>
+      c.stage !== "final" ||
+      !c.sourceDraftId ||
+      !list.some((o) => o.stage === "final" && o.sourceDraftId === c.sourceDraftId && (o.sourceRound ?? 0) > (c.sourceRound ?? 0)),
+  );
+}
+
 /** Why a refinement round was refused. */
+export type RenderRefusal = "busy" | "final_made" | "earlier_final";
 export type RefineRefusal = "not_found" | "not_draft" | "no_image" | "round_used" | "busy" | "no_headline" | "change_request_not_found";
 
 /** The scene and words an ad is made from: its own revised ones first, then the brief. */
@@ -285,12 +306,30 @@ export function briefOf(
   };
 }
 
-const NOT_REFINED = { refinedScene: null, refinedHeadline: null, refinedSubline: null, refinementRound: 0, previousMediaKey: null };
+const NOT_REFINED = { refinedScene: null, refinedHeadline: null, refinedSubline: null, refinementRound: 0, previousMediaKey: null, sourceDraftId: null, sourceRound: null, sourceMediaKey: null };
 
 const RENDER_STUCK_AFTER_MS = 15 * 60 * 1000;
 
 /** The same rule as renderIsRunning, for a statement: no decision lands while a new image is being made. */
 const NO_RENDER_RUNNING = sql`NOT (${creatives.productionState} = 'queued' AND ${creatives.updatedAt} > now() - interval '15 minutes')`;
+
+type DraftNow = { refinementRound: number; mediaKey: string | null; productionState: string; updatedAt: string | Date };
+
+/**
+ * True when the draft still shows the image this final was made from: the same round, the same image, and
+ * no new image on the way. Only then can the final be made (again); otherwise it keeps the image it has.
+ */
+export function finalIsOfCurrentDraft(
+  final: Pick<CreativeRecord, "sourceRound" | "sourceMediaKey">,
+  draft: DraftNow | null | undefined,
+): boolean {
+  if (!draft || final.sourceMediaKey === null) return false;
+  return (
+    draft.mediaKey === final.sourceMediaKey &&
+    draft.refinementRound === final.sourceRound &&
+    !renderIsRunning(draft.productionState, draft.updatedAt)
+  );
+}
 
 /** A queued render blocks a second one, so one image is paid for once. A job stuck for 15 minutes can be sent again. */
 function renderIsRunning(productionState: string, updatedAt: string | Date): boolean {
@@ -611,18 +650,29 @@ async function insertChangeRequests(
   });
 }
 
+const FINAL_EXISTS = "This image of the draft already has a final. Change the draft to make a new one.";
+const NO_IMAGE_FOR_FINAL = "Final promotion blocked: this draft has no image yet.";
+
 /** Thrown inside the refinement transaction to undo it when a named change request does not fit. */
 class RefineRollback extends Error {}
 
-/** The reason a refinement round cannot start on this ad, or null when it can. */
+/**
+ * The reason a refinement round cannot start on this ad, or null when it can.
+ * A draft has one round. After that, a round is free only when the image the draft has now was made
+ * final, and that final has its image: a change after a final. So the next change waits for the next final.
+ */
 function refineRefusal(
   creative: { stage: string; treatment: string; mediaKey: string | null; refinementRound: number; productionState: string; updatedAt: string },
   input: RefineCreativeInput,
+  finalOfImage: { mediaKey: string | null; productionState: string; updatedAt: string | Date } | undefined,
 ): RefineRefusal | null {
   if (creative.stage !== "draft") return "not_draft";
   if (renderIsRunning(creative.productionState, creative.updatedAt)) return "busy";
   if (!creative.mediaKey) return "no_image";
-  if (creative.refinementRound >= INCLUDED_REFINEMENT_ROUNDS) return "round_used";
+  // A final that is being made needs the draft as it is.
+  if (finalOfImage && renderIsRunning(finalOfImage.productionState, finalOfImage.updatedAt)) return "busy";
+  // Only a final that has its image counts: a final that was never made opens no round.
+  if (creative.refinementRound >= INCLUDED_REFINEMENT_ROUNDS && !finalOfImage?.mediaKey) return "round_used";
   if (creative.treatment !== "headline" && (input.headline !== undefined || input.subline !== undefined)) return "no_headline";
   return null;
 }
@@ -780,7 +830,11 @@ export interface PapaStore {
     orgId: string,
     creativeId: string,
   ): Promise<{ creative: CreativeRecord; batch: CreativeBatchRecord } | null>;
-  queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | "busy" | null>;
+  /**
+   * "final_made": a draft whose image has a final keeps that image; it is changed by a refinement round.
+   * "earlier_final": a final whose draft no longer shows the image it was made from.
+   */
+  queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | RenderRefusal | null>;
   /**
    * One refinement round on a draft: saves the revised scene or words, keeps the image to compare, marks the named
    * change requests done and queues the new image. All in one step, or nothing.
@@ -869,7 +923,7 @@ export interface PapaStore {
   listDeletedItems(orgId: string): Promise<DeletedItemRecord[]>;
   /**
    * Brings one deleted item back, with all that went with it, inside its 30 days.
-   * "parent_deleted": the brand or brief it belongs to is deleted. "final_exists": its brief has a new final.
+   * "parent_deleted": the brand or brief it belongs to is deleted. "final_exists": a new final was made from the same image of its draft.
    */
   /** `mayRestore` says whether the actor may restore an item of that kind; a no answers "forbidden". */
   restoreItem(
@@ -1602,9 +1656,11 @@ export class MemoryPapaStore implements PapaStore {
     if (!source) return { ok: false, reason: "Creative not found in active organisation." };
     if (source.stage !== "draft") return { ok: false, reason: "Only draft creatives can be promoted to final." };
     const existingFinal = this.creativesList.find(
-      (c) => c.orgId === orgId && c.batchId === source.batchId && c.stage === "final",
+      (c) => c.orgId === orgId && c.stage === "final" && c.sourceDraftId === source.id && c.sourceRound === source.refinementRound,
     );
-    if (existingFinal) return { ok: false, reason: "Final creative already exists for this batch." };
+    if (existingFinal) return { ok: false, reason: FINAL_EXISTS };
+    // A final is made from the image a person approved: no image, no final.
+    if (!source.mediaKey) return { ok: false, reason: NO_IMAGE_FOR_FINAL };
     if (
       !canPromoteToFinal({
         productionState: source.productionState,
@@ -1633,6 +1689,9 @@ export class MemoryPapaStore implements PapaStore {
       qaStatus: "pass",
       qaDefects: [],
       ...NOT_REFINED,
+      sourceDraftId: source.id,
+      sourceRound: source.refinementRound,
+      sourceMediaKey: source.mediaKey,
       createdAt: now,
       updatedAt: now,
     };
@@ -1640,6 +1699,7 @@ export class MemoryPapaStore implements PapaStore {
     this.logAudit(orgId, "creative.promote_final", "creative", finalCreative.id, "ok", {
       actorSub,
       sourceDraftId: source.id,
+      sourceRound: source.refinementRound,
     });
     return { ok: true, finalCreative };
   }
@@ -1655,10 +1715,24 @@ export class MemoryPapaStore implements PapaStore {
     return { creative, batch };
   }
 
-  async queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | "busy" | null> {
+  async queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | RenderRefusal | null> {
     const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
     if (!creative) return null;
     if (renderIsRunning(creative.productionState, creative.updatedAt)) return "busy";
+    const mine = this.creativesList.filter((c) => c.orgId === orgId);
+    if (
+      creative.stage === "draft" &&
+      mine.some((c) => c.stage === "final" && c.sourceDraftId === creative.id && c.sourceRound === creative.refinementRound)
+    ) {
+      return "final_made";
+    }
+    if (
+      creative.stage === "final" &&
+      creative.sourceDraftId &&
+      !finalIsOfCurrentDraft(creative, mine.find((c) => c.id === creative.sourceDraftId))
+    ) {
+      return "earlier_final";
+    }
     const now = new Date().toISOString();
     const job: RenderJobRecord = {
       id: randomUUID(),
@@ -1683,7 +1757,10 @@ export class MemoryPapaStore implements PapaStore {
   ): Promise<{ job: RenderJobRecord; creative: CreativeRecord } | RefineRefusal> {
     const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
     if (!creative) return "not_found";
-    const refusal = refineRefusal(creative, input);
+    const finalOfImage = this.creativesList.find(
+      (c) => c.orgId === orgId && c.stage === "final" && c.sourceDraftId === creativeId && c.sourceRound === creative.refinementRound,
+    );
+    const refusal = refineRefusal(creative, input, finalOfImage);
     if (refusal) return refusal;
     const answered = this.changeRequestsList.filter(
       (r) => r.orgId === orgId && r.creativeId === creativeId && r.status === "open" && input.changeRequestIds.includes(r.id),
@@ -1921,8 +1998,8 @@ export class MemoryPapaStore implements PapaStore {
     if (!share) return null;
     const batch = this.batches.find((b) => b.orgId === share.orgId && b.id === share.batchId);
     if (!batch) return null;
-    const items = this.creativesList
-      .filter((c) => c.orgId === share.orgId && c.batchId === batch.id)
+    // A client sees the newest final of each draft, not the ones before it.
+    const items = withoutEarlierFinals(this.creativesList.filter((c) => c.orgId === share.orgId && c.batchId === batch.id))
       .map((c) => ({
         id: c.id,
         stage: c.stage,
@@ -2200,7 +2277,13 @@ export class MemoryPapaStore implements PapaStore {
     if (bin.kind === "creative") {
       const ad = rows.creatives[0];
       if (!ad || !this.batches.some((b) => b.orgId === orgId && b.id === ad.batchId)) return { ok: false, reason: "parent_deleted" };
-      if (ad.stage === "final" && this.creativesList.some((c) => c.orgId === orgId && c.batchId === ad.batchId && c.stage === "final")) {
+      if (
+        ad.stage === "final" &&
+        ad.sourceDraftId &&
+        this.creativesList.some(
+          (c) => c.orgId === orgId && c.stage === "final" && c.sourceDraftId === ad.sourceDraftId && c.sourceRound === ad.sourceRound,
+        )
+      ) {
         return { ok: false, reason: "final_exists" };
       }
     }
@@ -3598,12 +3681,18 @@ export class PgPapaStore implements PapaStore {
       const existingFinals = await tx
         .select({ id: creatives.id })
         .from(creatives)
-        .where(and(eq(creatives.orgId, orgId), eq(creatives.batchId, source.batchId), eq(creatives.stage, "final")))
+        .where(
+          and(
+            eq(creatives.orgId, orgId),
+            eq(creatives.stage, "final"),
+            eq(creatives.sourceDraftId, source.id),
+            eq(creatives.sourceRound, source.refinementRound),
+          ),
+        )
         .limit(1);
-      if (existingFinals.length > 0) {
-        return { ok: false, reason: "Final creative already exists for this batch." };
-      }
+      if (existingFinals.length > 0) return { ok: false, reason: FINAL_EXISTS };
 
+      if (!source.mediaKey) return { ok: false, reason: NO_IMAGE_FOR_FINAL };
       if (
         !canPromoteToFinal({
           productionState: source.productionState as ProductionState,
@@ -3631,6 +3720,9 @@ export class PgPapaStore implements PapaStore {
           approvalNote: source.approvalNote,
           qaStatus: "pass",
           qaDefects: [],
+          sourceDraftId: source.id,
+          sourceRound: source.refinementRound,
+          sourceMediaKey: source.mediaKey,
         })
         .returning();
       if (!finalRow) throw new Error("Failed to insert final creative.");
@@ -3641,7 +3733,7 @@ export class PgPapaStore implements PapaStore {
         targetType: "creative",
         targetId: finalRow.id,
         outcome: "ok",
-        metadata: { actorSub, sourceDraftId: source.id },
+        metadata: { actorSub, sourceDraftId: source.id, sourceRound: source.refinementRound },
       });
 
       return {
@@ -3720,7 +3812,20 @@ export class PgPapaStore implements PapaStore {
         .limit(1)
         .for("update");
       if (!row) return "not_found";
-      const refusal = refineRefusal({ ...row, updatedAt: row.updatedAt.toISOString() }, input);
+      // A deleted final is not counted: the policy on deleted rows hides it here.
+      const [finalOfImage] = await tx
+        .select({ mediaKey: creatives.mediaKey, productionState: creatives.productionState, updatedAt: creatives.updatedAt })
+        .from(creatives)
+        .where(
+          and(
+            eq(creatives.orgId, orgId),
+            eq(creatives.stage, "final"),
+            eq(creatives.sourceDraftId, creativeId),
+            eq(creatives.sourceRound, row.refinementRound),
+          ),
+        )
+        .limit(1);
+      const refusal = refineRefusal({ ...row, updatedAt: row.updatedAt.toISOString() }, input, finalOfImage);
       if (refusal) return refusal;
       const ids = [...new Set(input.changeRequestIds)];
       if (ids.length > 0) {
@@ -3793,17 +3898,45 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | "busy" | null> {
+  async queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | RenderRefusal | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
       // The row lock makes two requests for one creative run one after the other, so only one job is made.
       const [existing] = await tx
-        .select({ id: creatives.id, productionState: creatives.productionState, updatedAt: creatives.updatedAt })
+        .select()
         .from(creatives)
         .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)))
         .limit(1)
         .for("update");
       if (!existing) return null;
       if (renderIsRunning(existing.productionState, existing.updatedAt)) return "busy";
+      if (existing.stage === "draft") {
+        // Making a final locks the draft first, so this sees a final made a moment ago.
+        const [finalOfImage] = await tx
+          .select({ id: creatives.id })
+          .from(creatives)
+          .where(
+            and(
+              eq(creatives.orgId, orgId),
+              eq(creatives.stage, "final"),
+              eq(creatives.sourceDraftId, existing.id),
+              eq(creatives.sourceRound, existing.refinementRound),
+            ),
+          )
+          .limit(1);
+        if (finalOfImage) return "final_made";
+      } else if (existing.sourceDraftId) {
+        const [draft] = await tx
+          .select({
+            refinementRound: creatives.refinementRound,
+            mediaKey: creatives.mediaKey,
+            productionState: creatives.productionState,
+            updatedAt: creatives.updatedAt,
+          })
+          .from(creatives)
+          .where(and(eq(creatives.orgId, orgId), eq(creatives.id, existing.sourceDraftId)))
+          .limit(1);
+        if (!finalIsOfCurrentDraft(existing, draft)) return "earlier_final";
+      }
       const [jobRow] = await tx
         .insert(jobs)
         .values({
@@ -4298,7 +4431,8 @@ export class PgPapaStore implements PapaStore {
           headline: batch.headline,
           subline: batch.subline,
         },
-        creatives: items.map((c) => ({
+        // A client sees the newest final of each draft, not the ones before it.
+        creatives: withoutEarlierFinals(items).map((c) => ({
           id: c.id,
           stage: c.stage as CreativeStage,
           treatment: c.treatment as Treatment,
@@ -4887,17 +5021,26 @@ export class PgPapaStore implements PapaStore {
       }
       if (bin.kind === "creative") {
         const [ad] = await tx
-          .select({ batchId: creatives.batchId, stage: creatives.stage })
+          .select({ stage: creatives.stage, sourceDraftId: creatives.sourceDraftId, sourceRound: creatives.sourceRound })
           .from(creatives)
           .innerJoin(creativeBatches, and(eq(creativeBatches.id, creatives.batchId), isNull(creativeBatches.binId)))
           .where(and(eq(creatives.orgId, orgId), eq(creatives.id, bin.itemId)))
           .limit(1);
         if (!ad) return refuse("parent_deleted");
-        if (ad.stage === "final") {
+        // A final made anew from the same image of the draft took its place.
+        if (ad.stage === "final" && ad.sourceDraftId && ad.sourceRound !== null) {
           const finals = await tx
             .select({ id: creatives.id })
             .from(creatives)
-            .where(and(eq(creatives.orgId, orgId), eq(creatives.batchId, ad.batchId), eq(creatives.stage, "final"), isNull(creatives.binId)))
+            .where(
+              and(
+                eq(creatives.orgId, orgId),
+                eq(creatives.stage, "final"),
+                eq(creatives.sourceDraftId, ad.sourceDraftId),
+                eq(creatives.sourceRound, ad.sourceRound),
+                isNull(creatives.binId),
+              ),
+            )
             .limit(1);
           if (finals.length > 0) return refuse("final_exists");
         }

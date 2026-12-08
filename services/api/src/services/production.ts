@@ -12,6 +12,7 @@ import {
   type RefineRefusal,
   type RenderJobRecord,
   type VisualReferenceRecord,
+  withoutEarlierFinals,
 } from "../store/repository.js";
 
 /** A browser asks for a link and uses it at once, so its link is short. */
@@ -53,6 +54,10 @@ export async function queueRender(
   const job = await store.queueRenderJob(orgId, actorSub, creativeId);
   if (!job) return fail(404, "not_found");
   if (job === "busy") return fail(409, "render_in_progress", "This image is being made. Wait until it is ready or failed.");
+  // A final is made from the image of its draft that a person approved. That image stays as it is while it
+  // has a final; once the draft has changed or is deleted, the final keeps the image it has.
+  if (job === "final_made") return fail(409, "final_made", "This image has a final. To change it, change the draft; that makes a new image.");
+  if (job === "earlier_final") return fail(409, "earlier_final", "The draft of this final has changed. Make a new final from the draft.");
   if (deps.enqueueRender) {
     try {
       await deps.enqueueRender({ orgId, jobId: job.id, creativeId });
@@ -67,7 +72,7 @@ export async function queueRender(
 const REFINE_REFUSED: Record<Exclude<RefineRefusal, "not_found">, [400 | 409, string]> = {
   not_draft: [409, "Only a draft can be refined. Refine the draft, approve it, then make the final again."],
   no_image: [409, "Make the image first. A round changes an image that exists."],
-  round_used: [409, "This draft has had its one included round."],
+  round_used: [409, "This draft has had its round. Make its final first; then it can be changed once more."],
   busy: [409, "This image is being made. Wait until it is ready or failed."],
   no_headline: [400, "This kind of ad has no words. Change the scene."],
   change_request_not_found: [400, "Name only open change requests of this ad."],
@@ -115,11 +120,18 @@ export async function refineCreative(
       }
     }
   }
+  // Read now: a store may hand out the live record, which the round changes.
+  const dropped = target.creative.previousMediaKey;
   const refined = await store.refineCreative(orgId, actorSub, creativeId, input);
   if (refined === "not_found") return fail(404, "not_found");
   if (typeof refined === "string") {
     const [status, message] = REFINE_REFUSED[refined];
     return fail(status, refined === "round_used" ? "refinement_used" : refined === "busy" ? "render_in_progress" : refined, message);
+  }
+  // A draft keeps one earlier image to compare. With a round after a final, the one before that has no
+  // place left, so its file goes. A final names it (source_media_key) only as a mark, not as a file.
+  if (dropped && dropped !== refined.creative.previousMediaKey && dropped !== refined.creative.mediaKey) {
+    await deps.exportStorage?.deleteMediaKeys([dropped]).catch(() => {});
   }
   if (deps.enqueueRender) {
     try {
@@ -255,8 +267,9 @@ export async function createExport(
   if (input.scope === "batch_pack" && input.batchId && exportStorage) {
     if (!deps.invokePixels) return fail(503, "pixel_service_not_configured");
     const creatives = await store.listCreatives(orgId, input.batchId);
-    packItems = creatives
-      // Only a final that passed its checks and that a person approved goes into a pack.
+    // Of each draft, only the newest final can go into a pack, and only when it passed its checks and a person
+    // approved it. An earlier final never comes back in its place.
+    packItems = withoutEarlierFinals(creatives)
       .filter((cr) => cr.stage === "final" && cr.mediaKey && cr.qaStatus === "pass" && cr.approvalState === "approved")
       .slice(0, 20)
       .map((cr, index) => ({ key: cr.mediaKey!, name: `final-${String(index + 1).padStart(2, "0")}` }));
