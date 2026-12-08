@@ -120,11 +120,18 @@ export async function refineCreative(
       }
     }
   }
+  // Read now: a store may hand out the live record, which the round changes.
+  const dropped = target.creative.previousMediaKey;
   const refined = await store.refineCreative(orgId, actorSub, creativeId, input);
   if (refined === "not_found") return fail(404, "not_found");
   if (typeof refined === "string") {
     const [status, message] = REFINE_REFUSED[refined];
     return fail(status, refined === "round_used" ? "refinement_used" : refined === "busy" ? "render_in_progress" : refined, message);
+  }
+  // A draft keeps one earlier image to compare. With a round after a final, the one before that has no
+  // place left, so its file goes. A final names it (source_media_key) only as a mark, not as a file.
+  if (dropped && dropped !== refined.creative.previousMediaKey && dropped !== refined.creative.mediaKey) {
+    await deps.exportStorage?.deleteMediaKeys([dropped]).catch(() => {});
   }
   if (deps.enqueueRender) {
     try {

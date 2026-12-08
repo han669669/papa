@@ -1787,6 +1787,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const enqueued: Array<{ orgId: string; jobId: string; creativeId: string }> = [];
     const refusedWords: string[] = [];
     const linkLives: Array<number | undefined> = [];
+    const droppedMedia: string[] = [];
     const production = {
       store,
       // The pixel step refuses a headline it cannot place. Here: one that holds "###".
@@ -1804,7 +1805,9 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
           linkLives.push(seconds);
           return `https://s3.example.test/${key}?sig=presigned`;
         },
-        async deleteMediaKeys() {},
+        async deleteMediaKeys(keys: string[]) {
+          droppedMedia.push(...keys);
+        },
       },
     };
     const app = createApp({
@@ -1981,6 +1984,10 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect((await store.promoteToFinal(org.id, "user-a", draft.id)).ok).toBe(false);
     const third = await refine(draft.id, { headline: "Brewed slower." });
     expect([third.status, third.body.creative.refinementRound, third.body.creative.approvalState]).toEqual([202, 2, "pending"]);
+    // The draft keeps one earlier image; the file of the one before it is removed.
+    expect(third.body.creative.previousMediaKey).toBe(shown);
+    expect(droppedMedia.length).toBe(1);
+    expect(droppedMedia[0]).not.toBe(shown);
     await renderNext();
     // The draft has changed: its earlier final keeps its image and cannot be made again, and no new final before a new yes.
     const again = await call("POST", `${base}/creatives/${finalId}/render`, "a");
