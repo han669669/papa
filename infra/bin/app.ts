@@ -19,6 +19,7 @@ const dns = new PapaDnsStack(app, "PapaDnsStack", {
   zoneName,
   certificateValidationRecords: app.node.tryGetContext("certificateValidationRecords") as Record<string, string> | undefined,
   mailboxOwnershipProof: app.node.tryGetContext("mailboxOwnershipProof") as string | undefined,
+  siteVerifications: app.node.tryGetContext("siteVerifications") as string[] | undefined,
   env: { region },
   synthesizer: new DefaultStackSynthesizer({ qualifier: "papadev" }),
 });
