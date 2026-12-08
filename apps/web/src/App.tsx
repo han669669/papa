@@ -977,7 +977,7 @@ export function App() {
       } else {
         // The demo keeps no earlier image, so it offers no Before and After. Its preview shows the new words.
         settle({
-          refinementRound: 1,
+          refinementRound: (c.refinementRound ?? 0) + 1,
           hasPrevious: false,
           refined: { scene: changes.scene ?? null, headline: changes.headline ?? null, subline: changes.subline ?? null },
           ...(changes.headline !== undefined ? { title: changes.headline } : {}),
@@ -990,7 +990,7 @@ export function App() {
       if (authSessionRef.current !== sid) return;
       if (err instanceof ApiRequestError && err.code === "queue_error") {
         // The round is saved, but its image did not start. "Make the image again" makes it from the revised brief.
-        settle({ refinementRound: 1, hasPrevious: true, productionState: "failed" });
+        settle({ refinementRound: (c.refinementRound ?? 0) + 1, hasPrevious: true, productionState: "failed" });
         setAuthStatusNote("The round is saved, but the image did not start. Tap Make image.");
         return;
       }
@@ -2220,6 +2220,12 @@ export function App() {
     c.stage === "final" &&
     Boolean(c.sourceDraftId) &&
     creatives.some((f) => f.stage === "final" && f.sourceDraftId === c.sourceDraftId && (f.sourceRound ?? 0) > (c.sourceRound ?? 0));
+  // A final whose draft is deleted or now shows another image: it keeps the image it has and is not made again.
+  const hasLostItsDraft = (c: CreativeItem) => {
+    if (c.stage !== "final" || !c.sourceDraftId) return false;
+    const draft = creatives.find((d) => d.id === c.sourceDraftId);
+    return !draft || (draft.refinementRound ?? 0) !== (c.sourceRound ?? 0);
+  };
   const readyForFinal = brandCreatives.filter((c) => c.stage === "draft" && !hasFinal(c) && canPromoteToFinal(c));
   const shareableFinals = brandCreatives.filter((c) => c.stage === "final" && c.approvalState === "approved" && !isEarlierFinal(c));
   const finalsReadyCount = shareableFinals.length;
@@ -4205,7 +4211,7 @@ export function App() {
                             {finalsOf(c).length > 0 ? "Change it and make a new final" : "Refine this draft"}
                           </Button>
                         )}
-                        {isLiveConnected && !making && !hasFinal(c) && !isEarlierFinal(c) && (
+                        {isLiveConnected && !making && !hasFinal(c) && !isEarlierFinal(c) && !hasLostItsDraft(c) && (
                           <Button
                             variant={hasImage ? "ghost" : "primary"}
                             size="default"

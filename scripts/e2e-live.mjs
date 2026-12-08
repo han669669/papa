@@ -1635,9 +1635,11 @@ try {
       const old = await post(`/creatives/${earlier1.id}/render`);
       expect(old.status === 409 && old.json.error === "earlier_final", `making the earlier final again -> ${old.status} ${old.json.error}`);
       expect((await all()).find((c) => c.id === earlier1.id)?.mediaKey === earlier1.mediaKey && earlier1.mediaKey, "the earlier final lost its image");
+      // The new final is made from the changed draft. One paid final image.
+      const made = await renderOnce(next.json.creative.id);
+      expect(made.mediaKey && made.qaStatus !== "fail", `the second final has no image or failed its checks; state ${made.productionState}`);
       const finals = (await all()).filter((c) => c.stage === "final" && c.sourceDraftId === draftId);
       expect(finals.length === 2, `the brief holds ${finals.length} finals of the draft, not 2`);
-      // The draft's new image has a final, so one more change is free. It is not used here: it would cost an image.
       return { finals: finals.length };
     });
   }
