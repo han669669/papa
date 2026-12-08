@@ -752,6 +752,8 @@ function handler(event) {
       architecture: lambda.Architecture.ARM_64,
       memorySize: 512,
       timeout: Duration.seconds(240),
+      // At most 3 images are made at a time, however the worker is started (the queue or the state machine).
+      reservedConcurrentExecutions: 3,
       logGroup: renderWorkerLogGroup,
       environment: {
         PAPA_STAGE: props.stage,
@@ -775,7 +777,9 @@ function handler(event) {
     mediaBucket.grantDelete(renderWorker, "obj/*");
     dataKey.grantEncryptDecrypt(renderWorker);
     pixelFunction.grantInvoke(renderWorker);
-    renderWorker.addEventSource(new lambdaEvents.SqsEventSource(renderQueue, { batchSize: 1 }));
+    // A brief can queue 10 drafts at once. At most 3 images are made at a time, so the other functions keep
+    // their room in the account's limit; the rest wait in the queue.
+    renderWorker.addEventSource(new lambdaEvents.SqsEventSource(renderQueue, { batchSize: 1, maxConcurrency: 3 }));
 
     // Allow API Lambda to invoke Python pixel verifier for visual references.
     apiFunction.addEnvironment("PIXEL_FUNCTION_NAME", pixelFunction.functionName);
@@ -786,12 +790,20 @@ function handler(event) {
       lambdaFunction: renderWorker,
       payloadResponseOnly: true,
       retryOnServiceExceptions: true,
-      taskTimeout: sfn.Timeout.duration(Duration.minutes(2)),
+      // Longer than the worker's own 240 seconds, so the worker ends first and records the failure.
+      taskTimeout: sfn.Timeout.duration(Duration.seconds(270)),
     });
     // A worker that throws has already marked the job failed, so a retry would find nothing to do and
     // report success. Retry only when the worker did not start or gave no answer, and let a thrown error fail the run.
+    // A worker that is busy with 3 images refuses the 4th. That one waits its turn: up to 10 minutes.
     invokeRenderStep.addRetry({
-      errors: [sfn.Errors.TIMEOUT, "Lambda.Unknown", "Lambda.TooManyRequestsException"],
+      errors: ["Lambda.TooManyRequestsException"],
+      maxAttempts: 40,
+      interval: Duration.seconds(15),
+      backoffRate: 1,
+    });
+    invokeRenderStep.addRetry({
+      errors: [sfn.Errors.TIMEOUT, "Lambda.Unknown"],
       maxAttempts: 2,
       interval: Duration.seconds(120),
       backoffRate: 1.5,
@@ -806,7 +818,8 @@ function handler(event) {
       stateMachineName: `papa-${props.stage}-render-orchestrator`,
       stateMachineType: sfn.StateMachineType.STANDARD,
       definitionBody: sfn.DefinitionBody.fromChainable(invokeRenderStep),
-      timeout: Duration.minutes(5),
+      // 10 minutes of waiting for a turn, then one image of up to 270 seconds.
+      timeout: Duration.minutes(15),
     });
     apiFunction.addEnvironment("RENDER_STATE_MACHINE_ARN", renderStateMachine.stateMachineArn);
     renderStateMachine.grantStartExecution(apiFunction);

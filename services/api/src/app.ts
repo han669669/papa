@@ -67,6 +67,7 @@ import {
   creativeMedia,
   exportDownload,
   queueRender,
+  briefCopyIsPlaceable,
   refineCreative,
   research,
   verifyReference,
@@ -939,9 +940,13 @@ export function createApp(config: AppConfig) {
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
     const parsed = CreateBatchInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
-    if (parsed.data.headline && !(await copyIsPlaceable(parsed.data.headline, parsed.data.subline))) {
+    const copy = await briefCopyIsPlaceable(parsed.data, copyIsPlaceable);
+    if (copy === "unavailable") {
+      return c.json({ error: "pixel_service_unavailable", message: "The words could not be checked. Try again." }, 503);
+    }
+    if (copy === "not_placeable") {
       return c.json(
-        { error: "copy_not_placeable", message: "The headline has a character or a word that cannot be placed." },
+        { error: "copy_not_placeable", message: "A headline has a character or a word that cannot be placed." },
         400,
       );
     }

@@ -9,6 +9,12 @@ export interface RefinedCreative {
   refinedScene: string | null;
   refinedHeadline: string | null;
   refinedSubline: string | null;
+  /** On a draft: its number in the brief from 1, and its idea (from 0) with that idea's scene and words. */
+  draftNumber?: number | null;
+  ideaIndex?: number | null;
+  ideaScene?: string | null;
+  ideaHeadline?: string | null;
+  ideaSubline?: string | null;
 }
 
 /** One point a person asked to change on one ad. */
@@ -253,6 +259,20 @@ export interface DeletedItem {
   deletedAt: string;
   removeAfter: string;
 }
+
+/** One draft of a new brief, as the API returns it. */
+export type CreatedDraft = {
+  id: string;
+  batchId: string;
+  stage: "draft";
+  treatment: Treatment;
+  width: number;
+  height: number;
+  productionState: ProductionState;
+  qaStatus: QaStatus;
+  approvalState: ApprovalState;
+  approvalNote?: string | null;
+} & RefinedCreative;
 
 export class ApiRequestError extends Error {
   constructor(
@@ -553,22 +573,16 @@ export class PapaApiClient {
       prompt: string;
       look?: Look;
       campaignId?: string;
+      /** 2, 6 or 10. With none, the brief makes 2 drafts. */
+      draftCount?: 2 | 6 | 10;
     },
   ) {
     return this.request<{
-      batch: { id: string; title: string; treatment: Treatment };
-      draft: {
-        id: string;
-        batchId: string;
-        stage: "draft";
-        treatment: Treatment;
-        width: number;
-        height: number;
-        productionState: ProductionState;
-        qaStatus: QaStatus;
-        approvalState: ApprovalState;
-        approvalNote?: string | null;
-      };
+      batch: { id: string; title: string; treatment: Treatment; prompt: string; headline: string | null; subline: string | null };
+      /** Every draft of the brief, in order. No image is made yet. */
+      drafts: CreatedDraft[];
+      /** @deprecated The first draft, from before a brief made several. Use `drafts`. */
+      draft: CreatedDraft;
     }>(`/v1/orgs/${orgId}/batches`, { method: "POST", body: JSON.stringify(input) });
   }
 

@@ -977,7 +977,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       download: ((await store.buildExportBundle(org.id, "org_snapshot", null)).creatives as unknown[]).length,
     });
     const whole = await seen();
-    expect(whole).toMatchObject({ brands: ["Cold Brew", "Oat Bar"], products: ["Bottle", "Can"], campaigns: 1, ads: 2, link: true, found: true, download: 2 });
+    expect(whole).toMatchObject({ brands: ["Cold Brew", "Oat Bar"], products: ["Bottle", "Can"], campaigns: 1, ads: 4, link: true, found: true, download: 4 });
     const bin = async () => (await call("GET", `${base}/deleted`, "owner")).body.deleted.map((d) => `${d.kind}:${d.label}`).sort();
 
     // 2. Who may delete.
@@ -1001,7 +1001,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const adGone = await call("DELETE", `${base}/creatives/${canBrief.draft.id}`, "member");
     expect(adGone.status).toBe(200);
     expect(Date.parse(adGone.body.deleted.removeAfter) - Date.parse(adGone.body.deleted.deletedAt)).toBe(ORG_KEEP_DAYS * 24 * 3600_000);
-    expect(await seen()).toMatchObject({ ads: 1, download: 1, briefs: ["Bottle brief", "Can brief"] });
+    expect(await seen()).toMatchObject({ ads: 3, download: 3, briefs: ["Bottle brief", "Can brief"] });
     expect(await bin()).toEqual(["creative:Can brief"]);
     expect((await call("DELETE", `${base}/creatives/${canBrief.draft.id}`, "member")).status).toBe(404);
     expect(await store.queueRenderJob(org.id, sub, canBrief.draft.id)).toBeNull();
@@ -1013,7 +1013,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     // 3 and 4. An ad deleted by itself, then its product, then the brand: each restore brings back its own part.
     const ad2 = (await call("DELETE", `${base}/creatives/${canBrief.draft.id}`, "member")).body.deleted;
     const productGone = (await call("DELETE", `${base}/products/${product2.id}`, "owner")).body.deleted;
-    expect(await seen()).toMatchObject({ products: ["Bottle"], briefs: ["Bottle brief"], ads: 1, link: true });
+    expect(await seen()).toMatchObject({ products: ["Bottle"], briefs: ["Bottle brief"], ads: 2, link: true });
     const brandGone = (await call("DELETE", `${base}/brands/${brand.id}`, "owner")).body.deleted;
     expect(await seen()).toEqual({ brands: ["Oat Bar"], products: [], campaigns: 0, briefs: [], ads: 0, link: false, found: false, download: 0 });
     expect(await bin()).toEqual(["brand:Cold Brew", "creative:Can brief", "product:Can"]);
@@ -1027,10 +1027,10 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(await restore(ad2.id)).toBe("409 parent_deleted");
     expect(await restore(brandGone.id, "member")).toBe("403 forbidden");
     expect(await restore(brandGone.id)).toBe("ok");
-    expect(await seen()).toMatchObject({ brands: ["Cold Brew", "Oat Bar"], products: ["Bottle"], campaigns: 1, briefs: ["Bottle brief"], ads: 1, link: true, found: true });
+    expect(await seen()).toMatchObject({ brands: ["Cold Brew", "Oat Bar"], products: ["Bottle"], campaigns: 1, briefs: ["Bottle brief"], ads: 2, link: true, found: true });
     expect(await restore(ad2.id)).toBe("409 parent_deleted");
     expect(await restore(productGone.id)).toBe("ok");
-    expect(await seen()).toMatchObject({ products: ["Bottle", "Can"], briefs: ["Bottle brief", "Can brief"], ads: 1 });
+    expect(await seen()).toMatchObject({ products: ["Bottle", "Can"], briefs: ["Bottle brief", "Can brief"], ads: 3 });
     expect(await restore(ad2.id)).toBe("ok");
     expect(await restore(ad2.id)).toBe("404 not_found");
     expect(await seen()).toEqual(whole);
@@ -2070,6 +2070,189 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(finalsMigration).toContain("ON creatives (org_id, source_draft_id, source_round)");
     expect(migration).toContain("ADD COLUMN IF NOT EXISTS previous_media_key text");
     expect(batch.id).toBe(draft.batchId);
+  });
+
+  it("makes 2, 6 or 10 drafts from one brief, 2 for each idea, and no image before a render is asked for", async () => {
+    // Ways this can fail, written before the code:
+    // 1. A brief with no number makes 1 draft, or a number other than 2, 6 or 10 is taken.
+    // 2. 2 or 4 ideas are taken, or ideas and a number that do not agree.
+    // 3. An idea's headline that cannot be placed is saved, and fails only after a paid image.
+    // 4. A draft is made from the brief's scene, words or look, not from its idea's.
+    // 5. Writing the brief starts an image, or one render starts the other drafts too.
+    // 6. A failed draft cannot be made again alone.
+    // 7. Another workspace sees or renders the drafts. A read-only AI writes a brief.
+    // 8. A brief written before this change (one draft, no number) stops working.
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const enqueued: Array<{ orgId: string; jobId: string; creativeId: string }> = [];
+    const checkedWords: string[] = [];
+    let pixelsDown = false;
+    const invokePixels = async (payload: Record<string, unknown>) => {
+      if (payload.action === "check_copy") {
+        if (pixelsDown) throw new Error("pixels are down");
+        checkedWords.push(String(payload.headline));
+      }
+      return { ok: true, placeable: !String(payload.headline).includes("###"), passes_product_lock: true, copy_exact: true };
+    };
+    const enqueueRender = async (msg: { orgId: string; jobId: string; creativeId: string }) => {
+      enqueued.push(msg);
+    };
+    const app = createApp({
+      stage: "test",
+      region: "ap-southeast-2",
+      store,
+      enqueueRender,
+      invokePixels,
+      verifyToken: async (token) => ({ sub: `user-${token}`, scope: "papa/org" }),
+      resolveVerifiedEmail: async (token) => `${token}@example.test`,
+    });
+    type Body = { org: { id: string }; error: string; batch: { id: string }; draft: CreativeRecord; drafts: CreativeRecord[]; creatives: CreativeRecord[] };
+    const call = async (method: string, path: string, token: string, body?: unknown) => {
+      const res = await app.request(`https://api.example.test${path}`, {
+        method,
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      return { status: res.status, body: (await res.json()) as Body };
+    };
+    const org = (await call("POST", "/v1/orgs", "a", { name: "Drafts Studio", slug: "drafts-studio" })).body.org;
+    const other = (await call("POST", "/v1/orgs", "b", { name: "Other Drafts", slug: "other-drafts" })).body.org;
+    const brand = await store.createBrand(org.id, "user-a", { name: "Cold Brew", slug: "cold-brew" });
+    const product = (await store.createProduct(org.id, "user-a", { brandId: brand.id, name: "Bottle", slug: "bottle", summary: "" }))!;
+    await store.storeByokKey(org.id, "user-a", { provider: "fal", apiKey: "fal_key_1234567890" });
+    const photo = (await store.createVisualReference(org.id, "user-a", { brandId: brand.id, productId: product.id, kind: "product_lock", label: "Bottle", contentType: "image/png" }))!;
+    await store.verifyVisualReference(org.id, "user-a", photo.id, { width: 1024, height: 1280, aspectRatio: "4:5", status: "verified" });
+    const base = `/v1/orgs/${org.id}`;
+    const wild = { brandId: brand.id, productId: product.id, treatment: "wild", title: "Wild brief", prompt: "A bottle on wet black stone", look: "warm_studio" };
+    const post = (body: unknown, token = "a") => call("POST", `${base}/batches`, token, body);
+
+    // 1. and 8.
+    const two = await post(wild);
+    expect(two.status).toBe(201);
+    expect(two.body.drafts.map((d) => d.draftNumber)).toEqual([1, 2]);
+    expect(two.body.draft.id).toBe(two.body.drafts[0]!.id);
+    for (const [draftCount, numbers] of [[2, 2], [6, 6], [10, 10]] as const) {
+      const made = await post({ ...wild, draftCount });
+      expect(made.body.drafts).toHaveLength(numbers);
+      expect(made.body.drafts.every((d) => d.stage === "draft" && d.ideaIndex === null && d.mediaKey === null && d.productionState !== "queued")).toBe(true);
+      expect(new Set(made.body.drafts.map((d) => d.id)).size).toBe(numbers);
+    }
+    for (const draftCount of [0, 1, 3, 4, 11, 2.5, "6"]) expect((await post({ ...wild, draftCount })).status).toBe(400);
+
+    // 2.
+    const idea = (n: number) => ({ scene: `Idea ${n}: the bottle in its own place`, look: n === 2 ? "top_down" : undefined });
+    for (const n of [0, 2, 4, 6]) {
+      expect((await post({ ...wild, ideas: Array.from({ length: n }, (_, i) => idea(i + 1)) })).status).toBe(400);
+    }
+    expect((await post({ ...wild, ideas: [idea(1)], draftCount: 6 })).status).toBe(400);
+    expect((await post({ ...wild, ideas: [{ scene: "short" }] })).status).toBe(400);
+    expect((await post({ ...wild, ideas: [idea(1), idea(2), idea(3)], draftCount: 6 })).status).toBe(201);
+
+    // 3. Each headline is checked before the brief is saved, and nothing is saved when one fails.
+    const headline = { ...wild, treatment: "headline", title: "Headline brief", headline: "Steeped 18 hours.", subline: "Poured over ice." };
+    const briefsBefore = (await store.listBatches(org.id)).length;
+    checkedWords.length = 0;
+    const bad = await post({ ...headline, ideas: [idea(1), { ...idea(2), headline: "Bad ### words" }, idea(3)] });
+    expect(bad.body.error).toBe("copy_not_placeable");
+    expect(checkedWords).toContain("Bad ### words");
+    expect((await store.listBatches(org.id)).length).toBe(briefsBefore);
+    // A check that cannot run asks for a new try and saves nothing. An ad with no words is not checked at all.
+    pixelsDown = true;
+    const down = await post(headline);
+    expect([down.status, down.body.error]).toEqual([503, "pixel_service_unavailable"]);
+    expect((await store.listBatches(org.id)).length).toBe(briefsBefore);
+    pixelsDown = false;
+    checkedWords.length = 0;
+    expect((await post({ ...wild, ideas: [{ ...idea(1), headline: "Bad ### words" }] })).status).toBe(201);
+    expect(checkedWords).toEqual([]);
+
+    // 4. and 5.
+    enqueued.length = 0;
+    const ideas = [idea(1), { ...idea(2), headline: "Brewed slow.", subline: "No bitterness." }, idea(3), idea(4), idea(5)];
+    const ten = await post({ ...headline, ideas });
+    expect(ten.status).toBe(201);
+    expect(ten.body.drafts.map((d) => [d.draftNumber, d.ideaIndex])).toEqual([[1, 0], [2, 0], [3, 1], [4, 1], [5, 2], [6, 2], [7, 3], [8, 3], [9, 4], [10, 4]]);
+    expect(enqueued).toHaveLength(0);
+    const prompts: string[] = [];
+    const composed: Record<string, unknown>[] = [];
+    let failNext = false;
+    const worker = {
+      store,
+      falClient: {
+        async renderFourByFive(_key: string, req: { prompt: string; stage: "draft" | "final" }) {
+          if (failNext) {
+            failNext = false;
+            throw new Error("fal is down");
+          }
+          prompts.push(req.prompt);
+          return { imageUrl: "https://cdn.example.test/x.png", width: 1024, height: 1280, stage: req.stage };
+        },
+      },
+      fetchImageBytes: async () => ({ bytes: new Uint8Array([137, 80, 78, 71]), contentType: "image/png" }),
+      uploadMedia: async () => {},
+      readMedia: async () => ({ bytes: new Uint8Array([137, 80, 78, 71]), contentType: "image/png" }),
+      deleteMedia: async () => {},
+      invokePixels: async (payload: Record<string, unknown>) => {
+        if (payload.action === "compose_s3") composed.push(payload);
+        return invokePixels(payload);
+      },
+    };
+    const read = async (id: string) => (await store.listCreatives(org.id)).find((c) => c.id === id)!;
+    const third = ten.body.drafts[2]!;
+    expect((await call("POST", `${base}/creatives/${third.id}/render`, "a")).status).toBe(202);
+    expect(enqueued.map((m) => m.creativeId)).toEqual([third.id]);
+    await processRenderMessage(worker, enqueued.shift()!);
+    expect(prompts[0]).toContain("Idea 2: the bottle in its own place");
+    expect(prompts[0]).not.toContain("A bottle on wet black stone");
+    expect(composed[0]).toMatchObject({ headline: "Brewed slow.", subline: "No bitterness." });
+    expect((await read(third.id)).mediaKey).toBeTruthy();
+    // The other 9 have no image and no job.
+    const rest = (await store.listCreatives(org.id)).filter((c) => c.batchId === ten.body.batch.id && c.id !== third.id);
+    expect(rest).toHaveLength(9);
+    expect(rest.every((c) => c.mediaKey === null)).toBe(true);
+    // An idea with no words of its own uses the brief's.
+    const first = ten.body.drafts[0]!;
+    await call("POST", `${base}/creatives/${first.id}/render`, "a");
+    await processRenderMessage(worker, enqueued.shift()!);
+    expect(prompts[1]).toContain("Idea 1: the bottle in its own place");
+    expect(composed[1]).toMatchObject({ headline: "Steeped 18 hours.", subline: "Poured over ice." });
+
+    // 6.
+    const fifth = ten.body.drafts[4]!;
+    await call("POST", `${base}/creatives/${fifth.id}/render`, "a");
+    failNext = true;
+    await processRenderMessage(worker, enqueued.shift()!);
+    expect(await read(fifth.id)).toMatchObject({ mediaKey: null, productionState: "failed" });
+    expect((await call("POST", `${base}/creatives/${fifth.id}/render`, "a")).status).toBe(202);
+    expect(enqueued.map((m) => m.creativeId)).toEqual([fifth.id]);
+    await processRenderMessage(worker, enqueued.shift()!);
+    expect((await read(fifth.id)).mediaKey).toBeTruthy();
+    expect(prompts).toHaveLength(3);
+
+    // 7.
+    expect((await post(wild, "b")).status).toBe(403);
+    expect((await call("POST", `${base}/creatives/${first.id}/render`, "b")).status).toBe(403);
+    expect((await call("GET", `/v1/orgs/${other.id}/creatives`, "b")).body.creatives).toEqual([]);
+    expect(await store.queueRenderJob(other.id, "user-b", first.id)).toBeNull();
+    const tool = async (name: string, args: Record<string, unknown>, scopeMode = "owner_equivalent") => {
+      const ctx = { orgId: org.id, actorSub: "user-a", grantId: "grant-1", scopeMode, store, copyIsPlaceable: async (h: string) => !h.includes("###"), production: { store } as unknown as ProductionDeps };
+      const res = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, ctx);
+      return mcpAnswer<{ drafts: CreativeRecord[]; rulesVersion: string }>(res.body);
+    };
+    const rulesVersion = (await tool("rules_get", {})).data!.rulesVersion;
+    const aiBrief = { ...headline, title: "From an AI", ideas: [idea(1), idea(2), idea(3)], rulesVersion };
+    expect((await tool("batch_create", aiBrief, "read_only")).error?.code).toBe("forbidden");
+    expect((await tool("batch_create", { ...aiBrief, ideas: [idea(1), idea(2)] })).error?.code).toBe("invalid_arguments");
+    expect((await tool("batch_create", { ...aiBrief, ideas: [{ ...idea(1), headline: "Bad ### words" }] })).error?.code).toBe("invalid_arguments");
+    enqueued.length = 0;
+    const viaAi = await tool("batch_create", aiBrief);
+    expect(viaAi.data!.drafts.map((d) => [d.draftNumber, d.ideaIndex])).toEqual([[1, 0], [2, 0], [3, 1], [4, 1], [5, 2], [6, 2]]);
+    expect(viaAi.data!.drafts[2]!.ideaLook).toBe("top_down");
+    expect(enqueued).toHaveLength(0);
+    expect((await tool("batch_create", { ...wild, title: "No ideas", rulesVersion })).data!.drafts).toHaveLength(2);
+
+    const migration = readFileSync(new URL("./db/migrations/0019_drafts_per_brief.sql", import.meta.url), "utf8");
+    expect(migration).toContain("ADD COLUMN IF NOT EXISTS draft_number integer");
+    expect(migration).toContain("CHECK (draft_number IS NULL OR draft_number BETWEEN 1 AND 10)");
   });
 
   it("emails the invite, keeps the link when mail fails, and limits invites a day", async () => {

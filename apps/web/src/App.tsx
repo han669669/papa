@@ -12,6 +12,7 @@ import {
   type TargetMarket,
   type Treatment,
   aiAppName,
+  DRAFTS_PER_IDEA,
 } from "@papa/domain";
 import {
   ArrowRight,
@@ -116,8 +117,10 @@ interface CreativeItem {
   /** How many refinement rounds the ad has had, and whether the image before the round is kept. */
   refinementRound?: number;
   hasPrevious?: boolean;
-  /** The ad's own revised scene and words. A field that is null uses the brief. */
+  /** The ad's own revised scene and words. A field that is null uses the idea, then the brief. */
   refined?: { scene: string | null; headline: string | null; subline: string | null };
+  /** The scene and words of the draft's idea, when its brief has ideas. */
+  idea?: { scene: string | null; headline: string | null; subline: string | null };
   apcaLc?: number;
   /** On a final: the draft it was made from, and that draft's refinement round at that moment. */
   sourceDraftId?: string | null;
@@ -199,6 +202,17 @@ function memberNote(err: unknown, fallback: string): string {
 }
 
 /** Says what stops an image from being made, from the API's error code. */
+/** "Idea 2, draft 1" for a draft of a brief with ideas, "Draft 3" for one without, nothing for a final. */
+function draftLabel(c: Pick<RefinedCreative, "draftNumber" | "ideaIndex">): string | undefined {
+  if (!c.draftNumber) return undefined;
+  if (c.ideaIndex === null || c.ideaIndex === undefined) return `Draft ${c.draftNumber}`;
+  return `Idea ${c.ideaIndex + 1}, draft ${((c.draftNumber - 1) % DRAFTS_PER_IDEA) + 1}`;
+}
+
+/** What one draft costs on fal.ai, in US dollars. The pricing page gives the same figure. */
+const DRAFT_COST_USD = 0.02;
+const DRAFT_COUNT = { focused: 2, standard: 6, expanded: 10 } as const;
+
 /** The refinement fields of an ad as the workspace holds them. */
 function refinedOf(c: RefinedCreative) {
   return {
@@ -207,6 +221,8 @@ function refinedOf(c: RefinedCreative) {
     refinementRound: c.refinementRound,
     hasPrevious: Boolean(c.previousMediaKey),
     refined: { scene: c.refinedScene, headline: c.refinedHeadline, subline: c.refinedSubline },
+    idea: { scene: c.ideaScene ?? null, headline: c.ideaHeadline ?? null, subline: c.ideaSubline ?? null },
+    variantLabel: draftLabel(c),
   };
 }
 
@@ -389,6 +405,7 @@ export function App() {
   const [showNewDraft, setShowNewDraft] = useState(false);
   const [batchPreset, setBatchPreset] = useState<"focused" | "standard" | "expanded">("standard");
   const [batchLook, setBatchLook] = useState<Look>("warm_studio");
+  const [batchScene, setBatchScene] = useState("");
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   // The points asked on the ads opened in this visit, and the "ask for changes" form of the open ad.
   const [changeRequests, setChangeRequests] = useState<ChangeRequest[]>([]);
@@ -907,9 +924,9 @@ export function App() {
       }
     }
     const start = {
-      scene: (c.refined?.scene ?? brief?.prompt ?? "").trim(),
-      headline: (c.refined?.headline ?? brief?.headline ?? c.title).trim(),
-      subline: (c.refined?.subline ?? brief?.subline ?? c.subtitle ?? "").trim(),
+      scene: (c.refined?.scene ?? c.idea?.scene ?? brief?.prompt ?? "").trim(),
+      headline: (c.refined?.headline ?? c.idea?.headline ?? brief?.headline ?? c.title).trim(),
+      subline: (c.refined?.subline ?? c.idea?.subline ?? brief?.subline ?? c.subtitle ?? "").trim(),
     };
     setRefineStart(start);
     setRefineScene(start.scene);
@@ -1132,6 +1149,12 @@ export function App() {
       let campaignId = campaigns.find(
         (c) => c.id === batchCampaign && c.productId === targetProduct.id && c.status === "active",
       )?.id;
+      // Checked before the campaign is saved, so a refused brief leaves nothing behind.
+      const scene = batchScene.trim();
+      if (scene && scene.length < 10) {
+        setAuthStatusNote("Say a little more about the scene: 10 characters or more. Or leave it empty.");
+        return;
+      }
       if (batchCampaign === NEW_CAMPAIGN) {
         const name = campaignName.trim();
         if (name.length < 2) {
@@ -1180,40 +1203,56 @@ export function App() {
           ...(campaignId ? { campaignId } : {}),
           ...(batchTreatment === "headline" ? { headline: title } : {}),
           look: batchLook,
+          draftCount: DRAFT_COUNT[batchPreset],
           // The scene in plain words. The server's house recipe adds the product, the look and the fixed rules.
           prompt:
-            batchTreatment === "headline"
+            scene ||
+            (batchTreatment === "headline"
               ? "The product stands alone as the hero, closed and new"
-              : `One bold idea for ${title}, with the product as the hero`,
+              : `One bold idea for ${title}, with the product as the hero`),
         });
         if (authSessionRef.current !== sid) return;
-        let productionState = res.draft.productionState;
+        // The first draft goes alone: what stops it (no key, no product photo) stops them all, and is said once.
+        const queued = new Set<string>();
+        const [first, ...rest] = res.drafts;
         try {
-          await api.queueRender(activeOrgId, res.draft.id);
-          productionState = "queued";
+          if (first) {
+            await api.queueRender(activeOrgId, first.id);
+            queued.add(first.id);
+            const sent = await Promise.allSettled(rest.map((d) => api.queueRender(activeOrgId, d.id)));
+            sent.forEach((r, i) => r.status === "fulfilled" && queued.add(rest[i]!.id));
+            const missed = rest.length + 1 - queued.size;
+            if (missed > 0) {
+              setAuthStatusNote(`${missed} of ${res.drafts.length} drafts did not start. Open each and tap Make image.`);
+            }
+          }
         } catch (err) {
           setAuthStatusNote(`Brief saved. ${renderBlockerNote(err)}`);
         }
         if (authSessionRef.current !== sid) return;
         setBatches((prev) => [{ id: res.batch.id, title: res.batch.title }, ...prev]);
+        setBriefs((prev) => ({ ...prev, ...briefsOf([res.batch]) }));
         setSelectedBatchId(res.batch.id);
         setCreatives((prev) => [
-          {
-            id: res.draft.id,
+          ...res.drafts.map((d) => ({
+            id: d.id,
+            batchId: d.batchId,
             brandId: targetProduct.brandId,
             title: res.batch.title,
-            treatment: res.draft.treatment,
-            stage: res.draft.stage,
-            width: res.draft.width,
-            height: res.draft.height,
-            productionState,
-            qaStatus: res.draft.qaStatus,
-            approvalState: res.draft.approvalState,
-            approvalNote: res.draft.approvalNote,
-          },
+            treatment: d.treatment,
+            stage: d.stage,
+            width: d.width,
+            height: d.height,
+            productionState: queued.has(d.id) ? ("queued" as const) : d.productionState,
+            qaStatus: d.qaStatus,
+            approvalState: d.approvalState,
+            approvalNote: d.approvalNote,
+            ...refinedOf(d),
+          })),
           ...prev,
         ]);
         setBatchTitle("");
+        setBatchScene("");
         setShowNewDraft(false);
         pushAudit("batch.create", title);
         return;
@@ -1230,7 +1269,7 @@ export function App() {
         return;
       }
     }
-    const count = batchPreset === "focused" ? 2 : batchPreset === "expanded" ? 10 : 6;
+    const count = DRAFT_COUNT[batchPreset];
     const selectedProduct = brandProducts.find((p) => p.id === batchProductId) ?? brandProducts[0];
     if (!selectedProduct) {
       setAuthStatusNote("Add a product in Brands first.");
@@ -2169,6 +2208,10 @@ export function App() {
     : null;
 
   const isLiveConnected = Boolean(liveConfig && accessToken);
+  // Signed in, drafts cost money on the workspace's key: the form starts at the smallest number.
+  useEffect(() => {
+    if (isLiveConnected) setBatchPreset("focused");
+  }, [isLiveConnected]);
   // Keys, connected AI and downloads belong to an Owner or an Admin. The API refuses them for anyone else.
   const canAdminister = !isLiveConnected || yourRole === "owner" || yourRole === "admin";
   const selectedBrand = brands.find((b) => b.id === activeBrandId) ?? brands[0] ?? null;
@@ -2777,22 +2820,49 @@ export function App() {
                       </div>
                     )}
 
-                    {!isLiveConnected && (
+                    <div className="space-y-1.5">
+                      <Label htmlFor="batch-preset">Drafts</Label>
+                      <Dropdown
+                        id="batch-preset"
+                        value={batchPreset}
+                        onChange={(v) => setBatchPreset(v as "focused" | "standard" | "expanded")}
+                        options={
+                          isLiveConnected
+                            ? [
+                                { value: "focused", label: "2" },
+                                { value: "standard", label: "6" },
+                                { value: "expanded", label: "10" },
+                              ]
+                            : [
+                                { value: "focused", label: "2 (1 idea)" },
+                                { value: "standard", label: "6 (3 ideas)" },
+                                { value: "expanded", label: "10 (5 ideas)" },
+                              ]
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  {isLiveConnected && (
+                    <>
+                      <p className="text-[12px] text-muted-foreground" data-testid="draft-cost">
+                        {DRAFT_COUNT[batchPreset]} drafts cost about US${(DRAFT_COUNT[batchPreset] * DRAFT_COST_USD).toFixed(2)} on
+                        your fal.ai key. Finals are made one by one, when you ask.
+                      </p>
                       <div className="space-y-1.5">
-                        <Label htmlFor="batch-preset">Drafts</Label>
-                        <Dropdown
-                          id="batch-preset"
-                          value={batchPreset}
-                          onChange={(v) => setBatchPreset(v as "focused" | "standard" | "expanded")}
-                          options={[
-                            { value: "focused", label: "2 (1 idea)" },
-                            { value: "standard", label: "6 (3 ideas)" },
-                            { value: "expanded", label: "10 (5 ideas)" },
-                          ]}
+                        <Label htmlFor="batch-scene">Scene (optional)</Label>
+                        <Textarea
+                          id="batch-scene"
+                          dir="auto"
+                          rows={2}
+                          value={batchScene}
+                          onChange={(e) => setBatchScene(e.target.value)}
+                          maxLength={2000}
+                          placeholder="On a wet stone ledge at sunrise, one lemon slice beside it"
                         />
                       </div>
-                    )}
-                  </div>
+                    </>
+                  )}
 
                   <div className="space-y-1.5">
                     <Label htmlFor="batch-product">Product</Label>

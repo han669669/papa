@@ -27,6 +27,7 @@ import {
   createReference,
   creativeMedia,
   exportDownload,
+  briefCopyIsPlaceable,
   queueRender,
   refineCreative,
   research,
@@ -216,7 +217,8 @@ const MCP_TOOLS = [
   },
   {
     name: "batch_create",
-    description: "Create a creative batch and its first 1024x1280 4:5 draft. treatment wild is image only; treatment headline places the exact headline and subline by code.",
+    description:
+      "Create a brief and its 1024x1280 4:5 drafts: 2 for each of 1, 3 or 5 ideas (2, 6 or 10 drafts). With no ideas, draftCount 2, 6 or 10 drafts from the prompt (2 when you send none). No image is made yet and nothing is charged: call creative_render for each draft you want, about US$0.02 each on the workspace's fal.ai key. treatment wild is image only; treatment headline places the exact headline and subline by code.",
     inputSchema: {
       type: "object",
       properties: {
@@ -234,6 +236,22 @@ const MCP_TOOLS = [
         },
         verifiedFactIds: { type: "array", items: { type: "string" } },
         campaignId: { type: "string", description: "Optional. An active campaign for the same brand and product, from campaign_list or campaign_create." },
+        ideas: {
+          type: "array",
+          description: "Optional. 1, 3 or 5 ideas, each different. Each idea gets 2 drafts. An idea with no headline or subline uses the brief's.",
+          items: {
+            type: "object",
+            properties: {
+              scene: { type: "string", description: "This idea's scene (headline) or concept (wild) in plain words, 10 characters or more." },
+              headline: { type: "string" },
+              subline: { type: "string" },
+              look: { type: "string", enum: ["warm_studio", "colour_block", "real_surface", "phone_photo", "top_down"], description: "This idea's own look. With none, the brief's look." },
+            },
+            required: ["scene"],
+            additionalProperties: false,
+          },
+        },
+        draftCount: { type: "integer", enum: [2, 6, 10], description: "Optional, with no ideas: how many drafts to make from the prompt. Default 2." },
         rulesVersion: { type: "string", description: "From rules_get." },
       },
       required: ["brandId", "productId", "treatment", "title", "prompt", "rulesVersion"],
@@ -728,8 +746,10 @@ export async function handleMcpMessage(
       if (isReadOnly) return toolError(id, "forbidden", "Agent grant is read-only.");
       const parsed = CreateBatchInputSchema.safeParse(args);
       if (!parsed.success) return toolError(id, "invalid_arguments", issueText(parsed.error.issues[0]));
-      if (parsed.data.headline && ctx.copyIsPlaceable && !(await ctx.copyIsPlaceable(parsed.data.headline, parsed.data.subline))) {
-        return toolError(id, "invalid_arguments", "The headline has a character or a word that cannot be placed.");
+      const copy = ctx.copyIsPlaceable ? await briefCopyIsPlaceable(parsed.data, ctx.copyIsPlaceable) : "ok";
+      if (copy === "unavailable") return toolError(id, "unavailable", "The words could not be checked. Try again.");
+      if (copy === "not_placeable") {
+        return toolError(id, "invalid_arguments", "A headline has a character or a word that cannot be placed.");
       }
       const created = await ctx.store.createBatch(ctx.orgId, ctx.actorSub, parsed.data);
       if (!created) return toolError(id, "invalid_arguments", "Brand or product not found in active organisation.");

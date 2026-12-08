@@ -122,7 +122,7 @@ export async function processRenderMessage(
     // its final starts from the product photo with the draft prompt, as before.
     const draftPrompt = buildDraftPrompt({
       treatment: record.creative.treatment,
-      look: record.batch.look,
+      look: brief.look,
       productName: await productName(deps, msg.orgId, record.batch.brandId, record.batch.productId),
       scene: brief.scene,
       copy: isHeadline ? [brief.headline, brief.subline] : [],
@@ -147,7 +147,7 @@ export async function processRenderMessage(
       }
       if (scene) {
         reference = scene;
-        prompt = buildFinalPrompt({ treatment: record.creative.treatment, look: record.batch.look });
+        prompt = buildFinalPrompt({ treatment: record.creative.treatment, look: brief.look });
       }
     }
     const rendered = await deps.falClient.renderFourByFive(falKey, {

@@ -23,7 +23,7 @@ What the marketing site says must be true in the signed-in product (owner, 08-12
 
 | Item | State |
 |---|---|
-| Finals, part 2: a brief makes 2, 6 or 10 drafts | In work, no pull request yet. Owner, 08-12-2026. An AI app sends 1, 3 or 5 ideas and Papa. makes 2 drafts for each. The web form offers 2, 6 or 10 drafts from the brief's one line, with an optional scene box, and shows the cost first. A final is made only when a person presses "Make final". A large brief is made a few images at a time. |
+| Finals, part 2: a brief makes 2, 6 or 10 drafts | In review, not live. Owner, 08-12-2026. An AI app sends 1, 3 or 5 ideas (each: a scene, and its own words and look when it wants) and Papa. makes 2 drafts for each. The web form offers 2, 6 or 10 drafts from the brief's one line, with an optional scene box, and shows the cost first; signed in, it starts at 2. Writing a brief makes no image: the web form asks for each image after the brief is saved, and an AI app calls `creative_render` for the drafts it wants. One draft can be made again alone. A final is made only when a person presses "Make final". At most 3 images are made at a time in the whole system; the rest wait in the queue. A brief written before this change keeps its one draft. Migration `0019_drafts_per_brief.sql`. |
 | Proof inside the real AI apps (Claude desktop, web and Code; ChatGPT web and desktop; Grok; Devin desktop and web) | Waits for the owner's clicks in each app. The sign-in layer and the approval screen are live (see "Done and live"). For each app record: works, needs a change, or cannot; propose to remove the logo of an app that cannot work. |
 
 ## Next, in this order
@@ -61,7 +61,7 @@ His clicks or his accounts:
 - When the brand list fails to load, the workspace shows sample data with no error. Older than the MFA change.
 - Not yet proven: a restore from backup, and a real alarm from a real fault.
 - A person in two workspaces cannot switch between them (with item 7 in "Next").
-- Some buttons in the ad pop-up are 36px high on a phone; the rule is 44px. Fix with the pop-up work in Finals, part 2.
+- On a narrow window with a mouse, buttons are 36px high. On a touch screen every button is 44px or more by the shared touch rule in `apps/web/src/styles.css` (measured 08-12-2026 at 320 and 390 with touch on), so the rule for phones holds. Measure with touch on, or the result misleads.
 
 ## Done and live on a11-dev
 
@@ -150,6 +150,7 @@ Settled. Do not ask again; follow them.
   - A daily check compares each workspace's plan with Stripe and corrects it. An alarm sounds when Stripe's messages fail or arrive late.
   - A price change gets 30 days' notice by email and starts at the next renewal. The Terms say so.
   - No discount codes at launch.
+  - A deleted workspace that has a plan: on delete, the plan is set to end with the paid month, with no new charge. A restore before the paid month ends lets the plan carry on; after it ends, the workspace comes back read-only. On "remove for good" the plan ends at once. No refund for unused days.
 - At the production launch the connector gets a short address on `heypapa.pro` (07-12-2026). On a11-dev it is the API Gateway address.
 - The marketing site keeps the four AI app names until each app is proven (07-12-2026).
 
