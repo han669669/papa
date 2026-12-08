@@ -218,6 +218,8 @@ function renderBlockerNote(err: unknown): string {
   const code = err instanceof ApiRequestError ? err.code : undefined;
   if (code === "refinement_used") return "This draft has had its round. Make its final first; then it can be changed once more.";
   if (code === "render_in_progress") return "This image is being made. Wait until it is ready.";
+  if (code === "final_made") return "This image has a final. To change it, change the draft; that makes a new image.";
+  if (code === "earlier_final") return "The draft of this final has changed. Make a new final from the draft.";
   if (code === "copy_not_placeable") return "The headline has a character or a word that cannot be placed. Change it.";
   if (code === "product_photo_missing") return "Add and verify a product photo in Brands, then tap Make image.";
   if (code === "byok_key_missing") return "Add a fal.ai key in Settings, then tap Make image.";
@@ -1461,6 +1463,8 @@ export function App() {
           qaStatus: res.creative.qaStatus,
           approvalState: res.creative.approvalState,
           approvalNote: res.creative.approvalNote,
+          // The image before a round belongs to the draft, not to its final.
+          hasPrevious: false,
           sourceDraftId: res.creative.sourceDraftId,
           sourceRound: res.creative.sourceRound,
         };
@@ -1483,6 +1487,7 @@ export function App() {
       productionState: "completed",
       approvalState: "approved",
       qaStatus: "pass",
+      hasPrevious: false,
       sourceDraftId: item.id,
       sourceRound: item.refinementRound ?? 0,
     };
@@ -2205,9 +2210,6 @@ export function App() {
   const swipeStart = useRef<{ x: number; y: number } | null>(null);
 
   const pendingDecisionCount = brandCreatives.filter(isNeedsDecision).length;
-  const finalsReadyCount = brandCreatives.filter(
-    (c) => c.stage === "final" && c.approvalState === "approved",
-  ).length;
   // Each draft has its own finals: one for each image of it that was made final. A draft changed after
   // its final has no final of its new image yet.
   const finalsOf = (c: CreativeItem) => creatives.filter((f) => f.stage === "final" && f.sourceDraftId === c.id);
@@ -2219,7 +2221,9 @@ export function App() {
     Boolean(c.sourceDraftId) &&
     creatives.some((f) => f.stage === "final" && f.sourceDraftId === c.sourceDraftId && (f.sourceRound ?? 0) > (c.sourceRound ?? 0));
   const readyForFinal = brandCreatives.filter((c) => c.stage === "draft" && !hasFinal(c) && canPromoteToFinal(c));
-  const firstShareableFinal = brandCreatives.find((c) => c.stage === "final" && c.approvalState === "approved");
+  const shareableFinals = brandCreatives.filter((c) => c.stage === "final" && c.approvalState === "approved" && !isEarlierFinal(c));
+  const finalsReadyCount = shareableFinals.length;
+  const firstShareableFinal = shareableFinals[0];
   const hasActiveShare = shares.some((sh) => sh.status === "active");
   const openBrand = (sub: "truth" | "visuals" | "search") => {
     setTab("brands");
@@ -4201,7 +4205,7 @@ export function App() {
                             {finalsOf(c).length > 0 ? "Change it and make a new final" : "Refine this draft"}
                           </Button>
                         )}
-                        {isLiveConnected && !making && (
+                        {isLiveConnected && !making && !hasFinal(c) && !isEarlierFinal(c) && (
                           <Button
                             variant={hasImage ? "ghost" : "primary"}
                             size="default"

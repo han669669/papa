@@ -1972,7 +1972,12 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
 
     // 10. A change after a final. The final opens one more round on its draft; the new image gets its own final.
     const first = promoted.ok ? promoted.finalCreative : null;
-    expect(first).toMatchObject({ sourceDraftId: draft.id, sourceRound: 1 });
+    expect(first).toMatchObject({ sourceDraftId: draft.id, sourceRound: 1, sourceMediaKey: shown });
+    // The image that has a final stays as it is: it is not made again, only changed by a round.
+    const redo = await call("POST", `${base}/creatives/${draft.id}/render`, "a");
+    expect([redo.status, redo.body.error]).toEqual([409, "final_made"]);
+    const finalImage = (await read(finalId)).mediaKey;
+    expect(finalImage).toBeTruthy();
     expect((await store.promoteToFinal(org.id, "user-a", draft.id)).ok).toBe(false);
     const third = await refine(draft.id, { headline: "Brewed slower." });
     expect([third.status, third.body.creative.refinementRound, third.body.creative.approvalState]).toEqual([202, 2, "pending"]);
@@ -1980,12 +1985,17 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     // The draft has changed: its earlier final keeps its image and cannot be made again, and no new final before a new yes.
     const again = await call("POST", `${base}/creatives/${finalId}/render`, "a");
     expect([again.status, again.body.error]).toEqual([409, "earlier_final"]);
+    expect((await read(finalId)).mediaKey).toBe(finalImage);
     expect((await store.promoteToFinal(org.id, "user-a", draft.id)).ok).toBe(false);
     expect((await refine(draft.id, { headline: "Once more." })).body.error).toBe("refinement_used");
     await store.setCreativeApproval(org.id, "user-a", draft.id, { approvalState: "approved", reviewedMediaKey: (await read(draft.id)).mediaKey! });
     const promoted2 = await store.promoteToFinal(org.id, "user-a", draft.id);
     const final2Id = promoted2.ok ? promoted2.finalCreative.id : "";
     expect(promoted2.ok && promoted2.finalCreative).toMatchObject({ sourceDraftId: draft.id, sourceRound: 2 });
+    // A final that has no image yet opens no round, and the earlier final does not go out in its place.
+    expect((await refine(draft.id, { headline: "Once more." })).body.error).toBe("refinement_used");
+    const tooEarly = await call("POST", `${base}/exports`, "a", { scope: "batch_pack", batchId: batch.id });
+    expect([tooEarly.status, tooEarly.body.error]).toEqual([409, "no_finals_ready"]);
     expect((await call("POST", `${base}/creatives/${final2Id}/render`, "a")).status).toBe(202);
     await renderNext();
     expect(composed.at(-1)).toMatchObject({ headline: "Brewed slower." });

@@ -1624,11 +1624,17 @@ try {
       expect(early.status === 409, `a final of an image nobody approved -> ${early.status}`);
       const yes = await post(`/creatives/${draftId}/approval`, { approvalState: "approved", reviewedMediaKey: after.mediaKey });
       expect(yes.status === 200, `approve the changed draft -> ${yes.status}`);
-      const next = await post(`/creatives/${draftId}/promote-final`);
-      expect(next.status === 201 && next.json.creative.sourceDraftId === draftId && next.json.creative.sourceRound === 1, `second final -> ${next.status} ${JSON.stringify(next.json).slice(0, 200)}`);
+      // Two requests at once: one final is made, the other is refused.
+      const pair = await Promise.all([post(`/creatives/${draftId}/promote-final`), post(`/creatives/${draftId}/promote-final`)]);
+      const next = pair.find((r) => r.status === 201);
+      expect(next && pair.filter((r) => r.status === 409).length === 1, `two finals at once -> ${pair.map((r) => r.status)}`);
+      expect(next.json.creative.sourceDraftId === draftId && next.json.creative.sourceRound === 1, `second final -> ${JSON.stringify(next.json).slice(0, 200)}`);
       expect((await post(`/creatives/${draftId}/promote-final`)).status === 409, "one image of a draft got two finals");
+      const again = await post(`/creatives/${draftId}/render`);
+      expect(again.status === 409 && again.json.error === "final_made", `making an image again that has a final -> ${again.status} ${again.json.error}`);
       const old = await post(`/creatives/${earlier1.id}/render`);
       expect(old.status === 409 && old.json.error === "earlier_final", `making the earlier final again -> ${old.status} ${old.json.error}`);
+      expect((await all()).find((c) => c.id === earlier1.id)?.mediaKey === earlier1.mediaKey && earlier1.mediaKey, "the earlier final lost its image");
       const finals = (await all()).filter((c) => c.stage === "final" && c.sourceDraftId === draftId);
       expect(finals.length === 2, `the brief holds ${finals.length} finals of the draft, not 2`);
       // The draft's new image has a final, so one more change is free. It is not used here: it would cost an image.

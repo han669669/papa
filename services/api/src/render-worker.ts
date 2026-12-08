@@ -6,7 +6,7 @@ import { createDataApiDb } from "./db/rls.js";
 import { createFalClient, type FalClient } from "./providers/fal.js";
 import { buildDraftPrompt, buildFinalPrompt, sceneKey } from "./recipe/house.js";
 import { createAwsKmsVault } from "./security/kms-vault.js";
-import { briefOf, PgPapaStore, type PapaStore } from "./store/repository.js";
+import { briefOf, finalIsOfCurrentDraft, PgPapaStore, type PapaStore } from "./store/repository.js";
 
 const MAX_IMAGE_BYTES = 12_000_000;
 
@@ -131,6 +131,20 @@ export async function processRenderMessage(
     let prompt = draftPrompt;
     if (record.creative.stage === "final") {
       const scene = approvedDraft ? await deps.readMedia(sceneKey(approvedDraft.id)).catch(() => null) : null;
+      // Asked again after the scene is read, and before the paid call: a draft that changed since the final
+      // was queued no longer shows the image a person approved.
+      if (sourceDraftId) {
+        const draftNow = (await deps.store.listCreatives(msg.orgId, record.batch.id)).find((c) => c.id === sourceDraftId);
+        if (!finalIsOfCurrentDraft(record.creative, draftNow)) {
+          await deps.store.failRenderJob(
+            msg.orgId,
+            msg.jobId,
+            msg.creativeId,
+            "The draft of this final has changed. Make a new final from the draft.",
+          );
+          return;
+        }
+      }
       if (scene) {
         reference = scene;
         prompt = buildFinalPrompt({ treatment: record.creative.treatment, look: record.batch.look });

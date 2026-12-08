@@ -3,25 +3,41 @@
 -- Transactional and idempotent.
 --
 -- Before, a brief held one final. Now each draft has its own finals: one for each image of the draft
--- that a person approved and made final. source_round is the refinement round of the draft at that
--- moment, so a draft that is changed after its final gets a second final and the first one stays.
--- The newest final of a draft is the one with the highest source_round.
+-- that a person approved and made final.
+--   source_draft_id   the draft. No foreign key: when the draft is removed for good, the final still
+--                     names it, so the final is known to have lost its draft. The store sets it, inside
+--                     one workspace.
+--   source_round      the refinement round of the draft at that moment. The newest final of a draft has
+--                     the highest round.
+--   source_media_key  the image of the draft at that moment. A final is made (again) only while its
+--                     draft still shows this image.
 
 BEGIN;
 
 ALTER TABLE creatives
-  ADD COLUMN IF NOT EXISTS source_draft_id uuid REFERENCES creatives(id) ON DELETE SET NULL,
-  ADD COLUMN IF NOT EXISTS source_round integer;
+  ADD COLUMN IF NOT EXISTS source_draft_id uuid,
+  ADD COLUMN IF NOT EXISTS source_round integer,
+  ADD COLUMN IF NOT EXISTS source_media_key text;
 
--- A final made before this migration: its draft is the oldest draft of its brief (a brief held one).
--- The table owner runs this. Row security is forced on the owner too, so it is lifted for this one
--- statement and forced again in the same transaction; no other session sees the table in between.
+-- A draft had one refinement round. Now it has one more each time its image is made final, so the count
+-- has no fixed top.
+ALTER TABLE creatives DROP CONSTRAINT IF EXISTS creatives_refinement_round_check;
+ALTER TABLE creatives ADD CONSTRAINT creatives_refinement_round_check CHECK (refinement_round >= 0);
+
+-- Finals made before this migration: a brief had one draft, so that draft is the source.
+-- The two times come from two clocks (the API and the database), so 5 seconds are allowed between them.
+-- A draft not touched since its final still shows the approved image: the final gets its round and image.
+-- A draft touched since then may show another image: the final gets round 0 and no image, so it keeps
+-- the image it has and is never made again from an image nobody approved.
+-- The update runs as the table owner across all workspaces, so the row rules are lifted for it.
 ALTER TABLE creatives NO FORCE ROW LEVEL SECURITY;
+
 UPDATE creatives f
    SET source_draft_id = d.id,
-       source_round = d.refinement_round
+       source_round = CASE WHEN d.updated_at <= f.created_at + interval '5 seconds' THEN d.refinement_round ELSE 0 END,
+       source_media_key = CASE WHEN d.updated_at <= f.created_at + interval '5 seconds' THEN d.media_key END
   FROM (
-    SELECT DISTINCT ON (org_id, batch_id) id, org_id, batch_id, refinement_round
+    SELECT DISTINCT ON (org_id, batch_id) id, org_id, batch_id, refinement_round, media_key, updated_at
       FROM creatives
      WHERE stage = 'draft'
      ORDER BY org_id, batch_id, created_at, id
@@ -30,15 +46,12 @@ UPDATE creatives f
    AND f.source_draft_id IS NULL
    AND d.org_id = f.org_id
    AND d.batch_id = f.batch_id;
+
 ALTER TABLE creatives FORCE ROW LEVEL SECURITY;
 
--- A draft had one refinement round. Now it has one more each time its image is made final, so the count
--- has no fixed top. The store decides if a round is free.
-ALTER TABLE creatives DROP CONSTRAINT IF EXISTS creatives_refinement_round_check;
-ALTER TABLE creatives ADD CONSTRAINT creatives_refinement_round_check CHECK (refinement_round >= 0);
-
 DROP INDEX IF EXISTS idx_creatives_one_final_per_batch;
--- One final for each approved image of a draft. A deleted final (bin_id) does not count.
+
+-- One final for each image of a draft that was made final. A deleted final does not count.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_creatives_one_final_per_draft_round
   ON creatives (org_id, source_draft_id, source_round)
   WHERE stage = 'final' AND bin_id IS NULL;

@@ -23,7 +23,7 @@ What the marketing site says must be true in the signed-in product (owner, 08-12
 
 | Item | State |
 |---|---|
-| Finals, part 1: a final belongs to its draft, and a change after a final | In review, not live. The site says "Papa. makes 2, 6, or 10 drafts" and "makes each approved draft at full size"; signed in, a brief made one draft and one final. The owner wants both true, and a way to change an ad after its final (08-12-2026). Built in three pull requests; this is the first. A final names its draft and that draft's refinement round (`source_draft_id`, `source_round`, migration `0018_finals_per_draft.sql`), so each draft has its own finals and the render worker makes a final from its own draft. A draft has one refinement round; after that, a round is free only when the draft's current image has a final. So after a final, a person changes the draft once, approves the new image and makes a new final, and the next change waits for that final. The earlier final stays and reads "Earlier final"; a review link and a ZIP take the newest of each draft, and an earlier final cannot be made again (`earlier_final`). |
+| Finals, part 1: a final belongs to its draft, and a change after a final | In review, not live. The site says "Papa. makes 2, 6, or 10 drafts" and "makes each approved draft at full size"; signed in, a brief made one draft and one final. The owner wants both true, and a way to change an ad after its final (08-12-2026). Built in three pull requests; this is the first. A final names its draft and that draft's refinement round (`source_draft_id`, `source_round`, migration `0018_finals_per_draft.sql`), so each draft has its own finals and the render worker makes a final from its own draft. A final also keeps the image of the draft it was made from (`source_media_key`). A draft has one refinement round; after that, a round is free only when the draft's current image has a final that has its image. So after a final, a person changes the draft once, approves the new image and makes a new final, and the next change waits for that final. An image that has a final is not made again (`final_made`); it is changed by a round. A second final of the same image is refused (`final_promotion_blocked`). The earlier final stays and reads "Earlier final"; it cannot be rendered again (`earlier_final`, asked when the render is queued and again by the render worker before the paid call). A review link and a ZIP take only the newest final of each draft; while that one is not rendered and approved, the ZIP holds no final of that draft. |
 | Proof inside the real AI apps (Claude desktop, web and Code; ChatGPT web and desktop; Grok; Devin desktop and web) | Waits for the owner's clicks in each app. The sign-in layer and the approval screen are live (see "Done and live"). For each app record: works, needs a change, or cannot; propose to remove the logo of an app that cannot work. |
 
 ## Next, in this order
@@ -42,9 +42,9 @@ What the marketing site says must be true in the signed-in product (owner, 08-12
 
 A decision, a click or an account that only the owner can give. Tell him when you add a line.
 
-Decisions:
+Decisions still open:
 
-- An Owner or Admin with no phone and no recovery code left stays locked out. The owner does not want to be the recovery desk (07-12-2026). Propose a rule to him (for example a reset by another Owner of the same workspace) before you build one.
+- Open: an Owner or Admin with no phone and no recovery code left stays locked out. Propose a rule to the owner (for example a reset by another Owner of the same workspace) before you build one.
 - In production, a deleted file stays recoverable for 7 more days (the versioned bucket guards against a faulty delete). Shorten it, or say it on the Privacy page. Raise it before the production launch.
 - The Activity clean-up uses the main database sign-in. A sign-in of its own is safer; decide it in the whole-codebase review.
 
@@ -54,7 +54,6 @@ His clicks or his accounts:
 - Stripe billing, plans and brand limits. Needs the owner's Stripe account.
 - The spend cap and usage ledger. Follows billing.
 - The production stage: his yes for each production deploy.
-- Production launch: the connector gets a short address on `heypapa.pro` (han, 07-12-2026). On a11-dev it is the API Gateway address.
 
 ## Known gaps, not yet planned
 
@@ -119,6 +118,7 @@ Settled. Do not ask again; follow them.
 - The live test may spend on fal.ai and Parallel without a yes (04-12-2026). Other spend needs his yes.
 - Devin merges its own pull requests when CI, the review and the live test are clean (see `AGENTS.md`).
 - The AWS account is on a paid plan (owner, 08-12-2026).
+- At the production launch the connector gets a short address on `heypapa.pro` (07-12-2026). On a11-dev it is the API Gateway address.
 - The marketing site keeps the four AI app names until each app is proven (07-12-2026).
 
 ## Out of scope

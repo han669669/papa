@@ -269,6 +269,8 @@ export interface CreativeRecord {
   /** On a final only: the draft it was made from, and that draft's refinement round at that moment. */
   sourceDraftId: string | null;
   sourceRound: number | null;
+  /** On a final only: the image of the draft that a person approved, at the moment the final was made. */
+  sourceMediaKey: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -289,6 +291,7 @@ export function withoutEarlierFinals<T extends FinalSource>(list: T[]): T[] {
 }
 
 /** Why a refinement round was refused. */
+export type RenderRefusal = "busy" | "final_made" | "earlier_final";
 export type RefineRefusal = "not_found" | "not_draft" | "no_image" | "round_used" | "busy" | "no_headline" | "change_request_not_found";
 
 /** The scene and words an ad is made from: its own revised ones first, then the brief. */
@@ -303,12 +306,30 @@ export function briefOf(
   };
 }
 
-const NOT_REFINED = { refinedScene: null, refinedHeadline: null, refinedSubline: null, refinementRound: 0, previousMediaKey: null, sourceDraftId: null, sourceRound: null };
+const NOT_REFINED = { refinedScene: null, refinedHeadline: null, refinedSubline: null, refinementRound: 0, previousMediaKey: null, sourceDraftId: null, sourceRound: null, sourceMediaKey: null };
 
 const RENDER_STUCK_AFTER_MS = 15 * 60 * 1000;
 
 /** The same rule as renderIsRunning, for a statement: no decision lands while a new image is being made. */
 const NO_RENDER_RUNNING = sql`NOT (${creatives.productionState} = 'queued' AND ${creatives.updatedAt} > now() - interval '15 minutes')`;
+
+type DraftNow = { refinementRound: number; mediaKey: string | null; productionState: string; updatedAt: string | Date };
+
+/**
+ * True when the draft still shows the image this final was made from: the same round, the same image, and
+ * no new image on the way. Only then can the final be made (again); otherwise it keeps the image it has.
+ */
+export function finalIsOfCurrentDraft(
+  final: Pick<CreativeRecord, "sourceRound" | "sourceMediaKey">,
+  draft: DraftNow | null | undefined,
+): boolean {
+  if (!draft || final.sourceMediaKey === null) return false;
+  return (
+    draft.mediaKey === final.sourceMediaKey &&
+    draft.refinementRound === final.sourceRound &&
+    !renderIsRunning(draft.productionState, draft.updatedAt)
+  );
+}
 
 /** A queued render blocks a second one, so one image is paid for once. A job stuck for 15 minutes can be sent again. */
 function renderIsRunning(productionState: string, updatedAt: string | Date): boolean {
@@ -637,17 +658,20 @@ class RefineRollback extends Error {}
 /**
  * The reason a refinement round cannot start on this ad, or null when it can.
  * A draft has one round. After that, a round is free only when the image the draft has now was made
- * final: a change after a final. So the next change waits for the next final.
+ * final, and that final has its image: a change after a final. So the next change waits for the next final.
  */
 function refineRefusal(
   creative: { stage: string; treatment: string; mediaKey: string | null; refinementRound: number; productionState: string; updatedAt: string },
   input: RefineCreativeInput,
-  imageHasFinal: boolean,
+  finalOfImage: { mediaKey: string | null; productionState: string; updatedAt: string | Date } | undefined,
 ): RefineRefusal | null {
   if (creative.stage !== "draft") return "not_draft";
   if (renderIsRunning(creative.productionState, creative.updatedAt)) return "busy";
   if (!creative.mediaKey) return "no_image";
-  if (creative.refinementRound >= INCLUDED_REFINEMENT_ROUNDS && !imageHasFinal) return "round_used";
+  // A final that is being made needs the draft as it is.
+  if (finalOfImage && renderIsRunning(finalOfImage.productionState, finalOfImage.updatedAt)) return "busy";
+  // Only a final that has its image counts: a final that was never made opens no round.
+  if (creative.refinementRound >= INCLUDED_REFINEMENT_ROUNDS && !finalOfImage?.mediaKey) return "round_used";
   if (creative.treatment !== "headline" && (input.headline !== undefined || input.subline !== undefined)) return "no_headline";
   return null;
 }
@@ -805,7 +829,11 @@ export interface PapaStore {
     orgId: string,
     creativeId: string,
   ): Promise<{ creative: CreativeRecord; batch: CreativeBatchRecord } | null>;
-  queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | "busy" | null>;
+  /**
+   * "final_made": a draft whose image has a final keeps that image; it is changed by a refinement round.
+   * "earlier_final": a final whose draft no longer shows the image it was made from.
+   */
+  queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | RenderRefusal | null>;
   /**
    * One refinement round on a draft: saves the revised scene or words, keeps the image to compare, marks the named
    * change requests done and queues the new image. All in one step, or nothing.
@@ -1660,6 +1688,7 @@ export class MemoryPapaStore implements PapaStore {
       ...NOT_REFINED,
       sourceDraftId: source.id,
       sourceRound: source.refinementRound,
+      sourceMediaKey: source.mediaKey,
       createdAt: now,
       updatedAt: now,
     };
@@ -1683,10 +1712,24 @@ export class MemoryPapaStore implements PapaStore {
     return { creative, batch };
   }
 
-  async queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | "busy" | null> {
+  async queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | RenderRefusal | null> {
     const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
     if (!creative) return null;
     if (renderIsRunning(creative.productionState, creative.updatedAt)) return "busy";
+    const mine = this.creativesList.filter((c) => c.orgId === orgId);
+    if (
+      creative.stage === "draft" &&
+      mine.some((c) => c.stage === "final" && c.sourceDraftId === creative.id && c.sourceRound === creative.refinementRound)
+    ) {
+      return "final_made";
+    }
+    if (
+      creative.stage === "final" &&
+      creative.sourceDraftId &&
+      !finalIsOfCurrentDraft(creative, mine.find((c) => c.id === creative.sourceDraftId))
+    ) {
+      return "earlier_final";
+    }
     const now = new Date().toISOString();
     const job: RenderJobRecord = {
       id: randomUUID(),
@@ -1711,10 +1754,10 @@ export class MemoryPapaStore implements PapaStore {
   ): Promise<{ job: RenderJobRecord; creative: CreativeRecord } | RefineRefusal> {
     const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
     if (!creative) return "not_found";
-    const imageHasFinal = this.creativesList.some(
+    const finalOfImage = this.creativesList.find(
       (c) => c.orgId === orgId && c.stage === "final" && c.sourceDraftId === creativeId && c.sourceRound === creative.refinementRound,
     );
-    const refusal = refineRefusal(creative, input, imageHasFinal);
+    const refusal = refineRefusal(creative, input, finalOfImage);
     if (refusal) return refusal;
     const answered = this.changeRequestsList.filter(
       (r) => r.orgId === orgId && r.creativeId === creativeId && r.status === "open" && input.changeRequestIds.includes(r.id),
@@ -3675,6 +3718,7 @@ export class PgPapaStore implements PapaStore {
           qaDefects: [],
           sourceDraftId: source.id,
           sourceRound: source.refinementRound,
+          sourceMediaKey: source.mediaKey,
         })
         .returning();
       if (!finalRow) throw new Error("Failed to insert final creative.");
@@ -3765,8 +3809,8 @@ export class PgPapaStore implements PapaStore {
         .for("update");
       if (!row) return "not_found";
       // A deleted final is not counted: the policy on deleted rows hides it here.
-      const finalOfImage = await tx
-        .select({ id: creatives.id })
+      const [finalOfImage] = await tx
+        .select({ mediaKey: creatives.mediaKey, productionState: creatives.productionState, updatedAt: creatives.updatedAt })
         .from(creatives)
         .where(
           and(
@@ -3777,7 +3821,7 @@ export class PgPapaStore implements PapaStore {
           ),
         )
         .limit(1);
-      const refusal = refineRefusal({ ...row, updatedAt: row.updatedAt.toISOString() }, input, finalOfImage.length > 0);
+      const refusal = refineRefusal({ ...row, updatedAt: row.updatedAt.toISOString() }, input, finalOfImage);
       if (refusal) return refusal;
       const ids = [...new Set(input.changeRequestIds)];
       if (ids.length > 0) {
@@ -3850,17 +3894,45 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | "busy" | null> {
+  async queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | RenderRefusal | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
       // The row lock makes two requests for one creative run one after the other, so only one job is made.
       const [existing] = await tx
-        .select({ id: creatives.id, productionState: creatives.productionState, updatedAt: creatives.updatedAt })
+        .select()
         .from(creatives)
         .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)))
         .limit(1)
         .for("update");
       if (!existing) return null;
       if (renderIsRunning(existing.productionState, existing.updatedAt)) return "busy";
+      if (existing.stage === "draft") {
+        // Making a final locks the draft first, so this sees a final made a moment ago.
+        const [finalOfImage] = await tx
+          .select({ id: creatives.id })
+          .from(creatives)
+          .where(
+            and(
+              eq(creatives.orgId, orgId),
+              eq(creatives.stage, "final"),
+              eq(creatives.sourceDraftId, existing.id),
+              eq(creatives.sourceRound, existing.refinementRound),
+            ),
+          )
+          .limit(1);
+        if (finalOfImage) return "final_made";
+      } else if (existing.sourceDraftId) {
+        const [draft] = await tx
+          .select({
+            refinementRound: creatives.refinementRound,
+            mediaKey: creatives.mediaKey,
+            productionState: creatives.productionState,
+            updatedAt: creatives.updatedAt,
+          })
+          .from(creatives)
+          .where(and(eq(creatives.orgId, orgId), eq(creatives.id, existing.sourceDraftId)))
+          .limit(1);
+        if (!finalIsOfCurrentDraft(existing, draft)) return "earlier_final";
+      }
       const [jobRow] = await tx
         .insert(jobs)
         .values({

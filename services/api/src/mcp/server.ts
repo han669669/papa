@@ -319,7 +319,7 @@ const MCP_TOOLS = [
   },
   {
     name: "creative_promote_final",
-    description: "Promote an approved, QA-passing 4:5 draft creative to a 1536x1920 final creative. Each draft has its own final (sourceDraftId, sourceRound). One final per approved image of a draft: after creative_refine and a new approval, promote again for a new final; the earlier final stays, and review links and export packs take the newest one.",
+    description: "Promote an approved, QA-passing 4:5 draft creative to a 1536x1920 final creative. Each draft has its own final (sourceDraftId, sourceRound). One final per approved image of a draft: after creative_refine and a new approval, promote again for a new final; the earlier final stays but is no longer shown on review links or put in export packs: only the newest final of a draft is, once it is rendered and approved. An image that has a final cannot be rendered again (final_made); change it with creative_refine.",
     inputSchema: {
       type: "object",
       properties: { creativeId: { type: "string" } },

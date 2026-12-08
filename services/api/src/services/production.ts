@@ -51,18 +51,13 @@ export async function queueRender(
   if (!(await store.getProductLockReference(orgId, target.batch.productId))) {
     return fail(409, "product_photo_missing", "Add and verify a product photo first.");
   }
-  // A final is made from the image of its draft that a person approved. Once the draft has changed, or is
-  // deleted, that image is gone, so the final keeps the image it has and cannot be made again.
-  const { creative } = target;
-  if (creative.stage === "final" && creative.sourceDraftId) {
-    const draft = (await store.listCreatives(orgId, creative.batchId)).find((c) => c.id === creative.sourceDraftId);
-    if (!draft || draft.refinementRound !== creative.sourceRound) {
-      return fail(409, "earlier_final", "The draft of this final has changed. Make a new final from the draft.");
-    }
-  }
   const job = await store.queueRenderJob(orgId, actorSub, creativeId);
   if (!job) return fail(404, "not_found");
   if (job === "busy") return fail(409, "render_in_progress", "This image is being made. Wait until it is ready or failed.");
+  // A final is made from the image of its draft that a person approved. That image stays as it is while it
+  // has a final; once the draft has changed or is deleted, the final keeps the image it has.
+  if (job === "final_made") return fail(409, "final_made", "This image has a final. To change it, change the draft; that makes a new image.");
+  if (job === "earlier_final") return fail(409, "earlier_final", "The draft of this final has changed. Make a new final from the draft.");
   if (deps.enqueueRender) {
     try {
       await deps.enqueueRender({ orgId, jobId: job.id, creativeId });
@@ -265,10 +260,10 @@ export async function createExport(
   if (input.scope === "batch_pack" && input.batchId && exportStorage) {
     if (!deps.invokePixels) return fail(503, "pixel_service_not_configured");
     const creatives = await store.listCreatives(orgId, input.batchId);
-    packItems = withoutEarlierFinals(
-      // Only a final that passed its checks and that a person approved goes into a pack: of each draft, the newest such final.
-      creatives.filter((cr) => cr.stage === "final" && cr.mediaKey && cr.qaStatus === "pass" && cr.approvalState === "approved"),
-    )
+    // Of each draft, only the newest final can go into a pack, and only when it passed its checks and a person
+    // approved it. An earlier final never comes back in its place.
+    packItems = withoutEarlierFinals(creatives)
+      .filter((cr) => cr.stage === "final" && cr.mediaKey && cr.qaStatus === "pass" && cr.approvalState === "approved")
       .slice(0, 20)
       .map((cr, index) => ({ key: cr.mediaKey!, name: `final-${String(index + 1).padStart(2, "0")}` }));
     if (creatives.length === 0) return fail(404, "batch_not_found");
