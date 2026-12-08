@@ -10,7 +10,7 @@ const plans = [
     price: "US$49",
     period: "/month",
     brands: "1 active brand",
-    concurrency: "1 batch at a time",
+    concurrency: "1 brief at a time",
     fit: "Founders and freelancers with one brand.",
     highlight: false,
   },
@@ -19,7 +19,7 @@ const plans = [
     price: "US$129",
     period: "/month",
     brands: "3 active brands",
-    concurrency: "3 batches at a time",
+    concurrency: "3 briefs at a time",
     fit: "In-house teams and small studios.",
     highlight: false,
   },
@@ -28,7 +28,7 @@ const plans = [
     price: "US$299",
     period: "/month",
     brands: "10 active brands",
-    concurrency: "8 batches at a time",
+    concurrency: "8 briefs at a time",
     fit: "Agencies shipping ads every week.",
     highlight: true,
   },
@@ -37,7 +37,7 @@ const plans = [
     price: "Custom",
     period: "",
     brands: "25+ active brands",
-    concurrency: "More batches at a time",
+    concurrency: "More briefs at a time",
     fit: "Large agencies that need more room.",
     highlight: false,
   },
@@ -93,7 +93,13 @@ const plans = [
         ["Need one more brand?", "Add it for US$25 a month. No need to change plans."],
         ["Your keys, no markup", "In alpha, you bring your own fal.ai and Parallel keys. You pay them direct. We add nothing."],
         ["What one ad costs on fal.ai", "About US$0.02 per draft and US$0.07 per full-size final, at fal.ai prices in December 2026. Six drafts and one final cost about US$0.20."],
-        ...(PAID_PLANS_OPEN ? [] : [["Paid plans open soon", "Until then, the demo is free, so try every step. No lock-in when plans open."]]),
+        // Launch wording, shown only when a person can pay. /llms.txt says the same; keep the two alike.
+        ...(PAID_PLANS_OPEN
+          ? [
+              ["First 30 days free on Solo", "Then US$49 a month. Card needed. Team and Agency start paid."],
+              ["If a plan ends", "Your workspace is read-only: you can see, download and delete. Billing never deletes your work."],
+            ]
+          : [["Paid plans open soon", "Until then, the demo is free, so try every step. No lock-in when plans open."]]),
       ].map(([h, b]) => (
         <section class="grid gap-3 border-t border-[#E6E3DB] py-8 md:grid-cols-[2fr_3fr] md:gap-12">
           <h2 class="text-[22px] leading-tight tracking-[-0.025em]">{h}</h2>

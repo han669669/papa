@@ -3,6 +3,7 @@ import { PAID_PLANS_OPEN } from "../data/launch";
 
 // /llms.txt: a short, true summary of Papa. for AI apps. Every line must already be true on the site.
 // The plans part has two wordings and PAID_PLANS_OPEN picks one, so the file changes with the Pricing page.
+// The launch wording states only what the Pricing page states with the switch on.
 const SITE = "https://heypapa.pro";
 
 const plansToday = `Plans and cost today:
@@ -14,12 +15,11 @@ const plansToday = `Plans and cost today:
 const plansAtLaunch = `Plans and cost:
 
 - Monthly plans by active brand, in US dollars. No seat fees: your team and your clients are always free. Every plan has every feature, including use from your AI.
-- Solo, US$49 a month: 1 active brand, 1 brief at a time. First 30 days free, then US$49 a month. Card needed.
+- Solo, US$49 a month: 1 active brand, 1 brief at a time. First 30 days free, then US$49 a month. Card needed. Team and Agency start paid.
 - Team, US$129 a month: 3 active brands, 3 briefs at a time.
 - Agency, US$299 a month: 10 active brands, 8 briefs at a time.
 - Agency Scale, custom: 25 or more active brands.
 - One more brand on any plan: US$25 a month.
-- An upgrade starts at once. A downgrade starts at the end of the paid month.
 - Papa. charges nothing per image; fal.ai bills you direct. You bring your own fal.ai and Parallel keys.
 - A workspace with no active plan is read-only: you can see, download and delete. Billing never deletes your work.
 - Read the Pricing and Refunds pages for the full terms.`;
