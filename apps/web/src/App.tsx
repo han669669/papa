@@ -119,7 +119,9 @@ interface CreativeItem {
   /** The ad's own revised scene and words. A field that is null uses the brief. */
   refined?: { scene: string | null; headline: string | null; subline: string | null };
   apcaLc?: number;
-  promoted?: boolean;
+  /** On a final: the draft it was made from, and that draft's refinement round at that moment. */
+  sourceDraftId?: string | null;
+  sourceRound?: number | null;
   subtitle?: string;
   variantLabel?: string;
   palette?: [string, string, string];
@@ -200,6 +202,8 @@ function memberNote(err: unknown, fallback: string): string {
 /** The refinement fields of an ad as the workspace holds them. */
 function refinedOf(c: RefinedCreative) {
   return {
+    sourceDraftId: c.sourceDraftId,
+    sourceRound: c.sourceRound,
     refinementRound: c.refinementRound,
     hasPrevious: Boolean(c.previousMediaKey),
     refined: { scene: c.refinedScene, headline: c.refinedHeadline, subline: c.refinedSubline },
@@ -212,7 +216,7 @@ const briefsOf = (batches: Array<{ id: string } & Brief>): Record<string, Brief>
 
 function renderBlockerNote(err: unknown): string {
   const code = err instanceof ApiRequestError ? err.code : undefined;
-  if (code === "refinement_used") return "This draft has had its one included round.";
+  if (code === "refinement_used") return "This draft has had its round. Make its final first; then it can be changed once more.";
   if (code === "render_in_progress") return "This image is being made. Wait until it is ready.";
   if (code === "copy_not_placeable") return "The headline has a character or a word that cannot be placed. Change it.";
   if (code === "product_photo_missing") return "Add and verify a product photo in Brands, then tap Make image.";
@@ -350,7 +354,6 @@ const DEMO_CREATIVES: CreativeItem[] = [
     qaStatus: "pass",
     approvalState: "approved",
     apcaLc: 86.2,
-    promoted: true,
     palette: ["#161922", "#263661", "#F5F3EE"],
   },
 ];
@@ -1433,7 +1436,7 @@ export function App() {
   }
 
   async function handlePromoteFinal(item: CreativeItem) {
-    if (!canPromoteToFinal(item) || item.stage !== "draft" || item.promoted) return;
+    if (!canPromoteToFinal(item) || item.stage !== "draft" || hasFinal(item)) return;
     const sid = authSessionRef.current;
     if (liveConfig && accessToken && activeOrgId) {
       try {
@@ -1458,12 +1461,10 @@ export function App() {
           qaStatus: res.creative.qaStatus,
           approvalState: res.creative.approvalState,
           approvalNote: res.creative.approvalNote,
-          promoted: true,
+          sourceDraftId: res.creative.sourceDraftId,
+          sourceRound: res.creative.sourceRound,
         };
-        setCreatives((prev) => [
-          liveFinal,
-          ...prev.map((c) => (c.id === item.id ? { ...c, promoted: true } : c)),
-        ]);
+        setCreatives((prev) => [liveFinal, ...prev]);
         pushAudit("creative.promote_final", item.title);
         return;
       } catch {
@@ -1482,12 +1483,10 @@ export function App() {
       productionState: "completed",
       approvalState: "approved",
       qaStatus: "pass",
-      promoted: true,
+      sourceDraftId: item.id,
+      sourceRound: item.refinementRound ?? 0,
     };
-    setCreatives((prev) => [
-      finalItem,
-      ...prev.map((c) => (c.id === item.id ? { ...c, promoted: true } : c)),
-    ]);
+    setCreatives((prev) => [finalItem, ...prev]);
     pushAudit("creative.promote_final", item.title);
   }
 
@@ -2209,10 +2208,16 @@ export function App() {
   const finalsReadyCount = brandCreatives.filter(
     (c) => c.stage === "final" && c.approvalState === "approved",
   ).length;
-  // The API allows one final per brief, so a draft whose brief already has a final counts as promoted.
+  // Each draft has its own finals: one for each image of it that was made final. A draft changed after
+  // its final has no final of its new image yet.
+  const finalsOf = (c: CreativeItem) => creatives.filter((f) => f.stage === "final" && f.sourceDraftId === c.id);
   const hasFinal = (c: CreativeItem) =>
-    c.stage === "draft" &&
-    (Boolean(c.promoted) || (Boolean(c.batchId) && creatives.some((f) => f.stage === "final" && f.batchId === c.batchId)));
+    c.stage === "draft" && finalsOf(c).some((f) => (f.sourceRound ?? 0) === (c.refinementRound ?? 0));
+  // A final that a newer final of the same draft has replaced. It stays to look at; Share and downloads take the newer one.
+  const isEarlierFinal = (c: CreativeItem) =>
+    c.stage === "final" &&
+    Boolean(c.sourceDraftId) &&
+    creatives.some((f) => f.stage === "final" && f.sourceDraftId === c.sourceDraftId && (f.sourceRound ?? 0) > (c.sourceRound ?? 0));
   const readyForFinal = brandCreatives.filter((c) => c.stage === "draft" && !hasFinal(c) && canPromoteToFinal(c));
   const firstShareableFinal = brandCreatives.find((c) => c.stage === "final" && c.approvalState === "approved");
   const hasActiveShare = shares.some((sh) => sh.status === "active");
@@ -2602,7 +2607,9 @@ export function App() {
                   const previewUrl = !brokenMedia[item.id] ? mediaUrls[item.id] : undefined;
                   const statusInfo =
                     item.stage === "final"
-                      ? { label: "Final ready", color: "green" as const }
+                      ? isEarlierFinal(item)
+                        ? { label: "Earlier final", color: "amber" as const }
+                        : { label: "Final ready", color: "green" as const }
                       : item.qaStatus === "fail"
                         ? { label: "Failed check", color: "red" as const }
                         : item.approvalState === "approved"
@@ -4069,7 +4076,7 @@ export function App() {
                       {lightboxCreative.title}
                     </DialogTitle>
                     <DialogDescription className="text-[12px]">
-                      {TREATMENT_LABEL[lightboxCreative.treatment]} · {lightboxCreative.stage === "final" ? "Final" : "Draft"} ·{" "}
+                      {TREATMENT_LABEL[lightboxCreative.treatment]} · {lightboxCreative.stage !== "final" ? "Draft" : isEarlierFinal(lightboxCreative) ? "Earlier final" : "Final"} ·{" "}
                       {lightboxCreative.variantLabel ? `${lightboxCreative.variantLabel} · ` : ""}
                       {lightboxCreative.width} × {lightboxCreative.height}
                       {filteredCreatives.length > 1 && lightboxIndex >= 0
@@ -4185,12 +4192,13 @@ export function App() {
                     const hasImage = !isLiveConnected || (Boolean(mediaUrls[c.id]) && !brokenMedia[c.id]);
                     const making = c.productionState === "queued" || c.productionState === "generating";
                     const canFinal = c.stage === "draft" && !hasFinal(c) && canPromoteToFinal(c);
-                    const canRefine = c.stage === "draft" && hasImage && !making && (c.refinementRound ?? 0) === 0;
+                    // One round. After that, only an image that was made final can be changed: a change after a final.
+                    const canRefine = c.stage === "draft" && hasImage && !making && ((c.refinementRound ?? 0) < 1 || hasFinal(c));
                     const remake = (
                       <>
                         {canRefine && (
                           <Button variant="ghost" size="default" className="w-full" onClick={() => void openRefine(c)}>
-                            Refine this draft
+                            {finalsOf(c).length > 0 ? "Change it and make a new final" : "Refine this draft"}
                           </Button>
                         )}
                         {isLiveConnected && !making && (
@@ -4322,7 +4330,11 @@ export function App() {
                       return (
                         <>
                           <p className="text-[13px] text-muted-foreground">
-                            {c.stage === "final" ? "This is a final. Send it to your client, or download it in Share." : "The final of this draft is made. Find it under Finals."}
+                            {c.stage !== "final"
+                              ? "The final of this draft is made. Find it under Finals."
+                              : isEarlierFinal(c)
+                                ? "An earlier final. Its draft was changed and has a newer final. Share and downloads use the newer one."
+                                : "This is a final. Send it to your client, or download it in Share."}
                           </p>
                           <Button variant="primary" size="default" className="w-full" trailingIcon={ArrowRight} onClick={() => {
                               if (c.stage === "draft") {
@@ -4335,7 +4347,7 @@ export function App() {
                             }}>
                             {c.stage === "draft" ? "Show finals" : "Go to Share"}
                           </Button>
-                          {c.stage === "final" && (
+                          {c.stage === "final" && !isEarlierFinal(c) && (
                             <>
                               <Button variant="ghost" size="default" className="w-full" onClick={() => setAskingFor(c.id)}>
                                 Ask for changes instead
@@ -4343,6 +4355,7 @@ export function App() {
                               {remake}
                             </>
                           )}
+                          {c.stage === "draft" && remake}
                         </>
                       );
                     }

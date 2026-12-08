@@ -1616,6 +1616,23 @@ try {
       const second = await post(`/creatives/${draftId}/refine`, round);
       expect(second.status === 409 && second.json.error === "refinement_used", `second round -> ${second.status} ${second.json.error}`);
       expect((await get("/audit")).json.events.some((e) => e.action === "creative.refine" && e.targetId === draftId), "the round is not in Activity");
+      // A change after a final: the changed draft gets its own final, and the earlier one stays but steps back.
+      const all = async () => (await get(`/creatives?batchId=${batchId}`)).json.creatives;
+      const earlier1 = (await all()).find((c) => c.stage === "final" && c.sourceDraftId === draftId);
+      expect(earlier1?.sourceRound === 0, `the first final does not name its draft and round: ${JSON.stringify(earlier1).slice(0, 200)}`);
+      const early = await post(`/creatives/${draftId}/promote-final`);
+      expect(early.status === 409, `a final of an image nobody approved -> ${early.status}`);
+      const yes = await post(`/creatives/${draftId}/approval`, { approvalState: "approved", reviewedMediaKey: after.mediaKey });
+      expect(yes.status === 200, `approve the changed draft -> ${yes.status}`);
+      const next = await post(`/creatives/${draftId}/promote-final`);
+      expect(next.status === 201 && next.json.creative.sourceDraftId === draftId && next.json.creative.sourceRound === 1, `second final -> ${next.status} ${JSON.stringify(next.json).slice(0, 200)}`);
+      expect((await post(`/creatives/${draftId}/promote-final`)).status === 409, "one image of a draft got two finals");
+      const old = await post(`/creatives/${earlier1.id}/render`);
+      expect(old.status === 409 && old.json.error === "earlier_final", `making the earlier final again -> ${old.status} ${old.json.error}`);
+      const finals = (await all()).filter((c) => c.stage === "final" && c.sourceDraftId === draftId);
+      expect(finals.length === 2, `the brief holds ${finals.length} finals of the draft, not 2`);
+      // The draft's new image has a final, so one more change is free. It is not used here: it would cost an image.
+      return { finals: finals.length };
     });
   }
 

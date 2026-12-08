@@ -1,7 +1,9 @@
 import type { ApprovalState, CampaignStatus, ChangeCategory, ChangePoint, ChangeRequestStatus, Look, ProductionState, QaStatus, TargetMarket, Treatment } from "@papa/domain";
 
-/** What a refinement round leaves on an ad. */
+/** What a refinement round leaves on an ad, and for a final, the draft and the round it was made from. */
 export interface RefinedCreative {
+  sourceDraftId: string | null;
+  sourceRound: number | null;
   refinementRound: number;
   previousMediaKey: string | null;
   refinedScene: string | null;
@@ -643,6 +645,8 @@ export class PapaApiClient {
         qaStatus: QaStatus;
         approvalState: ApprovalState;
         approvalNote?: string | null;
+        sourceDraftId: string | null;
+        sourceRound: number | null;
       };
     }>(`/v1/orgs/${orgId}/creatives/${creativeId}/promote-final`, { method: "POST" });
   }

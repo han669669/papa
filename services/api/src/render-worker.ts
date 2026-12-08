@@ -89,11 +89,13 @@ export async function processRenderMessage(
     }
 
     const isHeadline = record.creative.treatment === "headline";
-    // A final is made from the draft a person approved: from its scene image, and with its words.
+    // A final is made from its own draft, the one a person approved: from its scene image, and with its words.
+    // A final from before finals named their draft has none on record: the approved draft of the brief is used.
+    const { sourceDraftId } = record.creative;
     const approvedDraft =
       record.creative.stage === "final"
-        ? (await deps.store.listCreatives(msg.orgId, record.batch.id)).find(
-            (c) => c.stage === "draft" && c.approvalState === "approved" && c.mediaKey,
+        ? (await deps.store.listCreatives(msg.orgId, record.batch.id)).find((c) =>
+            sourceDraftId ? c.id === sourceDraftId : c.stage === "draft" && c.approvalState === "approved" && c.mediaKey,
           )
         : undefined;
     // The ad's own revised scene and words, from its refinement round, come before the brief.

@@ -16,7 +16,7 @@ import { createTestEnvelopeVault, maskKeyHint } from "./security/kms-vault.js";
 import { renderInviteMail, type InviteMail, type MfaMail } from "./providers/mail.js";
 import type { ProductionDeps } from "./services/production.js";
 import { isRemovalEvent, removeExpiredDeletedItems, removeExpiredOrgs } from "./org-removal.js";
-import { INVITES_PER_DAY, MemoryPapaStore, ORG_KEEP_DAYS, type CampaignRecord, type ChangeRequestRecord, type CreatedBatch, type CreativeRecord, type MembershipRecord, type RenderJobRecord } from "./store/repository.js";
+import { INVITES_PER_DAY, MemoryPapaStore, ORG_KEEP_DAYS, withoutEarlierFinals, type CampaignRecord, type ChangeRequestRecord, type CreatedBatch, type CreativeRecord, type MembershipRecord, type RenderJobRecord } from "./store/repository.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -1970,6 +1970,35 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(composed.at(-1)!.subline).toBeUndefined();
     expect((await refine(finalId, revised)).body.error).toBe("not_draft");
 
+    // 10. A change after a final. The final opens one more round on its draft; the new image gets its own final.
+    const first = promoted.ok ? promoted.finalCreative : null;
+    expect(first).toMatchObject({ sourceDraftId: draft.id, sourceRound: 1 });
+    expect((await store.promoteToFinal(org.id, "user-a", draft.id)).ok).toBe(false);
+    const third = await refine(draft.id, { headline: "Brewed slower." });
+    expect([third.status, third.body.creative.refinementRound, third.body.creative.approvalState]).toEqual([202, 2, "pending"]);
+    await renderNext();
+    // The draft has changed: its earlier final keeps its image and cannot be made again, and no new final before a new yes.
+    const again = await call("POST", `${base}/creatives/${finalId}/render`, "a");
+    expect([again.status, again.body.error]).toEqual([409, "earlier_final"]);
+    expect((await store.promoteToFinal(org.id, "user-a", draft.id)).ok).toBe(false);
+    expect((await refine(draft.id, { headline: "Once more." })).body.error).toBe("refinement_used");
+    await store.setCreativeApproval(org.id, "user-a", draft.id, { approvalState: "approved", reviewedMediaKey: (await read(draft.id)).mediaKey! });
+    const promoted2 = await store.promoteToFinal(org.id, "user-a", draft.id);
+    const final2Id = promoted2.ok ? promoted2.finalCreative.id : "";
+    expect(promoted2.ok && promoted2.finalCreative).toMatchObject({ sourceDraftId: draft.id, sourceRound: 2 });
+    expect((await call("POST", `${base}/creatives/${final2Id}/render`, "a")).status).toBe(202);
+    await renderNext();
+    expect(composed.at(-1)).toMatchObject({ headline: "Brewed slower." });
+    // Both finals stay in the workspace. A client and a ZIP get the newer one only.
+    const finals = (await store.listCreatives(org.id, batch.id)).filter((c) => c.stage === "final");
+    expect(finals.map((c) => c.sourceRound).sort()).toEqual([1, 2]);
+    const link = await store.createShareLink(org.id, "user-a", { batchId: batch.id, label: "Client", expiresInHours: 24, canApprove: true });
+    const view = (await store.getPublicShareView(link!.rawToken))!;
+    expect(view.creatives.filter((c) => c.stage === "final").map((c) => c.id)).toEqual([final2Id]);
+    expect(withoutEarlierFinals(finals).map((c) => c.id)).toEqual([final2Id]);
+    // A second brief's final is its own: finals of two drafts never replace each other.
+    expect(withoutEarlierFinals([...finals, { ...finals[0]!, id: "x", sourceDraftId: "other-draft", sourceRound: 0 }]).length).toBe(2);
+
     // 3. An ad with no words takes a scene only.
     expect((await call("POST", `${base}/creatives/${wild.draft.id}/render`, "a")).status).toBe(202);
     await renderNext();
@@ -1996,7 +2025,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(viaMcp).toMatchObject({ refinementRound: 1, refinedScene: mcpArgs.scene, refinedHeadline: null });
     expect((await tool("creative_refine", { ...mcpArgs, rulesVersion })).error?.message).toMatch(/being made/);
     await renderNext();
-    expect((await tool("creative_refine", { ...mcpArgs, rulesVersion })).error?.message).toMatch(/one included round/);
+    expect((await tool("creative_refine", { ...mcpArgs, rulesVersion })).error?.message).toMatch(/had its round/);
     const forAgent = (await tool("creative_media_url", { creativeId: second2.draft.id, version: "previous" })).data!;
     expect(forAgent.mediaKey).toBe(viaMcp.previousMediaKey);
     // An AI app fetches a step later, so its link lasts 300 seconds.
@@ -2005,13 +2034,17 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
 
     // 9. Activity names what changed, never the words.
     const rounds = (await store.listAuditEvents(org.id, 200)).filter((e) => e.action === "creative.refine");
-    expect(rounds.length).toBe(3);
+    expect(rounds.length).toBe(4);
     expect(rounds.at(-1)!.metadata).toMatchObject({ actorSub: "user-a", changed: ["scene", "headline", "subline"], changeRequests: 2 });
     expect(JSON.stringify(rounds)).not.toMatch(/pale sand|Brewed slow/);
 
     // The database file: columns only, and at most one round.
     const migration = readFileSync(new URL("./db/migrations/0011_refinement_round.sql", import.meta.url), "utf8");
     expect(migration).toContain("CHECK (refinement_round BETWEEN 0 AND 1)");
+    // One more round after each final: the fixed top is gone, and a final names its draft and round.
+    const finalsMigration = readFileSync(new URL("./db/migrations/0018_finals_per_draft.sql", import.meta.url), "utf8");
+    expect(finalsMigration).toContain("CHECK (refinement_round >= 0)");
+    expect(finalsMigration).toContain("ON creatives (org_id, source_draft_id, source_round)");
     expect(migration).toContain("ADD COLUMN IF NOT EXISTS previous_media_key text");
     expect(batch.id).toBe(draft.batchId);
   });
