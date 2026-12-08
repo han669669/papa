@@ -19,7 +19,8 @@ const dns = new PapaDnsStack(app, "PapaDnsStack", {
   zoneName,
   certificateValidationRecords: app.node.tryGetContext("certificateValidationRecords") as Record<string, string> | undefined,
   mailboxOwnershipProof: app.node.tryGetContext("mailboxOwnershipProof") as string | undefined,
-  siteVerifications: app.node.tryGetContext("siteVerifications") as string[] | undefined,
+  // A `-c` override arrives as one string; the file gives a list.
+  siteVerifications: [(app.node.tryGetContext("siteVerifications") ?? []) as string | string[]].flat(),
   env: { region },
   synthesizer: new DefaultStackSynthesizer({ qualifier: "papadev" }),
 });
