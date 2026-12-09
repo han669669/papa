@@ -730,6 +730,26 @@ try {
     // The row stays: the app's database user can add to this table and read it, never delete.
   });
 
+  await step("billing: the cards that had a free trial are kept where no workspace can read them", async () => {
+    if (STACK !== "PapaDevStack") return { skipped: "sandbox only" };
+    // A made-up subscription and card hash: the table takes rows only from the route for Stripe's messages.
+    const sub = `sub_e2e${randomBytes(12).toString("hex")}`;
+    const values = [["sub", sub], ["hash", createHmac("sha256", "e2e").update(sub).digest("hex")], ["org", randomUUID()]];
+    const add = "INSERT INTO trial_cards (subscription_id, card_hash, org_id, repeat) VALUES (:sub, :hash, :org::uuid, false)";
+    let refused = false;
+    try {
+      inDb("app.org_id", orgId, add, values);
+    } catch {
+      refused = true;
+    }
+    expect(refused, "a workspace can add a trial card");
+    inDb("app.stripe_webhook", "on", add, values);
+    const find = "SELECT repeat FROM trial_cards WHERE subscription_id = :sub";
+    expect(inDb("app.stripe_webhook", "on", find, [["sub", sub]]).length === 1, "the route for Stripe's messages cannot read its own row");
+    expect(inDb("app.org_id", orgId, find, [["sub", sub]]).length === 0, "a workspace can read the trial cards");
+    // The row stays: the app's database user can add to this table and read it, never change or delete.
+  });
+
   await step("billing: the Owner is sent to Stripe's Checkout in the sandbox, a second press ends the first, and no plan is given", async () => {
     if (STACK !== "PapaDevStack") return { skipped: "sandbox only" };
     const none = await fetch(`${API}/v1/orgs/${orgId}/billing/checkout`, { method: "POST", body: '{"plan":"solo"}' });

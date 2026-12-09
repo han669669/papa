@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { createApp } from "../app.js";
 import { createTestEnvelopeVault } from "../security/kms-vault.js";
 import { MemoryPapaStore } from "../store/repository.js";
-import { billingFromSubscription, subscriptionIdOf, verifyStripeSignature, type StripeSubscription } from "./stripe.js";
+import { billingFromSubscription, subscriptionIdOf, trialCardHash, verifyStripeSignature, type StripeSubscription } from "./stripe.js";
 
 /*
  * The ways this route can fail, each with a test below:
@@ -15,6 +15,8 @@ import { billingFromSubscription, subscriptionIdOf, verifyStripeSignature, type 
  * 5. A message from the live account reaches a11-dev.
  * 6. Stripe cannot be read: the message must come again, not be lost.
  * 7. The stage has no Stripe secret.
+ * 8. One card starts a second free trial: on another workspace, at the same moment, by a message that comes
+ *    again, or while Stripe cannot end the trial.
  */
 
 const SECRET = "whsec_test_secret_for_unit_tests";
@@ -45,6 +47,8 @@ async function setup(options: { noStripe?: boolean; stage?: string } = {}) {
   const stripeSide = new Map<string, StripeSubscription>();
   let reads = 0;
   let down = false;
+  let cannotEnd = false;
+  const ended: string[] = [];
   const app = createApp({
     stage: options.stage ?? "dev",
     region: "ap-southeast-2",
@@ -59,6 +63,12 @@ async function setup(options: { noStripe?: boolean; stage?: string } = {}) {
             if (down) throw new Error("stripe is down");
             return stripeSide.get(id) ?? null;
           },
+          endTrial: async (id) => {
+            if (cannotEnd) throw new Error("stripe is down");
+            ended.push(id);
+            const now = stripeSide.get(id);
+            if (now) stripeSide.set(id, { ...now, status: "active", trial_end: NOW });
+          },
         },
   });
   const post = (event: unknown, signature?: string | null) => {
@@ -66,7 +76,7 @@ async function setup(options: { noStripe?: boolean; stage?: string } = {}) {
     const header = signature === undefined ? sign(body) : signature;
     return app.request(URL_, { method: "POST", body, headers: header ? { "stripe-signature": header } : {} });
   };
-  return { store, org, stripeSide, post, reads: () => reads, setDown: (v: boolean) => (down = v) };
+  return { store, org, stripeSide, post, reads: () => reads, setDown: (v: boolean) => (down = v), ended, setCannotEnd: (v: boolean) => (cannotEnd = v) };
 }
 
 const subEvent = (id: string, type = "customer.subscription.updated", subId = "sub_1") => ({
@@ -336,5 +346,119 @@ describe("POST /v1/stripe/webhook", () => {
     t.stripeSide.set("sub_1", subscription(t.org.id));
     await t.post(subEvent("evt_1"));
     expect(await t.store.getOrgBilling(other.id)).toBeNull();
+  });
+});
+
+describe("one free trial per card", () => {
+  const card = (fingerprint: string) => ({ default_payment_method: { card: { fingerprint } } });
+  async function two() {
+    const ctx = await setup();
+    const other = await ctx.store.createOrg("other-sub", "other@example.test", { name: "Pop", slug: "pop" });
+    return { ...ctx, other };
+  }
+
+  it("keeps a hash of the fingerprint, never the fingerprint, and none when Stripe shows no card", () => {
+    const hash = trialCardHash(subscription("o", card("fp_abc")));
+    expect(hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(hash).not.toContain("fp_abc");
+    expect(trialCardHash(subscription("o", card("fp_abc")))).toBe(hash);
+    expect(trialCardHash(subscription("o", card("fp_other")))).not.toBe(hash);
+    expect(trialCardHash(subscription("o"))).toBeNull();
+    expect(trialCardHash(subscription("o", { default_payment_method: "pm_1" }))).toBeNull();
+    expect(trialCardHash(subscription("o", { default_payment_method: { card: null } }))).toBeNull();
+  });
+
+  it("lets the first trial of a card run", async () => {
+    const { org, stripeSide, post, store, ended } = await setup();
+    stripeSide.set("sub_1", subscription(org.id, card("fp_a")));
+    expect((await post(subEvent("evt_1", "customer.subscription.created"))).status).toBe(200);
+    expect(ended).toEqual([]);
+    expect((await store.getOrgBilling(org.id))?.status).toBe("trialing");
+  });
+
+  it("does not end a trial because a second message about the same subscription comes", async () => {
+    const { org, stripeSide, post, store, ended } = await setup();
+    stripeSide.set("sub_1", subscription(org.id, card("fp_a")));
+    await post(subEvent("evt_1", "customer.subscription.created"));
+    await post(subEvent("evt_2"));
+    await post({ id: "evt_3", type: "checkout.session.completed", livemode: false, data: { object: { object: "checkout.session", id: "cs_1", subscription: "sub_1" } } });
+    expect(ended).toEqual([]);
+    expect((await store.getOrgBilling(org.id))?.status).toBe("trialing");
+  });
+
+  it("ends the trial of a card that had one on another workspace, and keeps what Stripe says after", async () => {
+    const { org, other, stripeSide, post, store, ended } = await two();
+    stripeSide.set("sub_1", subscription(org.id, card("fp_a")));
+    stripeSide.set("sub_2", subscription(other.id, { id: "sub_2", customer: "cus_2", ...card("fp_a") }));
+    await post(subEvent("evt_1", "customer.subscription.created"));
+    await post(subEvent("evt_2", "customer.subscription.created", "sub_2"));
+    expect(ended).toEqual(["sub_2"]);
+    expect((await store.getOrgBilling(other.id))?.status).toBe("active");
+    expect((await store.getOrgBilling(org.id))?.status).toBe("trialing");
+  });
+
+  it("another card on another workspace gets its trial", async () => {
+    const { org, other, stripeSide, post, ended } = await two();
+    stripeSide.set("sub_1", subscription(org.id, card("fp_a")));
+    stripeSide.set("sub_2", subscription(other.id, { id: "sub_2", customer: "cus_2", ...card("fp_b") }));
+    await post(subEvent("evt_1", "customer.subscription.created"));
+    await post(subEvent("evt_2", "customer.subscription.created", "sub_2"));
+    expect(ended).toEqual([]);
+  });
+
+  it("of two trials with one card at the same moment, exactly one runs", async () => {
+    const { org, other, stripeSide, post, ended } = await two();
+    stripeSide.set("sub_1", subscription(org.id, card("fp_a")));
+    stripeSide.set("sub_2", subscription(other.id, { id: "sub_2", customer: "cus_2", ...card("fp_a") }));
+    await Promise.all([post(subEvent("evt_1", "customer.subscription.created")), post(subEvent("evt_2", "customer.subscription.created", "sub_2"))]);
+    expect(ended).toHaveLength(1);
+  });
+
+  it("the card is still used after its first trial was cancelled or its workspace was removed for good", async () => {
+    const { org, other, stripeSide, post, store, ended } = await two();
+    stripeSide.set("sub_1", subscription(org.id, card("fp_a")));
+    await post(subEvent("evt_1", "customer.subscription.created"));
+    stripeSide.set("sub_1", subscription(org.id, { status: "canceled", ...card("fp_a") }));
+    await post(subEvent("evt_2", "customer.subscription.deleted"));
+    expect((await store.closeOrg(org.id, "owner-sub", "fizz")).ok).toBe(true);
+    expect((await store.deleteOrg(org.id, "owner-sub", "fizz")).ok).toBe(true);
+    stripeSide.set("sub_2", subscription(other.id, { id: "sub_2", customer: "cus_2", ...card("fp_a") }));
+    await post(subEvent("evt_3", "customer.subscription.created", "sub_2"));
+    expect(ended).toEqual(["sub_2"]);
+  });
+
+  it("when Stripe cannot end the trial the message comes again, and the trial ends then", async () => {
+    const { org, other, stripeSide, post, store, ended, setCannotEnd } = await two();
+    stripeSide.set("sub_1", subscription(org.id, card("fp_a")));
+    stripeSide.set("sub_2", subscription(other.id, { id: "sub_2", customer: "cus_2", ...card("fp_a") }));
+    await post(subEvent("evt_1", "customer.subscription.created"));
+    setCannotEnd(true);
+    expect((await post(subEvent("evt_2", "customer.subscription.created", "sub_2"))).status).toBe(500);
+    expect(await store.getOrgBilling(other.id)).toBeNull();
+    setCannotEnd(false);
+    expect((await post(subEvent("evt_2", "customer.subscription.created", "sub_2"))).status).toBe(200);
+    expect(ended).toEqual(["sub_2"]);
+    expect((await store.getOrgBilling(other.id))?.status).toBe("active");
+    // The first workspace keeps its trial: a later message about it is not a repeat of its own card.
+    await post(subEvent("evt_4"));
+    expect(ended).toEqual(["sub_2"]);
+  });
+
+  it("a plan with no trial is never touched, whatever its card", async () => {
+    const { org, other, stripeSide, post, ended } = await two();
+    stripeSide.set("sub_1", subscription(org.id, card("fp_a")));
+    stripeSide.set("sub_2", subscription(other.id, { id: "sub_2", customer: "cus_2", status: "active", trial_end: null, ...card("fp_a") }));
+    await post(subEvent("evt_1", "customer.subscription.created"));
+    await post(subEvent("evt_2", "customer.subscription.created", "sub_2"));
+    expect(ended).toEqual([]);
+  });
+
+  it("a trial whose card Stripe does not show runs, and is not kept as a card", async () => {
+    const { org, other, stripeSide, post, ended } = await two();
+    stripeSide.set("sub_1", subscription(org.id));
+    stripeSide.set("sub_2", subscription(other.id, { id: "sub_2", customer: "cus_2" }));
+    await post(subEvent("evt_1", "customer.subscription.created"));
+    await post(subEvent("evt_2", "customer.subscription.created", "sub_2"));
+    expect(ended).toEqual([]);
   });
 });

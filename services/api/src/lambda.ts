@@ -11,7 +11,7 @@ import { createKmsOAuthSealer } from "./auth/oauth.js";
 import { createAppClientReader } from "./auth/app-clients.js";
 import { createStripeBilling } from "./billing/checkout.js";
 import { createSecretReader } from "./billing/secrets.js";
-import { createStripeSubscriptionReader } from "./billing/stripe.js";
+import { createStripeSubscriptionReader, createStripeTrialEnder } from "./billing/stripe.js";
 import { createSesInviteMailer, createSesMfaMailer } from "./providers/mail.js";
 import { createDataApiDb } from "./db/rls.js";
 import { createAwsKmsVault } from "./security/kms-vault.js";
@@ -84,6 +84,7 @@ const config: Parameters<typeof createApp>[0] = {
       ? {
           webhookSecret: createSecretReader({ region, secretName: stripeWebhookSecretName }),
           fetchSubscription: createStripeSubscriptionReader(createSecretReader({ region, secretName: stripeSecretKeyName })),
+          endTrial: createStripeTrialEnder(createSecretReader({ region, secretName: stripeSecretKeyName })),
         }
       : undefined,
   sendInviteMail:
