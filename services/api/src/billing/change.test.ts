@@ -90,6 +90,7 @@ function fakeStripe() {
       calls.push({ what: `undo ${scheduleId}` });
       if (state.down) throw new Error("Stripe is down");
       for (const [id, s] of subs) if (typeof s.schedule === "object" && s.schedule?.id === scheduleId) subs.set(id, { ...s, schedule: null });
+      if (state.answerLost) throw new Error("timeout");
     },
   };
   return { stripe, subs, calls, keys, state };
@@ -348,6 +349,18 @@ describe("a change of plan", () => {
     expect(t.calls.at(-1)?.what).toBe("undo sub_sched_1");
     expect(await errorOf(await t.call("billing/change/undo", "owner"))).toBe("no_pending");
     expect((await t.preview({ plan: "agency", extraBrands: 0 })).status).toBe(200);
+  });
+
+  it("Stripe undid the change and its answer was lost: Papa. finds nothing waiting at Stripe and says it is undone", async () => {
+    const t = await setup({ plan: "team" });
+    await t.proveDevice();
+    const solo: Target = { plan: "solo", extraBrands: 0 };
+    expect((await t.change(solo, await t.shown(solo))).status).toBe(200);
+    t.state.answerLost = true;
+    const res = await t.call("billing/change/undo", "owner");
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { billing: unknown }).billing).toMatchObject({ plan: "team", pending: null });
+    expect((await t.kept()).pending).toBeNull();
   });
 
   it("refuses the same plan, one change of each kind at once, and a target that is no plan", async () => {

@@ -11,7 +11,7 @@ import { STRIPE_API_VERSION } from "./stripe.js";
 
 export type Plan = OrgBillingInput["plan"];
 export const PLANS: readonly Plan[] = ["solo", "team", "agency"];
-/** The lookup key of each plan's price at Stripe. The one place that names them for a call to Stripe. */
+/** The lookup key of each plan's price at Stripe, for Checkout and for a change of plan. */
 export const LOOKUP_KEY: Record<Plan, string> = { solo: "papa_solo_monthly_usd", team: "papa_team_monthly_usd", agency: "papa_agency_monthly_usd" };
 /** Stripe's words for a subscription that is over for good. */
 const ENDED = new Set(["canceled", "incomplete_expired"]);

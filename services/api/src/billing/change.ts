@@ -178,6 +178,7 @@ export async function undoPlanChange(deps: { store: Pick<PapaStore, "withOrgBill
   const answer = await deps.store.withOrgBillingLock<UndoAnswer>(orgId, async ({ billing }) => {
     if (!billing) return { answer: { ok: false, error: "no_plan" } };
     let undone = false;
+    let asked = false;
     try {
       const subscription = await deps.stripe.readSubscription(billing.stripeSubscriptionId);
       const read = subscription ? billingFromSubscription(subscription) : null;
@@ -185,6 +186,7 @@ export async function undoPlanChange(deps: { store: Pick<PapaStore, "withOrgBill
       const schedule = subscription.schedule;
       // Nothing waits at Stripe: keep that, so the screen stops showing a change.
       if (!read.billing.pending || !schedule || typeof schedule !== "object") return { answer: { ok: false, error: "no_pending" }, billing: read.billing };
+      asked = true;
       await deps.stripe.undoPending(schedule.id);
       undone = true;
       const after = await deps.stripe.readSubscription(subscription.id);
@@ -192,7 +194,17 @@ export async function undoPlanChange(deps: { store: Pick<PapaStore, "withOrgBill
       return now && now.orgId === orgId ? { answer: { ok: true, kept: true }, billing: now.billing } : { answer: { ok: true, kept: false } };
     } catch (err) {
       logFailure(err);
-      return { answer: undone ? { ok: true, kept: false } : { ok: false, error: "try_again" } };
+      if (undone) return { answer: { ok: true, kept: false } };
+      if (!asked) return { answer: { ok: false, error: "try_again" } };
+      // Stripe can let the change go and lose its answer: ask what it has before saying "try again".
+      try {
+        const after = await deps.stripe.readSubscription(billing.stripeSubscriptionId);
+        const now = after ? billingFromSubscription(after) : null;
+        if (now && now.orgId === orgId && !now.billing.pending) return { answer: { ok: true, kept: true }, billing: now.billing };
+      } catch (again) {
+        logFailure(again);
+      }
+      return { answer: { ok: false, error: "try_again" } };
     }
   });
   return answer ?? { ok: false, error: "forbidden" };
