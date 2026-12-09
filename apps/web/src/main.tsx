@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 import { App } from "./App.js";
+import { BillingReturnPage } from "./BillingReturnPage.js";
 import { EmailCodeDialog } from "./components/EmailCodeDialog.js";
 import {
   getStoredAccessToken,
@@ -53,8 +54,13 @@ const isRecover = /^\/recover\/?$/.test(window.location.pathname);
 // /not-me is opened from an email by a person who may be signed out everywhere.
 const isNotMe = /^\/not-me\/?$/.test(window.location.pathname);
 
+// Stripe's Checkout sends the Owner back to /billing/return?workspace=<id>. The page only reads the plan.
+const isBillingReturn = /^\/billing\/return\/?$/.test(window.location.pathname);
+const billingOrgId = isBillingReturn ? new URLSearchParams(window.location.search).get("workspace") : null;
+const billingOrg = billingOrgId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(billingOrgId) ? billingOrgId : null;
+
 createRoot(document.getElementById("root")!).render(
-  <StrictMode>{goesToSignIn ? null : reviewToken ? <ReviewPage token={reviewToken} /> : isRecover ? <RecoverPage /> : isNotMe ? <NotMePage /> : (
+  <StrictMode>{goesToSignIn ? null : reviewToken ? <ReviewPage token={reviewToken} /> : isRecover ? <RecoverPage /> : isNotMe ? <NotMePage /> : isBillingReturn ? <BillingReturnPage orgId={billingOrg} /> : (
       <>
         <App />
         <EmailCodeDialog />

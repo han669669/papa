@@ -423,3 +423,14 @@ export const orgBilling = pgTable("org_billing", {
   cancelAtPeriodEnd: boolean("cancel_at_period_end").notNull().default(false),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
+
+/** The workspace's customer at Stripe and its last Checkout. It gives no plan. See 0021_billing_setup.sql. */
+export const orgBillingSetup = pgTable("org_billing_setup", {
+  orgId: uuid("org_id")
+    .primaryKey()
+    .references(() => organisations.id, { onDelete: "cascade" }),
+  stripeCustomerId: text("stripe_customer_id").notNull(),
+  checkoutSessionId: text("checkout_session_id"),
+  checkoutExpiresAt: timestamp("checkout_expires_at", { withTimezone: true }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});

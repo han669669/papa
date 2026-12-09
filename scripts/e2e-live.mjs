@@ -730,6 +730,65 @@ try {
     // The row stays: the app's database user can add to this table and read it, never delete.
   });
 
+  await step("billing: the Owner is sent to Stripe's Checkout in the sandbox, a second press ends the first, and no plan is given", async () => {
+    if (STACK !== "PapaDevStack") return { skipped: "sandbox only" };
+    const none = await fetch(`${API}/v1/orgs/${orgId}/billing/checkout`, { method: "POST", body: '{"plan":"solo"}' });
+    expect(none.status === 401, `no sign-in gave ${none.status}`);
+    const buy = (plan) => rest(webToken, `/v1/orgs/${orgId}/billing/checkout`, { method: "POST", body: JSON.stringify({ plan }) });
+    const bad = await buy("house");
+    expect(bad.status === 400, `an unknown plan gave ${bad.status}`);
+    const key = aws("secretsmanager", "get-secret-value", "--secret-id", "STRIPE_PAPA_SANDBOX_SECRET_KEY").SecretString.trim();
+    expect(key.startsWith("sk_test_"), "the key is not a sandbox key");
+    const stripe = async (method, path) => {
+      const res = await fetch(`https://api.stripe.com/v1/${path}`, { method, headers: { authorization: `Bearer ${key}` } });
+      return { status: res.status, ...(await res.json()) };
+    };
+    const setupRow = () =>
+      inDb("app.org_id", orgId, "SELECT stripe_customer_id, checkout_session_id FROM org_billing_setup WHERE org_id = :org::uuid", [["org", orgId]]).map((r) => r.map((f) => f.stringValue))[0] ?? [];
+    const sessions = new Set();
+    let customer;
+    const note = () => {
+      const [c, s] = setupRow();
+      customer = c ?? customer;
+      if (s) sessions.add(s);
+      return [c, s];
+    };
+    try {
+      const first = await buy("solo");
+      const [, firstSession] = note();
+      expect(first.status === 200, `Checkout gave ${first.status}`);
+      expect(new URL((await first.json()).url).hostname === "checkout.stripe.com", "the address is not Stripe's Checkout");
+      const firstCustomer = customer;
+      const second = await buy("team");
+      const [sameCustomer, secondSession] = note();
+      expect(second.status === 200, `a second Checkout gave ${second.status}`);
+      expect(sameCustomer === firstCustomer && secondSession !== firstSession, "a second press made a new customer or kept the old Checkout");
+
+      // Read Stripe itself with the sandbox key: the first Checkout is ended, the second is open and names this workspace.
+      const [one, two] = [await stripe("GET", `checkout/sessions/${firstSession}`), await stripe("GET", `checkout/sessions/${secondSession}`)];
+      expect(one.status === "expired" && two.status === "open", `the Checkouts are ${one.status} and ${two.status}`);
+      expect(two.livemode === false && two.mode === "subscription" && two.client_reference_id === orgId, "the Checkout is not a sandbox subscription of this workspace");
+      // No plan from a Checkout that nobody paid, and no Stripe's page without a plan.
+      const plan = await rest(webToken, `/v1/orgs/${orgId}/billing`);
+      const planBody = await plan.text();
+      expect(plan.status === 200 && JSON.parse(planBody).billing === null && !/cus_|cs_/.test(planBody), `the plan read ${plan.status} ${planBody.slice(0, 80)}`);
+      const portal = await rest(webToken, `/v1/orgs/${orgId}/billing/portal`, { method: "POST" });
+      expect(portal.status === 409, `Stripe's page gave ${portal.status}`);
+    } finally {
+      // Leave nothing in the sandbox: end each Checkout that is still open and delete the test customer.
+      note();
+      const left = [];
+      for (const id of sessions) {
+        const now = await stripe("GET", `checkout/sessions/${id}`);
+        if (now.status !== "open") continue;
+        const ended = await stripe("POST", `checkout/sessions/${id}/expire`);
+        if (ended.status !== "expired") left.push("a Checkout");
+      }
+      if (customer && (await stripe("DELETE", `customers/${customer}`)).deleted !== true) left.push("the customer");
+      expect(left.length === 0, `left in the Stripe sandbox: ${left.join(", ")}`);
+    }
+  });
+
   await step("mcp: no token gets 401 with a resource-metadata challenge", async () => {
     const res = await mcp(null, null, { jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
     expect(res.status === 401, `status ${res.status}`);

@@ -56,6 +56,7 @@ import {
   type MfaRecovery,
 } from "./auth/mfa.js";
 import { appLinkOf, appOfRequest, mountOAuthLayer, type OAuthLayerConfig } from "./auth/oauth.js";
+import { openPortal, PLANS, publicBilling, startCheckout, type BillingConfig, type Plan } from "./billing/checkout.js";
 import { handleStripeWebhook, type StripeWebhookConfig } from "./billing/stripe.js";
 import { handleMcpMessage } from "./mcp/server.js";
 import type { InviteMailer, MfaMailer } from "./providers/mail.js";
@@ -158,6 +159,8 @@ export interface AppConfig {
   webAppUrl?: string;
   /** Stripe's messages. Without it (a stage with no Stripe secret) the route answers 503. */
   stripe?: StripeWebhookConfig;
+  /** The switch for purchases. Without it, the routes that start a Checkout or open Stripe's page answer 503. */
+  billing?: BillingConfig;
 }
 
 function buildVerifier(config: AppConfig): TokenVerifier {
@@ -1426,6 +1429,50 @@ export function createApp(config: AppConfig) {
     if (!result.ok) return c.json(failure(result), result.status);
     c.header("Cache-Control", "no-store");
     return c.json({ downloadUrl: result.downloadUrl, expiresInSeconds: result.expiresInSeconds });
+  });
+
+  // The plan and its state, for a person of the workspace. It reads only what Papa. keeps, and shows no Stripe id.
+  app.get("/v1/orgs/:orgId/billing", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || member.role === "client_reviewer") return c.json({ error: "forbidden" }, 403);
+    return c.json({ billing: publicBilling(await store!.getOrgBilling(member.orgId)) });
+  });
+
+  // Sends the Owner to Stripe's Checkout. It gives no plan: only Stripe's message does.
+  app.post("/v1/orgs/:orgId/billing/checkout", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || member.role !== "owner") return c.json({ error: "forbidden" }, 403);
+    if (!config.billing || !config.webAppUrl) return c.json({ error: "service_unavailable" }, 503);
+    await requireSecondStep(member, user.sub, c.req.header("x-papa-device"));
+    const body = (await c.req.json().catch(() => null)) as { plan?: unknown } | null;
+    const plan = PLANS.find((p) => p === body?.plan) as Plan | undefined;
+    if (!plan) return c.json({ error: "invalid_request", message: "plan is solo, team or agency." }, 400);
+    const org = (await store!.listUserOrgs(user.sub)).find((o) => o.id === member.orgId);
+    if (!org) return c.json({ error: "forbidden" }, 403);
+    // The workspace is the one this Owner was checked for. Nothing else of the body is read.
+    const answer = await startCheckout({ store: store!, billing: config.billing, webAppUrl: config.webAppUrl }, { orgId: member.orgId, orgName: org.name, plan });
+    if (answer.ok) return c.json({ url: answer.url });
+    if (answer.error === "forbidden") return c.json({ error: "forbidden" }, 403);
+    if (answer.error === "try_again") return c.json({ error: "try_again", message: "Stripe did not answer. Try again." }, 502);
+    const message = answer.error === "plan_exists" ? "This workspace has a plan." : "A payment for this workspace is being confirmed. Try again in a few minutes.";
+    return c.json({ error: answer.error, message }, 409);
+  });
+
+  // Opens Stripe's own page for card, invoices and cancel.
+  app.post("/v1/orgs/:orgId/billing/portal", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || member.role !== "owner") return c.json({ error: "forbidden" }, 403);
+    if (!config.billing || !config.webAppUrl) return c.json({ error: "service_unavailable" }, 503);
+    await requireSecondStep(member, user.sub, c.req.header("x-papa-device"));
+    const url = await openPortal({ store: store!, billing: config.billing, webAppUrl: config.webAppUrl }, member.orgId);
+    if (!url) return c.json({ error: "no_plan", message: "This workspace has no plan." }, 409);
+    return c.json({ url });
   });
 
   app.delete("/v1/orgs/:orgId", async (c) => {
