@@ -773,6 +773,57 @@ try {
     }
   });
 
+  await step("billing: the free plan from Papa. is given only by the owner's script, is on record in Activity, stops Checkout, and no workspace can write or read another's", async () => {
+    if (STACK !== "PapaDevStack") return { skipped: "a11-dev only" };
+    const script = (...args) => {
+      try {
+        return { code: 0, out: execFileSync("node", ["scripts/house-plan.mjs", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }) };
+      } catch (err) {
+        return { code: err.status, out: `${err.stdout ?? ""}${err.stderr ?? ""}` };
+      }
+    };
+    const fails = (statement, org = orgId) => {
+      try {
+        inDb("app.org_id", org, statement, [["org", orgId]]);
+        return false;
+      } catch {
+        return true;
+      }
+    };
+    const billing = async () => (await rest(webToken, `/v1/orgs/${orgId}/billing`)).json();
+    const rows = (org) => inDb("app.org_id", org, "SELECT plan FROM org_house_plan", []).length;
+    const name = inDb("app.org_id", orgId, "SELECT name FROM organisations WHERE id = :org::uuid", [["org", orgId]])[0][0].stringValue;
+    const add = "INSERT INTO org_house_plan (org_id, plan) VALUES (:org::uuid, 'agency')";
+    try {
+      expect((await billing()).house === null, "a new workspace has a free plan");
+      // The app's database user, as this workspace and as any other, cannot give the plan.
+      expect(fails(add) && fails(add, randomUUID()), "the app's database user can give a free plan");
+      // The script changes nothing without --apply, with a wrong name, or for a plan it does not know.
+      expect(script("--org", orgId, "--plan", "team").code === 0 && rows(orgId) === 0, "a dry run gave a plan");
+      expect(script("--org", orgId, "--plan", "team", "--name", `${name}.`, "--apply").code === 1 && rows(orgId) === 0, "a wrong name gave a plan");
+      expect(script("--org", orgId, "--plan", "house", "--name", name, "--apply").code === 2 && rows(orgId) === 0, "an unknown plan was taken");
+      const given = script("--org", orgId, "--plan", "team", "--brands", "7", "--name", name, "--apply");
+      expect(given.code === 0, `the script did not give the plan: ${given.out.slice(0, 200)}`);
+      const seen = (await billing()).house;
+      expect(seen?.plan === "team" && seen.brandLimit === 7, `the workspace reads ${JSON.stringify(seen)}`);
+      expect(rows(randomUUID()) === 0, "another workspace can read this free plan");
+      // What is given stays as given: the app's database user cannot raise it or remove it.
+      expect(fails("UPDATE org_house_plan SET plan = 'agency', brand_limit = 9999 WHERE org_id = :org::uuid"), "the app's database user can change a free plan");
+      expect(fails("DELETE FROM org_house_plan WHERE org_id = :org::uuid"), "the app's database user can remove a free plan");
+      const buy = await rest(webToken, `/v1/orgs/${orgId}/billing/checkout`, { method: "POST", body: '{"plan":"solo"}' });
+      expect(buy.status === 409 && (await buy.json()).error === "plan_exists", `Checkout on a free plan -> ${buy.status}`);
+      expect(script("--org", orgId, "--plan", "team", "--brands", "7", "--name", name, "--apply").code === 1, "the same plan was given twice");
+    } finally {
+      script("--org", orgId, "--remove", "--name", name, "--apply");
+    }
+    expect((await billing()).house === null && rows(orgId) === 0, "the free plan was not taken away");
+    const acts = (await (await rest(webToken, `/v1/orgs/${orgId}/audit`)).json()).events.filter((e) => e.action.startsWith("billing.house_plan_"));
+    expect(
+      acts.length === 2 && acts.some((e) => e.action === "billing.house_plan_set" && e.metadata.plan === "team" && e.metadata.brandLimit === 7) && acts.some((e) => e.action === "billing.house_plan_removed"),
+      `Activity holds ${JSON.stringify(acts.map((e) => e.action))}`,
+    );
+  });
+
   await step("billing: the Owner is sent to Stripe's Checkout in the sandbox, a second press ends the first, and no plan is given", async () => {
     if (STACK !== "PapaDevStack") return { skipped: "sandbox only" };
     const none = await fetch(`${API}/v1/orgs/${orgId}/billing/checkout`, { method: "POST", body: '{"plan":"solo"}' });

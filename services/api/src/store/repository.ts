@@ -70,6 +70,7 @@ import {
   trustedDevices,
   orgBilling,
   orgBillingSetup,
+  orgHousePlan,
   stripeEvents,
   trialCards,
   orgInvites,
@@ -96,6 +97,12 @@ export interface OrgBillingInput {
 export interface OrgBillingRecord extends OrgBillingInput {
   orgId: string;
   updatedAt: string;
+}
+
+/** A free plan the owner of Papa. gave the workspace by hand. `brandLimit` null: the plan's own number. */
+export interface HousePlan {
+  plan: OrgBillingInput["plan"];
+  brandLimit: number | null;
 }
 
 /** The workspace's customer at Stripe and its last Checkout. */
@@ -1023,6 +1030,8 @@ export interface PapaStore {
     next: (current: OrgBillingRecord | null) => Promise<OrgBillingInput | null>,
   ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace">;
   getOrgBilling(orgId: string): Promise<OrgBillingRecord | null>;
+  /** The free plan the owner of Papa. gave this workspace by hand, or null. Nothing in the app can set it. */
+  getHousePlan(orgId: string): Promise<HousePlan | null>;
   /**
    * Keeps the card of a subscription that has or had a free trial. "repeat" when another subscription had a
    * trial with this card before, on any workspace. The answer for one subscription never changes, and of two
@@ -2500,6 +2509,18 @@ export class MemoryPapaStore implements PapaStore {
 
   async getOrgBilling(orgId: string): Promise<OrgBillingRecord | null> {
     return this.billing.get(orgId) ?? null;
+  }
+
+  private housePlans = new Map<string, HousePlan>();
+
+  async getHousePlan(orgId: string): Promise<HousePlan | null> {
+    return this.housePlans.get(orgId) ?? null;
+  }
+
+  /** For tests: what `scripts/house-plan.mjs` does in the database. The Store has no such method. */
+  setHousePlanByHand(orgId: string, plan: HousePlan | null) {
+    if (plan) this.housePlans.set(orgId, plan);
+    else this.housePlans.delete(orgId);
   }
 
   private trialCards = new Map<string, { cardHash: string; orgId: string; repeat: boolean }>();
@@ -5022,6 +5043,13 @@ export class PgPapaStore implements PapaStore {
     return withTenantTx(this.db, orgId, async (tx) => {
       const [row] = await tx.select().from(orgBilling).where(eq(orgBilling.orgId, orgId)).limit(1);
       return row ? billingRecord(row) : null;
+    });
+  }
+
+  async getHousePlan(orgId: string): Promise<HousePlan | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const [row] = await tx.select().from(orgHousePlan).where(eq(orgHousePlan.orgId, orgId)).limit(1);
+      return row ? { plan: row.plan as HousePlan["plan"], brandLimit: row.brandLimit } : null;
     });
   }
 

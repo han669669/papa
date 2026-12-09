@@ -322,6 +322,8 @@ const ACTIVITY_LABELS: Record<string, string> = {
   "byok.delete": "Key removed",
   "agent_grant.create": "AI connected",
   "agent_grant.revoke": "AI disconnected",
+  "billing.house_plan_set": "Free plan given by Papa.",
+  "billing.house_plan_removed": "Free plan taken away by Papa.",
 };
 
 function activityLabel(action: string): string {

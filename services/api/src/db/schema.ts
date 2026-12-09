@@ -437,6 +437,16 @@ export const orgBilling = pgTable("org_billing", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
+/** A free plan the owner of Papa. gave the workspace by hand. The app only reads it. See 0024_house_plan.sql. */
+export const orgHousePlan = pgTable("org_house_plan", {
+  orgId: uuid("org_id")
+    .primaryKey()
+    .references(() => organisations.id, { onDelete: "cascade" }),
+  plan: text("plan").notNull(),
+  brandLimit: integer("brand_limit"),
+  setAt: timestamp("set_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
 /** The workspace's customer at Stripe and its last Checkout. It gives no plan. See 0021_billing_setup.sql. */
 export const orgBillingSetup = pgTable("org_billing_setup", {
   orgId: uuid("org_id")

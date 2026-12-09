@@ -373,10 +373,48 @@ describe("POST /v1/orgs/:orgId/billing/portal", () => {
   });
 });
 
+describe("the free plan from Papa.", () => {
+  it("shows to the people of its workspace only, and never to another workspace", async () => {
+    const t = await setup();
+    t.store.setHousePlanByHand(t.org.id, { plan: "agency", brandLimit: 40 });
+    expect(await (await t.call("GET", `${t.org.id}/billing`, "owner")).json()).toEqual({ billing: null, house: { plan: "agency", brandLimit: 40 } });
+    expect((await t.call("GET", `${t.org.id}/billing`, "stranger")).status).toBe(403);
+    expect(await (await t.call("GET", `${t.other.id}/billing`, "stranger")).json()).toEqual({ billing: null, house: null });
+  });
+
+  it("cannot be asked for: no request of an Owner gives one, whatever its body or method", async () => {
+    const t = await setup();
+    const ask = { house: { plan: "agency", brandLimit: 9999 }, housePlan: "agency", plan: "house" };
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+      for (const path of ["billing", "billing/house", "house-plan", "billing/change", "billing/checkout"]) {
+        await t.call(method, `${t.org.id}/${path}`, "owner", ask);
+      }
+    }
+    expect(await t.store.getHousePlan(t.org.id)).toBeNull();
+    expect(t.calls.filter((c) => c.what.toLowerCase().includes("checkout"))).toEqual([]);
+  });
+
+  it("stops Checkout, so a workspace on it is never charged", async () => {
+    const t = await setup();
+    t.store.setHousePlanByHand(t.org.id, { plan: "team", brandLimit: null });
+    const res = await t.buy("solo");
+    expect(res.status).toBe(409);
+    expect(await errorOf(res)).toBe("plan_exists");
+    expect(t.calls).toEqual([]);
+  });
+
+  it("the Store has no way to write one", () => {
+    const store: Record<string, unknown> = new MemoryPapaStore(createTestEnvelopeVault()) as never;
+    const names = Object.getOwnPropertyNames(Object.getPrototypeOf(store)).filter((n) => /house/i.test(n));
+    // `setHousePlanByHand` is the test's stand-in for the owner's script. It is not in the Store interface.
+    expect(names.sort()).toEqual(["getHousePlan", "setHousePlanByHand"]);
+  });
+});
+
 describe("GET /v1/orgs/:orgId/billing", () => {
   it("7. shows the plan and its state to a person of the workspace, with no Stripe id", async () => {
     const t = await setup();
-    expect(await (await t.call("GET", `${t.org.id}/billing`, "owner")).json()).toEqual({ billing: null });
+    expect(await (await t.call("GET", `${t.org.id}/billing`, "owner")).json()).toEqual({ billing: null, house: null });
     await save(t, plan({ status: "trialing", trialEnd: new Date(NOW).toISOString() }));
     const res = await t.call("GET", `${t.org.id}/billing`, "owner");
     const body = await res.text();
@@ -390,6 +428,7 @@ describe("GET /v1/orgs/:orgId/billing", () => {
         cancelAtPeriodEnd: false,
         pending: null,
       },
+      house: null,
     });
     expect(body).not.toMatch(/cus_|sub_|cs_/);
     expect((await t.call("GET", `${t.org.id}/billing`, "stranger")).status).toBe(403);
