@@ -42,13 +42,17 @@ What Papa. does:
 - Each draft is checked: the product's shape, the logo, and that the words are easy to read. A draft that fails a check cannot become a final, and a client cannot approve it.
 - Client review is one link. The client approves or asks for changes. No account needed.
 
+A person reviews, always:
+
+- Papa. does not run by itself from start to finish. A person decides at 3 points: the words, which drafts go on, and each final.
+- This is the same in the app and from your AI. In an AI conversation, the AI stops at each point, shows the work and waits. It saves the person's decision; it does not make it.
+- A client can also review through the review link.
+
 From your AI, over MCP:
 
 - Connect Claude, ChatGPT, Grok Bot or Devin with a standard OAuth sign-in. The workspace owner approves each connection and can cut it off in one click. Every action an AI takes is logged.
 - Your AI can set up brands and products, add the facts you can prove, save a product photo and a logo, run web research, write briefs, make drafts, record checks, make the full-size finals, download all approved finals at once, make and revoke client review links, and search the workspace.
-- A person decides, in the AI conversation: the words, which drafts go on, and each final. The AI saves that decision; it does not make it.
 - Provider keys, people, and plan and billing stay in the app. No AI can see a key, and an AI never sees another workspace.
-- There is no one-step "product link in, ads out": your AI does the research and the briefs, and stops for a person at each decision.
 
 Who Papa. is for:
 
