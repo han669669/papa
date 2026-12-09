@@ -1,9 +1,10 @@
--- Papa. additive migration: what Papa. keeps of Stripe (billing step 3). Nothing reads it yet.
+-- Papa. additive migration: what Papa. keeps of Stripe (billing step 3). Only the route for Stripe's messages uses it yet.
 -- Prerequisite: the papa_app role exists, and rls-init.sql and migrations 0002 to 0019 are applied.
 -- Transactional and idempotent. It replaces only its own policies.
 --
--- stripe_events: one row per message from Stripe that Papa. has handled, so a message that comes twice is
--- handled once. It belongs to no workspace: a message arrives before Papa. knows whose it is. No request
+-- stripe_events: one row per message from Stripe that Papa. has handled, so a message that comes again is
+-- not handled again. Two copies at the same moment can both be handled; that is safe, because each one
+-- reads the subscription from Stripe under the workspace's lock and keeps the same state. It belongs to no workspace: a message arrives before Papa. knows whose it is. No request
 -- of a person or an AI app can read or write it. Only a transaction that sets app.stripe_webhook to 'on'
 -- can (the route for Stripe's messages alone does). It holds the id and the type, never the body.
 --

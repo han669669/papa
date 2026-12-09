@@ -106,6 +106,21 @@ export interface OrgRecord {
 
 type Tx = Parameters<Parameters<PapaDb["transaction"]>[0]>[0];
 
+function billingRecord(row: typeof orgBilling.$inferSelect): OrgBillingRecord {
+  return {
+    orgId: row.orgId,
+    stripeCustomerId: row.stripeCustomerId,
+    stripeSubscriptionId: row.stripeSubscriptionId,
+    plan: row.plan as OrgBillingInput["plan"],
+    status: row.status,
+    extraBrands: row.extraBrands,
+    trialEnd: row.trialEnd ? row.trialEnd.toISOString() : null,
+    currentPeriodEnd: row.currentPeriodEnd.toISOString(),
+    cancelAtPeriodEnd: row.cancelAtPeriodEnd,
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
 export interface ClosedOrgRecord {
   id: string;
   name: string;
@@ -963,8 +978,14 @@ export interface PapaStore {
   hasStripeEvent(eventId: string): Promise<boolean>;
   /** Keeps a handled message from Stripe, by its id and type. A second call for one id changes nothing. */
   recordStripeEvent(eventId: string, type: string): Promise<void>;
-  /** Keeps the subscription of a workspace as Stripe has it. False when no such workspace exists; a closed one is kept. */
-  saveOrgBilling(orgId: string, billing: OrgBillingInput): Promise<boolean>;
+  /**
+   * Under the workspace's lock: gives `next` the row as it is, and keeps what `next` answers. Null keeps the
+   * row as it is. A closed workspace is updated too; one that does not exist is not.
+   */
+  updateOrgBilling(
+    orgId: string,
+    next: (current: OrgBillingRecord | null) => Promise<OrgBillingInput | null>,
+  ): Promise<"saved" | "kept_as_is" | "unknown_workspace">;
   getOrgBilling(orgId: string): Promise<OrgBillingRecord | null>;
   /** Removes one workspace for good, only if it is still closed and its 30 days are over. */
   removeExpiredOrg(orgId: string): Promise<boolean>;
@@ -2397,10 +2418,15 @@ export class MemoryPapaStore implements PapaStore {
     this.stripeEventIds.add(eventId);
   }
 
-  async saveOrgBilling(orgId: string, billing: OrgBillingInput): Promise<boolean> {
-    if (!this.orgs.has(orgId)) return false;
+  async updateOrgBilling(
+    orgId: string,
+    next: (current: OrgBillingRecord | null) => Promise<OrgBillingInput | null>,
+  ): Promise<"saved" | "kept_as_is" | "unknown_workspace"> {
+    if (!this.orgs.has(orgId)) return "unknown_workspace";
+    const billing = await next(this.billing.get(orgId) ?? null);
+    if (!billing || !this.orgs.has(orgId)) return "kept_as_is";
     this.billing.set(orgId, { ...billing, orgId, updatedAt: new Date().toISOString() });
-    return true;
+    return "saved";
   }
 
   async getOrgBilling(orgId: string): Promise<OrgBillingRecord | null> {
@@ -4849,11 +4875,17 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async saveOrgBilling(orgId: string, billing: OrgBillingInput): Promise<boolean> {
+  async updateOrgBilling(
+    orgId: string,
+    next: (current: OrgBillingRecord | null) => Promise<OrgBillingInput | null>,
+  ): Promise<"saved" | "kept_as_is" | "unknown_workspace"> {
     return withTenantTx(this.db, orgId, async (tx) => {
-      // The lock makes this wait for a removal of the workspace that runs at the same moment.
+      // The lock makes two messages about one workspace, and a removal of it, run one after the other.
       const [org] = await tx.select({ id: organisations.id }).from(organisations).where(eq(organisations.id, orgId)).limit(1).for("update");
-      if (!org) return false;
+      if (!org) return "unknown_workspace";
+      const [row] = await tx.select().from(orgBilling).where(eq(orgBilling.orgId, orgId)).limit(1);
+      const billing = await next(row ? billingRecord(row) : null);
+      if (!billing) return "kept_as_is";
       const values = {
         stripeCustomerId: billing.stripeCustomerId,
         stripeSubscriptionId: billing.stripeSubscriptionId,
@@ -4866,26 +4898,14 @@ export class PgPapaStore implements PapaStore {
         updatedAt: new Date(),
       };
       await tx.insert(orgBilling).values({ orgId, ...values }).onConflictDoUpdate({ target: orgBilling.orgId, set: values });
-      return true;
+      return "saved";
     });
   }
 
   async getOrgBilling(orgId: string): Promise<OrgBillingRecord | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const [row] = await tx.select().from(orgBilling).where(eq(orgBilling.orgId, orgId)).limit(1);
-      if (!row) return null;
-      return {
-        orgId: row.orgId,
-        stripeCustomerId: row.stripeCustomerId,
-        stripeSubscriptionId: row.stripeSubscriptionId,
-        plan: row.plan as OrgBillingInput["plan"],
-        status: row.status,
-        extraBrands: row.extraBrands,
-        trialEnd: row.trialEnd ? row.trialEnd.toISOString() : null,
-        currentPeriodEnd: row.currentPeriodEnd.toISOString(),
-        cancelAtPeriodEnd: row.cancelAtPeriodEnd,
-        updatedAt: row.updatedAt.toISOString(),
-      };
+      return row ? billingRecord(row) : null;
     });
   }
 

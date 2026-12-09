@@ -706,6 +706,8 @@ try {
   });
 
   await step("billing: Stripe's route refuses a message with no signature or a wrong one, takes a signed one once, and keeps only its id and type", async () => {
+    // Sandbox only: production has no Stripe secret until go-live, and the route answers 503 there.
+    if (STACK !== "PapaDevStack") return { skipped: "sandbox only" };
     const url = `${API}/v1/stripe/webhook`;
     const id = `evt_e2e${randomBytes(12).toString("hex")}`;
     const body = JSON.stringify({ id, type: "papa.e2e", livemode: false, data: { object: { object: "customer", id: "cus_e2e" } } });
@@ -725,7 +727,7 @@ try {
     // A request of a workspace cannot see the table.
     const asWorkspace = inDb("app.org_id", randomUUID(), find, [["id", id]]);
     expect(asWorkspace.length === 0, "a workspace can read Stripe's messages");
-    inDb("app.stripe_webhook", "on", "DELETE FROM stripe_events WHERE event_id = :id", [["id", id]]);
+    // The row stays: the app's database user can add to this table and read it, never delete.
   });
 
   await step("mcp: no token gets 401 with a resource-metadata challenge", async () => {

@@ -16,11 +16,13 @@ const TOLERANCE_SECONDS = 300;
 export const STRIPE_API_VERSION = "2025-11-17.clover";
 
 /** The lookup keys of scripts/stripe-catalogue.mjs. */
-const PLAN_BY_LOOKUP_KEY: Record<string, OrgBillingInput["plan"]> = {
-  papa_solo_monthly_usd: "solo",
-  papa_team_monthly_usd: "team",
-  papa_agency_monthly_usd: "agency",
-};
+const PLAN_BY_LOOKUP_KEY = new Map<string, OrgBillingInput["plan"]>([
+  ["papa_solo_monthly_usd", "solo"],
+  ["papa_team_monthly_usd", "team"],
+  ["papa_agency_monthly_usd", "agency"],
+]);
+/** Stripe's words for a subscription that is over for good. */
+const ENDED = new Set(["canceled", "incomplete_expired"]);
 const EXTRA_BRAND_LOOKUP_KEY = "papa_extra_brand_monthly_usd";
 
 export interface StripeEvent {
@@ -83,7 +85,7 @@ export function subscriptionIdOf(event: StripeEvent): string | null {
 export function billingFromSubscription(subscription: StripeSubscription): { orgId: string; billing: OrgBillingInput } | null {
   const orgId = subscription.metadata?.papa_org_id;
   if (!orgId || !UUID.test(orgId)) return null;
-  const plans = subscription.items.data.filter((item) => PLAN_BY_LOOKUP_KEY[item.price.lookup_key ?? ""]);
+  const plans = subscription.items.data.filter((item) => PLAN_BY_LOOKUP_KEY.has(item.price.lookup_key ?? ""));
   if (plans.length !== 1) return null;
   const planItem = plans[0]!;
   const extra = subscription.items.data.find((item) => item.price.lookup_key === EXTRA_BRAND_LOOKUP_KEY);
@@ -93,7 +95,7 @@ export function billingFromSubscription(subscription: StripeSubscription): { org
     billing: {
       stripeCustomerId: customer,
       stripeSubscriptionId: subscription.id,
-      plan: PLAN_BY_LOOKUP_KEY[planItem.price.lookup_key!]!,
+      plan: PLAN_BY_LOOKUP_KEY.get(planItem.price.lookup_key!)!,
       status: subscription.status,
       extraBrands: extra?.quantity ?? 0,
       trialEnd: subscription.trial_end ? new Date(subscription.trial_end * 1000).toISOString() : null,
@@ -110,7 +112,7 @@ export type WebhookAnswer = { status: 200; body: { received: true } } | { status
  * and Stripe sends the message again. The message is kept as handled only after the work is done.
  */
 export async function handleStripeWebhook(
-  deps: { store: Pick<PapaStore, "hasStripeEvent" | "recordStripeEvent" | "saveOrgBilling">; stripe: StripeWebhookConfig; live: boolean; note?: (line: string) => void },
+  deps: { store: Pick<PapaStore, "hasStripeEvent" | "recordStripeEvent" | "updateOrgBilling">; stripe: StripeWebhookConfig; live: boolean; note?: (line: string) => void },
   rawBody: Uint8Array,
   signatureHeader: string | undefined,
 ): Promise<WebhookAnswer> {
@@ -142,10 +144,24 @@ export async function handleStripeWebhook(
   let outcome = "no_subscription";
   const subscriptionId = subscriptionIdOf(event);
   if (subscriptionId) {
-    const subscription = await deps.stripe.fetchSubscription(subscriptionId);
-    const kept = subscription && subscription.livemode === deps.live ? billingFromSubscription(subscription) : null;
-    if (!kept) outcome = "not_ours";
-    else outcome = (await deps.store.saveOrgBilling(kept.orgId, kept.billing)) ? "saved" : "unknown_workspace";
+    const read = async () => {
+      const subscription = await deps.stripe.fetchSubscription(subscriptionId);
+      return subscription && subscription.livemode === deps.live ? billingFromSubscription(subscription) : null;
+    };
+    // The first read only says which workspace. The store then takes that workspace's lock and reads Stripe
+    // again inside it, so of two messages at one moment the later read is the later write.
+    const first = await read();
+    if (!first) outcome = "not_ours";
+    else {
+      outcome = await deps.store.updateOrgBilling(first.orgId, async (current) => {
+        const now = await read();
+        if (!now || now.orgId !== first.orgId) return null;
+        // An ended subscription never replaces another one: a late message about an old subscription must
+        // not cancel the workspace's new one.
+        if (current && current.stripeSubscriptionId !== now.billing.stripeSubscriptionId && ENDED.has(now.billing.status)) return null;
+        return now.billing;
+      });
+    }
   }
   await deps.store.recordStripeEvent(event.id, event.type);
   note(outcome);

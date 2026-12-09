@@ -11,6 +11,7 @@ import { billingFromSubscription, subscriptionIdOf, verifyStripeSignature, type 
  * 2. Stripe sends one message twice.
  * 3. Messages arrive in the wrong order.
  * 4. The workspace is unknown or removed for good.
+ * 4b. A late message about an old subscription arrives after the workspace started a new one.
  * 5. A message from the live account reaches a11-dev.
  * 6. Stripe cannot be read: the message must come again, not be lost.
  * 7. The stage has no Stripe secret.
@@ -197,7 +198,8 @@ describe("POST /v1/stripe/webhook", () => {
     expect((await t.post(subEvent("evt_1"))).status).toBe(200);
     t.stripeSide.set("sub_1", subscription(t.org.id, { status: "active" }));
     expect((await t.post(subEvent("evt_1"))).status).toBe(200);
-    expect(t.reads()).toBe(1);
+    // One message reads Stripe twice: once to find the workspace, once inside its lock.
+    expect(t.reads()).toBe(2);
     expect(await t.store.getOrgBilling(t.org.id)).toMatchObject({ status: "trialing" });
   });
 
@@ -221,6 +223,53 @@ describe("POST /v1/stripe/webhook", () => {
     t.stripeSide.set("sub_3", subscription(t.org.id, { metadata: {} }));
     expect((await t.post(subEvent("evt_3", "customer.subscription.updated", "sub_3"))).status).toBe(200);
     expect(await t.store.getOrgBilling(t.org.id)).toBeNull();
+  });
+
+  it("4. keeps nothing for a workspace that was removed for good, and still updates a closed one", async () => {
+    const t = await setup();
+    t.stripeSide.set("sub_1", subscription(t.org.id));
+    expect((await t.store.closeOrg(t.org.id, "owner-sub", "fizz")).ok).toBe(true);
+    // A cancel after a close must be kept: the workspace can be opened again inside 30 days.
+    expect((await t.post(subEvent("evt_1"))).status).toBe(200);
+    expect(await t.store.getOrgBilling(t.org.id)).toMatchObject({ status: "trialing" });
+    expect((await t.store.deleteOrg(t.org.id, "owner-sub", "fizz")).ok).toBe(true);
+    expect(await t.store.getOrgBilling(t.org.id)).toBeNull();
+    expect((await t.post(subEvent("evt_2"))).status).toBe(200);
+    expect(await t.store.getOrgBilling(t.org.id)).toBeNull();
+  });
+
+  it("4b. a late message about an ended subscription does not replace the workspace's new one", async () => {
+    const t = await setup();
+    t.stripeSide.set("sub_old", subscription(t.org.id, { id: "sub_old", status: "canceled" }));
+    t.stripeSide.set("sub_new", subscription(t.org.id, { id: "sub_new", status: "active" }));
+    await t.post(subEvent("evt_1", "customer.subscription.created", "sub_new"));
+    await t.post(subEvent("evt_2", "customer.subscription.deleted", "sub_old"));
+    expect(await t.store.getOrgBilling(t.org.id)).toMatchObject({ stripeSubscriptionId: "sub_new", status: "active" });
+    // The other way round: the old one ended first, then the new one starts and replaces it.
+    const u = await setup();
+    u.stripeSide.set("sub_old", subscription(u.org.id, { id: "sub_old", status: "canceled" }));
+    u.stripeSide.set("sub_new", subscription(u.org.id, { id: "sub_new", status: "active" }));
+    await u.post(subEvent("evt_2", "customer.subscription.deleted", "sub_old"));
+    expect(await u.store.getOrgBilling(u.org.id)).toMatchObject({ stripeSubscriptionId: "sub_old", status: "canceled" });
+    await u.post(subEvent("evt_1", "customer.subscription.created", "sub_new"));
+    expect(await u.store.getOrgBilling(u.org.id)).toMatchObject({ stripeSubscriptionId: "sub_new", status: "active" });
+    // And the end of the current subscription itself is kept.
+    u.stripeSide.set("sub_new", subscription(u.org.id, { id: "sub_new", status: "canceled" }));
+    await u.post(subEvent("evt_3", "customer.subscription.deleted", "sub_new"));
+    expect(await u.store.getOrgBilling(u.org.id)).toMatchObject({ stripeSubscriptionId: "sub_new", status: "canceled" });
+  });
+
+  it("the state kept is the one Stripe has inside the lock, not the one of the first read", async () => {
+    const t = await setup();
+    t.stripeSide.set("sub_1", subscription(t.org.id));
+    const original = t.store.updateOrgBilling.bind(t.store);
+    t.store.updateOrgBilling = async (orgId, next) => {
+      // Stripe changes between the first read and the lock.
+      t.stripeSide.set("sub_1", subscription(t.org.id, { status: "active" }));
+      return original(orgId, next);
+    };
+    await t.post(subEvent("evt_1"));
+    expect(await t.store.getOrgBilling(t.org.id)).toMatchObject({ status: "active" });
   });
 
   it("5. a11-dev ignores a message or a subscription from the live account", async () => {
@@ -264,7 +313,8 @@ describe("POST /v1/stripe/webhook", () => {
     expect((await t.post(subEvent("evt_1"))).status).toBe(503);
   });
 
-  it("no other workspace can read the row", async () => {
+  // The row rule itself (forced row level security) is checked against the real database by the live test.
+  it("the row is kept under its own workspace only", async () => {
     const t = await setup();
     const other = await t.store.createOrg("other-sub", "other@example.test", { name: "Pop", slug: "pop" });
     t.stripeSide.set("sub_1", subscription(t.org.id));
