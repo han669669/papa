@@ -70,6 +70,7 @@ import {
   trustedDevices,
   orgBilling,
   orgBillingSetup,
+  orgHousePlan,
   stripeEvents,
   trialCards,
   orgInvites,
@@ -96,6 +97,12 @@ export interface OrgBillingInput {
 export interface OrgBillingRecord extends OrgBillingInput {
   orgId: string;
   updatedAt: string;
+}
+
+/** A free plan the owner of Papa. gave the workspace by hand. `brandLimit` null: the plan's own number. */
+export interface HousePlan {
+  plan: OrgBillingInput["plan"];
+  brandLimit: number | null;
 }
 
 /** The workspace's customer at Stripe and its last Checkout. */
@@ -1023,6 +1030,8 @@ export interface PapaStore {
     next: (current: OrgBillingRecord | null) => Promise<OrgBillingInput | null>,
   ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace">;
   getOrgBilling(orgId: string): Promise<OrgBillingRecord | null>;
+  /** The free plan the owner of Papa. gave this workspace by hand, or null. Nothing in the app can set it. */
+  getHousePlan(orgId: string): Promise<HousePlan | null>;
   /**
    * Keeps the card of a subscription that has or had a free trial. "repeat" when another subscription had a
    * trial with this card before, on any workspace. The answer for one subscription never changes, and of two
@@ -1035,7 +1044,7 @@ export interface PapaStore {
    */
   withOrgBillingLock<T>(
     orgId: string,
-    fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null }) => Promise<{ answer: T; setup?: OrgBillingSetup; billing?: OrgBillingInput }>,
+    fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null; house: HousePlan | null; hadHouse: boolean }) => Promise<{ answer: T; setup?: OrgBillingSetup; billing?: OrgBillingInput }>,
   ): Promise<T | null>;
   /** Removes one workspace for good, only if it is still closed and its 30 days are over. */
   removeExpiredOrg(orgId: string): Promise<boolean>;
@@ -2502,6 +2511,21 @@ export class MemoryPapaStore implements PapaStore {
     return this.billing.get(orgId) ?? null;
   }
 
+  private housePlans = new Map<string, HousePlan>();
+  private hadHousePlan = new Set<string>();
+
+  async getHousePlan(orgId: string): Promise<HousePlan | null> {
+    return this.housePlans.get(orgId) ?? null;
+  }
+
+  /** For tests: what `scripts/house-plan.mjs` does in the database. The Store has no such method. */
+  setHousePlanByHand(orgId: string, plan: HousePlan | null) {
+    if (plan) {
+      this.housePlans.set(orgId, plan);
+      this.hadHousePlan.add(orgId);
+    } else this.housePlans.delete(orgId);
+  }
+
   private trialCards = new Map<string, { cardHash: string; orgId: string; repeat: boolean }>();
 
   async claimTrialCard(input: { subscriptionId: string; cardHash: string; orgId: string }): Promise<"first" | "repeat"> {
@@ -2516,12 +2540,12 @@ export class MemoryPapaStore implements PapaStore {
 
   async withOrgBillingLock<T>(
     orgId: string,
-    fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null }) => Promise<{ answer: T; setup?: OrgBillingSetup; billing?: OrgBillingInput }>,
+    fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null; house: HousePlan | null; hadHouse: boolean }) => Promise<{ answer: T; setup?: OrgBillingSetup; billing?: OrgBillingInput }>,
   ): Promise<T | null> {
     const before = this.billingLocks.get(orgId) ?? Promise.resolve();
     const run = before.then(async () => {
       if (!this.orgs.has(orgId) || this.closedOrgs.has(orgId)) return null;
-      const out = await fn({ billing: this.billing.get(orgId) ?? null, setup: this.billingSetups.get(orgId) ?? null });
+      const out = await fn({ billing: this.billing.get(orgId) ?? null, setup: this.billingSetups.get(orgId) ?? null, house: this.housePlans.get(orgId) ?? null, hadHouse: this.hadHousePlan.has(orgId) });
       if (out.setup && this.orgs.has(orgId)) this.billingSetups.set(orgId, out.setup);
       if (out.billing && this.orgs.has(orgId)) this.billing.set(orgId, { ...out.billing, pending: out.billing.pending ?? null, orgId, updatedAt: new Date().toISOString() });
       return out.answer;
@@ -2534,6 +2558,8 @@ export class MemoryPapaStore implements PapaStore {
     this.closedOrgs.delete(orgId);
     this.billing.delete(orgId);
     this.billingSetups.delete(orgId);
+    this.housePlans.delete(orgId);
+    this.hadHousePlan.delete(orgId);
     for (const [id, bin] of this.bins) {
       if (bin.orgId === orgId) this.bins.delete(id);
     }
@@ -5025,9 +5051,16 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
+  async getHousePlan(orgId: string): Promise<HousePlan | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const [row] = await tx.select().from(orgHousePlan).where(eq(orgHousePlan.orgId, orgId)).limit(1);
+      return row && !row.endedAt ? { plan: row.plan as HousePlan["plan"], brandLimit: row.brandLimit } : null;
+    });
+  }
+
   async withOrgBillingLock<T>(
     orgId: string,
-    fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null }) => Promise<{ answer: T; setup?: OrgBillingSetup; billing?: OrgBillingInput }>,
+    fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null; house: HousePlan | null; hadHouse: boolean }) => Promise<{ answer: T; setup?: OrgBillingSetup; billing?: OrgBillingInput }>,
   ): Promise<T | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
       // The same lock as Stripe's messages take: a purchase and a message about one workspace run one after the other.
@@ -5035,7 +5068,11 @@ export class PgPapaStore implements PapaStore {
       if (org?.status !== "active") return null;
       const [billing] = await tx.select().from(orgBilling).where(eq(orgBilling.orgId, orgId)).limit(1);
       const [setup] = await tx.select().from(orgBillingSetup).where(eq(orgBillingSetup.orgId, orgId)).limit(1);
+      // The owner's script takes the same lock, so the free plan cannot arrive in the middle of a purchase.
+      const [house] = await tx.select().from(orgHousePlan).where(eq(orgHousePlan.orgId, orgId)).limit(1);
       const out = await fn({
+        house: house && !house.endedAt ? { plan: house.plan as HousePlan["plan"], brandLimit: house.brandLimit } : null,
+        hadHouse: Boolean(house),
         billing: billing ? billingRecord(billing) : null,
         setup: setup
           ? {

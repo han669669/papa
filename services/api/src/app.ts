@@ -1438,7 +1438,8 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || member.role === "client_reviewer") return c.json({ error: "forbidden" }, 403);
-    return c.json({ billing: publicBilling(await store!.getOrgBilling(member.orgId)) });
+    const [billing, house] = await Promise.all([store!.getOrgBilling(member.orgId), store!.getHousePlan(member.orgId)]);
+    return c.json({ billing: publicBilling(billing), house });
   });
 
   // Sends the Owner to Stripe's Checkout. It gives no plan: only Stripe's message does.

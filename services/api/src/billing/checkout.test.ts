@@ -373,10 +373,71 @@ describe("POST /v1/orgs/:orgId/billing/portal", () => {
   });
 });
 
+describe("the free plan from Papa.", () => {
+  it("shows to the people of its workspace only, and never to another workspace", async () => {
+    const t = await setup();
+    t.store.setHousePlanByHand(t.org.id, { plan: "agency", brandLimit: 40 });
+    expect(await (await t.call("GET", `${t.org.id}/billing`, "owner")).json()).toEqual({ billing: null, house: { plan: "agency", brandLimit: 40 } });
+    expect((await t.call("GET", `${t.org.id}/billing`, "stranger")).status).toBe(403);
+    expect(await (await t.call("GET", `${t.other.id}/billing`, "stranger")).json()).toEqual({ billing: null, house: null });
+  });
+
+  it("cannot be asked for: no request of an Owner gives one, whatever its body or method", async () => {
+    const t = await setup();
+    const ask = { house: { plan: "agency", brandLimit: 9999 }, housePlan: "agency", plan: "house" };
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+      for (const path of ["billing", "billing/house", "house-plan", "billing/change", "billing/checkout"]) {
+        await t.call(method, `${t.org.id}/${path}`, "owner", ask);
+      }
+    }
+    expect(await t.store.getHousePlan(t.org.id)).toBeNull();
+    expect(t.calls.filter((c) => c.what === "session")).toEqual([]);
+  });
+
+  it("stops Checkout, so a workspace on it is never charged", async () => {
+    const t = await setup();
+    t.store.setHousePlanByHand(t.org.id, { plan: "team", brandLimit: null });
+    const res = await t.buy("solo");
+    expect(res.status).toBe(409);
+    expect(await errorOf(res)).toBe("plan_exists");
+    expect(t.calls).toEqual([]);
+  });
+
+  it("is read under the lock of the purchase, and goes when its workspace is removed for good", async () => {
+    const t = await setup();
+    const real = t.store.withOrgBillingLock.bind(t.store);
+    // The owner's script gives the plan after the route looked and before the purchase holds the lock.
+    t.store.withOrgBillingLock = ((orgId: string, fn: never) => {
+      t.store.setHousePlanByHand(orgId, { plan: "team", brandLimit: null });
+      return real(orgId, fn);
+    }) as never;
+    expect(await errorOf(await t.buy("solo"))).toBe("plan_exists");
+    expect(t.calls).toEqual([]);
+    await t.store.closeOrg(t.org.id, "owner", "fizz");
+    expect((await t.store.deleteOrg(t.org.id, "owner", "fizz")).ok).toBe(true);
+    expect(await t.store.getHousePlan(t.org.id)).toBeNull();
+  });
+
+  it("a workspace that had one gets no free trial after it is taken away", async () => {
+    const t = await setup();
+    t.store.setHousePlanByHand(t.org.id, { plan: "team", brandLimit: null });
+    t.store.setHousePlanByHand(t.org.id, null);
+    expect((await t.buy("solo")).status).toBe(200);
+    expect(t.calls.at(-1)).toMatchObject({ what: "session", args: { plan: "solo", trialDays: 0 } });
+  });
+
+  it("the Store has no way to write one", () => {
+    const store: Record<string, unknown> = new MemoryPapaStore(createTestEnvelopeVault()) as never;
+    const names = Object.getOwnPropertyNames(Object.getPrototypeOf(store)).filter((n) => /house/i.test(n));
+    // `setHousePlanByHand` is the test's stand-in for the owner's script. It is not in the Store interface.
+    expect(names.sort()).toEqual(["getHousePlan", "setHousePlanByHand"]);
+  });
+});
+
 describe("GET /v1/orgs/:orgId/billing", () => {
   it("7. shows the plan and its state to a person of the workspace, with no Stripe id", async () => {
     const t = await setup();
-    expect(await (await t.call("GET", `${t.org.id}/billing`, "owner")).json()).toEqual({ billing: null });
+    expect(await (await t.call("GET", `${t.org.id}/billing`, "owner")).json()).toEqual({ billing: null, house: null });
     await save(t, plan({ status: "trialing", trialEnd: new Date(NOW).toISOString() }));
     const res = await t.call("GET", `${t.org.id}/billing`, "owner");
     const body = await res.text();
@@ -390,6 +451,7 @@ describe("GET /v1/orgs/:orgId/billing", () => {
         cancelAtPeriodEnd: false,
         pending: null,
       },
+      house: null,
     });
     expect(body).not.toMatch(/cus_|sub_|cs_/);
     expect((await t.call("GET", `${t.org.id}/billing`, "stranger")).status).toBe(403);

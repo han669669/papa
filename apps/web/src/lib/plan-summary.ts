@@ -26,6 +26,17 @@ export interface ChangePreview {
   endsTrial: boolean;
 }
 
+/** A free plan that Papa. gave the workspace by hand. Nothing in the app can set it. */
+export interface HousePlan {
+  plan: string;
+  brandLimit: number | null;
+}
+
+/** The words "Plan and billing" shows for a free plan from Papa. */
+export function houseSummary(house: HousePlan): { name: string; state: string } {
+  return { name: `${PLANS.get(house.plan)?.name ?? "Your plan"}, free`, state: "Papa. gave this workspace its plan. Nothing is charged." };
+}
+
 export const MAX_EXTRA_BRANDS = 50;
 const RANK = ["solo", "team", "agency"];
 
