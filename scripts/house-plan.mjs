@@ -106,7 +106,7 @@ async function list(db) {
   for (const org of orgs) {
     await db.query("BEGIN");
     await db.query("SELECT set_config('app.org_id', $1, true)", [org.id]);
-    const { rows } = await db.query("SELECT plan, brand_limit, set_at FROM org_house_plan WHERE org_id = $1", [org.id]);
+    const { rows } = await db.query("SELECT plan, brand_limit, set_at FROM org_house_plan WHERE org_id = $1 AND ended_at IS NULL", [org.id]);
     await db.query("COMMIT");
     if (!rows[0]) continue;
     found += 1;
@@ -124,7 +124,7 @@ async function change(db, args) {
     const org = await one("SELECT name, status FROM organisations WHERE id = $1 FOR UPDATE");
     const billing = await one("SELECT plan, status FROM org_billing WHERE org_id = $1");
     const setup = await one("SELECT checkout_expires_at FROM org_billing_setup WHERE org_id = $1 AND checkout_session_id IS NOT NULL");
-    const house = await one("SELECT plan, brand_limit FROM org_house_plan WHERE org_id = $1");
+    const house = await one("SELECT plan, brand_limit FROM org_house_plan WHERE org_id = $1 AND ended_at IS NULL");
     const people = await one("SELECT count(*)::int AS n FROM org_memberships WHERE org_id = $1 AND status = 'active'");
     const decision = decide(args, {
       org,
@@ -143,10 +143,11 @@ async function change(db, args) {
       console.log("Dry run: nothing changed. Add --name and --apply to do it.");
       return decision;
     }
-    if (args.remove) await db.query("DELETE FROM org_house_plan WHERE org_id = $1", [args.org]);
+    // The row stays, ended: a workspace that had a free plan gets no free trial after it.
+    if (args.remove) await db.query("UPDATE org_house_plan SET ended_at = now() WHERE org_id = $1", [args.org]);
     else {
       await db.query(
-        "INSERT INTO org_house_plan (org_id, plan, brand_limit) VALUES ($1, $2, $3) ON CONFLICT (org_id) DO UPDATE SET plan = EXCLUDED.plan, brand_limit = EXCLUDED.brand_limit, set_at = now()",
+        "INSERT INTO org_house_plan (org_id, plan, brand_limit) VALUES ($1, $2, $3) ON CONFLICT (org_id) DO UPDATE SET plan = EXCLUDED.plan, brand_limit = EXCLUDED.brand_limit, set_at = now(), ended_at = NULL",
         [args.org, args.plan, args.brands],
       );
     }

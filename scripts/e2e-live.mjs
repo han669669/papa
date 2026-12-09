@@ -793,7 +793,7 @@ try {
       }
     };
     const billing = async () => (await rest(webToken, `/v1/orgs/${orgId}/billing`)).json();
-    const rows = (org) => inDb("app.org_id", org, "SELECT plan FROM org_house_plan", []).length;
+    const rows = (org) => inDb("app.org_id", org, "SELECT plan FROM org_house_plan WHERE ended_at IS NULL", []).length;
     const name = inDb("app.org_id", orgId, "SELECT name FROM organisations WHERE id = :org::uuid", [["org", orgId]])[0][0].stringValue;
     const add = "INSERT INTO org_house_plan (org_id, plan) VALUES (:org::uuid, 'agency')";
     try {

@@ -16,8 +16,11 @@ CREATE TABLE IF NOT EXISTS org_house_plan (
   plan text NOT NULL CHECK (plan IN ('solo', 'team', 'agency')),
   -- The number of active brands, when it is not the plan's own. Null: the plan's own.
   brand_limit integer CHECK (brand_limit > 0),
-  set_at timestamptz NOT NULL DEFAULT now()
+  set_at timestamptz NOT NULL DEFAULT now(),
+  -- Set when the plan is taken away. The row stays: a workspace that had a free plan gets no free trial after it.
+  ended_at timestamptz
 );
+ALTER TABLE org_house_plan ADD COLUMN IF NOT EXISTS ended_at timestamptz;
 
 ALTER TABLE org_house_plan ENABLE ROW LEVEL SECURITY;
 ALTER TABLE org_house_plan FORCE ROW LEVEL SECURITY;

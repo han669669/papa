@@ -418,6 +418,14 @@ describe("the free plan from Papa.", () => {
     expect(await t.store.getHousePlan(t.org.id)).toBeNull();
   });
 
+  it("a workspace that had one gets no free trial after it is taken away", async () => {
+    const t = await setup();
+    t.store.setHousePlanByHand(t.org.id, { plan: "team", brandLimit: null });
+    t.store.setHousePlanByHand(t.org.id, null);
+    expect((await t.buy("solo")).status).toBe(200);
+    expect(t.calls.at(-1)).toMatchObject({ what: "session", args: { plan: "solo", trialDays: 0 } });
+  });
+
   it("the Store has no way to write one", () => {
     const store: Record<string, unknown> = new MemoryPapaStore(createTestEnvelopeVault()) as never;
     const names = Object.getOwnPropertyNames(Object.getPrototypeOf(store)).filter((n) => /house/i.test(n));
