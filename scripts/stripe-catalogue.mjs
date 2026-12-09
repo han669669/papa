@@ -138,6 +138,11 @@ async function apply(key, actions) {
 
 async function main() {
   const args = new Set(process.argv.slice(2));
+  const unknown = [...args].filter((arg) => arg !== "--apply");
+  if (unknown.length) {
+    console.error(`Unknown argument: ${unknown.join(", ")}. The only flag is --apply.`);
+    process.exit(1);
+  }
   const key = process.env.STRIPE_SECRET_KEY;
   const mode = keyMode(key);
   if (!mode.ok) {
