@@ -41,7 +41,7 @@ Keep it current without being asked. Update it in the same pull request as your 
 
 - **What Papa. sells:** a dependable static-ad production workflow for paid social. Never a general AI marketing tool or "AI marketing brain".
 - **Niche:** food, drink, beauty and wellness: packaged products with real labels and checkable claims. Every main page states it.
-- **Agent native:** say "do the work from your AI". Never say the web app is not needed.
+- **Agent native, AI first (owner, 09-12-2026):** say "do the work from your AI" and "best run from your AI". The app does the same work, and is where clients review. Never say the web app is not needed or discouraged, and never promise a step that runs without a person (for example "product link in, ads out").
 - **True claims only:** describe only what the product does today (for example "review every detail", not "refine and regenerate").
 - **One switch for paid plans:** `PAID_PLANS_OPEN` in `apps/marketing/src/data/launch.ts` is false until Stripe Checkout is open on production. Set it to true in the pull request that opens Checkout. The Pricing page and `/llms.txt` read it. Put any other "open soon" or launch-only wording on the site behind this switch, never behind a second one. When a site claim changes, change `apps/marketing/src/pages/llms.txt.ts` in the same pull request.
 - **Short copy:** a visitor must get each line at a glance. Cut words before you add them. Plain words, no jargon (not "pack", "job"), no em dashes.
