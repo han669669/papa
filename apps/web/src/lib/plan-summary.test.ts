@@ -1,0 +1,65 @@
+import { describe, expect, it } from "vitest";
+import { planSummary, type PlanState } from "./plan-summary.js";
+
+const base: PlanState = { plan: "solo", status: "active", extraBrands: 0, trialEnd: null, currentPeriodEnd: "2027-01-08T10:00:00.000Z", cancelAtPeriodEnd: false };
+const of = (over: Partial<PlanState>) => planSummary({ ...base, ...over });
+
+describe("planSummary", () => {
+  it("names the plan and its price", () => {
+    expect(of({}).name).toBe("Solo");
+    expect(of({}).price).toBe("US$49 a month, plus tax");
+    expect(of({ plan: "team" }).price).toBe("US$129 a month, plus tax");
+    expect(of({ plan: "agency" }).price).toBe("US$299 a month, plus tax");
+  });
+
+  it("adds extra brands to the price line", () => {
+    expect(of({ extraBrands: 1 }).price).toBe("US$49 a month and 1 extra brand at US$25 a month, plus tax");
+    expect(of({ plan: "team", extraBrands: 3 }).price).toBe("US$129 a month and 3 extra brands at US$25 a month each, plus tax");
+  });
+
+  it("a free trial says when it ends and what comes then", () => {
+    const trial = of({ status: "trialing", trialEnd: "2027-01-08T10:00:00.000Z" });
+    expect(trial.state).toBe("Free until 8 January 2027. The first payment is on that day.");
+    expect(trial.needsCard).toBe(false);
+    expect(of({ status: "trialing", trialEnd: "2027-01-08T10:00:00.000Z", cancelAtPeriodEnd: true }).state).toBe(
+      "Free until 8 January 2027. The plan ends then and nothing is charged.",
+    );
+  });
+
+  it("a paid plan says the next payment, or the last day when it is cancelled", () => {
+    expect(of({}).state).toBe("The next payment is on 8 January 2027.");
+    expect(of({ cancelAtPeriodEnd: true }).state).toBe("The plan ends on 8 January 2027. Nothing more is charged.");
+  });
+
+  it("a failed payment asks for the card", () => {
+    for (const status of ["past_due", "unpaid", "incomplete"]) {
+      const s = of({ status });
+      expect(s.state, status).toBe("The last payment did not go through. Update your card.");
+      expect(s.needsCard).toBe(true);
+    }
+  });
+
+  it("an ended plan says so, with no date of a next payment", () => {
+    for (const status of ["canceled", "incomplete_expired"]) {
+      const s = of({ status });
+      expect(s.state, status).toBe("This plan has ended.");
+      expect(s.ended).toBe(true);
+    }
+  });
+
+  it("a state Papa. has no words for never claims a payment date", () => {
+    const s = of({ status: "paused" });
+    expect(s.state).toBe("Stripe is checking this plan. Open Stripe's page for the details.");
+    expect(s.ended).toBe(false);
+  });
+
+  it("a plan Papa. does not know is shown without a price", () => {
+    const s = of({ plan: "house" });
+    expect(s.name).toBe("Your plan");
+    expect(s.price).toBeNull();
+  });
+
+  it("a trial with no end date does not invent one", () => {
+    expect(of({ status: "trialing", trialEnd: null }).state).toBe("Free until 8 January 2027. The first payment is on that day.");
+  });
+});
