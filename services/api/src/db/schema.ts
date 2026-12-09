@@ -408,6 +408,15 @@ export const stripeEvents = pgTable("stripe_events", {
   receivedAt: timestamp("received_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
+/** One row per subscription that started with a free trial. No workspace rule: see 0022_trial_cards.sql. */
+export const trialCards = pgTable("trial_cards", {
+  subscriptionId: text("subscription_id").primaryKey(),
+  cardHash: text("card_hash").notNull(),
+  orgId: uuid("org_id").notNull(),
+  repeat: boolean("repeat").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
 /** The plan of a workspace as Stripe had it at the last message. See 0020_billing.sql. */
 export const orgBilling = pgTable("org_billing", {
   orgId: uuid("org_id")

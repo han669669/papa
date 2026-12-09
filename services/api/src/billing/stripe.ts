@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { OrgBillingInput, PapaStore } from "../store/repository.js";
 
 /**
@@ -40,6 +40,8 @@ export interface StripeSubscription {
   cancel_at_period_end: boolean;
   trial_end: number | null;
   metadata: Record<string, string>;
+  /** The card object when the reader asks Stripe to expand it; else an id or nothing. */
+  default_payment_method?: string | { card?: { fingerprint?: string | null } | null } | null;
   items: { data: Array<{ quantity?: number; current_period_end: number; price: { lookup_key: string | null } }> };
 }
 
@@ -48,6 +50,8 @@ export interface StripeWebhookConfig {
   webhookSecret: () => Promise<string>;
   /** The subscription as Stripe has it now, or null when Stripe has none with this id. */
   fetchSubscription: (id: string) => Promise<StripeSubscription | null>;
+  /** Ends the free trial of a subscription now. Stripe then charges the first month at once. */
+  endTrial: (id: string) => Promise<void>;
   now?: () => number;
 }
 
@@ -105,6 +109,17 @@ export function billingFromSubscription(subscription: StripeSubscription): { org
   };
 }
 
+/**
+ * What Papa. keeps of the card of a subscription: a hash of Stripe's fingerprint, which is the same for one
+ * card number on every customer, also when the card comes from Link. Null when Stripe shows no card.
+ */
+export function trialCardHash(subscription: StripeSubscription): string | null {
+  const method = subscription.default_payment_method;
+  const fingerprint = method && typeof method === "object" ? method.card?.fingerprint : null;
+  if (typeof fingerprint !== "string" || !fingerprint) return null;
+  return createHash("sha256").update(`papa.trial_card:${fingerprint}`).digest("hex");
+}
+
 export type WebhookAnswer = { status: 200; body: { received: true } } | { status: 400; body: { error: "bad_signature" | "bad_event" } };
 
 /**
@@ -112,7 +127,7 @@ export type WebhookAnswer = { status: 200; body: { received: true } } | { status
  * and Stripe sends the message again. The message is kept as handled only after the work is done.
  */
 export async function handleStripeWebhook(
-  deps: { store: Pick<PapaStore, "hasStripeEvent" | "recordStripeEvent" | "updateOrgBilling">; stripe: StripeWebhookConfig; live: boolean; note?: (line: string) => void },
+  deps: { store: Pick<PapaStore, "hasStripeEvent" | "recordStripeEvent" | "updateOrgBilling" | "claimTrialCard">; stripe: StripeWebhookConfig; live: boolean; note?: (line: string) => void },
   rawBody: Uint8Array,
   signatureHeader: string | undefined,
 ): Promise<WebhookAnswer> {
@@ -146,7 +161,8 @@ export async function handleStripeWebhook(
   if (subscriptionId) {
     const read = async () => {
       const subscription = await deps.stripe.fetchSubscription(subscriptionId);
-      return subscription && subscription.livemode === deps.live ? billingFromSubscription(subscription) : null;
+      const ours = subscription && subscription.livemode === deps.live ? billingFromSubscription(subscription) : null;
+      return ours && subscription ? { ...ours, subscription } : null;
     };
     // The first read only says which workspace. The store then takes that workspace's lock and reads Stripe
     // again inside it, so of two messages at one moment the later read is the later write.
@@ -154,15 +170,31 @@ export async function handleStripeWebhook(
     if (!first) outcome = "not_ours";
     else {
       // The message is marked as handled in the same unit as the write, so two copies at one moment write once.
+      let trial = "";
       outcome = await deps.store.updateOrgBilling(first.orgId, { id: event.id, type: event.type }, async (current) => {
-        const now = await read();
+        let now = await read();
         if (!now || now.orgId !== first.orgId) return null;
+        // One free trial per card (owner, 09-12-2026). Stripe does not enforce it, and the card is known only
+        // after Checkout. The card of every subscription that has or had a trial is kept, also when the
+        // trial was cancelled before this message came. A card that had a trial before, on a trial that
+        // still runs: the trial ends now and Stripe charges the first month. If Stripe cannot be reached this
+        // throws, the message comes again, and the answer for this subscription is the same then.
+        if (now.billing.trialEnd) {
+          const cardHash = trialCardHash(now.subscription);
+          if (!cardHash) trial = " trial_card_unknown";
+          else if ((await deps.store.claimTrialCard({ subscriptionId: now.billing.stripeSubscriptionId, cardHash, orgId: now.orgId })) === "repeat" && now.billing.status === "trialing") {
+            await deps.stripe.endTrial(now.billing.stripeSubscriptionId);
+            trial = " trial_card_repeat";
+            now = await read();
+            if (!now || now.orgId !== first.orgId) return null;
+          }
+        }
         // An ended subscription never replaces another one: a late message about an old subscription must
         // not cancel the workspace's new one.
         if (current && current.stripeSubscriptionId !== now.billing.stripeSubscriptionId && ENDED.has(now.billing.status)) return null;
         return now.billing;
       });
-      note(outcome);
+      note(outcome + trial);
       return done;
     }
   }
@@ -175,7 +207,7 @@ export async function handleStripeWebhook(
 export function createStripeSubscriptionReader(secretKey: () => Promise<string>): StripeWebhookConfig["fetchSubscription"] {
   return async (id) => {
     if (!SUBSCRIPTION_ID.test(id)) return null;
-    const res = await fetch(`https://api.stripe.com/v1/subscriptions/${id}`, {
+    const res = await fetch(`https://api.stripe.com/v1/subscriptions/${id}?expand[]=default_payment_method`, {
       headers: { Authorization: `Bearer ${await secretKey()}`, "Stripe-Version": STRIPE_API_VERSION },
       signal: AbortSignal.timeout(10_000),
     });
@@ -183,5 +215,25 @@ export function createStripeSubscriptionReader(secretKey: () => Promise<string>)
     // The answer is not logged: an error body can name the customer.
     if (!res.ok) throw new Error(`Stripe answered ${res.status} for a subscription.`);
     return (await res.json()) as StripeSubscription;
+  };
+}
+
+/** Ends a free trial at Stripe with the stage's secret key. A second call for one subscription changes nothing more. */
+export function createStripeTrialEnder(secretKey: () => Promise<string>): StripeWebhookConfig["endTrial"] {
+  return async (id) => {
+    if (!SUBSCRIPTION_ID.test(id)) throw new Error("Not a subscription id.");
+    const res = await fetch(`https://api.stripe.com/v1/subscriptions/${id}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${await secretKey()}`,
+        "Stripe-Version": STRIPE_API_VERSION,
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Idempotency-Key": `papa-end-trial-${id}`,
+      },
+      body: "trial_end=now",
+      signal: AbortSignal.timeout(10_000),
+    });
+    // The answer is not logged: an error body can name the customer.
+    if (!res.ok) throw new Error(`Stripe answered ${res.status} for the end of a trial.`);
   };
 }

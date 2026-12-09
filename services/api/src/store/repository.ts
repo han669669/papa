@@ -71,6 +71,7 @@ import {
   orgBilling,
   orgBillingSetup,
   stripeEvents,
+  trialCards,
   orgInvites,
   shareLinks,
   visualReferences,
@@ -998,6 +999,12 @@ export interface PapaStore {
     next: (current: OrgBillingRecord | null) => Promise<OrgBillingInput | null>,
   ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace">;
   getOrgBilling(orgId: string): Promise<OrgBillingRecord | null>;
+  /**
+   * Keeps the card of a subscription that has or had a free trial. "repeat" when another subscription had a
+   * trial with this card before, on any workspace. The answer for one subscription never changes, and of two
+   * subscriptions with one card at the same moment exactly one is "first".
+   */
+  claimTrialCard(input: { subscriptionId: string; cardHash: string; orgId: string }): Promise<"first" | "repeat">;
   /**
    * Runs `fn` under the lock of an open workspace, with its plan and the start of its purchase, and keeps the
    * `setup` it answers. Null, and `fn` does not run, when the workspace is closed or gone.
@@ -2469,6 +2476,16 @@ export class MemoryPapaStore implements PapaStore {
 
   async getOrgBilling(orgId: string): Promise<OrgBillingRecord | null> {
     return this.billing.get(orgId) ?? null;
+  }
+
+  private trialCards = new Map<string, { cardHash: string; orgId: string; repeat: boolean }>();
+
+  async claimTrialCard(input: { subscriptionId: string; cardHash: string; orgId: string }): Promise<"first" | "repeat"> {
+    const mine = this.trialCards.get(input.subscriptionId);
+    if (mine) return mine.repeat ? "repeat" : "first";
+    const repeat = [...this.trialCards.values()].some((row) => row.cardHash === input.cardHash);
+    this.trialCards.set(input.subscriptionId, { cardHash: input.cardHash, orgId: input.orgId, repeat });
+    return repeat ? "repeat" : "first";
   }
 
   private billingSetups = new Map<string, OrgBillingSetup>();
@@ -4963,6 +4980,26 @@ export class PgPapaStore implements PapaStore {
       // The Checkout did its work: Stripe's message about its plan is here. A later purchase starts fresh.
       await tx.update(orgBillingSetup).set({ checkoutSessionId: null, checkoutExpiresAt: null, updatedAt: new Date() }).where(eq(orgBillingSetup.orgId, orgId));
       return "saved";
+    });
+  }
+
+  async claimTrialCard(input: { subscriptionId: string; cardHash: string; orgId: string }): Promise<"first" | "repeat"> {
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.stripe_webhook', 'on', true)`);
+      const kept = async () => (await tx.select({ repeat: trialCards.repeat }).from(trialCards).where(eq(trialCards.subscriptionId, input.subscriptionId)).limit(1))[0];
+      const row = { subscriptionId: input.subscriptionId, cardHash: input.cardHash, orgId: input.orgId };
+      let mine = await kept();
+      if (!mine) {
+        // The database allows one row with repeat = false per card (a unique index). Of two subscriptions with
+        // one card at the same moment the second insert waits for the first, then adds nothing.
+        const first = await tx.insert(trialCards).values({ ...row, repeat: false }).onConflictDoNothing().returning({ repeat: trialCards.repeat });
+        if (first.length > 0) return "first";
+        // The card is taken, or another request kept this subscription a moment ago.
+        await tx.insert(trialCards).values({ ...row, repeat: true }).onConflictDoNothing();
+        mine = await kept();
+      }
+      if (!mine) throw new Error("The trial card was not kept.");
+      return mine.repeat ? "repeat" : "first";
     });
   }
 
