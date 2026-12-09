@@ -6,6 +6,8 @@ import {
   canChange,
   changeCheck,
   changeRefusal,
+  changeShows,
+  CONFIRMING,
   EXTRA_BRAND_USD,
   MAX_EXTRA_BRANDS,
   pendingWords,
@@ -93,18 +95,48 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
 
 type Shared = { config: LiveAuthConfig; accessToken: string; orgId: string; onBilling: (billing: PlanState | null) => void };
 
-/** After a change: the plan the API answered, or a fresh read when Stripe's message still has to bring it. */
-async function settle(client: PapaApiClient, orgId: string, answer: { billing?: PlanState | null; confirming?: boolean }, onBilling: Shared["onBilling"]) {
-  if (answer.billing) return onBilling(answer.billing);
-  await new Promise((resolve) => setTimeout(resolve, 3000));
-  const fresh = await client.getBilling(orgId).catch(() => null);
-  if (fresh?.billing) onBilling(fresh.billing);
+/**
+ * After a change: the plan the API answered. When Stripe's message still has to bring it, Papa. is read again
+ * for about half a minute, until `shows` says the change is there. False: it is not there yet.
+ */
+async function settle(
+  client: PapaApiClient,
+  orgId: string,
+  answer: { billing?: PlanState | null; confirming?: boolean },
+  onBilling: Shared["onBilling"],
+  shows: (billing: PlanState) => boolean,
+): Promise<boolean> {
+  if (answer.billing) {
+    onBilling(answer.billing);
+    return true;
+  }
+  for (let n = 0; n < 10; n++) {
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    const fresh = await client.getBilling(orgId).catch(() => null);
+    if (fresh?.billing && shows(fresh.billing)) {
+      onBilling(fresh.billing);
+      return true;
+    }
+  }
+  return false;
+}
+
+/** The change is made at Stripe and Papa. has not read it: no button, so no second change. */
+function Confirming() {
+  return (
+    <div className="rounded-2xl bg-card p-3.5">
+      <p className="text-[13px] text-muted-foreground" role="status">
+        {CONFIRMING}
+      </p>
+    </div>
+  );
 }
 
 /** A change that waits for the end of the paid month, with its undo. */
 function PendingChange(props: Shared & { pending: NonNullable<PlanState["pending"]> }) {
   const { config, accessToken, orgId, pending, onBilling } = props;
   const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [note, setNote] = useState<string | null>(null);
 
   async function undo() {
@@ -113,13 +145,14 @@ function PendingChange(props: Shared & { pending: NonNullable<PlanState["pending
     setNote(null);
     const client = new PapaApiClient(config.apiUrl, accessToken);
     try {
-      await settle(client, orgId, await client.undoPlanChange(orgId), onBilling);
+      if (!(await settle(client, orgId, await client.undoPlanChange(orgId), onBilling, (now) => !now.pending))) setConfirming(true);
     } catch (err) {
       setNote(changeRefusal(err instanceof ApiRequestError ? err.code : undefined));
     }
     setBusy(false);
   }
 
+  if (confirming) return <Confirming />;
   return (
     <div className="rounded-2xl bg-card p-3.5">
       <p className="text-[15px] font-medium">A change is set</p>
@@ -146,6 +179,7 @@ function ChangePlan(props: Shared & { billing: PlanState }) {
   const [target, setTarget] = useState<PlanTarget>(current);
   const [preview, setPreview] = useState<ChangePreview | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [note, setNote] = useState<string | null>(null);
 
   // The plan changed under this form, by this screen or by Stripe: start again from what it is now.
@@ -179,11 +213,13 @@ function ChangePlan(props: Shared & { billing: PlanState }) {
   const change = () =>
     run(async (client) => {
       if (!preview) return;
-      await settle(client, orgId, await client.changePlan(orgId, target, preview), onBilling);
+      const shown = await settle(client, orgId, await client.changePlan(orgId, target, preview), onBilling, (now) => changeShows(now, target));
+      if (!shown) setConfirming(true);
       setPreview(null);
       setOpen(false);
     });
 
+  if (confirming) return <Confirming />;
   if (!open) {
     return (
       <div>

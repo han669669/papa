@@ -122,6 +122,15 @@ export function pendingWords(pending: NonNullable<PlanState["pending"]>): string
   return `On ${day(pending.at)} the plan changes to ${targetName(pending)}.`;
 }
 
+/** Whether the plan Papa. shows is the one a change asked for: as the plan, or as what waits. */
+export function changeShows(billing: PlanState, target: PlanTarget): boolean {
+  const same = (a: PlanTarget) => a.plan === target.plan && a.extraBrands === target.extraBrands;
+  return billing.pending ? same(billing.pending) : same(billing);
+}
+
+/** Shown when the change is made at Stripe and Papa. has not read it yet. */
+export const CONFIRMING = "Stripe made the change. This page shows it in a minute. Do not change the plan again until then.";
+
 /** Why a change was refused, by the API's code. The words match the API's own message. */
 export function changeRefusal(code: string | undefined): string {
   switch (code) {
@@ -142,6 +151,7 @@ export function changeRefusal(code: string | undefined): string {
     case "no_pending":
       return "No change is waiting.";
     case "preview_expired":
+      return "This amount is more than 15 minutes old. Look at the change again.";
     case "amount_changed":
       return "The amount changed. Look at the change again.";
     case "payment_failed":

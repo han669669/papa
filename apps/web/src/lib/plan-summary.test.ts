@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 // @ts-expect-error The catalogue script is plain JavaScript with no types.
 import { CATALOGUE } from "../../../../scripts/stripe-catalogue.mjs";
-import { canChange, changeCheck, changeRefusal, EXTRA_BRAND_USD, money, pendingWords, PLANS, planSummary, previewWords, targetName, type ChangePreview, type PlanState } from "./plan-summary.js";
+import { canChange, changeCheck, changeRefusal, changeShows, EXTRA_BRAND_USD, money, pendingWords, PLANS, planSummary, previewWords, targetName, type ChangePreview, type PlanState } from "./plan-summary.js";
 
 const base: PlanState = { plan: "solo", status: "active", extraBrands: 0, trialEnd: null, currentPeriodEnd: "2027-01-08T10:00:00.000Z", cancelAtPeriodEnd: false };
 const of = (over: Partial<PlanState>, isOwner = true) => planSummary({ ...base, ...over }, isOwner);
@@ -143,9 +143,31 @@ describe("a change of plan, in words", () => {
   });
 
   it("each refusal of the API has its words, and an unknown one asks to try again", () => {
-    expect(changeRefusal("payment_failed")).toBe("The card was refused. The plan is as it was.");
-    expect(changeRefusal("amount_changed")).toBe("The amount changed. Look at the change again.");
-    expect(changeRefusal("pending_change")).toBe("A change is set for the end of the paid month. Undo it first.");
-    expect(changeRefusal(undefined)).toBe("Stripe did not answer. Try again.");
+    const words: Record<string, string> = {
+      forbidden: "Only the Owner can do this.",
+      no_plan: "This workspace has no plan at Stripe.",
+      plan_not_active: "A payment for this plan is open. Open Stripe's page to pay it, then change the plan.",
+      plan_ending: "This plan is set to end. Open Stripe's page to keep it, then change it.",
+      pending_change: "A change is set for the end of the paid month. Undo it first.",
+      no_change: "This is the plan the workspace has.",
+      mixed_change: "Make one change at a time: first the plan, then the extra brands.",
+      no_pending: "No change is waiting.",
+      preview_expired: "This amount is more than 15 minutes old. Look at the change again.",
+      amount_changed: "The amount changed. Look at the change again.",
+      payment_failed: "The card was refused. The plan is as it was.",
+    };
+    for (const [code, text] of Object.entries(words)) expect(changeRefusal(code), code).toBe(text);
+    // Each has its own words.
+    expect(new Set(Object.values(words)).size).toBe(Object.keys(words).length);
+    for (const code of [undefined, "try_again", "something_new"]) expect(changeRefusal(code)).toBe("Stripe did not answer. Try again.");
+  });
+
+  it("knows when the plan on the screen is the one a change asked for", () => {
+    const team = { plan: "team", extraBrands: 1 };
+    expect(changeShows({ ...base, plan: "team", extraBrands: 1 }, team)).toBe(true);
+    expect(changeShows(base, team)).toBe(false);
+    // A change that waits: the target is what comes next, not the plan of today.
+    expect(changeShows({ ...base, plan: "agency", pending: { ...team, at: base.currentPeriodEnd } }, team)).toBe(true);
+    expect(changeShows({ ...base, plan: "team", extraBrands: 1, pending: { plan: "solo", extraBrands: 0, at: base.currentPeriodEnd } }, team)).toBe(false);
   });
 });
