@@ -1455,8 +1455,6 @@ export function createApp(config: AppConfig) {
     if (!plan) return c.json({ error: "invalid_request", message: "plan is solo, team or agency." }, 400);
     const org = (await store!.listUserOrgs(user.sub)).find((o) => o.id === member.orgId);
     if (!org) return c.json({ error: "forbidden" }, 403);
-    // A workspace on the free plan from Papa. buys nothing: its plan is taken away by hand first.
-    if (await store!.getHousePlan(member.orgId)) return c.json({ error: "plan_exists", message: "This workspace is on a free plan from Papa." }, 409);
     // The workspace is the one this Owner was checked for. Nothing else of the body is read.
     const answer = await startCheckout({ store: store!, billing: config.billing, webAppUrl: config.webAppUrl }, { orgId: member.orgId, orgName: org.name, plan });
     if (answer.ok) return c.json({ url: answer.url });

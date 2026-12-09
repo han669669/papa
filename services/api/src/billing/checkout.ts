@@ -83,7 +83,9 @@ export async function startCheckout(
   const { stripe } = deps.billing;
   const nowSeconds = Math.floor((deps.billing.now?.() ?? Date.now()) / 1000);
   const base = deps.webAppUrl.replace(/\/$/, "");
-  const answer = await deps.store.withOrgBillingLock<CheckoutAnswer>(input.orgId, async ({ billing, setup }) => {
+  const answer = await deps.store.withOrgBillingLock<CheckoutAnswer>(input.orgId, async ({ billing, setup, house }) => {
+    // A workspace on the free plan from Papa. buys nothing: its plan is taken away by hand first.
+    if (house) return { answer: { ok: false, error: "plan_exists" } };
     if (billing && !ENDED.has(billing.status)) return { answer: { ok: false, error: "plan_exists" } };
     // A Checkout that is still open is ended first. One that was paid stays: Stripe's message is on its way.
     if (setup?.checkoutSessionId) {

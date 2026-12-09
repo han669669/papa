@@ -390,7 +390,7 @@ export class PapaApiClient {
 
   /** The plan of a workspace and its state, or null when it has none. */
   getBilling(orgId: string) {
-    return this.request<{ billing: PlanState | null; house?: HousePlan | null }>(`/v1/orgs/${orgId}/billing`);
+    return this.request<{ billing: PlanState | null; house: HousePlan | null }>(`/v1/orgs/${orgId}/billing`);
   }
 
   /** The address of Stripe's own page for card, invoices and cancel. Owner only, with the email code. */

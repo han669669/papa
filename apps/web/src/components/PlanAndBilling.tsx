@@ -42,7 +42,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
       .then((res) => {
         if (stale) return;
         setBilling(res.billing);
-        setHouse(res.house ?? null);
+        setHouse(res.house);
       })
       // No answer: the card stays away. Nothing on this screen depends on it.
       .catch(() => undefined);
@@ -50,23 +50,6 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
       stale = true;
     };
   }, [config, accessToken, orgId]);
-
-  // The free plan comes first: a workspace that has it is charged nothing, whatever Stripe once said.
-  if (house) {
-    const free = houseSummary(house);
-    return (
-      <div className="min-w-0 space-y-4 rounded-[20px] bg-secondary p-5">
-        <h2 className="text-[17px] font-medium tracking-[-0.01em]">Plan and billing</h2>
-        <div className="rounded-2xl bg-card p-3.5">
-          <p className="text-[15px] font-medium">{free.name}</p>
-          <p className="mt-1 text-[13px] text-muted-foreground">{free.state}</p>
-        </div>
-      </div>
-    );
-  }
-  if (!billing) return null;
-  const plan = planSummary(billing, isOwner);
-  const waits = !isOwner && billing.pending ? pendingWords(billing.pending) : null;
 
   async function openStripe() {
     if (busy) return;
@@ -81,6 +64,34 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
       setBusy(false);
     }
   }
+
+  // The free plan comes first: a workspace that has it is charged nothing, whatever Stripe once said.
+  if (house) {
+    const free = houseSummary(house);
+    return (
+      <div className="min-w-0 space-y-4 rounded-[20px] bg-secondary p-5">
+        <h2 className="text-[17px] font-medium tracking-[-0.01em]">Plan and billing</h2>
+        <div className="rounded-2xl bg-card p-3.5">
+          <p className="text-[15px] font-medium">{free.name}</p>
+          <p className="mt-1 text-[13px] text-muted-foreground">{free.state}</p>
+        </div>
+        {/* A workspace that paid before keeps the way to its invoices at Stripe. */}
+        {isOwner && billing && (
+          <div>
+            <Button variant="secondary" disabled={busy} onClick={() => void openStripe()}>
+              {busy ? "One moment" : "Card and invoices"}
+            </Button>
+            <p className="mt-2 text-[13px] text-muted-foreground" role={note ? "alert" : undefined}>
+              {note ?? "Opens Stripe's page."}
+            </p>
+          </div>
+        )}
+      </div>
+    );
+  }
+  if (!billing) return null;
+  const plan = planSummary(billing, isOwner);
+  const waits = !isOwner && billing.pending ? pendingWords(billing.pending) : null;
 
   return (
     <div className="min-w-0 space-y-4 rounded-[20px] bg-secondary p-5">

@@ -391,7 +391,7 @@ describe("the free plan from Papa.", () => {
       }
     }
     expect(await t.store.getHousePlan(t.org.id)).toBeNull();
-    expect(t.calls.filter((c) => c.what.toLowerCase().includes("checkout"))).toEqual([]);
+    expect(t.calls.filter((c) => c.what === "session")).toEqual([]);
   });
 
   it("stops Checkout, so a workspace on it is never charged", async () => {
@@ -401,6 +401,21 @@ describe("the free plan from Papa.", () => {
     expect(res.status).toBe(409);
     expect(await errorOf(res)).toBe("plan_exists");
     expect(t.calls).toEqual([]);
+  });
+
+  it("is read under the lock of the purchase, and goes when its workspace is removed for good", async () => {
+    const t = await setup();
+    const real = t.store.withOrgBillingLock.bind(t.store);
+    // The owner's script gives the plan after the route looked and before the purchase holds the lock.
+    t.store.withOrgBillingLock = ((orgId: string, fn: never) => {
+      t.store.setHousePlanByHand(orgId, { plan: "team", brandLimit: null });
+      return real(orgId, fn);
+    }) as never;
+    expect(await errorOf(await t.buy("solo"))).toBe("plan_exists");
+    expect(t.calls).toEqual([]);
+    await t.store.closeOrg(t.org.id, "owner", "fizz");
+    expect((await t.store.deleteOrg(t.org.id, "owner", "fizz")).ok).toBe(true);
+    expect(await t.store.getHousePlan(t.org.id)).toBeNull();
   });
 
   it("the Store has no way to write one", () => {

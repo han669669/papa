@@ -1044,7 +1044,7 @@ export interface PapaStore {
    */
   withOrgBillingLock<T>(
     orgId: string,
-    fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null }) => Promise<{ answer: T; setup?: OrgBillingSetup; billing?: OrgBillingInput }>,
+    fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null; house: HousePlan | null }) => Promise<{ answer: T; setup?: OrgBillingSetup; billing?: OrgBillingInput }>,
   ): Promise<T | null>;
   /** Removes one workspace for good, only if it is still closed and its 30 days are over. */
   removeExpiredOrg(orgId: string): Promise<boolean>;
@@ -2537,12 +2537,12 @@ export class MemoryPapaStore implements PapaStore {
 
   async withOrgBillingLock<T>(
     orgId: string,
-    fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null }) => Promise<{ answer: T; setup?: OrgBillingSetup; billing?: OrgBillingInput }>,
+    fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null; house: HousePlan | null }) => Promise<{ answer: T; setup?: OrgBillingSetup; billing?: OrgBillingInput }>,
   ): Promise<T | null> {
     const before = this.billingLocks.get(orgId) ?? Promise.resolve();
     const run = before.then(async () => {
       if (!this.orgs.has(orgId) || this.closedOrgs.has(orgId)) return null;
-      const out = await fn({ billing: this.billing.get(orgId) ?? null, setup: this.billingSetups.get(orgId) ?? null });
+      const out = await fn({ billing: this.billing.get(orgId) ?? null, setup: this.billingSetups.get(orgId) ?? null, house: this.housePlans.get(orgId) ?? null });
       if (out.setup && this.orgs.has(orgId)) this.billingSetups.set(orgId, out.setup);
       if (out.billing && this.orgs.has(orgId)) this.billing.set(orgId, { ...out.billing, pending: out.billing.pending ?? null, orgId, updatedAt: new Date().toISOString() });
       return out.answer;
@@ -2555,6 +2555,7 @@ export class MemoryPapaStore implements PapaStore {
     this.closedOrgs.delete(orgId);
     this.billing.delete(orgId);
     this.billingSetups.delete(orgId);
+    this.housePlans.delete(orgId);
     for (const [id, bin] of this.bins) {
       if (bin.orgId === orgId) this.bins.delete(id);
     }
@@ -5055,7 +5056,7 @@ export class PgPapaStore implements PapaStore {
 
   async withOrgBillingLock<T>(
     orgId: string,
-    fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null }) => Promise<{ answer: T; setup?: OrgBillingSetup; billing?: OrgBillingInput }>,
+    fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null; house: HousePlan | null }) => Promise<{ answer: T; setup?: OrgBillingSetup; billing?: OrgBillingInput }>,
   ): Promise<T | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
       // The same lock as Stripe's messages take: a purchase and a message about one workspace run one after the other.
@@ -5063,7 +5064,10 @@ export class PgPapaStore implements PapaStore {
       if (org?.status !== "active") return null;
       const [billing] = await tx.select().from(orgBilling).where(eq(orgBilling.orgId, orgId)).limit(1);
       const [setup] = await tx.select().from(orgBillingSetup).where(eq(orgBillingSetup.orgId, orgId)).limit(1);
+      // The owner's script takes the same lock, so the free plan cannot arrive in the middle of a purchase.
+      const [house] = await tx.select().from(orgHousePlan).where(eq(orgHousePlan.orgId, orgId)).limit(1);
       const out = await fn({
+        house: house ? { plan: house.plan as HousePlan["plan"], brandLimit: house.brandLimit } : null,
         billing: billing ? billingRecord(billing) : null,
         setup: setup
           ? {

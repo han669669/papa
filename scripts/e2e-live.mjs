@@ -786,8 +786,10 @@ try {
       try {
         inDb("app.org_id", org, statement, [["org", orgId]]);
         return false;
-      } catch {
-        return true;
+      } catch (err) {
+        // Only the database's own "no" counts. Any other failure (AWS, the network) is not a proof.
+        if (/permission denied|row-level security/i.test(`${err.stderr ?? ""}${err.message ?? ""}`)) return true;
+        throw err;
       }
     };
     const billing = async () => (await rest(webToken, `/v1/orgs/${orgId}/billing`)).json();
@@ -814,7 +816,10 @@ try {
       expect(buy.status === 409 && (await buy.json()).error === "plan_exists", `Checkout on a free plan -> ${buy.status}`);
       expect(script("--org", orgId, "--plan", "team", "--brands", "7", "--name", name, "--apply").code === 1, "the same plan was given twice");
     } finally {
-      script("--org", orgId, "--remove", "--name", name, "--apply");
+      if (rows(orgId) > 0) {
+        const removed = script("--org", orgId, "--remove", "--name", name, "--apply");
+        expect(removed.code === 0, `the script did not take the free plan away: ${removed.out.slice(0, 200)}`);
+      }
     }
     expect((await billing()).house === null && rows(orgId) === 0, "the free plan was not taken away");
     const acts = (await (await rest(webToken, `/v1/orgs/${orgId}/audit`)).json()).events.filter((e) => e.action.startsWith("billing.house_plan_"));
