@@ -89,6 +89,8 @@ export interface OrgBillingInput {
   trialEnd: string | null;
   currentPeriodEnd: string;
   cancelAtPeriodEnd: boolean;
+  /** What the plan becomes at the end of the paid month, as Stripe has it. Not there or null: no change waits. */
+  pending?: { plan: OrgBillingInput["plan"]; extraBrands: number; at: string } | null;
 }
 
 export interface OrgBillingRecord extends OrgBillingInput {
@@ -126,7 +128,29 @@ function billingRecord(row: typeof orgBilling.$inferSelect): OrgBillingRecord {
     trialEnd: row.trialEnd ? row.trialEnd.toISOString() : null,
     currentPeriodEnd: row.currentPeriodEnd.toISOString(),
     cancelAtPeriodEnd: row.cancelAtPeriodEnd,
+    pending:
+      row.pendingPlan && row.pendingExtraBrands !== null && row.pendingAt
+        ? { plan: row.pendingPlan as OrgBillingInput["plan"], extraBrands: row.pendingExtraBrands, at: row.pendingAt.toISOString() }
+        : null,
     updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+/** The columns of org_billing for what Stripe says now. */
+function billingValues(billing: OrgBillingInput) {
+  return {
+    stripeCustomerId: billing.stripeCustomerId,
+    stripeSubscriptionId: billing.stripeSubscriptionId,
+    plan: billing.plan,
+    status: billing.status,
+    extraBrands: billing.extraBrands,
+    trialEnd: billing.trialEnd ? new Date(billing.trialEnd) : null,
+    currentPeriodEnd: new Date(billing.currentPeriodEnd),
+    cancelAtPeriodEnd: billing.cancelAtPeriodEnd,
+    pendingPlan: billing.pending?.plan ?? null,
+    pendingExtraBrands: billing.pending?.extraBrands ?? null,
+    pendingAt: billing.pending ? new Date(billing.pending.at) : null,
+    updatedAt: new Date(),
   };
 }
 
@@ -1007,11 +1031,11 @@ export interface PapaStore {
   claimTrialCard(input: { subscriptionId: string; cardHash: string; orgId: string }): Promise<"first" | "repeat">;
   /**
    * Runs `fn` under the lock of an open workspace, with its plan and the start of its purchase, and keeps the
-   * `setup` it answers. Null, and `fn` does not run, when the workspace is closed or gone.
+   * `setup` it answers. It also keeps a `billing` it answers: what Stripe says now of the plan the workspace has. Null, and `fn` does not run, when the workspace is closed or gone.
    */
   withOrgBillingLock<T>(
     orgId: string,
-    fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null }) => Promise<{ answer: T; setup?: OrgBillingSetup }>,
+    fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null }) => Promise<{ answer: T; setup?: OrgBillingSetup; billing?: OrgBillingInput }>,
   ): Promise<T | null>;
   /** Removes one workspace for good, only if it is still closed and its 30 days are over. */
   removeExpiredOrg(orgId: string): Promise<boolean>;
@@ -2464,7 +2488,7 @@ export class MemoryPapaStore implements PapaStore {
       this.stripeEventIds.add(event.id);
       if (!this.orgs.has(orgId)) return "unknown_workspace" as const;
       if (!billing) return "kept_as_is" as const;
-      this.billing.set(orgId, { ...billing, orgId, updatedAt: new Date().toISOString() });
+      this.billing.set(orgId, { ...billing, pending: billing.pending ?? null, orgId, updatedAt: new Date().toISOString() });
       // The Checkout did its work: Stripe's message about its plan is here.
       const setup = this.billingSetups.get(orgId);
       if (setup) this.billingSetups.set(orgId, { ...setup, checkoutSessionId: null, checkoutExpiresAt: null });
@@ -2492,13 +2516,14 @@ export class MemoryPapaStore implements PapaStore {
 
   async withOrgBillingLock<T>(
     orgId: string,
-    fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null }) => Promise<{ answer: T; setup?: OrgBillingSetup }>,
+    fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null }) => Promise<{ answer: T; setup?: OrgBillingSetup; billing?: OrgBillingInput }>,
   ): Promise<T | null> {
     const before = this.billingLocks.get(orgId) ?? Promise.resolve();
     const run = before.then(async () => {
       if (!this.orgs.has(orgId) || this.closedOrgs.has(orgId)) return null;
       const out = await fn({ billing: this.billing.get(orgId) ?? null, setup: this.billingSetups.get(orgId) ?? null });
       if (out.setup && this.orgs.has(orgId)) this.billingSetups.set(orgId, out.setup);
+      if (out.billing && this.orgs.has(orgId)) this.billing.set(orgId, { ...out.billing, pending: out.billing.pending ?? null, orgId, updatedAt: new Date().toISOString() });
       return out.answer;
     });
     this.billingLocks.set(orgId, run.catch(() => undefined));
@@ -4965,17 +4990,7 @@ export class PgPapaStore implements PapaStore {
       const [row] = await tx.select().from(orgBilling).where(eq(orgBilling.orgId, orgId)).limit(1);
       const billing = await next(row ? billingRecord(row) : null);
       if (!billing) return "kept_as_is";
-      const values = {
-        stripeCustomerId: billing.stripeCustomerId,
-        stripeSubscriptionId: billing.stripeSubscriptionId,
-        plan: billing.plan,
-        status: billing.status,
-        extraBrands: billing.extraBrands,
-        trialEnd: billing.trialEnd ? new Date(billing.trialEnd) : null,
-        currentPeriodEnd: new Date(billing.currentPeriodEnd),
-        cancelAtPeriodEnd: billing.cancelAtPeriodEnd,
-        updatedAt: new Date(),
-      };
+      const values = billingValues(billing);
       await tx.insert(orgBilling).values({ orgId, ...values }).onConflictDoUpdate({ target: orgBilling.orgId, set: values });
       // The Checkout did its work: Stripe's message about its plan is here. A later purchase starts fresh.
       await tx.update(orgBillingSetup).set({ checkoutSessionId: null, checkoutExpiresAt: null, updatedAt: new Date() }).where(eq(orgBillingSetup.orgId, orgId));
@@ -5012,7 +5027,7 @@ export class PgPapaStore implements PapaStore {
 
   async withOrgBillingLock<T>(
     orgId: string,
-    fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null }) => Promise<{ answer: T; setup?: OrgBillingSetup }>,
+    fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null }) => Promise<{ answer: T; setup?: OrgBillingSetup; billing?: OrgBillingInput }>,
   ): Promise<T | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
       // The same lock as Stripe's messages take: a purchase and a message about one workspace run one after the other.
@@ -5038,6 +5053,10 @@ export class PgPapaStore implements PapaStore {
           updatedAt: new Date(),
         };
         await tx.insert(orgBillingSetup).values({ orgId, ...values }).onConflictDoUpdate({ target: orgBillingSetup.orgId, set: values });
+      }
+      if (out.billing) {
+        const values = billingValues(out.billing);
+        await tx.insert(orgBilling).values({ orgId, ...values }).onConflictDoUpdate({ target: orgBilling.orgId, set: values });
       }
       return out.answer;
     });

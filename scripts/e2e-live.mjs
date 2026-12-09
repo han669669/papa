@@ -819,7 +819,7 @@ try {
     }
   });
 
-  await step("billing: a card that had a free trial gets no second one: Stripe charges the first month at once and the plan is active", async () => {
+  await step("billing: a card that had a free trial gets no second one and is charged at once; then the Owner changes the plan for the amount Stripe showed, and undoes a change that waits", async () => {
     if (STACK !== "PapaDevStack") return { skipped: "sandbox only" };
     const key = aws("secretsmanager", "get-secret-value", "--secret-id", "STRIPE_PAPA_SANDBOX_SECRET_KEY").SecretString.trim();
     expect(key.startsWith("sk_test_"), "the key is not a sandbox key");
@@ -872,6 +872,42 @@ try {
       expect(now.latest_invoice?.status === "paid" && now.latest_invoice.amount_paid >= 4900, `the first month is ${now.latest_invoice?.status}, ${now.latest_invoice?.amount_paid}`);
       const kept = inDb("app.stripe_webhook", "on", "SELECT repeat, org_id::text FROM trial_cards WHERE subscription_id = :sub AND card_hash = :hash", [["sub", made.id], ["hash", hash]]);
       expect(kept.length === 1 && kept[0][0].booleanValue === true && kept[0][1].stringValue === orgId, "the repeat is not flagged for the owner");
+
+      // The Owner changes the plan. Each amount comes from Stripe, and the change is made for the amount shown.
+      const ask = async (path, body) => {
+        const res = await rest(webToken, `/v1/orgs/${orgId}/billing/change${path}`, { method: "POST", body: JSON.stringify(body ?? {}) });
+        return { http: res.status, ...(await res.json()) };
+      };
+      const lines = async () => {
+        const at = await stripe("GET", `subscriptions/${made.id}?expand[]=latest_invoice`);
+        return { at, items: at.items.data.map((i) => `${i.price.lookup_key} x${i.quantity}`).sort().join(", ") };
+      };
+      const none = await fetch(`${API}/v1/orgs/${orgId}/billing/change/preview`, { method: "POST", body: '{"plan":"team","extraBrands":1}' });
+      expect(none.status === 401, `a preview with no sign-in gave ${none.status}`);
+      const more = { plan: "team", extraBrands: 1 };
+      const seen = await ask("/preview", more);
+      expect(seen.http === 200 && seen.when === "now" && seen.amount > 0 && seen.currency === "usd", `the preview of more gave ${seen.http} ${seen.error ?? seen.when}`);
+      const wrong = await ask("", { ...more, amount: seen.amount - 1, prorationDate: seen.prorationDate });
+      expect(wrong.http === 409 && wrong.error === "amount_changed", `another amount than the one shown gave ${wrong.http} ${wrong.error}`);
+      const changed = await ask("", { ...more, amount: seen.amount, prorationDate: seen.prorationDate });
+      expect(changed.http === 200 && changed.billing?.plan === "team" && changed.billing.extraBrands === 1, `more gave ${changed.http} ${changed.error ?? changed.billing?.plan}`);
+      expect(!/cus_|sub_|si_/.test(JSON.stringify(changed)), "the answer names a Stripe id");
+      const after = await lines();
+      expect(after.items === "papa_extra_brand_monthly_usd x1, papa_team_monthly_usd x1", `at Stripe the plan is ${after.items}`);
+      expect(after.at.latest_invoice.status === "paid" && after.at.latest_invoice.amount_paid === seen.amount, `Stripe charged ${after.at.latest_invoice.amount_paid}, the Owner saw ${seen.amount}`);
+      // Less waits for the end of the paid month, and can be undone.
+      const less = { plan: "team", extraBrands: 0 };
+      const next = await ask("/preview", less);
+      expect(next.http === 200 && next.when === "period_end" && next.amount >= 12900, `the preview of less gave ${next.http} ${next.error ?? next.when} ${next.amount}`);
+      const waits = await ask("", { ...less, amount: next.amount, prorationDate: next.prorationDate });
+      expect(waits.http === 200 && waits.billing?.extraBrands === 1 && waits.billing.pending?.extraBrands === 0 && waits.billing.pending.at === next.at, `less gave ${waits.http} ${waits.error ?? JSON.stringify(waits.billing?.pending)}`);
+      const scheduled = await lines();
+      expect(scheduled.at.schedule && scheduled.items === after.items, "at Stripe nothing waits, or the plan changed at once");
+      const second = await ask("/preview", { plan: "agency", extraBrands: 1 });
+      expect(second.http === 409 && second.error === "pending_change", `a change on top of one that waits gave ${second.http} ${second.error}`);
+      const undone = await ask("/undo");
+      expect(undone.http === 200 && undone.billing?.pending === null, `the undo gave ${undone.http} ${undone.error ?? ""}`);
+      expect((await lines()).at.schedule === null, "at Stripe the change still waits");
     } finally {
       // Leave nothing in the sandbox: deleting the customer ends its subscription.
       if (customer) expect((await stripe("DELETE", `customers/${customer}`)).deleted === true, "left in the Stripe sandbox: the customer");

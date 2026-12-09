@@ -388,6 +388,7 @@ describe("GET /v1/orgs/:orgId/billing", () => {
         trialEnd: new Date(NOW).toISOString(),
         currentPeriodEnd: new Date(NOW + 86_400_000).toISOString(),
         cancelAtPeriodEnd: false,
+        pending: null,
       },
     });
     expect(body).not.toMatch(/cus_|sub_|cs_/);

@@ -42,7 +42,15 @@ export interface StripeSubscription {
   metadata: Record<string, string>;
   /** The card object when the reader asks Stripe to expand it; else an id or nothing. */
   default_payment_method?: string | { card?: { fingerprint?: string | null } | null } | null;
-  items: { data: Array<{ quantity?: number; current_period_end: number; price: { lookup_key: string | null } }> };
+  items: { data: Array<{ id?: string; quantity?: number; current_period_end: number; price: { id?: string; lookup_key: string | null } }> };
+  /** The plan of what comes next, when the reader asks Stripe to expand it; else an id or nothing. */
+  schedule?: string | StripeSchedule | null;
+}
+
+export interface StripeSchedule {
+  id: string;
+  status: string;
+  phases: Array<{ start_date: number; items: Array<{ quantity?: number; price: string | { lookup_key: string | null } }> }>;
 }
 
 export interface StripeWebhookConfig {
@@ -78,6 +86,8 @@ export function subscriptionIdOf(event: StripeEvent): string | null {
   let id: unknown;
   if (object.object === "subscription") id = object.id;
   else if (object.object === "checkout.session") id = object.subscription;
+  // A change that waits for the end of the paid month. A schedule that was let go names its subscription apart.
+  else if (object.object === "subscription_schedule") id = object.subscription ?? object.released_subscription;
   else if (object.object === "invoice") {
     const parent = object.parent as { subscription_details?: { subscription?: unknown } } | null | undefined;
     id = parent?.subscription_details?.subscription ?? object.subscription;
@@ -94,19 +104,35 @@ export function billingFromSubscription(subscription: StripeSubscription): { org
   const planItem = plans[0]!;
   const extra = subscription.items.data.find((item) => item.price.lookup_key === EXTRA_BRAND_LOOKUP_KEY);
   const customer = typeof subscription.customer === "string" ? subscription.customer : subscription.customer.id;
+  const plan = PLAN_BY_LOOKUP_KEY.get(planItem.price.lookup_key!)!;
   return {
     orgId: orgId.toLowerCase(),
     billing: {
       stripeCustomerId: customer,
       stripeSubscriptionId: subscription.id,
-      plan: PLAN_BY_LOOKUP_KEY.get(planItem.price.lookup_key!)!,
+      plan,
       status: subscription.status,
       extraBrands: extra?.quantity ?? 0,
       trialEnd: subscription.trial_end ? new Date(subscription.trial_end * 1000).toISOString() : null,
       currentPeriodEnd: new Date(planItem.current_period_end * 1000).toISOString(),
       cancelAtPeriodEnd: subscription.cancel_at_period_end,
+      pending: pendingChange(subscription, planItem.current_period_end, plan, extra?.quantity ?? 0),
     },
   };
+}
+
+/** What the plan becomes at the end of the paid month, read from the subscription's schedule at Stripe. */
+function pendingChange(subscription: StripeSubscription, periodEnd: number, plan: OrgBillingInput["plan"], extraBrands: number): OrgBillingInput["pending"] {
+  const schedule = subscription.schedule;
+  if (!schedule || typeof schedule !== "object" || schedule.status !== "active" || !Array.isArray(schedule.phases)) return null;
+  const next = schedule.phases.filter((phase) => phase.start_date >= periodEnd).sort((a, b) => a.start_date - b.start_date)[0];
+  if (!next) return null;
+  const keyOf = (item: (typeof next.items)[number]) => (typeof item.price === "object" ? item.price.lookup_key ?? "" : "");
+  const plans = next.items.filter((item) => PLAN_BY_LOOKUP_KEY.has(keyOf(item)));
+  if (plans.length !== 1) return null;
+  const then = { plan: PLAN_BY_LOOKUP_KEY.get(keyOf(plans[0]!))!, extraBrands: next.items.find((item) => keyOf(item) === EXTRA_BRAND_LOOKUP_KEY)?.quantity ?? 0 };
+  if (then.plan === plan && then.extraBrands === extraBrands) return null;
+  return { ...then, at: new Date(next.start_date * 1000).toISOString() };
 }
 
 /**
@@ -207,7 +233,7 @@ export async function handleStripeWebhook(
 export function createStripeSubscriptionReader(secretKey: () => Promise<string>): StripeWebhookConfig["fetchSubscription"] {
   return async (id) => {
     if (!SUBSCRIPTION_ID.test(id)) return null;
-    const res = await fetch(`https://api.stripe.com/v1/subscriptions/${id}?expand[]=default_payment_method`, {
+    const res = await fetch(`https://api.stripe.com/v1/subscriptions/${id}?expand[]=default_payment_method&expand[]=schedule.phases.items.price`, {
       headers: { Authorization: `Bearer ${await secretKey()}`, "Stripe-Version": STRIPE_API_VERSION },
       signal: AbortSignal.timeout(10_000),
     });

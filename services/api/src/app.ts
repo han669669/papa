@@ -56,6 +56,7 @@ import {
   type MfaRecovery,
 } from "./auth/mfa.js";
 import { appLinkOf, appOfRequest, mountOAuthLayer, type OAuthLayerConfig } from "./auth/oauth.js";
+import { changePlan, MAX_EXTRA_BRANDS, previewPlanChange, undoPlanChange, type Target } from "./billing/change.js";
 import { openPortal, PLANS, publicBilling, startCheckout, type BillingConfig, type Plan } from "./billing/checkout.js";
 import { handleStripeWebhook, type StripeWebhookConfig } from "./billing/stripe.js";
 import { handleMcpMessage } from "./mcp/server.js";
@@ -1473,6 +1474,82 @@ export function createApp(config: AppConfig) {
     const url = await openPortal({ store: store!, billing: config.billing, webAppUrl: config.webAppUrl }, member.orgId);
     if (!url) return c.json({ error: "no_plan", message: "This workspace has no plan." }, 409);
     return c.json({ url });
+  });
+
+  // Why a change of plan is refused, in words for the Owner.
+  const changeRefusal: Record<string, string> = {
+    no_plan: "This workspace has no plan.",
+    plan_not_active: "A payment for this plan is open. Open Stripe's page to pay it, then change the plan.",
+    plan_ending: "This plan is set to end. Open Stripe's page to keep it, then change it.",
+    pending_change: "A change is set for the end of the paid month. Undo it first.",
+    no_change: "This is the plan the workspace has.",
+    mixed_change: "Make one change at a time: first the plan, then the extra brands.",
+    no_pending: "No change is waiting.",
+    preview_expired: "This amount is more than 15 minutes old. Look at the change again.",
+    amount_changed: "The amount changed. Look at the change again.",
+  };
+  const planTarget = (body: { plan?: unknown; extraBrands?: unknown } | null): Target | null => {
+    const plan = PLANS.find((p) => p === body?.plan) as Plan | undefined;
+    const extraBrands = body?.extraBrands;
+    if (!plan || typeof extraBrands !== "number" || !Number.isInteger(extraBrands) || extraBrands < 0 || extraBrands > MAX_EXTRA_BRANDS) return null;
+    return { plan, extraBrands };
+  };
+  const badTarget = { error: "invalid_request", message: `plan is solo, team or agency. extraBrands is a whole number from 0 to ${MAX_EXTRA_BRANDS}.` } as const;
+
+  // The amount and the date of a change of plan, read from Stripe. It changes nothing.
+  app.post("/v1/orgs/:orgId/billing/change/preview", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || member.role !== "owner") return c.json({ error: "forbidden" }, 403);
+    if (!config.billing?.change) return c.json({ error: "service_unavailable" }, 503);
+    const target = planTarget((await c.req.json().catch(() => null)) as { plan?: unknown; extraBrands?: unknown } | null);
+    if (!target) return c.json(badTarget, 400);
+    const answer = await previewPlanChange({ store: store!, stripe: config.billing.change, now: config.billing.now }, member.orgId, target);
+    if (answer.ok) {
+      const { when, amount, currency, at, prorationDate, endsTrial } = answer;
+      return c.json({ when, amount, currency, at, prorationDate, endsTrial });
+    }
+    if (answer.error === "try_again") return c.json({ error: "try_again", message: "Stripe did not answer. Try again." }, 502);
+    return c.json({ error: answer.error, message: changeRefusal[answer.error] }, 409);
+  });
+
+  // Makes the change the Owner saw, for the amount the Owner saw.
+  app.post("/v1/orgs/:orgId/billing/change", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || member.role !== "owner") return c.json({ error: "forbidden" }, 403);
+    if (!config.billing?.change) return c.json({ error: "service_unavailable" }, 503);
+    await requireSecondStep(member, user.sub, c.req.header("x-papa-device"));
+    const body = (await c.req.json().catch(() => null)) as { plan?: unknown; extraBrands?: unknown; amount?: unknown; prorationDate?: unknown } | null;
+    const target = planTarget(body);
+    if (!target) return c.json(badTarget, 400);
+    const { amount, prorationDate } = body ?? {};
+    if (typeof amount !== "number" || !Number.isSafeInteger(amount) || typeof prorationDate !== "number" || !Number.isSafeInteger(prorationDate) || prorationDate <= 0) {
+      return c.json({ error: "invalid_request", message: "amount and prorationDate are the ones the preview gave." }, 400);
+    }
+    const answer = await changePlan({ store: store!, stripe: config.billing.change, now: config.billing.now }, member.orgId, target, { amount, prorationDate });
+    if (answer.ok) return c.json({ billing: publicBilling(await store!.getOrgBilling(member.orgId)) });
+    if (answer.error === "forbidden") return c.json({ error: "forbidden" }, 403);
+    if (answer.error === "try_again") return c.json({ error: "try_again", message: "Stripe did not answer. Try again." }, 502);
+    if (answer.error === "payment_failed") return c.json({ error: "payment_failed", message: "The card was refused. The plan is as it was." }, 402);
+    return c.json({ error: answer.error, message: changeRefusal[answer.error] }, 409);
+  });
+
+  // Undoes a change that waits for the end of the paid month.
+  app.post("/v1/orgs/:orgId/billing/change/undo", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || member.role !== "owner") return c.json({ error: "forbidden" }, 403);
+    if (!config.billing?.change) return c.json({ error: "service_unavailable" }, 503);
+    await requireSecondStep(member, user.sub, c.req.header("x-papa-device"));
+    const answer = await undoPlanChange({ store: store!, stripe: config.billing.change }, member.orgId);
+    if (answer.ok) return c.json({ billing: publicBilling(await store!.getOrgBilling(member.orgId)) });
+    if (answer.error === "forbidden") return c.json({ error: "forbidden" }, 403);
+    if (answer.error === "try_again") return c.json({ error: "try_again", message: "Stripe did not answer. Try again." }, 502);
+    return c.json({ error: answer.error, message: changeRefusal[answer.error] }, 409);
   });
 
   app.delete("/v1/orgs/:orgId", async (c) => {

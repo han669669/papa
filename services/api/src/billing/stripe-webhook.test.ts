@@ -159,6 +159,7 @@ describe("what Papa. keeps of a subscription", () => {
         trialEnd: null,
         currentPeriodEnd: new Date((NOW + 100) * 1000).toISOString(),
         cancelAtPeriodEnd: false,
+        pending: null,
       },
     });
   });

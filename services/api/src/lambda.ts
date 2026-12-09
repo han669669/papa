@@ -9,6 +9,7 @@ import { isRemovalEvent, removeExpiredDeletedItems, removeExpiredOrgs } from "./
 import { createCognitoMfaChecker, createCognitoMfaRecovery } from "./auth/mfa.js";
 import { createKmsOAuthSealer } from "./auth/oauth.js";
 import { createAppClientReader } from "./auth/app-clients.js";
+import { createStripePlanChange } from "./billing/change.js";
 import { createStripeBilling } from "./billing/checkout.js";
 import { createSecretReader } from "./billing/secrets.js";
 import { createStripeSubscriptionReader, createStripeTrialEnder } from "./billing/stripe.js";
@@ -77,7 +78,13 @@ const config: Parameters<typeof createApp>[0] = {
   // The switch for purchases: on only where the stack says so, and only with a Stripe key to use.
   billing:
     process.env.BILLING_CHECKOUT === "on" && stripeSecretKeyName
-      ? { stripe: createStripeBilling(createSecretReader({ region, secretName: stripeSecretKeyName })) }
+      ? {
+          stripe: createStripeBilling(createSecretReader({ region, secretName: stripeSecretKeyName })),
+          change: createStripePlanChange(
+            createSecretReader({ region, secretName: stripeSecretKeyName }),
+            createStripeSubscriptionReader(createSecretReader({ region, secretName: stripeSecretKeyName })),
+          ),
+        }
       : undefined,
   stripe:
     stripeSecretKeyName && stripeWebhookSecretName

@@ -53,6 +53,8 @@ export interface StripeBilling {
 
 export interface BillingConfig {
   stripe: StripeBilling;
+  /** Changes of a plan the workspace has. Not there: the routes for a change answer 503. */
+  change?: import("./change.js").StripePlanChange;
   now?: () => number;
 }
 
@@ -66,7 +68,7 @@ const keyOf = (...parts: Array<string | number>) => `papa_${createHash("sha256")
 export function publicBilling(billing: OrgBillingRecord | null) {
   if (!billing) return null;
   const { plan, status, extraBrands, trialEnd, currentPeriodEnd, cancelAtPeriodEnd } = billing;
-  return { plan, status, extraBrands, trialEnd, currentPeriodEnd, cancelAtPeriodEnd };
+  return { plan, status, extraBrands, trialEnd, currentPeriodEnd, cancelAtPeriodEnd, pending: billing.pending ?? null };
 }
 
 /**
@@ -158,8 +160,8 @@ export async function openPortal(
   }
 }
 
-/** Talks to Stripe with the stage's secret key. An answer of Stripe is never logged: it can name the customer. */
-export function createStripeBilling(secretKey: () => Promise<string>): StripeBilling {
+/** One way to call Stripe with the stage's secret key. An answer of Stripe is never logged: it can name the customer. */
+export function stripeClient(secretKey: () => Promise<string>) {
   const priceIds = new Map<string, string>();
   async function call(method: "GET" | "POST", path: string, params: Array<[string, string]> = [], idempotencyKey?: string) {
     const query = new URLSearchParams(params).toString();
@@ -180,8 +182,8 @@ export function createStripeBilling(secretKey: () => Promise<string>): StripeBil
   const errorOf = (body: Record<string, unknown> | null) => (body?.error ?? {}) as { code?: string; param?: string };
   const fail = (what: string, status: number) => new Error(`Stripe answered ${status} for ${what}.`);
 
-  async function priceId(plan: Plan): Promise<string> {
-    const key = LOOKUP_KEY[plan];
+  /** The id of the active price with this lookup key. */
+  async function priceId(key: string): Promise<string> {
     const kept = priceIds.get(key);
     if (kept) return kept;
     const res = await call("GET", "prices", [["lookup_keys[]", key], ["active", "true"], ["limit", "1"]]);
@@ -191,6 +193,13 @@ export function createStripeBilling(secretKey: () => Promise<string>): StripeBil
     return id;
   }
 
+  return { call, errorOf, fail, priceId };
+}
+
+/** Talks to Stripe with the stage's secret key. An answer of Stripe is never logged: it can name the customer. */
+export function createStripeBilling(secretKey: () => Promise<string>): StripeBilling {
+  const { call, errorOf, fail, priceId: priceOf } = stripeClient(secretKey);
+  const priceId = (plan: Plan) => priceOf(LOOKUP_KEY[plan]);
   return {
     async createCustomer({ orgId, name, idempotencyKey }) {
       const res = await call("POST", "customers", [["name", name.slice(0, 200)], ["metadata[papa_org_id]", orgId]], idempotencyKey);
