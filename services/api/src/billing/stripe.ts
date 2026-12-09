@@ -175,13 +175,14 @@ export async function handleStripeWebhook(
         let now = await read();
         if (!now || now.orgId !== first.orgId) return null;
         // One free trial per card (owner, 09-12-2026). Stripe does not enforce it, and the card is known only
-        // after Checkout. A card that had a trial before: this trial ends now and Stripe charges the first
-        // month. If Stripe cannot be reached this throws, the message comes again, and the answer for this
-        // subscription is the same then.
-        if (now.billing.status === "trialing") {
+        // after Checkout. The card of every subscription that has or had a trial is kept, also when the
+        // trial was cancelled before this message came. A card that had a trial before, on a trial that
+        // still runs: the trial ends now and Stripe charges the first month. If Stripe cannot be reached this
+        // throws, the message comes again, and the answer for this subscription is the same then.
+        if (now.billing.trialEnd) {
           const cardHash = trialCardHash(now.subscription);
           if (!cardHash) trial = " trial_card_unknown";
-          else if ((await deps.store.claimTrialCard({ subscriptionId: now.billing.stripeSubscriptionId, cardHash, orgId: now.orgId })) === "repeat") {
+          else if ((await deps.store.claimTrialCard({ subscriptionId: now.billing.stripeSubscriptionId, cardHash, orgId: now.orgId })) === "repeat" && now.billing.status === "trialing") {
             await deps.stripe.endTrial(now.billing.stripeSubscriptionId);
             trial = " trial_card_repeat";
             now = await read();

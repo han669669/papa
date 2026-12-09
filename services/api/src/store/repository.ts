@@ -1000,7 +1000,7 @@ export interface PapaStore {
   ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace">;
   getOrgBilling(orgId: string): Promise<OrgBillingRecord | null>;
   /**
-   * Keeps the card of a subscription that starts with a free trial. "repeat" when another subscription had a
+   * Keeps the card of a subscription that has or had a free trial. "repeat" when another subscription had a
    * trial with this card before, on any workspace. The answer for one subscription never changes, and of two
    * subscriptions with one card at the same moment exactly one is "first".
    */
@@ -4986,14 +4986,20 @@ export class PgPapaStore implements PapaStore {
   async claimTrialCard(input: { subscriptionId: string; cardHash: string; orgId: string }): Promise<"first" | "repeat"> {
     return this.db.transaction(async (tx) => {
       await tx.execute(sql`SELECT set_config('app.stripe_webhook', 'on', true)`);
-      // One at a time for a card, so two subscriptions with one card at the same moment cannot both be first.
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${input.cardHash}, 0))`);
-      const [mine] = await tx.select({ repeat: trialCards.repeat }).from(trialCards).where(eq(trialCards.subscriptionId, input.subscriptionId)).limit(1);
-      if (mine) return mine.repeat ? "repeat" : "first";
-      const others = await tx.select({ id: trialCards.subscriptionId }).from(trialCards).where(eq(trialCards.cardHash, input.cardHash)).limit(1);
-      const repeat = others.length > 0;
-      await tx.insert(trialCards).values({ subscriptionId: input.subscriptionId, cardHash: input.cardHash, orgId: input.orgId, repeat });
-      return repeat ? "repeat" : "first";
+      const kept = async () => (await tx.select({ repeat: trialCards.repeat }).from(trialCards).where(eq(trialCards.subscriptionId, input.subscriptionId)).limit(1))[0];
+      const row = { subscriptionId: input.subscriptionId, cardHash: input.cardHash, orgId: input.orgId };
+      let mine = await kept();
+      if (!mine) {
+        // The database allows one row with repeat = false per card (a unique index). Of two subscriptions with
+        // one card at the same moment the second insert waits for the first, then adds nothing.
+        const first = await tx.insert(trialCards).values({ ...row, repeat: false }).onConflictDoNothing().returning({ repeat: trialCards.repeat });
+        if (first.length > 0) return "first";
+        // The card is taken, or another request kept this subscription a moment ago.
+        await tx.insert(trialCards).values({ ...row, repeat: true }).onConflictDoNothing();
+        mine = await kept();
+      }
+      if (!mine) throw new Error("The trial card was not kept.");
+      return mine.repeat ? "repeat" : "first";
     });
   }
 

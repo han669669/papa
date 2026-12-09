@@ -379,9 +379,10 @@ describe("one free trial per card", () => {
   it("does not end a trial because a second message about the same subscription comes", async () => {
     const { org, stripeSide, post, store, ended } = await setup();
     stripeSide.set("sub_1", subscription(org.id, card("fp_a")));
-    await post(subEvent("evt_1", "customer.subscription.created"));
-    await post(subEvent("evt_2"));
-    await post({ id: "evt_3", type: "checkout.session.completed", livemode: false, data: { object: { object: "checkout.session", id: "cs_1", subscription: "sub_1" } } });
+    expect((await post(subEvent("evt_1", "customer.subscription.created"))).status).toBe(200);
+    expect((await post(subEvent("evt_2"))).status).toBe(200);
+    const checkout = { id: "evt_3", type: "checkout.session.completed", livemode: false, data: { object: { object: "checkout.session", id: "cs_1", subscription: "sub_1" } } };
+    expect((await post(checkout)).status).toBe(200);
     expect(ended).toEqual([]);
     expect((await store.getOrgBilling(org.id))?.status).toBe("trialing");
   });
@@ -398,20 +399,48 @@ describe("one free trial per card", () => {
   });
 
   it("another card on another workspace gets its trial", async () => {
-    const { org, other, stripeSide, post, ended } = await two();
+    const { org, other, stripeSide, post, store, ended } = await two();
     stripeSide.set("sub_1", subscription(org.id, card("fp_a")));
     stripeSide.set("sub_2", subscription(other.id, { id: "sub_2", customer: "cus_2", ...card("fp_b") }));
-    await post(subEvent("evt_1", "customer.subscription.created"));
-    await post(subEvent("evt_2", "customer.subscription.created", "sub_2"));
+    expect((await post(subEvent("evt_1", "customer.subscription.created"))).status).toBe(200);
+    expect((await post(subEvent("evt_2", "customer.subscription.created", "sub_2"))).status).toBe(200);
     expect(ended).toEqual([]);
+    expect((await store.getOrgBilling(org.id))?.status).toBe("trialing");
+    expect((await store.getOrgBilling(other.id))?.status).toBe("trialing");
   });
 
   it("of two trials with one card at the same moment, exactly one runs", async () => {
+    // The handler's part. The database's part, one first trial per card under any timing, is a unique index
+    // (migration 0022) that the live test proves on the real database.
+    const { org, other, stripeSide, post, store, ended } = await two();
+    stripeSide.set("sub_1", subscription(org.id, card("fp_a")));
+    stripeSide.set("sub_2", subscription(other.id, { id: "sub_2", customer: "cus_2", ...card("fp_a") }));
+    const answers = await Promise.all([post(subEvent("evt_1", "customer.subscription.created")), post(subEvent("evt_2", "customer.subscription.created", "sub_2"))]);
+    expect(answers.map((a) => a.status)).toEqual([200, 200]);
+    expect(ended).toHaveLength(1);
+    expect([(await store.getOrgBilling(org.id))?.status, (await store.getOrgBilling(other.id))?.status].sort()).toEqual(["active", "trialing"]);
+  });
+
+  it("a trial that was cancelled before its first message came still uses up the card", async () => {
+    const { org, other, stripeSide, post, store, ended } = await two();
+    stripeSide.set("sub_1", subscription(org.id, { status: "canceled", ...card("fp_a") }));
+    expect((await post(subEvent("evt_1", "customer.subscription.deleted"))).status).toBe(200);
+    expect(ended).toEqual([]);
+    stripeSide.set("sub_2", subscription(other.id, { id: "sub_2", customer: "cus_2", ...card("fp_a") }));
+    expect((await post(subEvent("evt_2", "customer.subscription.created", "sub_2"))).status).toBe(200);
+    expect(ended).toEqual(["sub_2"]);
+    expect((await store.getOrgBilling(other.id))?.status).toBe("active");
+  });
+
+  it("a repeat card whose trial is over is not ended again", async () => {
     const { org, other, stripeSide, post, ended } = await two();
     stripeSide.set("sub_1", subscription(org.id, card("fp_a")));
     stripeSide.set("sub_2", subscription(other.id, { id: "sub_2", customer: "cus_2", ...card("fp_a") }));
-    await Promise.all([post(subEvent("evt_1", "customer.subscription.created")), post(subEvent("evt_2", "customer.subscription.created", "sub_2"))]);
-    expect(ended).toHaveLength(1);
+    await post(subEvent("evt_1", "customer.subscription.created"));
+    await post(subEvent("evt_2", "customer.subscription.created", "sub_2"));
+    expect((await post(subEvent("evt_3", "customer.subscription.updated", "sub_2"))).status).toBe(200);
+    expect((await post({ id: "evt_4", type: "invoice.paid", livemode: false, data: { object: { object: "invoice", id: "in_1", subscription: "sub_2" } } })).status).toBe(200);
+    expect(ended).toEqual(["sub_2"]);
   });
 
   it("the card is still used after its first trial was cancelled or its workspace was removed for good", async () => {
@@ -445,20 +474,24 @@ describe("one free trial per card", () => {
   });
 
   it("a plan with no trial is never touched, whatever its card", async () => {
-    const { org, other, stripeSide, post, ended } = await two();
+    const { org, other, stripeSide, post, store, ended } = await two();
     stripeSide.set("sub_1", subscription(org.id, card("fp_a")));
     stripeSide.set("sub_2", subscription(other.id, { id: "sub_2", customer: "cus_2", status: "active", trial_end: null, ...card("fp_a") }));
-    await post(subEvent("evt_1", "customer.subscription.created"));
-    await post(subEvent("evt_2", "customer.subscription.created", "sub_2"));
+    expect((await post(subEvent("evt_1", "customer.subscription.created"))).status).toBe(200);
+    expect((await post(subEvent("evt_2", "customer.subscription.created", "sub_2"))).status).toBe(200);
     expect(ended).toEqual([]);
+    expect((await store.getOrgBilling(other.id))?.status).toBe("active");
+    expect((await store.getOrgBilling(org.id))?.status).toBe("trialing");
   });
 
   it("a trial whose card Stripe does not show runs, and is not kept as a card", async () => {
-    const { org, other, stripeSide, post, ended } = await two();
+    const { org, other, stripeSide, post, store, ended } = await two();
     stripeSide.set("sub_1", subscription(org.id));
     stripeSide.set("sub_2", subscription(other.id, { id: "sub_2", customer: "cus_2" }));
-    await post(subEvent("evt_1", "customer.subscription.created"));
-    await post(subEvent("evt_2", "customer.subscription.created", "sub_2"));
+    expect((await post(subEvent("evt_1", "customer.subscription.created"))).status).toBe(200);
+    expect((await post(subEvent("evt_2", "customer.subscription.created", "sub_2"))).status).toBe(200);
     expect(ended).toEqual([]);
+    expect((await store.getOrgBilling(org.id))?.status).toBe("trialing");
+    expect((await store.getOrgBilling(other.id))?.status).toBe("trialing");
   });
 });

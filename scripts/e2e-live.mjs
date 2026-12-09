@@ -730,24 +730,34 @@ try {
     // The row stays: the app's database user can add to this table and read it, never delete.
   });
 
-  await step("billing: the cards that had a free trial are kept where no workspace can read them", async () => {
+  await step("billing: the cards that had a free trial are kept where no workspace can read them, and a card has one first trial", async () => {
     if (STACK !== "PapaDevStack") return { skipped: "sandbox only" };
-    // A made-up subscription and card hash: the table takes rows only from the route for Stripe's messages.
-    const sub = `sub_e2e${randomBytes(12).toString("hex")}`;
-    const values = [["sub", sub], ["hash", createHmac("sha256", "e2e").update(sub).digest("hex")], ["org", randomUUID()]];
-    const add = "INSERT INTO trial_cards (subscription_id, card_hash, org_id, repeat) VALUES (:sub, :hash, :org::uuid, false)";
-    let refused = false;
-    try {
-      inDb("app.org_id", orgId, add, values);
-    } catch {
-      refused = true;
+    // Made-up rows that no real card can match. One fixed row is kept for every run, since the app's database
+    // user can add to this table and read it, never change or delete; every other insert here must fail.
+    const hash = sha256("papa e2e: not a card");
+    const add = (repeat) => `INSERT INTO trial_cards (subscription_id, card_hash, org_id, repeat) VALUES (:sub, :hash, :org::uuid, ${repeat})`;
+    const row = (sub, org = orgId) => [["sub", sub], ["hash", hash], ["org", org]];
+    const fails = (setting, value, statement, values) => {
+      try {
+        inDb(setting, value, statement, values);
+        return false;
+      } catch {
+        return true;
+      }
+    };
+    const other = `sub_e2e${randomBytes(12).toString("hex")}`;
+    // A workspace cannot add a row, also not one that names itself.
+    expect(fails("app.org_id", orgId, add(false), row(other)), "a workspace can add a trial card");
+    inDb("app.stripe_webhook", "on", `${add(false)} ON CONFLICT DO NOTHING`, row("sub_e2ekept"));
+    // The database allows one first trial per card: a second subscription with the same card cannot be a first one.
+    expect(fails("app.stripe_webhook", "on", add(false), row(other)), "one card can have two first trials");
+    const find = "SELECT org_id::text FROM trial_cards WHERE subscription_id = 'sub_e2ekept' AND card_hash = :hash";
+    const kept = inDb("app.stripe_webhook", "on", find, [["hash", hash]]);
+    expect(kept.length === 1, "the route for Stripe's messages cannot read its own row");
+    // The workspace the row names cannot read it, and this run's workspace cannot either.
+    for (const org of [kept[0][0].stringValue, orgId]) {
+      expect(inDb("app.org_id", org, find, [["hash", hash]]).length === 0, "a workspace can read the trial cards");
     }
-    expect(refused, "a workspace can add a trial card");
-    inDb("app.stripe_webhook", "on", add, values);
-    const find = "SELECT repeat FROM trial_cards WHERE subscription_id = :sub";
-    expect(inDb("app.stripe_webhook", "on", find, [["sub", sub]]).length === 1, "the route for Stripe's messages cannot read its own row");
-    expect(inDb("app.org_id", orgId, find, [["sub", sub]]).length === 0, "a workspace can read the trial cards");
-    // The row stays: the app's database user can add to this table and read it, never change or delete.
   });
 
   await step("billing: the Owner is sent to Stripe's Checkout in the sandbox, a second press ends the first, and no plan is given", async () => {
