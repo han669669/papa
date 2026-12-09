@@ -737,22 +737,34 @@ try {
     const buy = (plan) => rest(webToken, `/v1/orgs/${orgId}/billing/checkout`, { method: "POST", body: JSON.stringify({ plan }) });
     const bad = await buy("house");
     expect(bad.status === 400, `an unknown plan gave ${bad.status}`);
-    const first = await buy("solo");
-    expect(first.status === 200, `Checkout gave ${first.status}`);
-    const firstUrl = (await first.json()).url;
-    expect(new URL(firstUrl).hostname === "checkout.stripe.com", "the address is not Stripe's Checkout");
-    const setupRow = () => inDb("app.org_id", orgId, "SELECT stripe_customer_id, checkout_session_id FROM org_billing_setup WHERE org_id = :org::uuid", [["org", orgId]]);
-    const [[customer, firstSession]] = setupRow().map((r) => r.map((f) => f.stringValue));
-    const second = await buy("team");
-    expect(second.status === 200, `a second Checkout gave ${second.status}`);
-    const [[sameCustomer, secondSession]] = setupRow().map((r) => r.map((f) => f.stringValue));
-    expect(sameCustomer === customer && secondSession !== firstSession, "a second press made a new customer or kept the old Checkout");
-
-    // Read Stripe itself with the sandbox key: the first Checkout is ended, the second is open and names this workspace.
     const key = aws("secretsmanager", "get-secret-value", "--secret-id", "STRIPE_PAPA_SANDBOX_SECRET_KEY").SecretString.trim();
     expect(key.startsWith("sk_test_"), "the key is not a sandbox key");
-    const stripe = async (method, path) => (await fetch(`https://api.stripe.com/v1/${path}`, { method, headers: { authorization: `Bearer ${key}` } })).json();
+    const stripe = async (method, path) => {
+      const res = await fetch(`https://api.stripe.com/v1/${path}`, { method, headers: { authorization: `Bearer ${key}` } });
+      return { status: res.status, ...(await res.json()) };
+    };
+    const setupRow = () =>
+      inDb("app.org_id", orgId, "SELECT stripe_customer_id, checkout_session_id FROM org_billing_setup WHERE org_id = :org::uuid", [["org", orgId]]).map((r) => r.map((f) => f.stringValue))[0] ?? [];
+    const sessions = new Set();
+    let customer;
+    const note = () => {
+      const [c, s] = setupRow();
+      customer = c ?? customer;
+      if (s) sessions.add(s);
+      return [c, s];
+    };
     try {
+      const first = await buy("solo");
+      const [, firstSession] = note();
+      expect(first.status === 200, `Checkout gave ${first.status}`);
+      expect(new URL((await first.json()).url).hostname === "checkout.stripe.com", "the address is not Stripe's Checkout");
+      const firstCustomer = customer;
+      const second = await buy("team");
+      const [sameCustomer, secondSession] = note();
+      expect(second.status === 200, `a second Checkout gave ${second.status}`);
+      expect(sameCustomer === firstCustomer && secondSession !== firstSession, "a second press made a new customer or kept the old Checkout");
+
+      // Read Stripe itself with the sandbox key: the first Checkout is ended, the second is open and names this workspace.
       const [one, two] = [await stripe("GET", `checkout/sessions/${firstSession}`), await stripe("GET", `checkout/sessions/${secondSession}`)];
       expect(one.status === "expired" && two.status === "open", `the Checkouts are ${one.status} and ${two.status}`);
       expect(two.livemode === false && two.mode === "subscription" && two.client_reference_id === orgId, "the Checkout is not a sandbox subscription of this workspace");
@@ -763,9 +775,17 @@ try {
       const portal = await rest(webToken, `/v1/orgs/${orgId}/billing/portal`, { method: "POST" });
       expect(portal.status === 409, `Stripe's page gave ${portal.status}`);
     } finally {
-      // Leave nothing in the sandbox: end the open Checkout and delete the test customer.
-      await stripe("POST", `checkout/sessions/${secondSession}/expire`);
-      await stripe("DELETE", `customers/${customer}`);
+      // Leave nothing in the sandbox: end each Checkout that is still open and delete the test customer.
+      note();
+      const left = [];
+      for (const id of sessions) {
+        const now = await stripe("GET", `checkout/sessions/${id}`);
+        if (now.status !== "open") continue;
+        const ended = await stripe("POST", `checkout/sessions/${id}/expire`);
+        if (ended.status !== "expired") left.push("a Checkout");
+      }
+      if (customer && (await stripe("DELETE", `customers/${customer}`)).deleted !== true) left.push("the customer");
+      expect(left.length === 0, `left in the Stripe sandbox: ${left.join(", ")}`);
     }
   });
 

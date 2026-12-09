@@ -70,7 +70,7 @@ export function BillingReturnPage(props: { orgId: string | null }) {
           <p className="mt-2 text-sm text-muted-foreground">{text}</p>
           {state !== "waiting" && (
             <Button className="mt-6" asChild>
-              <a href="/">{state === "signed_out" ? "Sign in" : "Open workspace"}</a>
+              <a href={state === "signed_out" ? "/sign-in" : "/"}>{state === "signed_out" ? "Sign in" : "Open workspace"}</a>
             </Button>
           )}
         </main>

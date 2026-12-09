@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { OrgBillingInput, OrgBillingRecord, PapaStore } from "../store/repository.js";
 import { STRIPE_API_VERSION } from "./stripe.js";
 
@@ -17,6 +18,11 @@ const ENDED = new Set(["canceled", "incomplete_expired"]);
 const SOLO_TRIAL_DAYS = 30;
 /** Stripe's shortest life for a Checkout is 30 minutes. A short one leaves less time for a second purchase. */
 const CHECKOUT_LIFE_SECONDS = 30 * 60;
+/**
+ * A try that is repeated inside this window is the same try to Stripe: it answers the same Checkout again and
+ * makes no second one. So a Checkout lives 30 to 40 minutes.
+ */
+const SAME_TRY_SECONDS = 10 * 60;
 
 /** Stripe no longer has the customer: the person asked Stripe to delete their data. */
 export class StripeCustomerGoneError extends Error {
@@ -27,7 +33,8 @@ export class StripeCustomerGoneError extends Error {
 }
 
 export interface StripeBilling {
-  createCustomer(input: { orgId: string; name: string }): Promise<string>;
+  /** `idempotencyKey`: Stripe makes one object for one key, however often the call is repeated in 24 hours. */
+  createCustomer(input: { orgId: string; name: string; idempotencyKey: string }): Promise<string>;
   createCheckoutSession(input: {
     orgId: string;
     customerId: string;
@@ -37,6 +44,7 @@ export interface StripeBilling {
     cancelUrl: string;
     /** Seconds since 1970. */
     expiresAt: number;
+    idempotencyKey: string;
   }): Promise<{ id: string; url: string; expiresAt: number }>;
   /** Ends an open Checkout. "complete" when it was paid already and cannot be ended. */
   closeCheckoutSession(id: string): Promise<"expired" | "complete">;
@@ -50,7 +58,9 @@ export interface BillingConfig {
 
 type Store = Pick<PapaStore, "withOrgBillingLock">;
 
-export type CheckoutAnswer = { ok: true; url: string } | { ok: false; error: "plan_exists" | "checkout_in_progress" | "forbidden" };
+export type CheckoutAnswer = { ok: true; url: string } | { ok: false; error: "plan_exists" | "checkout_in_progress" | "forbidden" | "try_again" };
+
+const keyOf = (...parts: Array<string | number>) => `papa_${createHash("sha256").update(parts.join("|")).digest("hex").slice(0, 48)}`;
 
 /** What a person of the workspace may see of the plan. No Stripe id. */
 export function publicBilling(billing: OrgBillingRecord | null) {
@@ -76,25 +86,39 @@ export async function startCheckout(
     if (setup?.checkoutSessionId && (await stripe.closeCheckoutSession(setup.checkoutSessionId)) === "complete") {
       return { answer: { ok: false, error: "checkout_in_progress" } };
     }
+    // Free days once for a workspace: one that had any plan before gets none.
+    const trialDays = input.plan === "solo" && !billing ? SOLO_TRIAL_DAYS : 0;
+    // Every key below is the same when a try is repeated because its answer was lost (a timeout, a failed save),
+    // and new when the workspace's state moved on. So a lost answer never leaves a second customer or Checkout.
+    const window = Math.floor(nowSeconds / SAME_TRY_SECONDS);
+    const after = [billing?.stripeSubscriptionId ?? "no plan", setup?.checkoutSessionId ?? "no checkout"];
     const session = (customerId: string) =>
       stripe.createCheckoutSession({
         orgId: input.orgId,
         customerId,
         plan: input.plan,
-        // Free days once for a workspace: one that had any plan before gets none.
-        trialDays: input.plan === "solo" && !billing ? SOLO_TRIAL_DAYS : 0,
+        trialDays,
         successUrl: `${base}/billing/return?workspace=${input.orgId}`,
         cancelUrl: `${base}/`,
-        expiresAt: nowSeconds + CHECKOUT_LIFE_SECONDS,
+        expiresAt: (window + 1) * SAME_TRY_SECONDS + CHECKOUT_LIFE_SECONDS,
+        idempotencyKey: keyOf("checkout", input.orgId, customerId, input.plan, trialDays, window, ...after),
       });
-    let customerId = setup?.stripeCustomerId ?? (await stripe.createCustomer({ orgId: input.orgId, name: input.orgName }));
+    const customer = (replaces: string) =>
+      stripe.createCustomer({ orgId: input.orgId, name: input.orgName, idempotencyKey: keyOf("customer", input.orgId, replaces) });
+    let customerId = setup?.stripeCustomerId ?? (await customer("first"));
     let made;
     try {
-      made = await session(customerId);
+      try {
+        made = await session(customerId);
+      } catch (err) {
+        if (!(err instanceof StripeCustomerGoneError)) throw err;
+        customerId = await customer(customerId);
+        made = await session(customerId);
+      }
     } catch (err) {
-      if (!(err instanceof StripeCustomerGoneError)) throw err;
-      customerId = await stripe.createCustomer({ orgId: input.orgId, name: input.orgName });
-      made = await session(customerId);
+      console.error("stripe_checkout_failed", err instanceof Error ? err.name : "unknown");
+      // The customer is kept, so the next try uses the same one. The old Checkout is ended: forget it.
+      return { answer: { ok: false, error: "try_again" }, setup: { stripeCustomerId: customerId, checkoutSessionId: null, checkoutExpiresAt: null } };
     }
     return {
       answer: { ok: true, url: made.url },
@@ -123,7 +147,7 @@ export async function openPortal(
 /** Talks to Stripe with the stage's secret key. An answer of Stripe is never logged: it can name the customer. */
 export function createStripeBilling(secretKey: () => Promise<string>): StripeBilling {
   const priceIds = new Map<string, string>();
-  async function call(method: "GET" | "POST", path: string, params: Array<[string, string]> = []) {
+  async function call(method: "GET" | "POST", path: string, params: Array<[string, string]> = [], idempotencyKey?: string) {
     const query = new URLSearchParams(params).toString();
     const res = await fetch(`https://api.stripe.com/v1/${path}${method === "GET" && query ? `?${query}` : ""}`, {
       method,
@@ -131,6 +155,7 @@ export function createStripeBilling(secretKey: () => Promise<string>): StripeBil
         Authorization: `Bearer ${await secretKey()}`,
         "Stripe-Version": STRIPE_API_VERSION,
         ...(method === "POST" ? { "Content-Type": "application/x-www-form-urlencoded" } : {}),
+        ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
       },
       body: method === "POST" ? query : undefined,
       signal: AbortSignal.timeout(15_000),
@@ -153,8 +178,8 @@ export function createStripeBilling(secretKey: () => Promise<string>): StripeBil
   }
 
   return {
-    async createCustomer({ orgId, name }) {
-      const res = await call("POST", "customers", [["name", name.slice(0, 200)], ["metadata[papa_org_id]", orgId]]);
+    async createCustomer({ orgId, name, idempotencyKey }) {
+      const res = await call("POST", "customers", [["name", name.slice(0, 200)], ["metadata[papa_org_id]", orgId]], idempotencyKey);
       if (!res.ok || typeof res.body?.id !== "string") throw fail("a customer", res.status);
       return res.body.id;
     },
@@ -176,7 +201,7 @@ export function createStripeBilling(secretKey: () => Promise<string>): StripeBil
       if (input.trialDays > 0) {
         params.push(["subscription_data[trial_period_days]", String(input.trialDays)], ["payment_method_collection", "always"]);
       }
-      const res = await call("POST", "checkout/sessions", params);
+      const res = await call("POST", "checkout/sessions", params, input.idempotencyKey);
       if (!res.ok && errorOf(res.body).code === "resource_missing" && errorOf(res.body).param === "customer") throw new StripeCustomerGoneError();
       const { id, url, expires_at: expiresAt } = res.body ?? {};
       if (!res.ok || typeof id !== "string" || typeof url !== "string" || typeof expiresAt !== "number") throw fail("a Checkout", res.status);

@@ -2245,6 +2245,8 @@ export class MemoryPapaStore implements PapaStore {
     actorSub: string,
     confirmSlug: string,
   ): Promise<{ ok: true; removeAfter: string } | { ok: false; reason: string }> {
+    // A close waits for a purchase or a message of Stripe that is under way, as the row lock does in the database.
+    await this.billingLocks.get(orgId);
     const org = this.orgs.get(orgId);
     if (!org || this.closedOrgs.has(orgId)) return { ok: false, reason: "Organisation not found." };
     if (this.activeRole(orgId, actorSub) !== "owner") return { ok: false, reason: "forbidden" };
@@ -2456,6 +2458,9 @@ export class MemoryPapaStore implements PapaStore {
       if (!this.orgs.has(orgId)) return "unknown_workspace" as const;
       if (!billing) return "kept_as_is" as const;
       this.billing.set(orgId, { ...billing, orgId, updatedAt: new Date().toISOString() });
+      // The Checkout did its work: Stripe's message about its plan is here.
+      const setup = this.billingSetups.get(orgId);
+      if (setup) this.billingSetups.set(orgId, { ...setup, checkoutSessionId: null, checkoutExpiresAt: null });
       return "saved" as const;
     });
     this.billingLocks.set(orgId, run.catch(() => undefined));
@@ -4955,6 +4960,8 @@ export class PgPapaStore implements PapaStore {
         updatedAt: new Date(),
       };
       await tx.insert(orgBilling).values({ orgId, ...values }).onConflictDoUpdate({ target: orgBilling.orgId, set: values });
+      // The Checkout did its work: Stripe's message about its plan is here. A later purchase starts fresh.
+      await tx.update(orgBillingSetup).set({ checkoutSessionId: null, checkoutExpiresAt: null, updatedAt: new Date() }).where(eq(orgBillingSetup.orgId, orgId));
       return "saved";
     });
   }

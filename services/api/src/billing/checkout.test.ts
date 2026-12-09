@@ -14,6 +14,8 @@ import { StripeCustomerGoneError, type StripeBilling } from "./checkout.js";
  * 6. A Checkout was paid and Stripe's message has not come yet: a new Checkout would buy twice.
  * 7. A Stripe id or address leaks to a Member, or to another workspace.
  * 8. The switch is off.
+ * 9. Stripe fails between the customer and the Checkout.
+ * 10. Stripe made the Checkout and its answer is lost before Papa. keeps it.
  */
 
 const NOW = 1_800_000_000_000;
@@ -22,18 +24,33 @@ function fakeStripe() {
   const calls: Array<{ what: string; args: unknown }> = [];
   const sessions = new Map<string, "open" | "complete" | "expired">();
   const gone = new Set<string>();
+  const byKey = new Map<string, unknown>();
+  const keys: string[] = [];
+  const state = { down: false };
   let n = 0;
   const stripe: StripeBilling = {
-    async createCustomer(input) {
+    // As Stripe does: one object for one key.
+    async createCustomer({ idempotencyKey, ...input }) {
       calls.push({ what: "customer", args: input });
-      return `cus_${++n}`;
+      keys.push(idempotencyKey);
+      const kept = byKey.get(idempotencyKey) as string | undefined;
+      if (kept) return kept;
+      const id = `cus_${++n}`;
+      byKey.set(idempotencyKey, id);
+      return id;
     },
-    async createCheckoutSession(input) {
+    async createCheckoutSession({ idempotencyKey, ...input }) {
       calls.push({ what: "session", args: input });
+      keys.push(idempotencyKey);
       if (gone.has(input.customerId)) throw new StripeCustomerGoneError();
+      if (state.down) throw new Error("Stripe is down");
+      const kept = byKey.get(idempotencyKey) as { id: string; url: string; expiresAt: number } | undefined;
+      if (kept) return kept;
       const id = `cs_${++n}`;
       sessions.set(id, "open");
-      return { id, url: `https://checkout.stripe.test/${id}`, expiresAt: Math.floor(NOW / 1000) + 1800 };
+      const made = { id, url: `https://checkout.stripe.test/${id}`, expiresAt: input.expiresAt };
+      byKey.set(idempotencyKey, made);
+      return made;
     },
     async closeCheckoutSession(id) {
       calls.push({ what: "close", args: id });
@@ -47,10 +64,11 @@ function fakeStripe() {
       return "https://billing.stripe.test/p/session";
     },
   };
-  return { stripe, calls, sessions, gone };
+  return { stripe, calls, sessions, gone, keys, state };
 }
 
-async function setup(options: { off?: boolean; mfa?: boolean } = {}) {
+async function setup(options: { off?: boolean; mfa?: boolean; saveFails?: boolean } = {}) {
+  const mails: Array<{ kind: string; code?: string }> = [];
   const store = new MemoryPapaStore(createTestEnvelopeVault());
   const org = await store.createOrg("owner", "owner@example.test", { name: "Fizz", slug: "fizz" });
   const other = await store.createOrg("stranger", "stranger@example.test", { name: "Pop", slug: "pop" });
@@ -61,17 +79,35 @@ async function setup(options: { off?: boolean; mfa?: boolean } = {}) {
     store,
     webAppUrl: "https://app.example.test",
     verifyToken: async (t) => ({ sub: t, scope: "papa/org", clientId: "web" }),
+    webClientId: "web",
     hasMfa: options.mfa ? async () => false : undefined,
+    mfaRecovery: {
+      findUserSub: async () => null,
+      switchOff: async () => undefined,
+      findEmail: async () => "owner@example.test",
+      lockOutStrangers: async () => true,
+    },
+    sendMfaMail: async (mail) => {
+      mails.push(mail as { kind: string; code?: string });
+      return true;
+    },
     billing: options.off ? undefined : { stripe: fake.stripe, now: () => NOW },
   });
+  const device: { token?: string } = {};
   const call = (method: string, path: string, who: string | null, body?: unknown) =>
-    app.request(`https://api.example.test/v1/orgs/${path}`, {
+    app.request(`https://api.example.test/v1/${path.startsWith("security/") ? "" : "orgs/"}${path}`, {
       method,
-      headers: { "content-type": "application/json", ...(who ? { authorization: `Bearer ${who}` } : {}) },
+      headers: { "content-type": "application/json", ...(who ? { authorization: `Bearer ${who}` } : {}), ...(device.token ? { "x-papa-device": device.token } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   const buy = (plan: unknown = "solo", who: string | null = "owner", orgId = org.id) => call("POST", `${orgId}/billing/checkout`, who, { plan });
-  return { store, org, other, app, call, buy, ...fake };
+    /** The Owner asks for the email code, types it, and the device is proved. */
+  const proveDevice = async () => {
+    await call("POST", "security/email-code", "owner");
+    const res = await call("POST", "security/email-code/verify", "owner", { code: mails.at(-1)!.code });
+    device.token = ((await res.json()) as { deviceToken: string }).deviceToken;
+  };
+  return { store, org, other, app, call, buy, proveDevice, ...fake };
 }
 
 const plan = (over: Partial<OrgBillingInput> = {}): OrgBillingInput => ({
@@ -106,7 +142,7 @@ describe("POST /v1/orgs/:orgId/billing/checkout", () => {
           trialDays: 30,
           successUrl: `https://app.example.test/billing/return?workspace=${t.org.id}`,
           cancelUrl: "https://app.example.test/",
-          expiresAt: Math.floor(NOW / 1000) + 1800,
+          expiresAt: Math.floor(NOW / 1000) + 600 + 1800,
         },
       },
     ]);
@@ -132,6 +168,9 @@ describe("POST /v1/orgs/:orgId/billing/checkout", () => {
     expect(refused.status).toBe(403);
     expect(await errorOf(refused)).toBe("email_code_required");
     expect(t.calls).toEqual([]);
+    // With the email code typed, the same Owner gets through.
+    await t.proveDevice();
+    expect((await t.buy("solo", "owner")).status).toBe(200);
   });
 
   it("refuses a plan Papa. does not sell", async () => {
@@ -169,10 +208,12 @@ describe("POST /v1/orgs/:orgId/billing/checkout", () => {
   });
 
   it("3. a workspace that had a plan before gets no free days again", async () => {
-    const t = await setup();
-    await save(t, plan({ status: "canceled" }));
-    expect((await t.buy("solo")).status).toBe(200);
-    expect(t.calls.at(-1)).toMatchObject({ what: "session", args: { plan: "solo", trialDays: 0 } });
+    for (const status of ["canceled", "incomplete_expired"]) {
+      const t = await setup();
+      await save(t, plan({ status }));
+      expect((await t.buy("solo")).status, status).toBe(200);
+      expect(t.calls.at(-1)).toMatchObject({ what: "session", args: { plan: "solo", trialDays: 0 } });
+    }
   });
 
   it("4. the workspace comes from the address the Owner is checked for, never from the body", async () => {
@@ -200,6 +241,54 @@ describe("POST /v1/orgs/:orgId/billing/checkout", () => {
     expect(res.status).toBe(409);
     expect(await errorOf(res)).toBe("checkout_in_progress");
     expect(t.calls.filter((c) => c.what === "session")).toHaveLength(1);
+  });
+
+  it("6. a workspace whose plan ended can buy again: Stripe's message cleared the paid Checkout", async () => {
+    const t = await setup();
+    await t.buy("solo");
+    t.sessions.set("cs_2", "complete");
+    await save(t, plan({ status: "trialing" }), "evt_made");
+    expect(await errorOf(await t.buy("solo"))).toBe("plan_exists");
+    await save(t, plan({ status: "canceled" }), "evt_ended");
+    const res = await t.buy("team");
+    expect(res.status).toBe(200);
+    expect(t.calls.filter((c) => c.what === "close")).toEqual([]);
+  });
+
+  it("9. Stripe fails after the customer is made: the next try uses the same customer", async () => {
+    const t = await setup();
+    t.state.down = true;
+    const failed = await t.buy("solo");
+    expect(failed.status).toBe(502);
+    expect(await errorOf(failed)).toBe("try_again");
+    t.state.down = false;
+    expect((await t.buy("solo")).status).toBe(200);
+    expect(t.calls.filter((c) => c.what === "customer")).toHaveLength(1);
+    expect(t.calls.at(-1)).toMatchObject({ what: "session", args: { customerId: "cus_1" } });
+  });
+
+  it("10. the answer is lost before Papa. keeps it: the same try again gets the same customer and Checkout", async () => {
+    const t = await setup();
+    const real = t.store.withOrgBillingLock.bind(t.store);
+    let lose = true;
+    // The save fails after Stripe answered, as when the database drops the transaction.
+    t.store.withOrgBillingLock = (async (orgId: string, fn: Parameters<typeof real>[1]) =>
+      real(orgId, async (state) => {
+        const out = await fn(state);
+        if (lose) throw new Error("the save failed");
+        return out;
+      })) as typeof t.store.withOrgBillingLock;
+    expect((await t.buy("solo")).status).toBe(500);
+    lose = false;
+    const res = await t.buy("solo");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ url: "https://checkout.stripe.test/cs_2" });
+    expect(t.sessions.size).toBe(1);
+    expect(t.keys[0]).toBe(t.keys[2]);
+    expect(t.keys[1]).toBe(t.keys[3]);
+    // A new press after that is a new try: the kept Checkout is ended and a new one is made.
+    expect(await (await t.buy("solo")).json()).toEqual({ url: "https://checkout.stripe.test/cs_3" });
+    expect(t.sessions.get("cs_2")).toBe("expired");
   });
 
   it("a closed workspace cannot buy", async () => {
@@ -232,6 +321,8 @@ describe("POST /v1/orgs/:orgId/billing/portal", () => {
     const t = await setup({ mfa: true });
     await save(t, plan());
     expect(await errorOf(await t.call("POST", `${t.org.id}/billing/portal`, "owner"))).toBe("email_code_required");
+    await t.proveDevice();
+    expect((await t.call("POST", `${t.org.id}/billing/portal`, "owner")).status).toBe(200);
   });
 
   it("answers 409 for a workspace that never had a plan, or whose customer Stripe deleted", async () => {

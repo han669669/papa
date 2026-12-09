@@ -1457,6 +1457,7 @@ export function createApp(config: AppConfig) {
     const answer = await startCheckout({ store: store!, billing: config.billing, webAppUrl: config.webAppUrl }, { orgId: member.orgId, orgName: org.name, plan });
     if (answer.ok) return c.json({ url: answer.url });
     if (answer.error === "forbidden") return c.json({ error: "forbidden" }, 403);
+    if (answer.error === "try_again") return c.json({ error: "try_again", message: "Stripe did not answer. Try again." }, 502);
     const message = answer.error === "plan_exists" ? "This workspace has a plan." : "A payment for this workspace is being confirmed. Try again in a few minutes.";
     return c.json({ error: answer.error, message }, 409);
   });
