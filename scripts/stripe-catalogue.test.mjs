@@ -1,0 +1,117 @@
+import { describe, expect, it } from "vitest";
+import { CATALOGUE, keyMode, plan } from "./stripe-catalogue.mjs";
+
+const product = (item, over = {}) => ({
+  id: `prod_${item.key}`,
+  name: item.name,
+  active: true,
+  tax_code: "txcd_10103001",
+  metadata: { papa_catalogue: item.key },
+  ...over,
+});
+const price = (item, over = {}) => ({
+  id: `price_${item.key}`,
+  lookup_key: item.lookupKey,
+  active: true,
+  currency: "usd",
+  unit_amount: item.amount,
+  tax_behavior: "exclusive",
+  recurring: { interval: "month", interval_count: 1, usage_type: "licensed" },
+  product: `prod_${item.key}`,
+  ...over,
+});
+const full = () => ({ products: CATALOGUE.map((i) => product(i)), prices: CATALOGUE.map((i) => price(i)) });
+
+describe("the Stripe catalogue", () => {
+  it("is Solo, Team, Agency and the extra brand, monthly, at the prices on the site", () => {
+    expect(CATALOGUE.map((i) => [i.name, i.amount])).toEqual([
+      ["Solo", 4900],
+      ["Team", 12900],
+      ["Agency", 29900],
+      ["Extra brand", 2500],
+    ]);
+    expect(new Set(CATALOGUE.map((i) => i.lookupKey)).size).toBe(4);
+  });
+
+  it("an empty account gets 4 products and 4 prices", () => {
+    const { actions, conflicts } = plan({ products: [], prices: [] });
+    expect(conflicts).toEqual([]);
+    expect(actions.map((a) => a.type)).toEqual(Array(4).fill(["create-product", "create-price"]).flat());
+  });
+
+  it("a complete account gets nothing, so a second run changes nothing", () => {
+    expect(plan(full())).toEqual({ actions: [], conflicts: [] });
+  });
+
+  it("only the missing price is made when its product exists", () => {
+    const state = full();
+    state.prices = state.prices.filter((p) => p.lookup_key !== CATALOGUE[1].lookupKey);
+    const { actions } = plan(state);
+    expect(actions).toEqual([expect.objectContaining({ type: "create-price", key: "team", product: "prod_team" })]);
+  });
+
+  it("a product with another name or tax code is corrected, never made twice", () => {
+    const state = full();
+    state.products[0] = product(CATALOGUE[0], { name: "Solo plan", tax_code: "txcd_99999999" });
+    const { actions, conflicts } = plan(state);
+    expect(conflicts).toEqual([]);
+    expect(actions).toEqual([
+      expect.objectContaining({ type: "update-product", key: "solo", fields: { name: "Solo", tax_code: "txcd_10103001" } }),
+    ]);
+  });
+
+  it.each([
+    ["another amount", { unit_amount: 5900 }],
+    ["another currency", { currency: "sgd" }],
+    ["a yearly interval", { recurring: { interval: "year", interval_count: 1, usage_type: "licensed" } }],
+    ["tax inside the price", { tax_behavior: "inclusive" }],
+    ["an archived price", { active: false }],
+    ["a product outside the catalogue", { product: "prod_other" }],
+  ])("a price with the right lookup key but %s is a conflict, and nothing is changed", (_name, over) => {
+    const state = full();
+    state.prices[0] = price(CATALOGUE[0], over);
+    const { actions, conflicts } = plan(state);
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0]).toContain("Solo");
+    expect(actions).toEqual([]);
+  });
+
+  it("an archived catalogue product is a conflict", () => {
+    const state = full();
+    state.products[2] = product(CATALOGUE[2], { active: false });
+    expect(plan(state).conflicts).toHaveLength(1);
+  });
+
+  it("two products with the same catalogue mark are a conflict", () => {
+    const state = full();
+    state.products.push(product(CATALOGUE[3], { id: "prod_twin" }));
+    expect(plan(state).conflicts).toHaveLength(1);
+  });
+
+  it("a product with the same name but no catalogue mark is left alone", () => {
+    const { actions } = plan({ products: [{ id: "prod_old", name: "Solo", active: true, metadata: {} }], prices: [] });
+    expect(actions.filter((a) => a.type === "create-product")).toHaveLength(4);
+  });
+});
+
+describe("the key", () => {
+  const key = (prefix) => `${prefix}_${"x".repeat(24)}`;
+  it("a sandbox key runs", () => {
+    expect(keyMode(key("sk_test"), { live: false })).toEqual({ ok: true, live: false });
+    expect(keyMode(key("rk_test"), { live: false })).toEqual({ ok: true, live: false });
+  });
+  it("a live key is refused without --live", () => {
+    expect(keyMode(key("rk_live"), { live: false }).ok).toBe(false);
+  });
+  it("a full live secret key is refused even with --live; only a restricted key runs", () => {
+    expect(keyMode(key("sk_live"), { live: true }).ok).toBe(false);
+    expect(keyMode(key("rk_live"), { live: true })).toEqual({ ok: true, live: true });
+  });
+  it("--live with a sandbox key is refused, so the flag never hides which account runs", () => {
+    expect(keyMode(key("sk_test"), { live: true }).ok).toBe(false);
+  });
+  it("no key or something else is refused", () => {
+    expect(keyMode(undefined, { live: false }).ok).toBe(false);
+    expect(keyMode("pk_test_abc", { live: false }).ok).toBe(false);
+  });
+});
