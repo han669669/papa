@@ -9,6 +9,8 @@ import { isRemovalEvent, removeExpiredDeletedItems, removeExpiredOrgs } from "./
 import { createCognitoMfaChecker, createCognitoMfaRecovery } from "./auth/mfa.js";
 import { createKmsOAuthSealer } from "./auth/oauth.js";
 import { createAppClientReader } from "./auth/app-clients.js";
+import { createSecretReader } from "./billing/secrets.js";
+import { createStripeSubscriptionReader } from "./billing/stripe.js";
 import { createSesInviteMailer, createSesMfaMailer } from "./providers/mail.js";
 import { createDataApiDb } from "./db/rls.js";
 import { createAwsKmsVault } from "./security/kms-vault.js";
@@ -29,6 +31,8 @@ const mailConfigurationSet = process.env.MAIL_CONFIGURATION_SET;
 const webAppUrl = process.env.WEB_APP_URL;
 const mcpAppClientsParameter = process.env.MCP_APP_CLIENTS_PARAMETER;
 const cognitoDomainUrl = process.env.COGNITO_DOMAIN_URL;
+const stripeSecretKeyName = process.env.STRIPE_SECRET_KEY_NAME;
+const stripeWebhookSecretName = process.env.STRIPE_WEBHOOK_SECRET_NAME;
 
 const sfn = renderStateMachineArn ? new SFNClient({ region }) : undefined;
 const sqs = renderQueueUrl || searchIndexQueueUrl ? new SQSClient({ region }) : undefined;
@@ -69,6 +73,13 @@ const config: Parameters<typeof createApp>[0] = {
       : undefined,
   store,
   webAppUrl,
+  stripe:
+    stripeSecretKeyName && stripeWebhookSecretName
+      ? {
+          webhookSecret: createSecretReader({ region, secretName: stripeWebhookSecretName }),
+          fetchSubscription: createStripeSubscriptionReader(createSecretReader({ region, secretName: stripeSecretKeyName })),
+        }
+      : undefined,
   sendInviteMail:
     // No configuration set, no mail: the set is what suppresses bounced addresses and needs TLS.
     mailFromAddress && mailConfigurationSet && webAppUrl

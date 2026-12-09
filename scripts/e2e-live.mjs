@@ -705,6 +705,29 @@ try {
     expect(none.status === 401 && forged.status === 401, `got ${none.status} and ${forged.status}`);
   });
 
+  await step("billing: Stripe's route refuses a message with no signature or a wrong one, takes a signed one once, and keeps only its id and type", async () => {
+    const url = `${API}/v1/stripe/webhook`;
+    const id = `evt_e2e${randomBytes(12).toString("hex")}`;
+    const body = JSON.stringify({ id, type: "papa.e2e", livemode: false, data: { object: { object: "customer", id: "cus_e2e" } } });
+    const at = Math.floor(Date.now() / 1000);
+    const post = (signature) => fetch(url, { method: "POST", body, headers: signature ? { "stripe-signature": signature } : {} });
+    const none = await post();
+    const wrong = await post(`t=${at},v1=${"a".repeat(64)}`);
+    expect(none.status === 400 && wrong.status === 400, `no signature gave ${none.status}, a wrong one ${wrong.status}`);
+    const secret = aws("secretsmanager", "get-secret-value", "--secret-id", "STRIPE_PAPA_SANDBOX_WEBHOOK_SECRET").SecretString.trim();
+    const signature = `t=${at},v1=${createHmac("sha256", secret).update(`${at}.${body}`).digest("hex")}`;
+    const first = await post(signature);
+    const again = await post(signature);
+    expect(first.status === 200 && again.status === 200, `a signed message gave ${first.status}, then ${again.status}`);
+    const find = "SELECT type FROM stripe_events WHERE event_id = :id";
+    const kept = inDb("app.stripe_webhook", "on", find, [["id", id]]);
+    expect(kept.length === 1 && kept[0][0].stringValue === "papa.e2e", `the message is kept ${kept.length} times`);
+    // A request of a workspace cannot see the table.
+    const asWorkspace = inDb("app.org_id", randomUUID(), find, [["id", id]]);
+    expect(asWorkspace.length === 0, "a workspace can read Stripe's messages");
+    inDb("app.stripe_webhook", "on", "DELETE FROM stripe_events WHERE event_id = :id", [["id", id]]);
+  });
+
   await step("mcp: no token gets 401 with a resource-metadata challenge", async () => {
     const res = await mcp(null, null, { jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
     expect(res.status === 401, `status ${res.status}`);

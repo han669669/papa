@@ -1,0 +1,168 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+import type { OrgBillingInput, PapaStore } from "../store/repository.js";
+
+/**
+ * Stripe's messages to Papa. (Stripe calls them webhook events).
+ *
+ * The route has no sign-in: the signature is the only door. A message is never trusted for state. It only
+ * names a subscription; Papa. reads that subscription from Stripe and keeps what Stripe says now. So a
+ * message that comes twice, late or in the wrong order ends in the same row.
+ */
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const EVENT_ID = /^evt_[A-Za-z0-9_]{1,250}$/;
+const SUBSCRIPTION_ID = /^sub_[A-Za-z0-9]{1,250}$/;
+const TOLERANCE_SECONDS = 300;
+export const STRIPE_API_VERSION = "2025-11-17.clover";
+
+/** The lookup keys of scripts/stripe-catalogue.mjs. */
+const PLAN_BY_LOOKUP_KEY: Record<string, OrgBillingInput["plan"]> = {
+  papa_solo_monthly_usd: "solo",
+  papa_team_monthly_usd: "team",
+  papa_agency_monthly_usd: "agency",
+};
+const EXTRA_BRAND_LOOKUP_KEY = "papa_extra_brand_monthly_usd";
+
+export interface StripeEvent {
+  id: string;
+  type: string;
+  livemode?: boolean;
+  data?: { object?: Record<string, unknown> };
+}
+
+export interface StripeSubscription {
+  id: string;
+  status: string;
+  customer: string | { id: string };
+  livemode: boolean;
+  cancel_at_period_end: boolean;
+  trial_end: number | null;
+  metadata: Record<string, string>;
+  items: { data: Array<{ quantity?: number; current_period_end: number; price: { lookup_key: string | null } }> };
+}
+
+export interface StripeWebhookConfig {
+  /** The signing secret of this route. */
+  webhookSecret: () => Promise<string>;
+  /** The subscription as Stripe has it now, or null when Stripe has none with this id. */
+  fetchSubscription: (id: string) => Promise<StripeSubscription | null>;
+  now?: () => number;
+}
+
+/** True when Stripe signed exactly these bytes with this secret in the last 5 minutes. */
+export function verifyStripeSignature(rawBody: Uint8Array, header: string | undefined, secret: string, nowMs: number): boolean {
+  if (!header || !secret) return false;
+  let at: number | undefined;
+  const signatures: string[] = [];
+  for (const part of header.split(",")) {
+    const [key, value] = part.trim().split("=", 2);
+    if (key === "t" && value && /^\d{1,12}$/.test(value)) at = Number(value);
+    if (key === "v1" && value && /^[0-9a-f]{64}$/.test(value)) signatures.push(value);
+  }
+  if (at === undefined || signatures.length === 0) return false;
+  if (Math.abs(nowMs / 1000 - at) > TOLERANCE_SECONDS) return false;
+  const expected = createHmac("sha256", secret).update(`${at}.`).update(rawBody).digest();
+  return signatures.some((signature) => timingSafeEqual(expected, Buffer.from(signature, "hex")));
+}
+
+/** The subscription a message is about, or null. The id goes into an address at Stripe, so its shape is checked. */
+export function subscriptionIdOf(event: StripeEvent): string | null {
+  const object = event.data?.object;
+  if (!object) return null;
+  let id: unknown;
+  if (object.object === "subscription") id = object.id;
+  else if (object.object === "checkout.session") id = object.subscription;
+  else if (object.object === "invoice") {
+    const parent = object.parent as { subscription_details?: { subscription?: unknown } } | null | undefined;
+    id = parent?.subscription_details?.subscription ?? object.subscription;
+  }
+  return typeof id === "string" && SUBSCRIPTION_ID.test(id) ? id : null;
+}
+
+/** What Papa. keeps of a subscription, or null when it is not one of Papa.'s plans for a workspace. */
+export function billingFromSubscription(subscription: StripeSubscription): { orgId: string; billing: OrgBillingInput } | null {
+  const orgId = subscription.metadata?.papa_org_id;
+  if (!orgId || !UUID.test(orgId)) return null;
+  const plans = subscription.items.data.filter((item) => PLAN_BY_LOOKUP_KEY[item.price.lookup_key ?? ""]);
+  if (plans.length !== 1) return null;
+  const planItem = plans[0]!;
+  const extra = subscription.items.data.find((item) => item.price.lookup_key === EXTRA_BRAND_LOOKUP_KEY);
+  const customer = typeof subscription.customer === "string" ? subscription.customer : subscription.customer.id;
+  return {
+    orgId: orgId.toLowerCase(),
+    billing: {
+      stripeCustomerId: customer,
+      stripeSubscriptionId: subscription.id,
+      plan: PLAN_BY_LOOKUP_KEY[planItem.price.lookup_key!]!,
+      status: subscription.status,
+      extraBrands: extra?.quantity ?? 0,
+      trialEnd: subscription.trial_end ? new Date(subscription.trial_end * 1000).toISOString() : null,
+      currentPeriodEnd: new Date(planItem.current_period_end * 1000).toISOString(),
+      cancelAtPeriodEnd: subscription.cancel_at_period_end,
+    },
+  };
+}
+
+export type WebhookAnswer = { status: 200; body: { received: true } } | { status: 400; body: { error: "bad_signature" | "bad_event" } };
+
+/**
+ * Handles one message. It throws when Stripe or the database cannot be reached: the route then answers 500
+ * and Stripe sends the message again. The message is kept as handled only after the work is done.
+ */
+export async function handleStripeWebhook(
+  deps: { store: Pick<PapaStore, "hasStripeEvent" | "recordStripeEvent" | "saveOrgBilling">; stripe: StripeWebhookConfig; live: boolean; note?: (line: string) => void },
+  rawBody: Uint8Array,
+  signatureHeader: string | undefined,
+): Promise<WebhookAnswer> {
+  const now = deps.stripe.now?.() ?? Date.now();
+  if (!verifyStripeSignature(rawBody, signatureHeader, await deps.stripe.webhookSecret(), now)) {
+    return { status: 400, body: { error: "bad_signature" } };
+  }
+  let event: StripeEvent;
+  try {
+    event = JSON.parse(new TextDecoder().decode(rawBody)) as StripeEvent;
+  } catch {
+    return { status: 400, body: { error: "bad_event" } };
+  }
+  if (typeof event?.id !== "string" || !EVENT_ID.test(event.id) || typeof event.type !== "string" || event.type.length > 100) {
+    return { status: 400, body: { error: "bad_event" } };
+  }
+  const done: WebhookAnswer = { status: 200, body: { received: true } };
+  const note = (outcome: string) => (deps.note ?? console.log)(`stripe_event ${event.id} ${event.type} ${outcome}`);
+
+  // The sandbox belongs to a11-dev and the live account to production. A message from the other one is not kept.
+  if (Boolean(event.livemode) !== deps.live) {
+    note("wrong_mode");
+    return done;
+  }
+  if (await deps.store.hasStripeEvent(event.id)) {
+    note("repeat");
+    return done;
+  }
+  let outcome = "no_subscription";
+  const subscriptionId = subscriptionIdOf(event);
+  if (subscriptionId) {
+    const subscription = await deps.stripe.fetchSubscription(subscriptionId);
+    const kept = subscription && subscription.livemode === deps.live ? billingFromSubscription(subscription) : null;
+    if (!kept) outcome = "not_ours";
+    else outcome = (await deps.store.saveOrgBilling(kept.orgId, kept.billing)) ? "saved" : "unknown_workspace";
+  }
+  await deps.store.recordStripeEvent(event.id, event.type);
+  note(outcome);
+  return done;
+}
+
+/** Reads a subscription from Stripe with the stage's secret key. */
+export function createStripeSubscriptionReader(secretKey: () => Promise<string>): StripeWebhookConfig["fetchSubscription"] {
+  return async (id) => {
+    if (!SUBSCRIPTION_ID.test(id)) return null;
+    const res = await fetch(`https://api.stripe.com/v1/subscriptions/${id}`, {
+      headers: { Authorization: `Bearer ${await secretKey()}`, "Stripe-Version": STRIPE_API_VERSION },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (res.status === 404) return null;
+    // The answer is not logged: an error body can name the customer.
+    if (!res.ok) throw new Error(`Stripe answered ${res.status} for a subscription.`);
+    return (await res.json()) as StripeSubscription;
+  };
+}

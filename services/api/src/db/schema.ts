@@ -400,3 +400,26 @@ export const deletedItems = pgTable("deleted_items", {
   deletedBy: text("deleted_by").notNull(),
   deletedAt: timestamp("deleted_at", { withTimezone: true }).defaultNow().notNull(),
 });
+
+/** One row per message from Stripe that Papa. has handled. No workspace: the policy reads app.stripe_webhook. */
+export const stripeEvents = pgTable("stripe_events", {
+  eventId: text("event_id").primaryKey(),
+  type: text("type").notNull(),
+  receivedAt: timestamp("received_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+/** The plan of a workspace as Stripe had it at the last message. See 0020_billing.sql. */
+export const orgBilling = pgTable("org_billing", {
+  orgId: uuid("org_id")
+    .primaryKey()
+    .references(() => organisations.id, { onDelete: "cascade" }),
+  stripeCustomerId: text("stripe_customer_id").notNull(),
+  stripeSubscriptionId: text("stripe_subscription_id").notNull(),
+  plan: text("plan").notNull(),
+  status: text("status").notNull(),
+  extraBrands: integer("extra_brands").notNull().default(0),
+  trialEnd: timestamp("trial_end", { withTimezone: true }),
+  currentPeriodEnd: timestamp("current_period_end", { withTimezone: true }).notNull(),
+  cancelAtPeriodEnd: boolean("cancel_at_period_end").notNull().default(false),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});

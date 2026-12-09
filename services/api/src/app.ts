@@ -56,6 +56,7 @@ import {
   type MfaRecovery,
 } from "./auth/mfa.js";
 import { appLinkOf, appOfRequest, mountOAuthLayer, type OAuthLayerConfig } from "./auth/oauth.js";
+import { handleStripeWebhook, type StripeWebhookConfig } from "./billing/stripe.js";
 import { handleMcpMessage } from "./mcp/server.js";
 import type { InviteMailer, MfaMailer } from "./providers/mail.js";
 import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
@@ -75,6 +76,8 @@ import {
   type ProductionDeps,
 } from "./services/production.js";
 
+/** Stripe's largest message is well under this. */
+const STRIPE_WEBHOOK_MAX_BYTES = 512 * 1024;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** `audience` is set when the client asked for a token for one address (OAuth resource binding). */
@@ -153,6 +156,8 @@ export interface AppConfig {
   undoLinkAnswerMs?: number;
   /** Address of the workspace app, with no slash at the end. The link in an invite email starts with it. */
   webAppUrl?: string;
+  /** Stripe's messages. Without it (a stage with no Stripe secret) the route answers 503. */
+  stripe?: StripeWebhookConfig;
 }
 
 function buildVerifier(config: AppConfig): TokenVerifier {
@@ -320,6 +325,27 @@ export function createApp(config: AppConfig) {
   });
 
   if (config.oauth) mountOAuthLayer(app, config.oauth);
+
+  // No sign-in: Stripe's signature over the exact bytes is the only door. The log holds the id and the type only.
+  app.post("/v1/stripe/webhook", async (c) => {
+    if (!store || !config.stripe) return c.json({ error: "service_unavailable" }, 503);
+    const length = Number(c.req.header("content-length") ?? 0);
+    if (length > STRIPE_WEBHOOK_MAX_BYTES) return c.json({ error: "too_large" }, 413);
+    const rawBody = new Uint8Array(await c.req.arrayBuffer());
+    if (rawBody.byteLength > STRIPE_WEBHOOK_MAX_BYTES) return c.json({ error: "too_large" }, 413);
+    try {
+      const answer = await handleStripeWebhook(
+        { store, stripe: config.stripe, live: config.stage === "prod" },
+        rawBody,
+        c.req.header("stripe-signature"),
+      );
+      return c.json(answer.body, answer.status);
+    } catch (err) {
+      // Stripe sends the message again. The fault is named, not printed: it can hold an answer from Stripe.
+      console.error("stripe_webhook_failed", err instanceof Error ? err.name : "unknown");
+      return c.json({ error: "try_again" }, 500);
+    }
+  });
 
   app.get("/mcp", (c) => {
     c.header("Allow", "POST");
