@@ -3,8 +3,8 @@
 -- Transactional and idempotent. It replaces only its own policies.
 --
 -- stripe_events: one row per message from Stripe that Papa. has handled, so a message that comes again is
--- not handled again. Two copies at the same moment can both be handled; that is safe, because each one
--- reads the subscription from Stripe under the workspace's lock and keeps the same state. It belongs to no workspace: a message arrives before Papa. knows whose it is. No request
+-- not handled again. A message about a subscription is marked here in the same transaction as the write to
+-- org_billing, under the workspace's lock, so two copies at the same moment write once. It belongs to no workspace: a message arrives before Papa. knows whose it is. No request
 -- of a person or an AI app can read or write it. Only a transaction that sets app.stripe_webhook to 'on'
 -- can (the route for Stripe's messages alone does). It holds the id and the type, never the body.
 --

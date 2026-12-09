@@ -263,13 +263,29 @@ describe("POST /v1/stripe/webhook", () => {
     const t = await setup();
     t.stripeSide.set("sub_1", subscription(t.org.id));
     const original = t.store.updateOrgBilling.bind(t.store);
-    t.store.updateOrgBilling = async (orgId, next) => {
+    t.store.updateOrgBilling = async (orgId, event, next) => {
       // Stripe changes between the first read and the lock.
       t.stripeSide.set("sub_1", subscription(t.org.id, { status: "active" }));
-      return original(orgId, next);
+      return original(orgId, event, next);
     };
     await t.post(subEvent("evt_1"));
     expect(await t.store.getOrgBilling(t.org.id)).toMatchObject({ status: "active" });
+  });
+
+  it("2b. two copies of one message at the same moment write once", async () => {
+    const t = await setup();
+    t.stripeSide.set("sub_1", subscription(t.org.id));
+    const original = t.store.updateOrgBilling.bind(t.store);
+    const outcomes: string[] = [];
+    t.store.updateOrgBilling = async (...args) => {
+      const out = await original(...args);
+      outcomes.push(out);
+      return out;
+    };
+    // Both pass the first check before either is marked.
+    const [a, b] = await Promise.all([t.post(subEvent("evt_1")), t.post(subEvent("evt_1"))]);
+    expect([a.status, b.status]).toEqual([200, 200]);
+    expect(outcomes.filter((o) => o === "saved")).toHaveLength(1);
   });
 
   it("5. a11-dev ignores a message or a subscription from the live account", async () => {

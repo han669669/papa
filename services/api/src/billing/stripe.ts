@@ -153,7 +153,8 @@ export async function handleStripeWebhook(
     const first = await read();
     if (!first) outcome = "not_ours";
     else {
-      outcome = await deps.store.updateOrgBilling(first.orgId, async (current) => {
+      // The message is marked as handled in the same unit as the write, so two copies at one moment write once.
+      outcome = await deps.store.updateOrgBilling(first.orgId, { id: event.id, type: event.type }, async (current) => {
         const now = await read();
         if (!now || now.orgId !== first.orgId) return null;
         // An ended subscription never replaces another one: a late message about an old subscription must
@@ -161,6 +162,8 @@ export async function handleStripeWebhook(
         if (current && current.stripeSubscriptionId !== now.billing.stripeSubscriptionId && ENDED.has(now.billing.status)) return null;
         return now.billing;
       });
+      note(outcome);
+      return done;
     }
   }
   await deps.store.recordStripeEvent(event.id, event.type);

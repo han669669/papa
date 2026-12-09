@@ -979,13 +979,16 @@ export interface PapaStore {
   /** Keeps a handled message from Stripe, by its id and type. A second call for one id changes nothing. */
   recordStripeEvent(eventId: string, type: string): Promise<void>;
   /**
-   * Under the workspace's lock: gives `next` the row as it is, and keeps what `next` answers. Null keeps the
-   * row as it is. A closed workspace is updated too; one that does not exist is not.
+   * Under the workspace's lock, as one unit: marks the message as handled, gives `next` the row as it is, and
+   * keeps what `next` answers. Null keeps the row as it is. "repeat" when the message was handled before, or
+   * is being handled by another request, which this one waits for. If `next` throws, the message is not
+   * marked. A closed workspace is updated too; one that does not exist is not, and its message is marked.
    */
   updateOrgBilling(
     orgId: string,
+    event: { id: string; type: string },
     next: (current: OrgBillingRecord | null) => Promise<OrgBillingInput | null>,
-  ): Promise<"saved" | "kept_as_is" | "unknown_workspace">;
+  ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace">;
   getOrgBilling(orgId: string): Promise<OrgBillingRecord | null>;
   /** Removes one workspace for good, only if it is still closed and its 30 days are over. */
   removeExpiredOrg(orgId: string): Promise<boolean>;
@@ -2409,6 +2412,7 @@ export class MemoryPapaStore implements PapaStore {
 
   private stripeEventIds = new Set<string>();
   private billing = new Map<string, OrgBillingRecord>();
+  private billingLocks = new Map<string, Promise<unknown>>();
 
   async hasStripeEvent(eventId: string): Promise<boolean> {
     return this.stripeEventIds.has(eventId);
@@ -2420,13 +2424,26 @@ export class MemoryPapaStore implements PapaStore {
 
   async updateOrgBilling(
     orgId: string,
+    event: { id: string; type: string },
     next: (current: OrgBillingRecord | null) => Promise<OrgBillingInput | null>,
-  ): Promise<"saved" | "kept_as_is" | "unknown_workspace"> {
-    if (!this.orgs.has(orgId)) return "unknown_workspace";
-    const billing = await next(this.billing.get(orgId) ?? null);
-    if (!billing || !this.orgs.has(orgId)) return "kept_as_is";
-    this.billing.set(orgId, { ...billing, orgId, updatedAt: new Date().toISOString() });
-    return "saved";
+  ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace"> {
+    // One at a time for a workspace, as the row lock does in the database.
+    const before = this.billingLocks.get(orgId) ?? Promise.resolve();
+    const run = before.then(async () => {
+      if (this.stripeEventIds.has(event.id)) return "repeat" as const;
+      if (!this.orgs.has(orgId)) {
+        this.stripeEventIds.add(event.id);
+        return "unknown_workspace" as const;
+      }
+      const billing = await next(this.billing.get(orgId) ?? null);
+      this.stripeEventIds.add(event.id);
+      if (!this.orgs.has(orgId)) return "unknown_workspace" as const;
+      if (!billing) return "kept_as_is" as const;
+      this.billing.set(orgId, { ...billing, orgId, updatedAt: new Date().toISOString() });
+      return "saved" as const;
+    });
+    this.billingLocks.set(orgId, run.catch(() => undefined));
+    return run;
   }
 
   async getOrgBilling(orgId: string): Promise<OrgBillingRecord | null> {
@@ -4877,11 +4894,17 @@ export class PgPapaStore implements PapaStore {
 
   async updateOrgBilling(
     orgId: string,
+    event: { id: string; type: string },
     next: (current: OrgBillingRecord | null) => Promise<OrgBillingInput | null>,
-  ): Promise<"saved" | "kept_as_is" | "unknown_workspace"> {
+  ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace"> {
     return withTenantTx(this.db, orgId, async (tx) => {
       // The lock makes two messages about one workspace, and a removal of it, run one after the other.
       const [org] = await tx.select({ id: organisations.id }).from(organisations).where(eq(organisations.id, orgId)).limit(1).for("update");
+      // The mark is part of this transaction. A second copy of the message waits here for the first: it finds
+      // the mark when the first commits, and adds its own when the first failed.
+      await tx.execute(sql`SELECT set_config('app.stripe_webhook', 'on', true)`);
+      const marked = await tx.insert(stripeEvents).values({ eventId: event.id, type: event.type }).onConflictDoNothing().returning({ eventId: stripeEvents.eventId });
+      if (marked.length === 0) return "repeat";
       if (!org) return "unknown_workspace";
       const [row] = await tx.select().from(orgBilling).where(eq(orgBilling.orgId, orgId)).limit(1);
       const billing = await next(row ? billingRecord(row) : null);
