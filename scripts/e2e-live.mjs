@@ -43,6 +43,7 @@ async function step(name, fn) {
 }
 // The steps that buy an image. Off unless asked for: each run with them makes 5 to 7 images at fal.ai.
 const IMAGES = process.env.PAPA_E2E_IMAGES === "yes";
+if (IMAGES && !process.env.PAPA_E2E_FAL_KEY) throw new Error("PAPA_E2E_IMAGES=yes needs PAPA_E2E_FAL_KEY: with no key no image step runs");
 const skipped = [];
 /** A step that buys an image, or needs one that was bought. Without PAPA_E2E_IMAGES=yes it is named and not run. */
 async function paid(name, fn) {
@@ -1582,7 +1583,8 @@ try {
       finalId = promote.json.creative.id;
     });
 
-    await afterDraft("export: a pack with no finished final is refused", async () => {
+    // No image is needed for this one: with or without the images, the brief has no finished final here.
+    await step("export: a pack with no finished final is refused", async () => {
       const exp = await post("/exports", { scope: "batch_pack", batchId });
       expect(exp.status === 409, `export with no final image -> ${exp.status}`);
     });
@@ -1749,21 +1751,33 @@ try {
     await step("mcp: a read-only client cannot make images, downloads or research", async () => {
       const grant = await post("/agent-grants", { clientIdUrl: extClientId, scopeMode: "read_only" });
       expect(grant.status === 201, `grant -> ${grant.status}`);
-      for (const [name, args] of [
-        ["creative_render", { creativeId: finalId ?? draft.id }],
-        ["export_create", { scope: "batch_pack", batchId }],
-        ["research_search", { brandId, query: "cold brew coffee" }],
-      ]) {
-        const res = await tool(name, args);
-        expect(res.error && !res.data, `${name} was not refused`);
+      try {
+        // The render names an ad that does not exist, so no image is bought even if the refusal is ever lost;
+        // the refusal must be the one of the connection, not "no such ad".
+        const render = await tool("creative_render", { creativeId: randomUUID() });
+        expect(render.error && !render.data && /cannot make images/i.test(render.error), `creative_render was not refused as a connection that cannot make images: ${String(render.error).slice(0, 120)}`);
+        for (const [name, args] of [
+          ["export_create", { scope: "batch_pack", batchId }],
+          ["research_search", { brandId, query: "cold brew coffee" }],
+        ]) {
+          const res = await tool(name, args);
+          expect(res.error && !res.data, `${name} was not refused`);
+        }
+      } finally {
+        await post(`/agent-grants/${grant.json.grant.id}/revoke`);
       }
-      // Looking at an image needs one that was made.
-      if (finalId) {
+    });
+
+    await paid("mcp: a read-only client can look at an image, by a link of 5 minutes", async () => {
+      const grant = await post("/agent-grants", { clientIdUrl: extClientId, scopeMode: "read_only" });
+      expect(grant.status === 201, `grant -> ${grant.status}`);
+      try {
         const seen = await tool("creative_media_url", { creativeId: finalId });
         expect(seen.data?.url && seen.data.mediaKey, "a read-only client cannot look at an image");
         expect(seen.data.expiresInSeconds === 300, `an AI app's image link lasts ${seen.data.expiresInSeconds} seconds`);
+      } finally {
+        await post(`/agent-grants/${grant.json.grant.id}/revoke`);
       }
-      await post(`/agent-grants/${grant.json.grant.id}/revoke`);
     });
 
     await step(IMAGES ? "mcp: a full client makes an image" : "mcp: a full client writes a brief, behind the house rules", async () => {
