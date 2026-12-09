@@ -9,6 +9,7 @@ import { isRemovalEvent, removeExpiredDeletedItems, removeExpiredOrgs } from "./
 import { createCognitoMfaChecker, createCognitoMfaRecovery } from "./auth/mfa.js";
 import { createKmsOAuthSealer } from "./auth/oauth.js";
 import { createAppClientReader } from "./auth/app-clients.js";
+import { createStripePlanChange } from "./billing/change.js";
 import { createStripeBilling } from "./billing/checkout.js";
 import { createSecretReader } from "./billing/secrets.js";
 import { createStripeSubscriptionReader, createStripeTrialEnder } from "./billing/stripe.js";
@@ -33,6 +34,13 @@ const webAppUrl = process.env.WEB_APP_URL;
 const mcpAppClientsParameter = process.env.MCP_APP_CLIENTS_PARAMETER;
 const cognitoDomainUrl = process.env.COGNITO_DOMAIN_URL;
 const stripeSecretKeyName = process.env.STRIPE_SECRET_KEY_NAME;
+// One reader for one secret: each part that talks to Stripe uses the same kept key.
+const stripeSecrets = new Map<string, () => Promise<string>>();
+function stripeSecret(secretName: string): () => Promise<string> {
+  const kept = stripeSecrets.get(secretName) ?? createSecretReader({ region, secretName });
+  stripeSecrets.set(secretName, kept);
+  return kept;
+}
 const stripeWebhookSecretName = process.env.STRIPE_WEBHOOK_SECRET_NAME;
 
 const sfn = renderStateMachineArn ? new SFNClient({ region }) : undefined;
@@ -77,14 +85,17 @@ const config: Parameters<typeof createApp>[0] = {
   // The switch for purchases: on only where the stack says so, and only with a Stripe key to use.
   billing:
     process.env.BILLING_CHECKOUT === "on" && stripeSecretKeyName
-      ? { stripe: createStripeBilling(createSecretReader({ region, secretName: stripeSecretKeyName })) }
+      ? {
+          stripe: createStripeBilling(stripeSecret(stripeSecretKeyName)),
+          change: createStripePlanChange(stripeSecret(stripeSecretKeyName), createStripeSubscriptionReader(stripeSecret(stripeSecretKeyName))),
+        }
       : undefined,
   stripe:
     stripeSecretKeyName && stripeWebhookSecretName
       ? {
           webhookSecret: createSecretReader({ region, secretName: stripeWebhookSecretName }),
-          fetchSubscription: createStripeSubscriptionReader(createSecretReader({ region, secretName: stripeSecretKeyName })),
-          endTrial: createStripeTrialEnder(createSecretReader({ region, secretName: stripeSecretKeyName })),
+          fetchSubscription: createStripeSubscriptionReader(stripeSecret(stripeSecretKeyName)),
+          endTrial: createStripeTrialEnder(stripeSecret(stripeSecretKeyName)),
         }
       : undefined,
   sendInviteMail:
