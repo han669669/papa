@@ -387,6 +387,11 @@ export class PapaApiClient {
     private readonly accessToken: string,
   ) {}
 
+  /** The plan of a workspace and its state, or null when it has none. */
+  getBilling(orgId: string) {
+    return this.request<{ billing: { plan: string; status: string } | null }>(`/v1/orgs/${orgId}/billing`);
+  }
+
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const send = () =>
       fetch(`${this.baseUrl}${path}`, {

@@ -69,6 +69,7 @@ import {
   mfaUndoLinks,
   trustedDevices,
   orgBilling,
+  orgBillingSetup,
   stripeEvents,
   orgInvites,
   shareLinks,
@@ -92,6 +93,13 @@ export interface OrgBillingInput {
 export interface OrgBillingRecord extends OrgBillingInput {
   orgId: string;
   updatedAt: string;
+}
+
+/** The workspace's customer at Stripe and its last Checkout. */
+export interface OrgBillingSetup {
+  stripeCustomerId: string;
+  checkoutSessionId: string | null;
+  checkoutExpiresAt: string | null;
 }
 
 export interface OrgRecord {
@@ -990,6 +998,14 @@ export interface PapaStore {
     next: (current: OrgBillingRecord | null) => Promise<OrgBillingInput | null>,
   ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace">;
   getOrgBilling(orgId: string): Promise<OrgBillingRecord | null>;
+  /**
+   * Runs `fn` under the lock of an open workspace, with its plan and the start of its purchase, and keeps the
+   * `setup` it answers. Null, and `fn` does not run, when the workspace is closed or gone.
+   */
+  withOrgBillingLock<T>(
+    orgId: string,
+    fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null }) => Promise<{ answer: T; setup?: OrgBillingSetup }>,
+  ): Promise<T | null>;
   /** Removes one workspace for good, only if it is still closed and its 30 days are over. */
   removeExpiredOrg(orgId: string): Promise<boolean>;
 
@@ -2450,9 +2466,27 @@ export class MemoryPapaStore implements PapaStore {
     return this.billing.get(orgId) ?? null;
   }
 
+  private billingSetups = new Map<string, OrgBillingSetup>();
+
+  async withOrgBillingLock<T>(
+    orgId: string,
+    fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null }) => Promise<{ answer: T; setup?: OrgBillingSetup }>,
+  ): Promise<T | null> {
+    const before = this.billingLocks.get(orgId) ?? Promise.resolve();
+    const run = before.then(async () => {
+      if (!this.orgs.has(orgId) || this.closedOrgs.has(orgId)) return null;
+      const out = await fn({ billing: this.billing.get(orgId) ?? null, setup: this.billingSetups.get(orgId) ?? null });
+      if (out.setup && this.orgs.has(orgId)) this.billingSetups.set(orgId, out.setup);
+      return out.answer;
+    });
+    this.billingLocks.set(orgId, run.catch(() => undefined));
+    return run;
+  }
+
   private dropOrg(orgId: string): void {
     this.closedOrgs.delete(orgId);
     this.billing.delete(orgId);
+    this.billingSetups.delete(orgId);
     for (const [id, bin] of this.bins) {
       if (bin.orgId === orgId) this.bins.delete(id);
     }
@@ -4929,6 +4963,39 @@ export class PgPapaStore implements PapaStore {
     return withTenantTx(this.db, orgId, async (tx) => {
       const [row] = await tx.select().from(orgBilling).where(eq(orgBilling.orgId, orgId)).limit(1);
       return row ? billingRecord(row) : null;
+    });
+  }
+
+  async withOrgBillingLock<T>(
+    orgId: string,
+    fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null }) => Promise<{ answer: T; setup?: OrgBillingSetup }>,
+  ): Promise<T | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      // The same lock as Stripe's messages take: a purchase and a message about one workspace run one after the other.
+      const [org] = await tx.select({ status: organisations.status }).from(organisations).where(eq(organisations.id, orgId)).limit(1).for("update");
+      if (org?.status !== "active") return null;
+      const [billing] = await tx.select().from(orgBilling).where(eq(orgBilling.orgId, orgId)).limit(1);
+      const [setup] = await tx.select().from(orgBillingSetup).where(eq(orgBillingSetup.orgId, orgId)).limit(1);
+      const out = await fn({
+        billing: billing ? billingRecord(billing) : null,
+        setup: setup
+          ? {
+              stripeCustomerId: setup.stripeCustomerId,
+              checkoutSessionId: setup.checkoutSessionId,
+              checkoutExpiresAt: setup.checkoutExpiresAt ? setup.checkoutExpiresAt.toISOString() : null,
+            }
+          : null,
+      });
+      if (out.setup) {
+        const values = {
+          stripeCustomerId: out.setup.stripeCustomerId,
+          checkoutSessionId: out.setup.checkoutSessionId,
+          checkoutExpiresAt: out.setup.checkoutExpiresAt ? new Date(out.setup.checkoutExpiresAt) : null,
+          updatedAt: new Date(),
+        };
+        await tx.insert(orgBillingSetup).values({ orgId, ...values }).onConflictDoUpdate({ target: orgBillingSetup.orgId, set: values });
+      }
+      return out.answer;
     });
   }
 

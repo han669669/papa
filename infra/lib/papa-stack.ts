@@ -593,6 +593,9 @@ function handler(event) {
     if (stripeSecretNames.length) {
       apiFunction.addEnvironment("STRIPE_SECRET_KEY_NAME", stripeSecretNames[0]!);
       apiFunction.addEnvironment("STRIPE_WEBHOOK_SECRET_NAME", stripeSecretNames[1]!);
+      // The switch for purchases (Checkout and Stripe's page). On for a11-dev, with the sandbox only. The web app
+      // has no button for it yet. Production stays off until the go-live pull request.
+      apiFunction.addEnvironment("BILLING_CHECKOUT", "on");
       apiFunction.addToRolePolicy(
         new iam.PolicyStatement({
           actions: ["ssm:GetParameter"],
