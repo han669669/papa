@@ -48,6 +48,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SyntheticAdPreview } from "@/components/SyntheticAdPreview";
 import { ClosedWorkspace, ClosedWorkspaceRow, type ClosedOrg } from "@/components/ClosedWorkspace";
 import { DeleteAsk, RecentlyDeleted } from "@/components/DeletedItems";
+import { PlanAndBilling } from "@/components/PlanAndBilling";
 import { ConnectApp } from "@/components/ConnectApp";
 import { clearMfaSetupAsked, MfaSetup, mfaSetupAsked } from "@/components/MfaSetup";
 import { ChangeKindPicker, changeKindLabel, changePoints } from "@/components/ChangeKinds";
@@ -3663,6 +3664,10 @@ export function App() {
                       : "This is the demo. Sign in to add your keys and connect your AI."}
               </p>
             </div>
+
+            {liveConfig && accessToken && activeOrgId && mayEditItems && (
+              <PlanAndBilling config={liveConfig} accessToken={accessToken} orgId={activeOrgId} isOwner={yourRole === "owner"} />
+            )}
 
             {canAdminister && (
             <div className="grid gap-6 lg:grid-cols-2">
