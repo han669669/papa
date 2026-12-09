@@ -24,7 +24,7 @@ What the marketing site says must be true in the signed-in product (owner, 08-12
 | Item | State |
 |---|---|
 | Proof inside the real AI apps (Claude desktop, web and Code; ChatGPT web and desktop; Grok; Devin desktop and web) | Waits for the owner's clicks in each app. The sign-in layer and the approval screen are live (see "Done and live"). For each app record: works, needs a change, or cannot; propose to remove the logo of an app that cannot work. |
-| Stripe billing, plans and brand limits | In work: Devin (hanlinC), started 09-12-2026. Step 1 of 12, the sandbox proofs, is done; see "Stripe sandbox proofs" under "Facts an agent needs". Two results differ from the plan and wait for the owner (see "Needs the owner") before step 2, the catalogue script. Nothing is charged or limited yet and the app has no billing code. The owner's brief and Devin's review of it are not in this repository. The rules under "Decisions the owner made" come first. Where the brief and the review differ on a point those rules do not settle, the review wins (owner, 09-12-2026). Ask the owner when either one conflicts with his rules. The site promises to keep: brands per plan, the US$25 add-on, upgrade and downgrade timing, refunds, and the failed-job line as reworded in the rules. Sandbox on a11-dev only. Stripe keys never go into chat, a file or a pull request. |
+| Stripe billing, plans and brand limits | In work: Devin (hanlinC), started 09-12-2026. Step 1 of 12, the sandbox proofs, is done; see "Stripe sandbox proofs" under "Facts an agent needs". Two results differ from the plan and wait for the owner (see "Needs the owner") before step 2, the catalogue script. Nothing is charged or limited yet and the app has no billing code. The owner's brief and Devin's review of it are not in this repository; "Decisions the owner made" says which one counts. Live test after the deploy of PR #121: 56 of 56 with the keys on 09-12-2026. The site promises to keep: brands per plan, the US$25 add-on, upgrade and downgrade timing, refunds, and the failed-job line as reworded in the rules. Sandbox on a11-dev only. Stripe keys never go into chat, a file or a pull request. |
 
 ## Next, in this order
 
@@ -124,6 +124,7 @@ Settled. Do not ask again; follow them.
 - The live test may spend on fal.ai and Parallel without a yes (04-12-2026). Other spend needs his yes.
 - Devin merges its own pull requests when CI, the review and the live test are clean (see `AGENTS.md`).
 - The AWS account is on a paid plan (owner, 08-12-2026).
+- Billing papers (09-12-2026): the rules in this section come first. The billing brief and Devin's review of it only add detail. Where the two differ on a point this section does not settle, the review counts. Where either one conflicts with this section, the agent stops and asks the owner.
 - Stripe: one organisation, "a11 Studio & han", holds two accounts, "a11 Studio" and "Papa.". Papa. uses only the "Papa." account, sandbox for a11-dev and live for production, with managed payments (08-12-2026).
 - Billing rules (08-12-2026). None is built yet; the agent who builds billing follows them:
   - When Checkout opens on production, set `PAID_PLANS_OPEN` to true in the same pull request (see "Facts an agent needs"). The site and `/llms.txt` then state the plans, the prices and the Solo trial.
