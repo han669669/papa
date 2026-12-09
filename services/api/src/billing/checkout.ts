@@ -83,8 +83,16 @@ export async function startCheckout(
   const answer = await deps.store.withOrgBillingLock<CheckoutAnswer>(input.orgId, async ({ billing, setup }) => {
     if (billing && !ENDED.has(billing.status)) return { answer: { ok: false, error: "plan_exists" } };
     // A Checkout that is still open is ended first. One that was paid stays: Stripe's message is on its way.
-    if (setup?.checkoutSessionId && (await stripe.closeCheckoutSession(setup.checkoutSessionId)) === "complete") {
-      return { answer: { ok: false, error: "checkout_in_progress" } };
+    if (setup?.checkoutSessionId) {
+      let closed;
+      try {
+        closed = await stripe.closeCheckoutSession(setup.checkoutSessionId);
+      } catch (err) {
+        console.error("stripe_checkout_failed", err instanceof Error ? err.name : "unknown");
+        // Not known whether the old Checkout is ended: it is kept, and no new one is made.
+        return { answer: { ok: false, error: "try_again" } };
+      }
+      if (closed === "complete") return { answer: { ok: false, error: "checkout_in_progress" } };
     }
     // Free days once for a workspace: one that had any plan before gets none.
     const trialDays = input.plan === "solo" && !billing ? SOLO_TRIAL_DAYS : 0;

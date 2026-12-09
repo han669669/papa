@@ -55,6 +55,7 @@ function fakeStripe() {
     },
     async closeCheckoutSession(id) {
       calls.push({ what: "close", args: id });
+      if (state.down) throw new Error("Stripe is down");
       const status = sessions.get(id) ?? "expired";
       if (status === "open") sessions.set(id, "expired");
       return status === "complete" ? "complete" : "expired";
@@ -266,6 +267,19 @@ describe("POST /v1/orgs/:orgId/billing/checkout", () => {
     expect((await t.buy("solo")).status).toBe(200);
     expect(t.calls.filter((c) => c.what === "customer")).toHaveLength(1);
     expect(t.calls.at(-1)).toMatchObject({ what: "session", args: { customerId: "cus_1" } });
+  });
+
+  it("9. Stripe fails while the old Checkout is ended: it is kept, and no second one is made", async () => {
+    const t = await setup();
+    await t.buy("solo");
+    t.state.down = true;
+    const failed = await t.buy("team");
+    expect(failed.status).toBe(502);
+    expect(await errorOf(failed)).toBe("try_again");
+    expect(t.calls.filter((c) => c.what === "session")).toHaveLength(1);
+    t.state.down = false;
+    expect((await t.buy("team")).status).toBe(200);
+    expect(t.sessions.get("cs_2")).toBe("expired");
   });
 
   it("9. Stripe fails on the customer itself: the Owner is asked to try again, and a second try makes one customer", async () => {
