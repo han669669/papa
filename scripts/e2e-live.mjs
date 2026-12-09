@@ -819,6 +819,64 @@ try {
     }
   });
 
+  await step("billing: a card that had a free trial gets no second one: Stripe charges the first month at once and the plan is active", async () => {
+    if (STACK !== "PapaDevStack") return { skipped: "sandbox only" };
+    const key = aws("secretsmanager", "get-secret-value", "--secret-id", "STRIPE_PAPA_SANDBOX_SECRET_KEY").SecretString.trim();
+    expect(key.startsWith("sk_test_"), "the key is not a sandbox key");
+    const stripe = async (method, path, form) => {
+      const res = await fetch(`https://api.stripe.com/v1/${path}`, {
+        method,
+        headers: { authorization: `Bearer ${key}`, ...(form ? { "content-type": "application/x-www-form-urlencoded" } : {}) },
+        body: form ? new URLSearchParams(form).toString() : undefined,
+      });
+      return { http: res.status, ...(await res.json()) };
+    };
+    let customer;
+    try {
+      customer = (await stripe("POST", "customers", { name: "Papa. live test", "metadata[papa_e2e]": "trial card" })).id;
+      expect(customer, "Stripe made no customer");
+      // Stripe's own test card. Its fingerprint is the same on every customer of this sandbox.
+      const card = await stripe("POST", "payment_methods/pm_card_visa/attach", { customer });
+      const fingerprint = card.card?.fingerprint;
+      expect(card.http === 200 && fingerprint, `the test card gave ${card.http}`);
+      // The card had its trial: after the first run that is a real row, and before it this row says so.
+      const hash = sha256(`papa.trial_card:${fingerprint}`);
+      inDb(
+        "app.stripe_webhook",
+        "on",
+        "INSERT INTO trial_cards (subscription_id, card_hash, org_id, repeat) VALUES ('sub_e2ecard', :hash, :org::uuid, false) ON CONFLICT DO NOTHING",
+        [["hash", hash], ["org", orgId]],
+      );
+      const price = (await stripe("GET", "prices?lookup_keys[]=papa_solo_monthly_usd&active=true")).data?.[0];
+      expect(price?.unit_amount === 4900 && price.currency === "usd", "the Solo price is not US$49");
+      // A new 30-day trial of Solo for this run's workspace, with that card. Stripe then tells a11-dev.
+      const made = await stripe("POST", "subscriptions", {
+        customer,
+        "items[0][price]": price.id,
+        trial_period_days: "30",
+        default_payment_method: card.id,
+        "metadata[papa_org_id]": orgId,
+      });
+      expect(made.http === 200 && made.status === "trialing", `the trial gave ${made.http} ${made.status}`);
+      let plan = null;
+      const until = Date.now() + 90_000;
+      while (Date.now() < until && plan?.status !== "active") {
+        await new Promise((r) => setTimeout(r, 3000));
+        plan = (await (await rest(webToken, `/v1/orgs/${orgId}/billing`)).json()).billing;
+      }
+      expect(plan?.status === "active" && plan.plan === "solo", `the plan is ${plan?.status ?? "not there"} after 90 seconds`);
+      // Stripe itself: the trial is over and the first month is paid.
+      const now = await stripe("GET", `subscriptions/${made.id}?expand[]=latest_invoice`);
+      expect(now.status === "active" && now.trial_end <= Math.floor(Date.now() / 1000), `at Stripe the subscription is ${now.status}`);
+      expect(now.latest_invoice?.status === "paid" && now.latest_invoice.amount_paid >= 4900, `the first month is ${now.latest_invoice?.status}, ${now.latest_invoice?.amount_paid}`);
+      const kept = inDb("app.stripe_webhook", "on", "SELECT repeat, org_id::text FROM trial_cards WHERE subscription_id = :sub AND card_hash = :hash", [["sub", made.id], ["hash", hash]]);
+      expect(kept.length === 1 && kept[0][0].booleanValue === true && kept[0][1].stringValue === orgId, "the repeat is not flagged for the owner");
+    } finally {
+      // Leave nothing in the sandbox: deleting the customer ends its subscription.
+      if (customer) expect((await stripe("DELETE", `customers/${customer}`)).deleted === true, "left in the Stripe sandbox: the customer");
+    }
+  });
+
   await step("mcp: no token gets 401 with a resource-metadata challenge", async () => {
     const res = await mcp(null, null, { jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
     expect(res.status === 401, `status ${res.status}`);
