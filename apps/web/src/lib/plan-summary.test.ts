@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 // @ts-expect-error The catalogue script is plain JavaScript with no types.
 import { CATALOGUE } from "../../../../scripts/stripe-catalogue.mjs";
-import { EXTRA_BRAND_USD, PLANS, planSummary, type PlanState } from "./plan-summary.js";
+import { canChange, changeCheck, changeRefusal, changeShows, EXTRA_BRAND_USD, money, pendingWords, PLANS, planSummary, previewWords, targetName, type ChangePreview, type PlanState } from "./plan-summary.js";
 
 const base: PlanState = { plan: "solo", status: "active", extraBrands: 0, trialEnd: null, currentPeriodEnd: "2027-01-08T10:00:00.000Z", cancelAtPeriodEnd: false };
 const of = (over: Partial<PlanState>, isOwner = true) => planSummary({ ...base, ...over }, isOwner);
@@ -77,5 +77,97 @@ describe("planSummary", () => {
 
   it("a trial with no end date does not invent one", () => {
     expect(of({ status: "trialing", trialEnd: null }).state).toBe("Free until 8 January 2027. The first payment is on that day.");
+  });
+});
+
+describe("a change of plan, in words", () => {
+  const preview = (over: Partial<ChangePreview>): ChangePreview => ({ when: "now", amount: 10500, currency: "usd", at: "2026-12-09T10:00:00.000Z", prorationDate: 1, endsTrial: false, ...over });
+
+  it("names the target", () => {
+    expect(targetName({ plan: "team", extraBrands: 0 })).toBe("Team with no extra brands");
+    expect(targetName({ plan: "solo", extraBrands: 1 })).toBe("Solo with 1 extra brand");
+    expect(targetName({ plan: "agency", extraBrands: 4 })).toBe("Agency with 4 extra brands");
+  });
+
+  it("writes Stripe's amount, and keeps the code of another currency", () => {
+    expect(money(10500, "usd")).toBe("US$105.00");
+    expect(money(5, "USD")).toBe("US$0.05");
+    expect(money(0, "usd")).toBe("US$0.00");
+    expect(money(-4900, "usd")).toBe("-US$49.00");
+    expect(money(12345, "sgd")).toBe("123.45 SGD");
+  });
+
+  it("more: the amount is charged today, and the button says the amount", () => {
+    const words = previewWords({ plan: "team", extraBrands: 1 }, preview({}));
+    expect(words.title).toBe("Change to Team with 1 extra brand");
+    expect(words.lines[0]).toBe("Stripe charges US$105.00 today, with tax, for the rest of this paid month.");
+    expect(words.button).toBe("Pay US$105.00 and change");
+  });
+
+  it("more in the free trial says the trial ends today", () => {
+    const words = previewWords({ plan: "team", extraBrands: 0 }, preview({ amount: 12900, endsTrial: true }));
+    expect(words.lines).toEqual(["Stripe charges US$129.00 today, with tax. This is the first full month.", "Your free trial ends today."]);
+  });
+
+  it("less: the day it starts, the payment on that day, nothing today and nothing back", () => {
+    const words = previewWords({ plan: "solo", extraBrands: 0 }, preview({ when: "period_end", amount: 4900, at: "2027-01-08T10:00:00.000Z" }));
+    expect(words.lines).toEqual([
+      "The change starts on 8 January 2027. Until then the plan stays as it is.",
+      "The payment on that day is US$49.00, with tax. Nothing is charged today and nothing is paid back.",
+      "You can undo this until that day.",
+    ]);
+    expect(words.button).toBe("Change on 8 January 2027");
+  });
+
+  it("says what waits", () => {
+    expect(pendingWords({ plan: "solo", extraBrands: 0, at: "2027-01-08T10:00:00.000Z" })).toBe("On 8 January 2027 the plan changes to Solo with no extra brands.");
+  });
+
+  it("one change at a time, and no change of the same plan", () => {
+    const now = { plan: "team", extraBrands: 1 };
+    expect(changeCheck(now, now)).toBe("same");
+    expect(changeCheck(now, { plan: "agency", extraBrands: 1 })).toBe("ok");
+    expect(changeCheck(now, { plan: "agency", extraBrands: 3 })).toBe("ok");
+    expect(changeCheck(now, { plan: "solo", extraBrands: 0 })).toBe("ok");
+    expect(changeCheck(now, { plan: "agency", extraBrands: 0 })).toBe("one_at_a_time");
+    expect(changeCheck(now, { plan: "solo", extraBrands: 2 })).toBe("one_at_a_time");
+  });
+
+  it("only a running plan that is not ending can be changed", () => {
+    expect(canChange(base)).toBe(true);
+    expect(canChange({ ...base, status: "trialing" })).toBe(true);
+    expect(canChange({ ...base, cancelAtPeriodEnd: true })).toBe(false);
+    expect(canChange({ ...base, status: "past_due" })).toBe(false);
+    expect(canChange({ ...base, status: "canceled" })).toBe(false);
+    expect(canChange({ ...base, plan: "other" })).toBe(false);
+  });
+
+  it("each refusal of the API has its words, and an unknown one asks to try again", () => {
+    const words: Record<string, string> = {
+      forbidden: "Only the Owner can do this.",
+      no_plan: "This workspace has no plan at Stripe.",
+      plan_not_active: "A payment for this plan is open. Open Stripe's page to pay it, then change the plan.",
+      plan_ending: "This plan is set to end. Open Stripe's page to keep it, then change it.",
+      pending_change: "A change is set for the end of the paid month. Undo it first.",
+      no_change: "This is the plan the workspace has.",
+      mixed_change: "Make one change at a time: first the plan, then the extra brands.",
+      no_pending: "No change is waiting.",
+      preview_expired: "This amount is more than 15 minutes old. Look at the change again.",
+      amount_changed: "The amount changed. Look at the change again.",
+      payment_failed: "The card was refused. The plan is as it was.",
+    };
+    for (const [code, text] of Object.entries(words)) expect(changeRefusal(code), code).toBe(text);
+    // Each has its own words.
+    expect(new Set(Object.values(words)).size).toBe(Object.keys(words).length);
+    for (const code of [undefined, "try_again", "something_new"]) expect(changeRefusal(code)).toBe("Stripe did not answer. Try again.");
+  });
+
+  it("knows when the plan on the screen is the one a change asked for", () => {
+    const team = { plan: "team", extraBrands: 1 };
+    expect(changeShows({ ...base, plan: "team", extraBrands: 1 }, team)).toBe(true);
+    expect(changeShows(base, team)).toBe(false);
+    // A change that waits: the target is what comes next, not the plan of today.
+    expect(changeShows({ ...base, plan: "agency", pending: { ...team, at: base.currentPeriodEnd } }, team)).toBe(true);
+    expect(changeShows({ ...base, plan: "team", extraBrands: 1, pending: { plan: "solo", extraBrands: 0, at: base.currentPeriodEnd } }, team)).toBe(false);
   });
 });
