@@ -5,6 +5,9 @@
 // (and the test workspace) at the end. Needs AWS credentials for the target account.
 //
 //   PAPA_E2E_STACK=PapaDevStack AWS_PROFILE=... node scripts/e2e-live.mjs
+//
+// The steps that buy an image at fal.ai run only with PAPA_E2E_IMAGES=yes (and PAPA_E2E_FAL_KEY). Set it for a
+// change to the image code, the checks or the export, and once before a production deploy (owner, 09-12-2026).
 import { execFileSync } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -37,6 +40,15 @@ async function step(name, fn) {
     results.push({ name, ok: false, detail: String(err?.message ?? err).slice(0, 400) });
     console.log(`FAIL  ${name}: ${String(err?.message ?? err).slice(0, 400)}`);
   }
+}
+// The steps that buy an image. Off unless asked for: each run with them makes 5 to 7 images at fal.ai.
+const IMAGES = process.env.PAPA_E2E_IMAGES === "yes";
+const skipped = [];
+/** A step that buys an image, or needs one that was bought. Without PAPA_E2E_IMAGES=yes it is named and not run. */
+async function paid(name, fn) {
+  if (IMAGES) return step(name, fn);
+  skipped.push(name);
+  console.log(`skip  ${name}`);
 }
 function expect(cond, message) {
   if (!cond) throw new Error(message);
@@ -1428,7 +1440,8 @@ try {
     return { hidden: "brand, product, brief, ad, review link", restored: 3, removedForGood: 2 };
   });
 
-  // Production path. It spends a few cents on the image provider, so it runs only when a key is given.
+  // Production path. It needs the workspace's own fal.ai key, so it runs only when a key is given. The steps
+  // that buy an image go through `paid`.
   const FAL_KEY = process.env.PAPA_E2E_FAL_KEY;
   if (FAL_KEY) {
     let batchId, creatives, draft, spareDraftId, finalId;
@@ -1496,7 +1509,7 @@ try {
     // A step that needs a sound draft. After a third refusal it is not run, so no further image is bought.
     let wordsRefused = false;
     const afterDraft = (name, fn) =>
-      step(name, async () => {
+      paid(name, async () => {
         expect(!wordsRefused, "not run: the draft's words were refused");
         return fn();
       });
@@ -1514,7 +1527,7 @@ try {
       return creative.mediaKey !== before ? creative : { ...creative, mediaKey: null };
     };
 
-    await step("make: draft renders to a 4:5 image in private storage", async () => {
+    await paid("make: draft renders to a 4:5 image in private storage", async () => {
       // The pixel step refuses to set words over a sharp edge in the scene, and a real scene sometimes has one.
       // A person then makes the draft again, so the test does the same, three times at most. It must not go on
       // with a refused draft: the final starts from the same scene and would be refused too.
@@ -1737,20 +1750,23 @@ try {
       const grant = await post("/agent-grants", { clientIdUrl: extClientId, scopeMode: "read_only" });
       expect(grant.status === 201, `grant -> ${grant.status}`);
       for (const [name, args] of [
-        ["creative_render", { creativeId: finalId }],
+        ["creative_render", { creativeId: finalId ?? draft.id }],
         ["export_create", { scope: "batch_pack", batchId }],
         ["research_search", { brandId, query: "cold brew coffee" }],
       ]) {
         const res = await tool(name, args);
         expect(res.error && !res.data, `${name} was not refused`);
       }
-      const seen = await tool("creative_media_url", { creativeId: finalId });
-      expect(seen.data?.url && seen.data.mediaKey, "a read-only client cannot look at an image");
-      expect(seen.data.expiresInSeconds === 300, `an AI app's image link lasts ${seen.data.expiresInSeconds} seconds`);
+      // Looking at an image needs one that was made.
+      if (finalId) {
+        const seen = await tool("creative_media_url", { creativeId: finalId });
+        expect(seen.data?.url && seen.data.mediaKey, "a read-only client cannot look at an image");
+        expect(seen.data.expiresInSeconds === 300, `an AI app's image link lasts ${seen.data.expiresInSeconds} seconds`);
+      }
       await post(`/agent-grants/${grant.json.grant.id}/revoke`);
     });
 
-    await step("mcp: a full client makes an image", async () => {
+    await step(IMAGES ? "mcp: a full client makes an image" : "mcp: a full client writes a brief, behind the house rules", async () => {
       const grant = await post("/agent-grants", { clientIdUrl: extClientId, scopeMode: "owner_equivalent" });
       expect(grant.status === 201, `grant -> ${grant.status}`);
       fullGrantId = grant.json.grant.id;
@@ -1761,6 +1777,8 @@ try {
       const mcpBatchId = brief.data?.batch?.id;
       expect(mcpBatchId, `batch_create -> ${brief.error}`);
       const other = (await tool("creatives_list", { batchId: mcpBatchId })).data.creatives[0];
+      expect(other?.id && !other.mediaKey, "the brief has no draft, or a draft with an image nobody asked for");
+      if (!IMAGES) return { image: "not made" };
       const queued = await tool("creative_render", { creativeId: other.id, rulesVersion });
       expect(queued.data?.job?.id, `creative_render -> ${queued.error}`);
       const twice = await tool("creative_render", { creativeId: other.id, rulesVersion });
@@ -2116,8 +2134,8 @@ try {
     expect(problems.length === 0, problems.join(" | "));
   });
   const failed = results.filter((r) => !r.ok);
-  writeFileSync(REPORT, JSON.stringify({ stack: STACK, web: WEB, ranAt: new Date().toISOString(), mail: { mode: inbox.read.some((r) => r.from === "database-fallback") && inbox.mode === "agentmail" ? "agentmail-in-part" : inbox.mode, reason: inbox.reason, read: inbox.read }, passed: results.length - failed.length, failed: failed.length, results }, null, 2));
+  writeFileSync(REPORT, JSON.stringify({ stack: STACK, web: WEB, ranAt: new Date().toISOString(), mail: { mode: inbox.read.some((r) => r.from === "database-fallback") && inbox.mode === "agentmail" ? "agentmail-in-part" : inbox.mode, reason: inbox.reason, read: inbox.read }, passed: results.length - failed.length, failed: failed.length, images: IMAGES, skipped, results }, null, 2));
   console.log(`mail: ${inbox.mode}${inbox.reason ? ` (${inbox.reason})` : ""}; ${inbox.read.filter((r) => r.from === "mail").length} read from real mail, ${inbox.read.filter((r) => r.from !== "mail").length} from the database`);
-  console.log(`\n${results.length - failed.length}/${results.length} passed. Report: ${REPORT}`);
+  console.log(`\n${results.length - failed.length}/${results.length} passed${skipped.length ? `, ${skipped.length} image steps not run (PAPA_E2E_IMAGES=yes runs them)` : ""}. Report: ${REPORT}`);
   process.exitCode = failed.length ? 1 : 0;
 }
