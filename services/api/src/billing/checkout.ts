@@ -20,7 +20,7 @@ const SOLO_TRIAL_DAYS = 30;
 const CHECKOUT_LIFE_SECONDS = 30 * 60;
 /**
  * A try that is repeated inside this window is the same try to Stripe: it answers the same Checkout again and
- * makes no second one. So a Checkout lives 30 to 40 minutes.
+ * makes no second one. So a Checkout lives 31 to 41 minutes.
  */
 const SAME_TRY_SECONDS = 10 * 60;
 
@@ -100,14 +100,16 @@ export async function startCheckout(
         trialDays,
         successUrl: `${base}/billing/return?workspace=${input.orgId}`,
         cancelUrl: `${base}/`,
-        expiresAt: (window + 1) * SAME_TRY_SECONDS + CHECKOUT_LIFE_SECONDS,
+        // A minute more than Stripe's shortest life, for a try at the last second of a window and a clock that differs.
+        expiresAt: (window + 1) * SAME_TRY_SECONDS + CHECKOUT_LIFE_SECONDS + 60,
         idempotencyKey: keyOf("checkout", input.orgId, customerId, input.plan, trialDays, window, ...after),
       });
     const customer = (replaces: string) =>
       stripe.createCustomer({ orgId: input.orgId, name: input.orgName, idempotencyKey: keyOf("customer", input.orgId, replaces) });
-    let customerId = setup?.stripeCustomerId ?? (await customer("first"));
+    let customerId = setup?.stripeCustomerId;
     let made;
     try {
+      customerId ??= await customer("first");
       try {
         made = await session(customerId);
       } catch (err) {
@@ -117,8 +119,12 @@ export async function startCheckout(
       }
     } catch (err) {
       console.error("stripe_checkout_failed", err instanceof Error ? err.name : "unknown");
-      // The customer is kept, so the next try uses the same one. The old Checkout is ended: forget it.
-      return { answer: { ok: false, error: "try_again" }, setup: { stripeCustomerId: customerId, checkoutSessionId: null, checkoutExpiresAt: null } };
+      // A known customer is kept, so the next try uses the same one. The old Checkout is ended: forget it.
+      // With no customer known, the key of the first customer finds it again on the next try.
+      return {
+        answer: { ok: false, error: "try_again" },
+        ...(customerId ? { setup: { stripeCustomerId: customerId, checkoutSessionId: null, checkoutExpiresAt: null } } : {}),
+      };
     }
     return {
       answer: { ok: true, url: made.url },

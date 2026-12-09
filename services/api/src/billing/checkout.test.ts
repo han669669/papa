@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createApp } from "../app.js";
 import { createTestEnvelopeVault } from "../security/kms-vault.js";
 import { MemoryPapaStore, type OrgBillingInput } from "../store/repository.js";
-import { StripeCustomerGoneError, type StripeBilling } from "./checkout.js";
+import { startCheckout, StripeCustomerGoneError, type StripeBilling } from "./checkout.js";
 
 /*
  * The ways Checkout can go wrong, each with a test below:
@@ -26,13 +26,14 @@ function fakeStripe() {
   const gone = new Set<string>();
   const byKey = new Map<string, unknown>();
   const keys: string[] = [];
-  const state = { down: false };
+  const state = { down: false, noCustomers: false };
   let n = 0;
   const stripe: StripeBilling = {
     // As Stripe does: one object for one key.
     async createCustomer({ idempotencyKey, ...input }) {
       calls.push({ what: "customer", args: input });
       keys.push(idempotencyKey);
+      if (state.noCustomers) throw new Error("Stripe is down");
       const kept = byKey.get(idempotencyKey) as string | undefined;
       if (kept) return kept;
       const id = `cus_${++n}`;
@@ -142,7 +143,7 @@ describe("POST /v1/orgs/:orgId/billing/checkout", () => {
           trialDays: 30,
           successUrl: `https://app.example.test/billing/return?workspace=${t.org.id}`,
           cancelUrl: "https://app.example.test/",
-          expiresAt: Math.floor(NOW / 1000) + 600 + 1800,
+          expiresAt: Math.floor(NOW / 1000) + 600 + 1800 + 60,
         },
       },
     ]);
@@ -265,6 +266,30 @@ describe("POST /v1/orgs/:orgId/billing/checkout", () => {
     expect((await t.buy("solo")).status).toBe(200);
     expect(t.calls.filter((c) => c.what === "customer")).toHaveLength(1);
     expect(t.calls.at(-1)).toMatchObject({ what: "session", args: { customerId: "cus_1" } });
+  });
+
+  it("9. Stripe fails on the customer itself: the Owner is asked to try again, and a second try makes one customer", async () => {
+    const t = await setup();
+    t.state.noCustomers = true;
+    const failed = await t.buy("solo");
+    expect(failed.status).toBe(502);
+    expect(await errorOf(failed)).toBe("try_again");
+    t.state.noCustomers = false;
+    expect((await t.buy("solo")).status).toBe(200);
+    expect(t.keys[0]).toBe(t.keys[1]);
+  });
+
+  it("the Checkout never lives less than Stripe's 30 minutes, at any second of a window", async () => {
+    for (const second of [0, 1, 299, 599]) {
+      const fake = fakeStripe();
+      const store = new MemoryPapaStore(createTestEnvelopeVault());
+      const org = await store.createOrg("owner", "owner@example.test", { name: "Fizz", slug: "fizz" });
+      const now = NOW + second * 1000;
+      await startCheckout({ store, billing: { stripe: fake.stripe, now: () => now }, webAppUrl: "https://app.example.test" }, { orgId: org.id, orgName: "Fizz", plan: "team" });
+      const life = (fake.calls.at(-1)!.args as { expiresAt: number }).expiresAt - now / 1000;
+      expect(life, String(second)).toBeGreaterThanOrEqual(1860);
+      expect(life).toBeLessThanOrEqual(2460);
+    }
   });
 
   it("10. the answer is lost before Papa. keeps it: the same try again gets the same customer and Checkout", async () => {
