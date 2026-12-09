@@ -6,7 +6,28 @@ export interface PlanState {
   trialEnd: string | null;
   currentPeriodEnd: string;
   cancelAtPeriodEnd: boolean;
+  /** What the plan becomes at the end of the paid month. Null or not there: no change waits. */
+  pending?: { plan: string; extraBrands: number; at: string } | null;
 }
+
+/** A plan and its extra brands: what a change asks for. */
+export interface PlanTarget {
+  plan: string;
+  extraBrands: number;
+}
+
+/** Stripe's answer for a change, before it is made. `amount` is in cents, with tax. */
+export interface ChangePreview {
+  when: "now" | "period_end";
+  amount: number;
+  currency: string;
+  at: string;
+  prorationDate: number;
+  endsTrial: boolean;
+}
+
+export const MAX_EXTRA_BRANDS = 50;
+const RANK = ["solo", "team", "agency"];
 
 /** List prices in US dollars. A test holds them to the Stripe catalogue (`scripts/stripe-catalogue.mjs`). */
 export const PLANS = new Map([
@@ -45,4 +66,87 @@ export function planSummary(billing: PlanState, isOwner: boolean): { name: strin
     state = billing.cancelAtPeriodEnd ? `The plan ends on ${on}. Nothing more is charged.` : `The next payment is on ${on}.`;
   } else state = isOwner ? "Stripe is checking this plan. Open Stripe's page for the details." : "Stripe is checking this plan.";
   return { name, price, state, needsCard, ended };
+}
+
+/** "Team with 2 extra brands". */
+export function targetName(target: PlanTarget): string {
+  const name = PLANS.get(target.plan)?.name ?? "Your plan";
+  if (target.extraBrands === 0) return `${name} with no extra brands`;
+  return `${name} with ${target.extraBrands} extra ${target.extraBrands === 1 ? "brand" : "brands"}`;
+}
+
+/** Stripe's amount in the words of the screen: US$105.00. Another currency keeps its code. */
+export function money(cents: number, currency: string): string {
+  const sum = (Math.abs(cents) / 100).toFixed(2);
+  const sign = cents < 0 ? "-" : "";
+  return currency.toLowerCase() === "usd" ? `${sign}US$${sum}` : `${sign}${sum} ${currency.toUpperCase()}`;
+}
+
+/**
+ * Whether the screen can ask Stripe for this change, and why not. The API holds the same rules; this only
+ * saves a press. More of one thing and less of the other is two changes.
+ */
+export function changeCheck(current: PlanTarget, target: PlanTarget): "ok" | "same" | "one_at_a_time" {
+  const plan = Math.sign(RANK.indexOf(target.plan) - RANK.indexOf(current.plan));
+  const brands = Math.sign(target.extraBrands - current.extraBrands);
+  if (plan === 0 && brands === 0) return "same";
+  return plan * brands < 0 ? "one_at_a_time" : "ok";
+}
+
+/** Whether the Owner can change this plan now. A plan that is ending or has an open payment is changed on Stripe's page first. */
+export function canChange(billing: PlanState): boolean {
+  return (billing.status === "active" || billing.status === "trialing") && !billing.cancelAtPeriodEnd && PLANS.has(billing.plan);
+}
+
+/** What the Owner reads before the one press that makes the change. Every amount and date is Stripe's. */
+export function previewWords(target: PlanTarget, preview: ChangePreview): { title: string; lines: string[]; button: string } {
+  const sum = money(preview.amount, preview.currency);
+  if (preview.when === "now") {
+    return {
+      title: `Change to ${targetName(target)}`,
+      lines: preview.endsTrial
+        ? [`Stripe charges ${sum} today, with tax. This is the first full month.`, "Your free trial ends today."]
+        : [`Stripe charges ${sum} today, with tax, for the rest of this paid month.`, "The change starts at once."],
+      button: `Pay ${sum} and change`,
+    };
+  }
+  return {
+    title: `Change to ${targetName(target)}`,
+    lines: [`The change starts on ${day(preview.at)}. Until then the plan stays as it is.`, `The payment on that day is ${sum}, with tax. Nothing is charged today and nothing is paid back.`, "You can undo this until that day."],
+    button: `Change on ${day(preview.at)}`,
+  };
+}
+
+/** The line for a change that waits. */
+export function pendingWords(pending: NonNullable<PlanState["pending"]>): string {
+  return `On ${day(pending.at)} the plan changes to ${targetName(pending)}.`;
+}
+
+/** Why a change was refused, by the API's code. The words match the API's own message. */
+export function changeRefusal(code: string | undefined): string {
+  switch (code) {
+    case "forbidden":
+      return "Only the Owner can do this.";
+    case "no_plan":
+      return "This workspace has no plan at Stripe.";
+    case "plan_not_active":
+      return "A payment for this plan is open. Open Stripe's page to pay it, then change the plan.";
+    case "plan_ending":
+      return "This plan is set to end. Open Stripe's page to keep it, then change it.";
+    case "pending_change":
+      return "A change is set for the end of the paid month. Undo it first.";
+    case "no_change":
+      return "This is the plan the workspace has.";
+    case "mixed_change":
+      return "Make one change at a time: first the plan, then the extra brands.";
+    case "no_pending":
+      return "No change is waiting.";
+    case "preview_expired":
+    case "amount_changed":
+      return "The amount changed. Look at the change again.";
+    case "payment_failed":
+      return "The card was refused. The plan is as it was.";
+    default:
+      return "Stripe did not answer. Try again.";
+  }
 }

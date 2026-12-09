@@ -1,5 +1,5 @@
 import type { ApprovalState, CampaignStatus, ChangeCategory, ChangePoint, ChangeRequestStatus, Look, ProductionState, QaStatus, TargetMarket, Treatment } from "@papa/domain";
-import type { PlanState } from "./plan-summary.js";
+import type { ChangePreview, PlanState, PlanTarget } from "./plan-summary.js";
 
 /** What a refinement round leaves on an ad, and for a final, the draft and the round it was made from. */
 export interface RefinedCreative {
@@ -396,6 +396,25 @@ export class PapaApiClient {
   /** The address of Stripe's own page for card, invoices and cancel. Owner only, with the email code. */
   openBillingPortal(orgId: string) {
     return this.request<{ url: string }>(`/v1/orgs/${orgId}/billing/portal`, { method: "POST" });
+  }
+
+  /** Stripe's amount and date for a change of plan. Owner only. It changes nothing. */
+  previewPlanChange(orgId: string, target: PlanTarget) {
+    return this.request<ChangePreview>(`/v1/orgs/${orgId}/billing/change/preview`, { method: "POST", body: JSON.stringify(target) });
+  }
+
+  /** Makes the change for the amount the preview showed. `billing` is not there when Stripe's message still has to bring the state. */
+  changePlan(orgId: string, target: PlanTarget, shown: ChangePreview) {
+    const { when, amount, prorationDate } = shown;
+    return this.request<{ billing?: PlanState | null; confirming?: boolean }>(`/v1/orgs/${orgId}/billing/change`, {
+      method: "POST",
+      body: JSON.stringify({ ...target, when, amount, prorationDate }),
+    });
+  }
+
+  /** Undoes a change that waits for the end of the paid month. */
+  undoPlanChange(orgId: string) {
+    return this.request<{ billing?: PlanState | null; confirming?: boolean }>(`/v1/orgs/${orgId}/billing/change/undo`, { method: "POST" });
   }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
