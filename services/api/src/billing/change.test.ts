@@ -48,7 +48,7 @@ function fakeStripe() {
   const calls: Array<{ what: string; target?: Target; prorationDate?: number; endTrial?: boolean }> = [];
   const keys: string[] = [];
   const done = new Set<string>();
-  const state = { declined: false, down: false, readsLeft: Infinity, extraCharge: 0 };
+  const state = { declined: false, down: false, readsLeft: Infinity, extraCharge: 0, answerLost: false };
   const monthly = (t: Target) => USD[keyOfPlan(t.plan)]! + t.extraBrands * 2500;
   const targetOf = (s: StripeSubscription): Target => {
     const read = billingFromSubscription(s)!.billing;
@@ -74,6 +74,8 @@ function fakeStripe() {
       if (done.has(idempotencyKey)) return "done";
       done.add(idempotencyKey);
       subs.set(s.id, subscription(s.metadata.papa_org_id!, { id: s.id, status: "active", trial_end: endTrial ? NOW / 1000 : s.trial_end }, target.plan, target.extraBrands));
+      // Stripe made the change and its answer never came.
+      if (state.answerLost) throw new Error("timeout");
       return "done";
     },
     async changeAtPeriodEnd({ subscription: s, target, idempotencyKey }) {
@@ -82,6 +84,7 @@ function fakeStripe() {
       if (state.down) throw new Error("Stripe is down");
       const items = [{ quantity: 1, price: { lookup_key: keyOfPlan(target.plan) } }, ...(target.extraBrands ? [{ quantity: target.extraBrands, price: { lookup_key: "papa_extra_brand_monthly_usd" } }] : [])];
       subs.set(s.id, { ...s, schedule: { id: "sub_sched_1", status: "active", phases: [{ start_date: PERIOD_END - 30 * 86_400, items: [] }, { start_date: PERIOD_END, items }] } });
+      if (state.answerLost) throw new Error("timeout");
     },
     async undoPending(scheduleId) {
       calls.push({ what: `undo ${scheduleId}` });
@@ -133,9 +136,9 @@ async function setup(options: { off?: boolean; plan?: string; extraBrands?: numb
   };
   await have(subscription(org.id, options.over, options.plan, options.extraBrands));
   const preview = (target: Partial<Target>, who: string | null = "owner") => call("billing/change/preview", who, target);
-  const shown = async (target: Target) => (await (await preview(target)).json()) as { amount: number; prorationDate: number; when: string; at: string; endsTrial: boolean };
-  const change = (target: Target, seen: { amount: number; prorationDate: number }, who: string | null = "owner") =>
-    call("billing/change", who, { ...target, amount: seen.amount, prorationDate: seen.prorationDate });
+  const shown = async (target: Target) => (await (await preview(target)).json()) as Seen & { at: string; endsTrial: boolean };
+  const change = (target: Target, seen: Seen, who: string | null = "owner") =>
+    call("billing/change", who, { ...target, when: seen.when, amount: seen.amount, prorationDate: seen.prorationDate });
   const kept = async () => (await store.getOrgBilling(org.id))!;
   const join = async (sub: string, role: "admin" | "member") => {
     const invite = await store.createInvite(org.id, "owner", { email: `${sub}@example.test`, role });
@@ -144,6 +147,8 @@ async function setup(options: { off?: boolean; plan?: string; extraBrands?: numb
   };
   return { store, org, other, call, proveDevice, have, preview, shown, change, kept, join, clock, ...fake };
 }
+type Seen = { when: string; amount: number; prorationDate: number };
+const guess: Seen = { when: "now", amount: 8000, prorationDate: NOW / 1000 };
 const errorOf = async (res: Response) => ((await res.json()) as { error?: string }).error;
 const team: Target = { plan: "team", extraBrands: 0 };
 
@@ -181,8 +186,8 @@ describe("a change of plan", () => {
     expect(JSON.parse(body).billing).toMatchObject({ plan: "team", extraBrands: 2, status: "active", pending: null });
     expect(body).not.toMatch(/cus_|sub_|si_/);
     expect(await t.kept()).toMatchObject({ plan: "team", extraBrands: 2 });
-    // Stripe was asked for the same moment as the preview.
-    expect(t.calls.filter((c) => c.what !== "preview" || c.prorationDate === seen.prorationDate).map((c) => c.what)).toEqual(["preview", "preview", "now"]);
+    // Stripe was asked each time for the moment of the preview.
+    expect(t.calls.map((c) => [c.what, c.prorationDate])).toEqual([["preview", seen.prorationDate], ["preview", seen.prorationDate], ["now", seen.prorationDate]]);
   });
 
   it("is for the Owner only, and only on a device proved with the email code", async () => {
@@ -191,7 +196,7 @@ describe("a change of plan", () => {
     for (const who of [null, "admin", "stranger"]) {
       const status = who ? 403 : 401;
       expect((await t.preview(team, who)).status).toBe(status);
-      expect((await t.change(team, { amount: 8000, prorationDate: NOW / 1000 }, who)).status).toBe(status);
+      expect((await t.change(team, guess, who)).status).toBe(status);
       expect((await t.call("billing/change/undo", who)).status).toBe(status);
     }
     const seen = await t.shown(team);
@@ -230,20 +235,68 @@ describe("a change of plan", () => {
     await t.proveDevice();
     const seen = await t.shown(team);
     const [a, b] = await Promise.all([t.change(team, seen), t.change(team, seen)]);
-    // The second press finds the plan changed already.
-    expect([a.status, b.status].sort()).toEqual([200, 409]);
+    // The second press finds the change made, and says so with no second change.
+    expect([a.status, b.status]).toEqual([200, 200]);
     expect(t.calls.filter((c) => c.what === "now")).toHaveLength(1);
-    // A press whose answer was lost before Papa. kept the plan: the same key, so Stripe makes no second charge.
-    const again = await setup();
-    await again.proveDevice();
-    const once = await again.shown(team);
-    again.state.readsLeft = 1;
-    expect((await again.change(team, once)).status).toBe(200);
-    again.state.readsLeft = Infinity;
-    await again.have(subscription(again.org.id));
-    expect((await again.change(team, once)).status).toBe(200);
-    expect(again.keys).toHaveLength(2);
-    expect(new Set(again.keys).size).toBe(1);
+    expect((await t.kept()).plan).toBe("team");
+  });
+
+  it("Stripe made the change and its answer was lost: Papa. finds the plan at Stripe and says the change is made", async () => {
+    const t = await setup();
+    await t.proveDevice();
+    const seen = await t.shown(team);
+    t.state.answerLost = true;
+    const res = await t.change(team, seen);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { billing: unknown }).billing).toMatchObject({ plan: "team" });
+    expect((await t.kept()).plan).toBe("team");
+    // The same for a change that waits.
+    const solo: Target = { plan: "solo", extraBrands: 0 };
+    const less = await t.shown(solo);
+    expect((await t.change(solo, less)).status).toBe(200);
+    expect((await t.kept()).pending).toMatchObject({ plan: "solo" });
+  });
+
+  it("the answer was lost and Stripe cannot be read: the next press finds Stripe at the new plan and Papa. behind, and makes no second change", async () => {
+    const t = await setup();
+    await t.proveDevice();
+    const seen = await t.shown(team);
+    t.state.answerLost = true;
+    // One read to judge; the read after the lost answer fails.
+    t.state.readsLeft = 1;
+    expect((await t.change(team, seen)).status).toBe(502);
+    expect(t.subs.get("sub_1")!.items.data[0]!.price.lookup_key).toBe("papa_team_monthly_usd");
+    expect((await t.kept()).plan).toBe("solo");
+    t.state.readsLeft = Infinity;
+    t.state.answerLost = false;
+    const res = await t.change(team, seen);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { billing: unknown }).billing).toMatchObject({ plan: "team", status: "active" });
+    expect((await t.kept()).plan).toBe("team");
+    expect(t.calls.filter((c) => c.what === "now")).toHaveLength(1);
+  });
+
+  it("the change is made and the new state cannot be read: the answer shows no plan, and says Stripe's message brings it", async () => {
+    const t = await setup();
+    await t.proveDevice();
+    const seen = await t.shown(team);
+    t.state.readsLeft = 1;
+    const res = await t.change(team, seen);
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({ confirming: true });
+    expect(t.calls.filter((c) => c.what === "now")).toHaveLength(1);
+  });
+
+  it("stops a change that would start at another time than the one shown", async () => {
+    const t = await setup({ plan: "team" });
+    await t.proveDevice();
+    const solo: Target = { plan: "solo", extraBrands: 0 };
+    const seen = await t.shown(solo);
+    // The amount is right, the start is not.
+    expect(await errorOf(await t.change(solo, { ...seen, when: "now" }))).toBe("amount_changed");
+    expect((await t.call("billing/change", "owner", { ...solo, ...seen, when: "soon" })).status).toBe(400);
+    expect(t.calls.filter((c) => c.what !== "preview")).toEqual([]);
+    expect((await t.kept()).pending).toBeNull();
   });
 
   it("a refused card leaves the plan as it was", async () => {
@@ -305,7 +358,7 @@ describe("a change of plan", () => {
       expect((await t.preview(bad as Partial<Target>)).status).toBe(400);
     }
     await t.proveDevice();
-    expect((await t.call("billing/change", "owner", { plan: "agency", extraBrands: 1, amount: "17000", prorationDate: NOW / 1000 })).status).toBe(400);
+    expect((await t.call("billing/change", "owner", { plan: "agency", extraBrands: 1, when: "now", amount: "17000", prorationDate: NOW / 1000 })).status).toBe(400);
     expect(t.calls).toEqual([]);
   });
 
@@ -328,7 +381,7 @@ describe("a change of plan", () => {
     await t.proveDevice();
     t.subs.set("sub_1", subscription(t.other.id));
     expect(await errorOf(await t.preview(team))).toBe("no_plan");
-    expect(await errorOf(await t.change(team, { amount: 8000, prorationDate: NOW / 1000 }))).toBe("no_plan");
+    expect(await errorOf(await t.change(team, guess))).toBe("no_plan");
     expect(t.calls).toEqual([]);
   });
 
@@ -347,7 +400,7 @@ describe("a change of plan", () => {
     const t = await setup({ off: true });
     await t.proveDevice();
     expect((await t.preview(team)).status).toBe(503);
-    expect((await t.change(team, { amount: 8000, prorationDate: NOW / 1000 })).status).toBe(503);
+    expect((await t.change(team, guess)).status).toBe(503);
     expect((await t.call("billing/change/undo", "owner")).status).toBe(503);
   });
 

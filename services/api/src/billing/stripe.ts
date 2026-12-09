@@ -23,7 +23,7 @@ const PLAN_BY_LOOKUP_KEY = new Map<string, OrgBillingInput["plan"]>([
 ]);
 /** Stripe's words for a subscription that is over for good. */
 const ENDED = new Set(["canceled", "incomplete_expired"]);
-const EXTRA_BRAND_LOOKUP_KEY = "papa_extra_brand_monthly_usd";
+export const EXTRA_BRAND_LOOKUP_KEY = "papa_extra_brand_monthly_usd";
 
 export interface StripeEvent {
   id: string;

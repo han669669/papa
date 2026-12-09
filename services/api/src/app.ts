@@ -1496,6 +1496,11 @@ export function createApp(config: AppConfig) {
   };
   const badTarget = { error: "invalid_request", message: `plan is solo, team or agency. extraBrands is a whole number from 0 to ${MAX_EXTRA_BRANDS}.` } as const;
 
+  // The change is made. When Papa. could not read the new state from Stripe, it shows no plan it is not sure of:
+  // 202 says that Stripe's message brings it.
+  const changeDone = async (c: Context, orgId: string, kept: boolean) =>
+    kept ? c.json({ billing: publicBilling(await store!.getOrgBilling(orgId)) }) : c.json({ confirming: true }, 202);
+
   // The amount and the date of a change of plan, read from Stripe. It changes nothing.
   app.post("/v1/orgs/:orgId/billing/change/preview", async (c) => {
     const user = await requireUser(c.req.header("authorization"));
@@ -1522,15 +1527,15 @@ export function createApp(config: AppConfig) {
     if (!member || member.role !== "owner") return c.json({ error: "forbidden" }, 403);
     if (!config.billing?.change) return c.json({ error: "service_unavailable" }, 503);
     await requireSecondStep(member, user.sub, c.req.header("x-papa-device"));
-    const body = (await c.req.json().catch(() => null)) as { plan?: unknown; extraBrands?: unknown; amount?: unknown; prorationDate?: unknown } | null;
+    const body = (await c.req.json().catch(() => null)) as { plan?: unknown; extraBrands?: unknown; when?: unknown; amount?: unknown; prorationDate?: unknown } | null;
     const target = planTarget(body);
     if (!target) return c.json(badTarget, 400);
-    const { amount, prorationDate } = body ?? {};
-    if (typeof amount !== "number" || !Number.isSafeInteger(amount) || typeof prorationDate !== "number" || !Number.isSafeInteger(prorationDate) || prorationDate <= 0) {
-      return c.json({ error: "invalid_request", message: "amount and prorationDate are the ones the preview gave." }, 400);
+    const { when, amount, prorationDate } = body ?? {};
+    if ((when !== "now" && when !== "period_end") || typeof amount !== "number" || !Number.isSafeInteger(amount) || typeof prorationDate !== "number" || !Number.isSafeInteger(prorationDate) || prorationDate <= 0) {
+      return c.json({ error: "invalid_request", message: "when, amount and prorationDate are the ones the preview gave." }, 400);
     }
-    const answer = await changePlan({ store: store!, stripe: config.billing.change, now: config.billing.now }, member.orgId, target, { amount, prorationDate });
-    if (answer.ok) return c.json({ billing: publicBilling(await store!.getOrgBilling(member.orgId)) });
+    const answer = await changePlan({ store: store!, stripe: config.billing.change, now: config.billing.now }, member.orgId, target, { when, amount, prorationDate });
+    if (answer.ok) return changeDone(c, member.orgId, answer.kept);
     if (answer.error === "forbidden") return c.json({ error: "forbidden" }, 403);
     if (answer.error === "try_again") return c.json({ error: "try_again", message: "Stripe did not answer. Try again." }, 502);
     if (answer.error === "payment_failed") return c.json({ error: "payment_failed", message: "The card was refused. The plan is as it was." }, 402);
@@ -1546,7 +1551,7 @@ export function createApp(config: AppConfig) {
     if (!config.billing?.change) return c.json({ error: "service_unavailable" }, 503);
     await requireSecondStep(member, user.sub, c.req.header("x-papa-device"));
     const answer = await undoPlanChange({ store: store!, stripe: config.billing.change }, member.orgId);
-    if (answer.ok) return c.json({ billing: publicBilling(await store!.getOrgBilling(member.orgId)) });
+    if (answer.ok) return changeDone(c, member.orgId, answer.kept);
     if (answer.error === "forbidden") return c.json({ error: "forbidden" }, 403);
     if (answer.error === "try_again") return c.json({ error: "try_again", message: "Stripe did not answer. Try again." }, 502);
     return c.json({ error: answer.error, message: changeRefusal[answer.error] }, 409);

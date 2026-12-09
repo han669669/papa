@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { OrgBillingInput, OrgBillingRecord, PapaStore } from "../store/repository.js";
-import { stripeClient, type Plan } from "./checkout.js";
-import { billingFromSubscription, type StripeSubscription } from "./stripe.js";
+import { LOOKUP_KEY as PLAN_LOOKUP_KEY, stripeClient, type Plan } from "./checkout.js";
+import { billingFromSubscription, EXTRA_BRAND_LOOKUP_KEY, type StripeSubscription } from "./stripe.js";
 
 /**
  * A change of the plan a workspace has: another plan, or more or fewer extra brands.
@@ -18,8 +18,6 @@ export interface Target {
 }
 export const MAX_EXTRA_BRANDS = 50;
 const RANK: Record<Plan, number> = { solo: 0, team: 1, agency: 2 };
-const PLAN_LOOKUP_KEY: Record<Plan, string> = { solo: "papa_solo_monthly_usd", team: "papa_team_monthly_usd", agency: "papa_agency_monthly_usd" };
-const EXTRA_BRAND_LOOKUP_KEY = "papa_extra_brand_monthly_usd";
 /** How long an amount that was shown may be used. */
 const PREVIEW_LIFE_SECONDS = 15 * 60;
 
@@ -42,10 +40,11 @@ type Refusal = "no_plan" | "plan_not_active" | "plan_ending" | "pending_change" 
 export type PreviewAnswer =
   | { ok: true; when: When; amount: number; currency: string; at: string; prorationDate: number; endsTrial: boolean }
   | { ok: false; error: Refusal | "try_again" };
+/** `kept` says that Papa. now keeps what Stripe has. False: the change is made, and Stripe's message brings the new state. */
 export type ChangeAnswer =
-  | { ok: true }
+  | { ok: true; kept: boolean }
   | { ok: false; error: Refusal | "forbidden" | "preview_expired" | "amount_changed" | "payment_failed" | "try_again" };
-export type UndoAnswer = { ok: true } | { ok: false; error: "no_plan" | "no_pending" | "forbidden" | "try_again" };
+export type UndoAnswer = { ok: true; kept: boolean } | { ok: false; error: "no_plan" | "no_pending" | "forbidden" | "try_again" };
 
 const keyOf = (...parts: Array<string | number>) => `papa_${createHash("sha256").update(parts.join("|")).digest("hex").slice(0, 48)}`;
 const logFailure = (err: unknown) => console.error("stripe_plan_change_failed", err instanceof Error ? err.name : "unknown");
@@ -66,7 +65,7 @@ async function judge(
   orgId: string,
   kept: OrgBillingRecord | null,
   target: Target,
-): Promise<{ ok: false; error: Refusal } | { ok: true; subscription: StripeSubscription; now: OrgBillingInput; when: When; endTrial: boolean }> {
+): Promise<{ ok: false; error: Refusal; now?: OrgBillingInput } | { ok: true; subscription: StripeSubscription; now: OrgBillingInput; when: When; endTrial: boolean }> {
   if (!kept) return { ok: false, error: "no_plan" };
   const subscription = await stripe.readSubscription(kept.stripeSubscriptionId);
   const read = subscription ? billingFromSubscription(subscription) : null;
@@ -75,9 +74,9 @@ async function judge(
   const now = read.billing;
   if (now.status !== "active" && now.status !== "trialing") return { ok: false, error: now.status === "canceled" || now.status === "incomplete_expired" ? "no_plan" : "plan_not_active" };
   if (now.cancelAtPeriodEnd) return { ok: false, error: "plan_ending" };
-  if (now.pending) return { ok: false, error: "pending_change" };
+  if (now.pending) return { ok: false, error: "pending_change", now };
   const direction = directionOf(now, target);
-  if (direction === "same") return { ok: false, error: "no_change" };
+  if (direction === "same") return { ok: false, error: "no_change", now };
   if (direction === "mixed") return { ok: false, error: "mixed_change" };
   return { ok: true, subscription, now, when: direction === "more" ? "now" : "period_end", endTrial: direction === "more" && now.status === "trialing" };
 }
@@ -91,7 +90,7 @@ export async function previewPlanChange(
   const nowSeconds = Math.floor((deps.now?.() ?? Date.now()) / 1000);
   try {
     const judged = await judge(deps.stripe, orgId, await deps.store.getOrgBilling(orgId), target);
-    if (!judged.ok) return judged;
+    if (!judged.ok) return { ok: false, error: judged.error };
     const { subscription, when, endTrial } = judged;
     const { amount, currency } = await deps.stripe.preview({ subscription, target, when, prorationDate: nowSeconds, endTrial });
     const at = when === "now" ? new Date(nowSeconds * 1000).toISOString() : judged.now.currentPeriodEnd;
@@ -103,26 +102,51 @@ export async function previewPlanChange(
 }
 
 /**
- * Makes the change the Owner saw. `shown` is the amount and the moment of the preview: Stripe is asked again
- * for that moment, and a different amount stops the change. It runs under the workspace's lock, and keeps what
- * Stripe says after, so the screen is right before Stripe's message comes.
+ * Makes the change the Owner saw. `shown` is what the preview said: when the change starts, the amount and the
+ * moment. Stripe is asked again for that moment, and another start or amount stops the change. It runs under the
+ * workspace's lock, and keeps what Stripe says after, so the screen is right before Stripe's message comes.
+ *
+ * A press that comes again after Stripe made the change (the answer was lost) finds the target at Stripe and
+ * says so, with no second change.
  */
 export async function changePlan(
   deps: { store: Pick<PapaStore, "withOrgBillingLock">; stripe: StripePlanChange; now?: () => number },
   orgId: string,
   target: Target,
-  shown: { amount: number; prorationDate: number },
+  shown: { when: When; amount: number; prorationDate: number },
 ): Promise<ChangeAnswer> {
   const nowSeconds = Math.floor((deps.now?.() ?? Date.now()) / 1000);
   // A minute of grace for a clock that differs.
   if (shown.prorationDate > nowSeconds + 60 || shown.prorationDate < nowSeconds - PREVIEW_LIFE_SECONDS) return { ok: false, error: "preview_expired" };
   const prorationDate = Math.min(shown.prorationDate, nowSeconds);
   const answer = await deps.store.withOrgBillingLock<ChangeAnswer>(orgId, async ({ billing }) => {
+    /** Stripe has the target: as the plan for a change made at once, as what comes next for one that waits. */
+    const reached = (now: OrgBillingInput) =>
+      shown.when === "now" ? !now.pending && directionOf(now, target) === "same" : !!now.pending && directionOf(now.pending, target) === "same";
+    /** After a call that failed, or whose answer was lost: what Stripe has now. */
+    const reconcile = async (subscriptionId: string): Promise<{ answer: ChangeAnswer; billing?: OrgBillingInput }> => {
+      try {
+        const after = await deps.stripe.readSubscription(subscriptionId);
+        const read = after ? billingFromSubscription(after) : null;
+        if (read && read.orgId === orgId && reached(read.billing)) return { answer: { ok: true, kept: true }, billing: read.billing };
+      } catch (err) {
+        logFailure(err);
+      }
+      return { answer: { ok: false, error: "try_again" } };
+    };
     let changed = false;
+    let subscriptionId: string | null = null;
     try {
       const judged = await judge(deps.stripe, orgId, billing, target);
-      if (!judged.ok) return { answer: judged };
+      if (!judged.ok) {
+        // The change was made by an earlier press: keep what Stripe has and say so.
+        if (judged.now && reached(judged.now)) return { answer: { ok: true, kept: true }, billing: judged.now };
+        return { answer: { ok: false, error: judged.error }, billing: judged.now };
+      }
       const { subscription, when, endTrial } = judged;
+      subscriptionId = subscription.id;
+      // Not the change the Owner saw: it would start at another time.
+      if (when !== shown.when) return { answer: { ok: false, error: "amount_changed" } };
       const { amount } = await deps.stripe.preview({ subscription, target, when, prorationDate, endTrial });
       if (amount !== shown.amount) return { answer: { ok: false, error: "amount_changed" } };
       // The same press again is the same change to Stripe, never a second charge.
@@ -137,11 +161,13 @@ export async function changePlan(
       const after = await deps.stripe.readSubscription(subscription.id);
       const read = after ? billingFromSubscription(after) : null;
       // Not readable now: Stripe's message brings the new state.
-      return read && read.orgId === orgId ? { answer: { ok: true }, billing: read.billing } : { answer: { ok: true } };
+      return read && read.orgId === orgId ? { answer: { ok: true, kept: true }, billing: read.billing } : { answer: { ok: true, kept: false } };
     } catch (err) {
       logFailure(err);
       // After the change a failed read is no failure of the change.
-      return { answer: changed ? { ok: true } : { ok: false, error: "try_again" } };
+      if (changed) return { answer: { ok: true, kept: false } };
+      // Stripe can make the change and lose its answer: ask what it has before saying "try again".
+      return subscriptionId ? reconcile(subscriptionId) : { answer: { ok: false, error: "try_again" } };
     }
   });
   return answer ?? { ok: false, error: "forbidden" };
@@ -163,10 +189,10 @@ export async function undoPlanChange(deps: { store: Pick<PapaStore, "withOrgBill
       undone = true;
       const after = await deps.stripe.readSubscription(subscription.id);
       const now = after ? billingFromSubscription(after) : null;
-      return now && now.orgId === orgId ? { answer: { ok: true }, billing: now.billing } : { answer: { ok: true } };
+      return now && now.orgId === orgId ? { answer: { ok: true, kept: true }, billing: now.billing } : { answer: { ok: true, kept: false } };
     } catch (err) {
       logFailure(err);
-      return { answer: undone ? { ok: true } : { ok: false, error: "try_again" } };
+      return { answer: undone ? { ok: true, kept: false } : { ok: false, error: "try_again" } };
     }
   });
   return answer ?? { ok: false, error: "forbidden" };

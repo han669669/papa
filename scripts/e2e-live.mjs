@@ -887,9 +887,9 @@ try {
       const more = { plan: "team", extraBrands: 1 };
       const seen = await ask("/preview", more);
       expect(seen.http === 200 && seen.when === "now" && seen.amount > 0 && seen.currency === "usd", `the preview of more gave ${seen.http} ${seen.error ?? seen.when}`);
-      const wrong = await ask("", { ...more, amount: seen.amount - 1, prorationDate: seen.prorationDate });
+      const wrong = await ask("", { ...more, when: seen.when, amount: seen.amount - 1, prorationDate: seen.prorationDate });
       expect(wrong.http === 409 && wrong.error === "amount_changed", `another amount than the one shown gave ${wrong.http} ${wrong.error}`);
-      const changed = await ask("", { ...more, amount: seen.amount, prorationDate: seen.prorationDate });
+      const changed = await ask("", { ...more, when: seen.when, amount: seen.amount, prorationDate: seen.prorationDate });
       expect(changed.http === 200 && changed.billing?.plan === "team" && changed.billing.extraBrands === 1, `more gave ${changed.http} ${changed.error ?? changed.billing?.plan}`);
       expect(!/cus_|sub_|si_/.test(JSON.stringify(changed)), "the answer names a Stripe id");
       const after = await lines();
@@ -898,11 +898,16 @@ try {
       // Less waits for the end of the paid month, and can be undone.
       const less = { plan: "team", extraBrands: 0 };
       const next = await ask("/preview", less);
-      expect(next.http === 200 && next.when === "period_end" && next.amount >= 12900, `the preview of less gave ${next.http} ${next.error ?? next.when} ${next.amount}`);
-      const waits = await ask("", { ...less, amount: next.amount, prorationDate: next.prorationDate });
+      // Team alone for a month, in US dollars. Stripe adds the tax of the test customer's place, so the sum is a
+      // range: under the price of Team with one extra brand, which is what a wrong change would cost.
+      expect(next.http === 200 && next.when === "period_end" && next.currency === "usd" && next.amount >= 12900 && next.amount < 12900 + 2500, `the preview of less gave ${next.http} ${next.error ?? next.when} ${next.amount} ${next.currency}`);
+      const waits = await ask("", { ...less, when: next.when, amount: next.amount, prorationDate: next.prorationDate });
       expect(waits.http === 200 && waits.billing?.extraBrands === 1 && waits.billing.pending?.extraBrands === 0 && waits.billing.pending.at === next.at, `less gave ${waits.http} ${waits.error ?? JSON.stringify(waits.billing?.pending)}`);
       const scheduled = await lines();
       expect(scheduled.at.schedule && scheduled.items === after.items, "at Stripe nothing waits, or the plan changed at once");
+      // Stripe's own next invoice is the amount the Owner saw.
+      const upcoming = await stripe("POST", "invoices/create_preview", { subscription: made.id });
+      expect(upcoming.amount_due === next.amount && upcoming.currency === "usd", `Stripe's next invoice is ${upcoming.amount_due} ${upcoming.currency}, the Owner saw ${next.amount}`);
       const second = await ask("/preview", { plan: "agency", extraBrands: 1 });
       expect(second.http === 409 && second.error === "pending_change", `a change on top of one that waits gave ${second.http} ${second.error}`);
       const undone = await ask("/undo");
