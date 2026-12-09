@@ -50,6 +50,7 @@ Decisions still open:
 - Open: an Owner or Admin with no phone and no recovery code left stays locked out. Propose a rule to the owner (for example a reset by another Owner of the same workspace) before you build one.
 - In production, a deleted file stays recoverable for 7 more days (the versioned bucket guards against a faulty delete). Shorten it, or say it on the Privacy page. Raise it before the production launch.
 - Before paid plans open: read the launch wording that the switch `PAID_PLANS_OPEN` turns on, and say yes or change it. It is in `apps/marketing/src/pages/llms.txt.ts` (`plansAtLaunch`) and in `pricing.astro` ("First 30 days free on Solo", "If a plan ends"). Not served until the switch is on.
+- Before paid plans open: read the words of "Plan and billing" in Settings and of the page after Checkout, and say yes or change them. They are in `apps/web/src/lib/plan-summary.ts`, `apps/web/src/components/PlanAndBilling.tsx` and `apps/web/src/BillingReturnPage.tsx`. Nobody sees them while buying from the app is closed. The owner was told on 09-12-2026.
 - The Activity clean-up uses the main database sign-in. A sign-in of its own is safer; decide it in the whole-codebase review.
 
 His clicks or his accounts:

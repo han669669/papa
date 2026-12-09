@@ -27,7 +27,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
   }, [config, accessToken, orgId]);
 
   if (!billing) return null;
-  const plan = planSummary(billing);
+  const plan = planSummary(billing, isOwner);
 
   async function openStripe() {
     if (busy) return;
@@ -38,7 +38,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
       window.location.assign(url);
     } catch (err) {
       const code = err instanceof ApiRequestError ? err.code : undefined;
-      setNote(code === "forbidden" ? "Only the Owner can do this." : "Stripe's page did not open. Try again.");
+      setNote(code === "forbidden" ? "Only the Owner can do this." : code === "no_plan" ? "This workspace has no plan at Stripe." : "Stripe's page did not open. Try again.");
       setBusy(false);
     }
   }

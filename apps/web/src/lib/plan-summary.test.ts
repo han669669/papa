@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { planSummary, type PlanState } from "./plan-summary.js";
+// @ts-expect-error The catalogue script is plain JavaScript with no types.
+import { CATALOGUE } from "../../../../scripts/stripe-catalogue.mjs";
+import { EXTRA_BRAND_USD, PLANS, planSummary, type PlanState } from "./plan-summary.js";
 
 const base: PlanState = { plan: "solo", status: "active", extraBrands: 0, trialEnd: null, currentPeriodEnd: "2027-01-08T10:00:00.000Z", cancelAtPeriodEnd: false };
-const of = (over: Partial<PlanState>) => planSummary({ ...base, ...over });
+const of = (over: Partial<PlanState>, isOwner = true) => planSummary({ ...base, ...over }, isOwner);
 
 describe("planSummary", () => {
   it("names the plan and its price", () => {
@@ -37,6 +39,20 @@ describe("planSummary", () => {
       expect(s.state, status).toBe("The last payment did not go through. Update your card.");
       expect(s.needsCard).toBe(true);
     }
+  });
+
+  it("a person who cannot act on the card is not told to", () => {
+    expect(of({ status: "past_due" }, false).state).toBe("The last payment did not go through. The Owner can update the card.");
+    expect(of({ status: "past_due" }, false).needsCard).toBe(true);
+    expect(of({ status: "paused" }, false).state).toBe("Stripe is checking this plan.");
+  });
+
+  it("the prices are the ones of the Stripe catalogue", () => {
+    const cents = new Map((CATALOGUE as Array<{ key: string; amount: number }>).map((item) => [item.key, item.amount]));
+    expect([...PLANS.keys()].sort()).toEqual(["agency", "solo", "team"]);
+    for (const [key, plan] of PLANS) expect(cents.get(key), key).toBe(plan.usd * 100);
+    expect(cents.get("extra_brand")).toBe(EXTRA_BRAND_USD * 100);
+    expect(cents.size).toBe(PLANS.size + 1);
   });
 
   it("an ended plan says so, with no date of a next payment", () => {
