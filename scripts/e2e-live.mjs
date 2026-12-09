@@ -845,7 +845,8 @@ try {
         "app.stripe_webhook",
         "on",
         "INSERT INTO trial_cards (subscription_id, card_hash, org_id, repeat) VALUES ('sub_e2ecard', :hash, :org::uuid, false) ON CONFLICT DO NOTHING",
-        [["hash", hash], ["org", orgId]],
+        // Another workspace than this run's: the rule is per card, across workspaces.
+        [["hash", hash], ["org", randomUUID()]],
       );
       const price = (await stripe("GET", "prices?lookup_keys[]=papa_solo_monthly_usd&active=true")).data?.[0];
       expect(price?.unit_amount === 4900 && price.currency === "usd", "the Solo price is not US$49");
