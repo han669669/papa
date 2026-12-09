@@ -3,7 +3,7 @@
 // Run:
 //   STRIPE_SECRET_KEY=... node scripts/stripe-catalogue.mjs            (dry run: prints the difference)
 //   STRIPE_SECRET_KEY=... node scripts/stripe-catalogue.mjs --apply    (makes the changes)
-// A live key needs --live, must be a restricted key, and needs the owner's written yes first.
+// Sandbox only. Every live key is refused; the go-live pull request adds the live run, with the owner's written yes.
 /* global fetch, URLSearchParams */
 import { pathToFileURL } from "node:url";
 
@@ -20,17 +20,11 @@ export const CATALOGUE = [
   { key: "extra_brand", name: "Extra brand", amount: 2500, lookupKey: "papa_extra_brand_monthly_usd" },
 ];
 
-export function keyMode(key, { live }) {
-  const match = /^(sk|rk)_(test|live)_/.exec(key ?? "");
+export function keyMode(key) {
+  const match = /^(?:sk|rk)_(test|live)_/.exec(key ?? "");
   if (!match) return { ok: false, reason: "STRIPE_SECRET_KEY is not set, or is not a Stripe secret key." };
-  const [, kind, mode] = match;
-  if (mode === "test") {
-    if (live) return { ok: false, reason: "--live was given with a sandbox key." };
-    return { ok: true, live: false };
-  }
-  if (!live) return { ok: false, reason: "This is a live key. A live run needs --live and the owner's written yes." };
-  if (kind !== "rk") return { ok: false, reason: "A live run takes a restricted key only." };
-  return { ok: true, live: true };
+  if (match[1] === "live") return { ok: false, reason: "This is a live key. This script runs in the sandbox only." };
+  return { ok: true };
 }
 
 function priceFaults(item, price, productId) {
@@ -106,6 +100,7 @@ async function readState(key) {
   } while (after);
   const query = new URLSearchParams({ limit: "100" });
   for (const item of CATALOGUE) query.append("lookup_keys[]", item.lookupKey);
+  // With no "active" filter Stripe returns archived products and prices too, so the plan sees them.
   const prices = (await stripe(key, "GET", `prices?${query}`)).data;
   return { products, prices };
 }
@@ -144,12 +139,12 @@ async function apply(key, actions) {
 async function main() {
   const args = new Set(process.argv.slice(2));
   const key = process.env.STRIPE_SECRET_KEY;
-  const mode = keyMode(key, { live: args.has("--live") });
+  const mode = keyMode(key);
   if (!mode.ok) {
     console.error(mode.reason);
     process.exit(1);
   }
-  console.log(`Stripe catalogue, ${mode.live ? "LIVE" : "sandbox"}, ${args.has("--apply") ? "apply" : "dry run"}`);
+  console.log(`Stripe catalogue, sandbox, ${args.has("--apply") ? "apply" : "dry run"}`);
   const { actions, conflicts } = plan(await readState(key));
   if (conflicts.length) {
     for (const line of conflicts) console.error(`conflict: ${line}`);

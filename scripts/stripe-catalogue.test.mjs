@@ -30,13 +30,23 @@ describe("the Stripe catalogue", () => {
       ["Agency", 29900],
       ["Extra brand", 2500],
     ]);
-    expect(new Set(CATALOGUE.map((i) => i.lookupKey)).size).toBe(4);
+    expect(CATALOGUE.map((i) => [i.key, i.lookupKey])).toEqual([
+      ["solo", "papa_solo_monthly_usd"],
+      ["team", "papa_team_monthly_usd"],
+      ["agency", "papa_agency_monthly_usd"],
+      ["extra_brand", "papa_extra_brand_monthly_usd"],
+    ]);
   });
 
   it("an empty account gets 4 products and 4 prices", () => {
     const { actions, conflicts } = plan({ products: [], prices: [] });
     expect(conflicts).toEqual([]);
-    expect(actions.map((a) => a.type)).toEqual(Array(4).fill(["create-product", "create-price"]).flat());
+    expect(actions).toEqual(
+      CATALOGUE.flatMap((i) => [
+        { type: "create-product", key: i.key, name: i.name },
+        { type: "create-price", key: i.key, name: i.name, product: undefined },
+      ]),
+    );
   });
 
   it("a complete account gets nothing, so a second run changes nothing", () => {
@@ -97,21 +107,15 @@ describe("the Stripe catalogue", () => {
 describe("the key", () => {
   const key = (prefix) => `${prefix}_${"x".repeat(24)}`;
   it("a sandbox key runs", () => {
-    expect(keyMode(key("sk_test"), { live: false })).toEqual({ ok: true, live: false });
-    expect(keyMode(key("rk_test"), { live: false })).toEqual({ ok: true, live: false });
+    expect(keyMode(key("sk_test"))).toEqual({ ok: true });
+    expect(keyMode(key("rk_test"))).toEqual({ ok: true });
   });
-  it("a live key is refused without --live", () => {
-    expect(keyMode(key("rk_live"), { live: false }).ok).toBe(false);
-  });
-  it("a full live secret key is refused even with --live; only a restricted key runs", () => {
-    expect(keyMode(key("sk_live"), { live: true }).ok).toBe(false);
-    expect(keyMode(key("rk_live"), { live: true })).toEqual({ ok: true, live: true });
-  });
-  it("--live with a sandbox key is refused, so the flag never hides which account runs", () => {
-    expect(keyMode(key("sk_test"), { live: true }).ok).toBe(false);
+  it("every live key is refused", () => {
+    expect(keyMode(key("sk_live")).ok).toBe(false);
+    expect(keyMode(key("rk_live")).ok).toBe(false);
   });
   it("no key or something else is refused", () => {
-    expect(keyMode(undefined, { live: false }).ok).toBe(false);
-    expect(keyMode("pk_test_abc", { live: false }).ok).toBe(false);
+    expect(keyMode(undefined).ok).toBe(false);
+    expect(keyMode("pk_test_abc").ok).toBe(false);
   });
 });
