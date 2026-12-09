@@ -585,6 +585,33 @@ function handler(event) {
       }),
     );
 
+    // Stripe (billing). The sandbox belongs to a11-dev. The secrets are made by hand, outside this stack, so their
+    // values never pass through a template; the function gets their names only and reads the values at run time.
+    // Production gets nothing here: the live secrets come with the go-live pull request, and this stage must
+    // never be able to read them.
+    const stripeSecretNames = isProd ? [] : ["STRIPE_PAPA_SANDBOX_SECRET_KEY", "STRIPE_PAPA_SANDBOX_WEBHOOK_SECRET"];
+    if (stripeSecretNames.length) {
+      apiFunction.addEnvironment("STRIPE_SECRET_KEY_NAME", stripeSecretNames[0]!);
+      apiFunction.addEnvironment("STRIPE_WEBHOOK_SECRET_NAME", stripeSecretNames[1]!);
+      apiFunction.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ["ssm:GetParameter"],
+          resources: stripeSecretNames.map((name) =>
+            this.formatArn({ service: "ssm", resource: "parameter", resourceName: `aws/reference/secretsmanager/${name}` }),
+          ),
+        }),
+      );
+      apiFunction.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ["secretsmanager:GetSecretValue"],
+          // Secrets Manager adds "-" and 6 characters to the name.
+          resources: stripeSecretNames.map((name) =>
+            this.formatArn({ service: "secretsmanager", resource: "secret", resourceName: `${name}-??????`, arnFormat: ArnFormat.COLON_RESOURCE_NAME }),
+          ),
+        }),
+      );
+    }
+
     grantDataApi(apiFunction);
     mediaBucket.grantReadWrite(apiFunction, "obj/*");
     mediaBucket.grantDelete(apiFunction, "obj/*");
@@ -606,6 +633,16 @@ function handler(event) {
       },
       defaultIntegration: new integrations.HttpLambdaIntegration("ApiIntegration", apiFunction),
     });
+
+    // Stripe's messages come with no sign-in, so the route has its own limit: a flood cannot use up the function.
+    const stripeWebhookRoute = httpApi.addRoutes({
+      path: "/v1/stripe/webhook",
+      methods: [apigwv2.HttpMethod.POST],
+      integration: new integrations.HttpLambdaIntegration("StripeWebhookIntegration", apiFunction),
+    })[0]!;
+    const defaultStage = httpApi.defaultStage!.node.defaultChild as apigwv2.CfnStage;
+    defaultStage.routeSettings = { "POST /v1/stripe/webhook": { ThrottlingRateLimit: 20, ThrottlingBurstLimit: 40 } };
+    defaultStage.node.addDependency(stripeWebhookRoute);
 
     // 6b. An AI app registers itself (OAuth Client ID Metadata Documents). The app names itself by an https link;
     // Cognito reads the app's own document at that link and accepts it only when the link is on this list.
