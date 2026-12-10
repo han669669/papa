@@ -1315,7 +1315,7 @@ try {
       asOrg("UPDATE plan_mail SET created_at = now() - interval '6 days' WHERE org_id = :org::uuid AND key = 'payment_failed:e2e'");
       run();
       run();
-      await read("read_only_soon", (s) => s === "Your Papa. workspace becomes read-only in 2 days", ["in 2 days, the workspace becomes read-only"]);
+      await read("read_only_soon", (s) => s.startsWith("Your Papa. workspace becomes read-only on "), ["If it is not paid by ", "the workspace becomes read-only"]);
     } finally {
       asOrg(
         "UPDATE org_billing SET status = :status, trial_end = NULLIF(:trialEnd, '')::timestamptz, cancel_at_period_end = :ends::boolean WHERE org_id = :org::uuid",

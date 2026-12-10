@@ -110,6 +110,8 @@ export interface PlanMailFacts {
   plan?: OrgBillingInput["plan"];
   extraBrands?: number;
   trialEnd?: string;
+  /** The day a workspace with an open payment becomes read-only. */
+  readOnlyOn?: string;
 }
 /** An email about the plan that is owed. `key` names its cause: one cause owes one email. */
 export interface PlanMailDraft {
@@ -2912,7 +2914,7 @@ export class MemoryPapaStore implements PapaStore {
   async listPlanDateOrgs(): Promise<string[]> {
     const now = Date.now();
     return [...this.billing.values()]
-      .filter((b) => b.status === "past_due" || (b.status === "trialing" && b.trialEnd !== null && Date.parse(b.trialEnd) > now && Date.parse(b.trialEnd) <= now + 3 * 86_400_000))
+      .filter((b) => b.status === "past_due" || (b.status === "trialing" && !b.cancelAtPeriodEnd && b.trialEnd !== null && Date.parse(b.trialEnd) > now && Date.parse(b.trialEnd) <= now + 3 * 86_400_000))
       .map((b) => b.orgId);
   }
 

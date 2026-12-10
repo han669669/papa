@@ -175,6 +175,27 @@ describe("the emails a plan owes by date", () => {
     expect(planDateMailsFor(kept("trialing", { plan: "team", extraBrands: 1 }), null, END - 1000)[0]).toMatchObject({ key: "charge_soon:sub_1", facts: { plan: "team", extraBrands: 1, trialEnd: "2027-01-31T00:00:00.000Z" } });
   });
 
+  it("starts at another workspace each run, stops by the clock, and one fault does not stop the others", async () => {
+    const seen: string[] = [];
+    let clock = 0;
+    const store = {
+      listPlanDateOrgs: async () => ["a", "b", "c"],
+      owePlanDateMails: async (orgId: string) => {
+        seen.push(orgId);
+        clock += 10;
+        if (orgId === "c") throw new Error("down");
+        return 1;
+      },
+    };
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await owePlanDateMails({ store, now: () => clock, random: () => 0.7, budgetMs: 1000 })).toBe(2);
+    expect(seen).toEqual(["c", "a", "b"]);
+    seen.length = 0;
+    expect(await owePlanDateMails({ store, now: () => clock, random: () => 0.4, budgetMs: 15 })).toBe(1);
+    expect(seen).toEqual(["b", "c"]);
+    quiet.mockRestore();
+  });
+
   it("owes the email before read-only from day 5 to day 7 of an open payment, once for each unpaid month", () => {
     const failed = END;
     expect(dated(kept("past_due"), failed, failed + READ_ONLY_SOON_MS - 1000)).toEqual([]);
@@ -214,7 +235,20 @@ describe("the emails a plan owes by date", () => {
     await t.set("active");
     vi.setSystemTime(start + 40 * 86_400_000);
     await t.set("past_due", { currentPeriodEnd: "2027-03-31T00:00:00.000Z" });
+    await t.run();
+    vi.setSystemTime(start + 45 * 86_400_000 - 1000);
+    expect(await owe()).toBe(0);
     vi.setSystemTime(start + 45 * 86_400_000 + 1000);
+    expect(await owe()).toBe(1);
+    expect(await owe()).toBe(0);
+    await t.run();
+    expect(t.sent.map((m) => m.kind).slice(4)).toEqual(["payment_failed", "read_only_soon"]);
+    expect(t.sent.at(-1)!.facts.readOnlyOn).toBe(new Date(start + 47 * 86_400_000).toISOString());
+    // A third unpaid month of a workspace that is then closed owes none.
+    await t.set("active");
+    vi.setSystemTime(start + 70 * 86_400_000);
+    await t.set("past_due", { currentPeriodEnd: "2027-04-30T00:00:00.000Z" });
+    vi.setSystemTime(start + 75 * 86_400_000 + 1000);
     expect((await t.store.closeOrg(t.org.id, "owner", "fizz")).ok).toBe(true);
     expect(await owe()).toBe(0);
   });
@@ -237,7 +271,10 @@ describe("the words of the emails about a plan", () => {
     expect(soon.subject).toBe("Your free trial on Papa. ends on 31 January 2027");
     expect(soon.text).toContain("Team plan with 1 extra brand: US$154, plus tax where it applies");
     expect(soon.text).toContain("cancel before that day");
-    expect(renderPlanMail({ ...base, kind: "read_only_soon", facts: { plan: "solo" } }).text).toContain("in 2 days, the workspace becomes read-only");
+    const readOnly = renderPlanMail({ ...base, kind: "read_only_soon", facts: { plan: "solo", readOnlyOn: "2027-02-07T09:00:00.000Z" } });
+    expect(readOnly.subject).toBe("Your Papa. workspace becomes read-only on 7 February 2027");
+    expect(readOnly.text).toContain("If it is not paid by 7 February 2027, the workspace becomes read-only");
+    expect(readOnly.text).not.toContain("2 days");
     for (const kind of ["trial_started", "payment_failed", "plan_changed", "dispute_opened", "charge_soon", "read_only_soon"] as const) {
       expect(renderPlanMail({ ...base, kind, facts: { plan: "solo", trialEnd: "2027-01-31T00:00:00.000Z" } }).text).toContain(base.link);
     }
@@ -259,6 +296,7 @@ describe("the words of the emails about a plan", () => {
     expect(file).toContain("current_setting('app.plan_mail', true) = 'on'");
     expect(file).toContain("status = 'past_due'");
     expect(file).toContain("trial_end <= now() + interval '3 days'");
+    expect(file).toContain("status = 'trialing' AND cancel_at_period_end = false");
     expect(file).toContain("'charge_soon', 'read_only_soon'");
     expect(file).not.toMatch(/GRANT|FOR (ALL|INSERT|UPDATE|DELETE)/);
   });

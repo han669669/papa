@@ -48,7 +48,7 @@ export function planDateMailsFor(billing: OrgBillingRecord, failedAt: string | n
   if (billing.status === "past_due" && failedAt) {
     const since = now - Date.parse(failedAt);
     if (since >= READ_ONLY_SOON_MS && since < GRACE_MS) {
-      return [{ kind: "read_only_soon", key: `read_only_soon:${sub}:${billing.currentPeriodEnd}`, facts: { plan: billing.plan } }];
+      return [{ kind: "read_only_soon", key: `read_only_soon:${sub}:${billing.currentPeriodEnd}`, facts: { plan: billing.plan, readOnlyOn: new Date(Date.parse(failedAt) + GRACE_MS).toISOString() } }];
     }
   }
   return [];
@@ -59,17 +59,21 @@ export function planDateMailsFor(billing: OrgBillingRecord, failedAt: string | n
  * read does not stop the others, and it stops by the clock so the sending keeps its time: the next hour asks
  * again. Answers how many were new.
  */
-export async function owePlanDateMails(deps: { store: Pick<PapaStore, "listPlanDateOrgs" | "owePlanDateMails">; now?: () => number; budgetMs?: number }): Promise<number> {
+export async function owePlanDateMails(deps: { store: Pick<PapaStore, "listPlanDateOrgs" | "owePlanDateMails">; now?: () => number; budgetMs?: number; random?: () => number }): Promise<number> {
   const now = deps.now ?? Date.now;
   const until = now() + (deps.budgetMs ?? PLAN_DATE_BUDGET_MS);
   let owed = 0;
   let failed = 0;
-  for (const orgId of await deps.store.listPlanDateOrgs()) {
+  const orgs = await deps.store.listPlanDateOrgs();
+  // Each run starts at another workspace, so one that stops by the clock does not leave the same ones out.
+  const first = orgs.length ? Math.floor((deps.random ?? Math.random)() * orgs.length) : 0;
+  for (const orgId of [...orgs.slice(first), ...orgs.slice(0, first)]) {
     if (now() >= until) break;
     try {
       owed += await deps.store.owePlanDateMails(orgId, (billing, failedAt) => planDateMailsFor(billing, failedAt, now()));
-    } catch {
+    } catch (error) {
       failed += 1;
+      console.error(`plan_date_mail_failed ${orgId} ${error instanceof Error ? error.name : "unknown"}`);
     }
   }
   if (failed) console.error(`plan_date_mails_failed ${failed}`);

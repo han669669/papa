@@ -247,7 +247,11 @@ export const handler: typeof http = async (event, context) => {
   if (isPlanMailEvent(event)) {
     if (!planMails) throw new Error("No database or no mail is set for the emails about a plan.");
     // First the emails by date that are owed by now, then all that are owed go out.
-    const owed = await owePlanDateMails({ store: store! });
+    // A fault there does not stop the sending: the next hour asks again.
+    const owed = await owePlanDateMails({ store: store! }).catch((error) => {
+      console.error(`plan_date_mails_failed ${error instanceof Error ? error.name : "unknown"}`);
+      return 0;
+    });
     const { sent, left } = await planMails();
     console.log(`plan_mails_sent ${sent} left ${left} owed_by_date ${owed}`);
     return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
