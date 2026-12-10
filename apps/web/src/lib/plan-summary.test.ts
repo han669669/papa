@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 // @ts-expect-error The catalogue script is plain JavaScript with no types.
 import { CATALOGUE } from "../../../../scripts/stripe-catalogue.mjs";
-import { canChange, changeCheck, changeRefusal, changeShows, EXTRA_BRAND_USD, money, pendingWords, PLANS, planSummary, previewWords, targetName, type ChangePreview, type PlanState } from "./plan-summary.js";
+import { canChange, DISPUTE_NOTE, changeCheck, changeRefusal, changeShows, EXTRA_BRAND_USD, money, pendingWords, PLANS, planSummary, previewWords, targetName, type ChangePreview, type PlanState } from "./plan-summary.js";
 
 const base: PlanState = { plan: "solo", status: "active", extraBrands: 0, trialEnd: null, currentPeriodEnd: "2027-01-08T10:00:00.000Z", cancelAtPeriodEnd: false };
 const of = (over: Partial<PlanState>, isOwner = true) => planSummary({ ...base, ...over }, isOwner);
@@ -74,6 +74,15 @@ describe("planSummary", () => {
     }
     // The API did not say read-only (the lock is off): nothing here says it.
     expect(planSummary({ ...base, status: "canceled" }, true).state).toBe("This plan has ended.");
+  });
+
+  it("a dispute is said first, asks for no card, and shows no price", () => {
+    for (const status of ["active", "canceled"]) {
+      const s = planSummary({ ...base, status }, true, true, true);
+      expect([status, s.state, s.needsCard, s.ended, s.price]).toEqual([status, DISPUTE_NOTE, false, true, null]);
+    }
+    // The API did not say read-only (the lock is off): a dispute changes nothing here.
+    expect(planSummary(base, true, false, true).price).toBe("US$49 a month, plus tax");
   });
 
   it("a state Papa. has no words for never claims a payment date", () => {

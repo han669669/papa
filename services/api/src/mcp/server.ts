@@ -35,7 +35,7 @@ import {
   type Failure,
   type ProductionDeps,
 } from "../services/production.js";
-import { NO_PLAN_MESSAGE, VIEW_ONLY_MESSAGE } from "../billing/lock.js";
+import { DISPUTE_MESSAGE, NO_PLAN_MESSAGE, VIEW_ONLY_MESSAGE } from "../billing/lock.js";
 import { BRAND_HOLD_MESSAGE, BrandLimitError, brandLimitMessage, brandRefOf } from "../billing/limits.js";
 import type { PapaStore } from "../store/repository.js";
 
@@ -91,7 +91,7 @@ export interface McpContext {
    * "none": the workspace never had a plan; the app can read. "ended": its plan ended and it is read-only; the
    * app can read, download and take away. Each other change is refused with the words for that.
    */
-  planGap?: "none" | "ended" | null;
+  planGap?: "none" | "ended" | "disputed" | null;
   store?: PapaStore;
   deleteMediaKeys?: (keys: string[]) => Promise<void>;
   /** The same production steps the web routes run. */
@@ -716,9 +716,11 @@ export async function handleMcpMessage(
     const isReadOnly = ctx.scopeMode === "read_only";
     // A workspace that never had a plan: only the tools named as reads run, so a tool added later is locked from its first day.
     // A workspace whose plan ended keeps a download and taking something away as well.
-    if (ctx.planGap && !NO_PLAN_READS.has(name) && !(ctx.planGap === "ended" && HOLD_FREE.has(name))) {
+    const planReadOnly = ctx.planGap === "ended" || ctx.planGap === "disputed";
+    if (ctx.planGap && !NO_PLAN_READS.has(name) && !(planReadOnly && HOLD_FREE.has(name))) {
       // A client is told nothing about money.
-      return toolError(id, "forbidden", ctx.planGap === "ended" && ctx.actorRole === "client_reviewer" ? VIEW_ONLY_MESSAGE : NO_PLAN_MESSAGE);
+      if (planReadOnly && ctx.actorRole === "client_reviewer") return toolError(id, "forbidden", VIEW_ONLY_MESSAGE);
+      return toolError(id, "forbidden", ctx.planGap === "disputed" ? DISPUTE_MESSAGE : NO_PLAN_MESSAGE);
     }
     // More open brands than the plan has room for, or a paused brand: nothing new is made. A tool added later is held from its first day.
     if (!NO_PLAN_READS.has(name) && !HOLD_FREE.has(name)) {

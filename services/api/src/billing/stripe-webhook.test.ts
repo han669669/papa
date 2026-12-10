@@ -63,6 +63,7 @@ async function setup(options: { noStripe?: boolean; stage?: string } = {}) {
             if (down) throw new Error("stripe is down");
             return stripeSide.get(id) ?? null;
           },
+          fetchDispute: async () => null,
           endTrial: async (id) => {
             if (cannotEnd) throw new Error("stripe is down");
             ended.push(id);

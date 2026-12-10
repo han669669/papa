@@ -403,7 +403,7 @@ export class PapaApiClient {
 
   /** The plan of a workspace and its state, or null when it has none. */
   getBilling(orgId: string) {
-    return this.request<{ billing: PlanState | null; house: HousePlan | null; locked: boolean; readOnly?: boolean; trial: boolean; brands?: BrandRoom; briefs: BriefRoom }>(`/v1/orgs/${orgId}/billing`);
+    return this.request<{ billing: PlanState | null; house: HousePlan | null; locked: boolean; readOnly?: boolean; disputed?: boolean; trial: boolean; brands?: BrandRoom; briefs: BriefRoom }>(`/v1/orgs/${orgId}/billing`);
   }
 
   /** The Owner's pick: these brands stay open and every other brand of the workspace is paused. */
@@ -479,7 +479,7 @@ export class PapaApiClient {
       const held =
         (res.status === 409 && (body?.error === "brands_over_limit" || body?.error === "brand_paused")) ||
         // Read-only: the plan of the workspace ended. A client is told only that it is for viewing.
-        (res.status === 402 && body?.error === "plan_ended") ||
+        (res.status === 402 && (body?.error === "plan_ended" || body?.error === "payment_disputed")) ||
         (res.status === 403 && body?.error === "view_only");
       if (held) {
         window.dispatchEvent(new CustomEvent(BRAND_HOLD_EVENT, { detail: { error: body?.error, signIn: signInMark(this.accessToken) } }));

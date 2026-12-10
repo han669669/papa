@@ -1033,7 +1033,8 @@ try {
     };
     let customer;
     try {
-      customer = (await stripe("POST", "customers", { name: "Papa. live test", "metadata[papa_e2e]": "trial card" })).id;
+      // The note that names the workspace is the one Checkout puts on a customer: a dispute is matched by it.
+      customer = (await stripe("POST", "customers", { name: "Papa. live test", "metadata[papa_e2e]": "trial card", "metadata[papa_org_id]": orgId })).id;
       expect(customer, "Stripe made no customer");
       // Stripe's own test card. Its fingerprint is the same on every customer of this sandbox.
       const card = await stripe("POST", "payment_methods/pm_card_visa/attach", { customer });
@@ -1115,6 +1116,33 @@ try {
       const undone = await ask("/undo");
       expect(undone.http === 200 && undone.billing?.pending === null, `the undo gave ${undone.http} ${undone.error ?? ""}`);
       expect((await lines()).at.schedule === null, "at Stripe the change still waits");
+
+      // A dispute. Stripe's test card for one: the bank takes a payment of this customer back at once. The
+      // workspace is read-only while it is open, with its plan still on, and open again when Stripe closes it.
+      if (lockOn) {
+        const state = async () => (await (await rest(webToken, `/v1/orgs/${orgId}/billing`)).json());
+        const waitFor = async (want, seconds) => {
+          let now = await state();
+          for (const until = Date.now() + seconds * 1000; Date.now() < until && now.disputed !== want; now = await state()) await new Promise((r) => setTimeout(r, 3000));
+          return now;
+        };
+        const disputeCard = await stripe("POST", "payment_methods/pm_card_createDispute/attach", { customer });
+        expect(disputeCard.http === 200, `the dispute card gave ${disputeCard.http}`);
+        const paid = await stripe("POST", "payment_intents", { customer, amount: "100", currency: "usd", payment_method: disputeCard.id, confirm: "true", off_session: "true" });
+        expect(paid.http === 200 && paid.status === "succeeded", `the payment to dispute gave ${paid.http} ${paid.status}`);
+        const during = await waitFor(true, 90);
+        expect(during.disputed === true && during.readOnly === true && during.locked === false && during.billing?.status === "active", `after 90 seconds a dispute reads disputed ${during.disputed}, readOnly ${during.readOnly}, plan ${during.billing?.status}`);
+        const refused = await rest(webToken, `/v1/orgs/${orgId}/brands`, { method: "POST", body: JSON.stringify({ name: "E2E dispute", slug: `e2e-dispute-${Date.now()}` }) });
+        expect(refused.status === 402 && (await refused.json()).error === "payment_disputed", `a new brand in a disputed workspace -> ${refused.status}`);
+        expect((await rest(webToken, `/v1/orgs/${orgId}/brands`)).status === 200, "a disputed workspace could not read its brands");
+        // Stripe's test words for evidence that wins: the dispute closes.
+        const dispute = (await stripe("GET", `disputes?payment_intent=${paid.id}`)).data?.[0];
+        expect(dispute?.id, "Stripe shows no dispute for the payment");
+        const answered = await stripe("POST", `disputes/${dispute.id}`, { "evidence[uncategorized_text]": "winning_evidence", submit: "true" });
+        expect(answered.http === 200, `the evidence gave ${answered.http}`);
+        const after = await waitFor(false, 180);
+        expect(after.disputed === false && after.readOnly === false, `180 seconds after the dispute closed the workspace reads disputed ${after.disputed}, readOnly ${after.readOnly}`);
+      }
     } finally {
       // Leave nothing in the sandbox: deleting the customer ends its subscription.
       if (customer) expect((await stripe("DELETE", `customers/${customer}`)).deleted === true, "left in the Stripe sandbox: the customer");

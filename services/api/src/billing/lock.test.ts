@@ -107,7 +107,7 @@ describe("the lock for a workspace that never had a plan", () => {
 
   it("lets a locked workspace read, start Checkout and be deleted", async () => {
     const t = await setup();
-    expect(await (await t.call("GET", "/v1/orgs/:orgId/billing")).json()).toEqual({ billing: null, house: null, locked: true, readOnly: false, trial: true, brands: { used: 0, limit: null, paused: 0 }, briefs: { making: 0, limit: null } });
+    expect(await (await t.call("GET", "/v1/orgs/:orgId/billing")).json()).toEqual({ billing: null, house: null, locked: true, readOnly: false, disputed: false, trial: true, brands: { used: 0, limit: null, paused: 0 }, briefs: { making: 0, limit: null } });
     expect((await t.call("GET", "/v1/orgs/:orgId/brands")).status).toBe(200);
     const buy = await t.call("POST", "/v1/orgs/:orgId/billing/checkout", "owner", { plan: "solo" });
     expect(await buy.json()).toEqual({ url: "https://checkout.stripe.test/cs_1" });

@@ -58,7 +58,7 @@ import {
 import { appLinkOf, appOfRequest, mountOAuthLayer, type OAuthLayerConfig } from "./auth/oauth.js";
 import { changePlan, MAX_EXTRA_BRANDS, previewPlanChange, undoPlanChange, type Target } from "./billing/change.js";
 import { openPortal, PLANS, publicBilling, startCheckout, type BillingConfig, type Plan } from "./billing/checkout.js";
-import { VIEW_ONLY_MESSAGE, hasNoPlanYet, planHasEnded, hasTrialLeft, NO_PLAN_MESSAGE } from "./billing/lock.js";
+import { DISPUTE_MESSAGE, VIEW_ONLY_MESSAGE, hasNoPlanYet, hasOpenDispute, planHasEnded, hasTrialLeft, NO_PLAN_MESSAGE } from "./billing/lock.js";
 import { BRAND_HOLD_MESSAGE, BrandLimitError, brandLimitMessage, brandLimitOf, brandRefOf, briefLimitOf, type BrandRef } from "./billing/limits.js";
 import { handleStripeWebhook, type StripeWebhookConfig } from "./billing/stripe.js";
 import { handleMcpMessage } from "./mcp/server.js";
@@ -468,11 +468,16 @@ export function createApp(config: AppConfig) {
     return hasNoPlanYet(billing, house);
   }
 
-  /** "none": never had a plan. "ended": paid before and has no plan now, so it is read-only. Null: open, or the lock is off. */
-  async function planGap(orgId: string): Promise<"none" | "ended" | null> {
+  /**
+   * "none": never had a plan. "ended": paid before and has no plan now. "disputed": a payment is in dispute.
+   * The last two are read-only, and a dispute is named first. Null: open, or the lock is off.
+   */
+  async function planGap(orgId: string): Promise<"none" | "ended" | "disputed" | null> {
     if (!config.billingLock || !config.billing || !store) return null;
     const [billing, house] = await Promise.all([store.getOrgBilling(orgId), store.getHousePlan(orgId)]);
-    return hasNoPlanYet(billing, house) ? "none" : planHasEnded(billing, house) ? "ended" : null;
+    if (hasNoPlanYet(billing, house)) return "none";
+    if (hasOpenDispute(billing, house)) return "disputed";
+    return planHasEnded(billing, house) ? "ended" : null;
   }
 
   // The lock. A workspace that never had a plan can read, buy a plan and be deleted. Every other change is
@@ -499,7 +504,7 @@ export function createApp(config: AppConfig) {
     if (c.req.method === "DELETE" || download || linkOff) return next();
     // A client is told nothing about money.
     if (member.role === "client_reviewer") return c.json({ error: "view_only", message: VIEW_ONLY_MESSAGE }, 403);
-    return c.json({ error: "plan_ended", message: NO_PLAN_MESSAGE }, 402);
+    return gap === "disputed" ? c.json({ error: "payment_disputed", message: DISPUTE_MESSAGE }, 402) : c.json({ error: "plan_ended", message: NO_PLAN_MESSAGE }, 402);
   });
 
   // The hold. A workspace with more open brands than its plan has room for makes nothing new until the Owner
@@ -1425,7 +1430,8 @@ export function createApp(config: AppConfig) {
   /** True when the workspace of the link is read-only: its plan ended. */
   async function shareIsViewOnly(token: string): Promise<boolean> {
     const orgId = await store!.getShareOrgId(token);
-    return orgId ? (await planGap(orgId)) === "ended" : false;
+    const gap = orgId ? await planGap(orgId) : null;
+    return gap === "ended" || gap === "disputed";
   }
 
   app.get("/r/:token", async (c) => {
@@ -1539,13 +1545,15 @@ export function createApp(config: AppConfig) {
     const locked = Boolean(config.billingLock && config.billing) && hasNoPlanYet(billing, house);
     // `readOnly`: the workspace paid before and has no plan now. It can see, download and delete.
     const readOnly = Boolean(config.billingLock && config.billing) && planHasEnded(billing, house);
+    // `disputed`: read-only because a payment is in dispute at Stripe, until the dispute closes.
+    const disputed = readOnly && hasOpenDispute(billing, house);
     // `trial`: Solo would start with its 30 days free, by the rule Checkout itself uses.
     // `brands`: how many are open, the number the plan has room for (null: no plan sets one), and how many
     // are paused. The number is worked out from the plan in this same answer, so the two never disagree.
     const brands = { used, limit: brandLimitOf(billing, house), paused };
     // `briefs`: how many have an image being made at this moment, and how many the plan makes at a time.
     const briefs = { making, limit: briefLimitOf(billing, house) };
-    return c.json({ billing: publicBilling(billing), house, locked, readOnly, trial: hasTrialLeft(billing, hadHouse), brands, briefs });
+    return c.json({ billing: publicBilling(billing), house, locked, readOnly, disputed, trial: hasTrialLeft(billing, hadHouse), brands, briefs });
   });
 
   // The Owner's pick of the brands that stay open. Every other brand of the workspace is paused, never deleted.

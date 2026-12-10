@@ -12,6 +12,8 @@ import type { OrgBillingInput, PapaStore } from "../store/repository.js";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EVENT_ID = /^evt_[A-Za-z0-9_]{1,250}$/;
 const SUBSCRIPTION_ID = /^sub_[A-Za-z0-9]{1,250}$/;
+const DISPUTE_ID = /^(du|dp)_[A-Za-z0-9]{1,250}$/;
+const CUSTOMER_ID = /^cus_[A-Za-z0-9]{1,250}$/;
 const TOLERANCE_SECONDS = 300;
 export const STRIPE_API_VERSION = "2025-11-17.clover";
 
@@ -53,6 +55,14 @@ export interface StripeSchedule {
   phases: Array<{ start_date: number; items: Array<{ quantity?: number; price: string | { lookup_key: string | null } }> }>;
 }
 
+/** A dispute as Stripe has it, read with the charge and its customer. */
+export interface StripeDispute {
+  id: string;
+  status: string;
+  livemode: boolean;
+  charge?: string | { customer?: string | { id?: string; deleted?: boolean; metadata?: Record<string, string> } | null } | null;
+}
+
 export interface StripeWebhookConfig {
   /** The signing secret of this route. */
   webhookSecret: () => Promise<string>;
@@ -60,6 +70,8 @@ export interface StripeWebhookConfig {
   fetchSubscription: (id: string) => Promise<StripeSubscription | null>;
   /** Ends the free trial of a subscription now. Stripe then charges the first month at once. */
   endTrial: (id: string) => Promise<void>;
+  /** The dispute as Stripe has it now, with its charge and customer, or null when Stripe has none with this id. */
+  fetchDispute: (id: string) => Promise<StripeDispute | null>;
   now?: () => number;
 }
 
@@ -93,6 +105,29 @@ export function subscriptionIdOf(event: StripeEvent): string | null {
     id = parent?.subscription_details?.subscription ?? object.subscription;
   }
   return typeof id === "string" && SUBSCRIPTION_ID.test(id) ? id : null;
+}
+
+/** The dispute a message is about, or null. The id goes into an address at Stripe, so its shape is checked. */
+export function disputeIdOf(event: StripeEvent): string | null {
+  const object = event.data?.object;
+  if (!object || object.object !== "dispute") return null;
+  return typeof object.id === "string" && DISPUTE_ID.test(object.id) ? object.id : null;
+}
+
+/**
+ * Stripe's words for a dispute that holds the workspace read-only: the bank took the money back and the case
+ * is not decided. A question from the bank before a dispute (Stripe's `warning_` words) takes no money and
+ * does not; neither does a dispute that is won, lost or was prevented.
+ */
+const DISPUTE_OPEN = new Set(["needs_response", "under_review"]);
+
+/** Whose dispute it is and whether it is open, or null when its payment is not of a workspace of Papa. */
+export function disputeOf(dispute: StripeDispute): { orgId: string; customerId: string; id: string; open: boolean } | null {
+  const customer = typeof dispute.charge === "object" ? dispute.charge?.customer : null;
+  if (!customer || typeof customer !== "object" || customer.deleted) return null;
+  const orgId = customer.metadata?.papa_org_id;
+  if (!orgId || !UUID.test(orgId) || typeof customer.id !== "string" || !CUSTOMER_ID.test(customer.id) || !DISPUTE_ID.test(dispute.id)) return null;
+  return { orgId: orgId.toLowerCase(), customerId: customer.id, id: dispute.id, open: DISPUTE_OPEN.has(dispute.status) };
 }
 
 /** What Papa. keeps of a subscription, or null when it is not one of Papa.'s plans for a workspace. */
@@ -153,7 +188,7 @@ export type WebhookAnswer = { status: 200; body: { received: true } } | { status
  * and Stripe sends the message again. The message is kept as handled only after the work is done.
  */
 export async function handleStripeWebhook(
-  deps: { store: Pick<PapaStore, "hasStripeEvent" | "recordStripeEvent" | "updateOrgBilling" | "claimTrialCard">; stripe: StripeWebhookConfig; live: boolean; note?: (line: string) => void },
+  deps: { store: Pick<PapaStore, "hasStripeEvent" | "recordStripeEvent" | "updateOrgBilling" | "setOrgDispute" | "claimTrialCard">; stripe: StripeWebhookConfig; live: boolean; note?: (line: string) => void },
   rawBody: Uint8Array,
   signatureHeader: string | undefined,
 ): Promise<WebhookAnswer> {
@@ -183,7 +218,28 @@ export async function handleStripeWebhook(
     return done;
   }
   let outcome = "no_subscription";
-  const subscriptionId = subscriptionIdOf(event);
+  const disputeId = disputeIdOf(event);
+  if (disputeId) {
+    // As for a plan: the message only names the dispute. Stripe says whose it is and whether it is open, and
+    // says it again inside the workspace's lock, so a late or repeated message ends in the same row.
+    const read = async () => {
+      const dispute = await deps.stripe.fetchDispute(disputeId);
+      return dispute && dispute.livemode === deps.live ? disputeOf(dispute) : null;
+    };
+    const first = await read();
+    if (first) {
+      const kept = await deps.store.setOrgDispute(first.orgId, { id: event.id, type: event.type }, async (current) => {
+        const now = await read();
+        // The customer must be the one this workspace pays with: a customer's own note is not proof alone.
+        if (!now || now.orgId !== first.orgId || current?.stripeCustomerId !== now.customerId) return null;
+        return { id: now.id, open: now.open };
+      });
+      note(`dispute ${kept}`);
+      return done;
+    }
+    outcome = "not_ours";
+  }
+  const subscriptionId = disputeId ? null : subscriptionIdOf(event);
   if (subscriptionId) {
     const read = async () => {
       const subscription = await deps.stripe.fetchSubscription(subscriptionId);
@@ -261,5 +317,20 @@ export function createStripeTrialEnder(secretKey: () => Promise<string>): Stripe
     });
     // The answer is not logged: an error body can name the customer.
     if (!res.ok) throw new Error(`Stripe answered ${res.status} for the end of a trial.`);
+  };
+}
+
+/** Reads a dispute from Stripe with the stage's secret key, with its charge and that charge's customer. */
+export function createStripeDisputeReader(secretKey: () => Promise<string>): StripeWebhookConfig["fetchDispute"] {
+  return async (id) => {
+    if (!DISPUTE_ID.test(id)) return null;
+    const res = await fetch(`https://api.stripe.com/v1/disputes/${id}?expand[]=charge.customer`, {
+      headers: { Authorization: `Bearer ${await secretKey()}`, "Stripe-Version": STRIPE_API_VERSION },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (res.status === 404) return null;
+    // The answer is not logged: an error body can name the customer.
+    if (!res.ok) throw new Error(`Stripe answered ${res.status} for a dispute.`);
+    return (await res.json()) as StripeDispute;
   };
 }

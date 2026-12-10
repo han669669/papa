@@ -12,7 +12,7 @@ import { createAppClientReader } from "./auth/app-clients.js";
 import { createStripePlanChange } from "./billing/change.js";
 import { createStripeBilling } from "./billing/checkout.js";
 import { createSecretReader } from "./billing/secrets.js";
-import { createStripeSubscriptionReader, createStripeTrialEnder } from "./billing/stripe.js";
+import { createStripeDisputeReader, createStripeSubscriptionReader, createStripeTrialEnder } from "./billing/stripe.js";
 import { createSesFirstDraftsMailer, createSesInviteMailer, createSesMfaMailer } from "./providers/mail.js";
 import { isTrialMailEvent, sendFirstDraftsMails } from "./billing/trial-mail.js";
 import { createDataApiDb } from "./db/rls.js";
@@ -99,6 +99,7 @@ const config: Parameters<typeof createApp>[0] = {
           webhookSecret: createSecretReader({ region, secretName: stripeWebhookSecretName }),
           fetchSubscription: createStripeSubscriptionReader(stripeSecret(stripeSecretKeyName)),
           endTrial: createStripeTrialEnder(stripeSecret(stripeSecretKeyName)),
+          fetchDispute: createStripeDisputeReader(stripeSecret(stripeSecretKeyName)),
         }
       : undefined,
   sendInviteMail:

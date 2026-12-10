@@ -438,6 +438,8 @@ export const orgBilling = pgTable("org_billing", {
   pendingAt: timestamp("pending_at", { withTimezone: true }),
   // When Papa. took the day-3 email of the trial for this workspace. See 0025_trial_mail.sql.
   firstDraftsMailAt: timestamp("first_drafts_mail_at", { withTimezone: true }),
+  // Stripe's ids of the disputes open on a payment of this workspace. See 0027_dispute.sql.
+  openDisputes: text("open_disputes").array().notNull().default([]),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 

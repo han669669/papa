@@ -377,9 +377,9 @@ describe("the free plan from Papa.", () => {
   it("shows to the people of its workspace only, and never to another workspace", async () => {
     const t = await setup();
     t.store.setHousePlanByHand(t.org.id, { plan: "agency", brandLimit: 40 });
-    expect(await (await t.call("GET", `${t.org.id}/billing`, "owner")).json()).toEqual({ billing: null, house: { plan: "agency", brandLimit: 40 }, locked: false, readOnly: false, trial: false, brands: { used: 0, limit: 40, paused: 0 }, briefs: { making: 0, limit: 8 } });
+    expect(await (await t.call("GET", `${t.org.id}/billing`, "owner")).json()).toEqual({ billing: null, house: { plan: "agency", brandLimit: 40 }, locked: false, readOnly: false, disputed: false, trial: false, brands: { used: 0, limit: 40, paused: 0 }, briefs: { making: 0, limit: 8 } });
     expect((await t.call("GET", `${t.org.id}/billing`, "stranger")).status).toBe(403);
-    expect(await (await t.call("GET", `${t.other.id}/billing`, "stranger")).json()).toEqual({ billing: null, house: null, locked: false, readOnly: false, trial: true, brands: { used: 0, limit: null, paused: 0 }, briefs: { making: 0, limit: null } });
+    expect(await (await t.call("GET", `${t.other.id}/billing`, "stranger")).json()).toEqual({ billing: null, house: null, locked: false, readOnly: false, disputed: false, trial: true, brands: { used: 0, limit: null, paused: 0 }, briefs: { making: 0, limit: null } });
   });
 
   it("cannot be asked for: no request of an Owner gives one, whatever its body or method", async () => {
@@ -437,7 +437,7 @@ describe("the free plan from Papa.", () => {
 describe("GET /v1/orgs/:orgId/billing", () => {
   it("7. shows the plan and its state to a person of the workspace, with no Stripe id", async () => {
     const t = await setup();
-    expect(await (await t.call("GET", `${t.org.id}/billing`, "owner")).json()).toEqual({ billing: null, house: null, locked: false, readOnly: false, trial: true, brands: { used: 0, limit: null, paused: 0 }, briefs: { making: 0, limit: null } });
+    expect(await (await t.call("GET", `${t.org.id}/billing`, "owner")).json()).toEqual({ billing: null, house: null, locked: false, readOnly: false, disputed: false, trial: true, brands: { used: 0, limit: null, paused: 0 }, briefs: { making: 0, limit: null } });
     await save(t, plan({ status: "trialing", trialEnd: new Date(NOW).toISOString() }));
     const res = await t.call("GET", `${t.org.id}/billing`, "owner");
     const body = await res.text();
@@ -454,6 +454,7 @@ describe("GET /v1/orgs/:orgId/billing", () => {
       house: null,
       locked: false,
       readOnly: false,
+      disputed: false,
       trial: false,
       brands: { used: 0, limit: 1, paused: 0 },
       briefs: { making: 0, limit: 1 },
