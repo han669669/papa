@@ -57,6 +57,8 @@ export interface BillingConfig {
   stripe: StripeBilling;
   /** Changes of a plan the workspace has. Not there: the routes for a change answer 503. */
   change?: import("./change.js").StripePlanChange;
+  /** The end of the plan of a workspace that is deleted. Not there: a delete leaves the plan as it is. */
+  end?: import("./closed.js").StripePlanEnd;
   now?: () => number;
 }
 
@@ -167,17 +169,17 @@ export async function openPortal(
 /** One way to call Stripe with the stage's secret key. An answer of Stripe is never logged: it can name the customer. */
 export function stripeClient(secretKey: () => Promise<string>) {
   const priceIds = new Map<string, string>();
-  async function call(method: "GET" | "POST", path: string, params: Array<[string, string]> = [], idempotencyKey?: string) {
+  async function call(method: "GET" | "POST" | "DELETE", path: string, params: Array<[string, string]> = [], idempotencyKey?: string) {
     const query = new URLSearchParams(params).toString();
     const res = await fetch(`https://api.stripe.com/v1/${path}${method === "GET" && query ? `?${query}` : ""}`, {
       method,
       headers: {
         Authorization: `Bearer ${await secretKey()}`,
         "Stripe-Version": STRIPE_API_VERSION,
-        ...(method === "POST" ? { "Content-Type": "application/x-www-form-urlencoded" } : {}),
+        ...(method !== "GET" ? { "Content-Type": "application/x-www-form-urlencoded" } : {}),
         ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
       },
-      body: method === "POST" ? query : undefined,
+      body: method !== "GET" ? query : undefined,
       signal: AbortSignal.timeout(15_000),
     });
     const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;

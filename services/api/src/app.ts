@@ -57,6 +57,7 @@ import {
 } from "./auth/mfa.js";
 import { appLinkOf, appOfRequest, mountOAuthLayer, type OAuthLayerConfig } from "./auth/oauth.js";
 import { changePlan, MAX_EXTRA_BRANDS, previewPlanChange, undoPlanChange, type Target } from "./billing/change.js";
+import { endPlanOnDelete, endPlanOnRemoval, keepPlanOnRestore, undoPlanEndOnDelete } from "./billing/closed.js";
 import { openPortal, PLANS, publicBilling, startCheckout, type BillingConfig, type Plan } from "./billing/checkout.js";
 import { DISPUTE_MESSAGE, VIEW_ONLY_MESSAGE, hasNoPlanYet, hasOpenDispute, planHasEnded, hasTrialLeft, NO_PLAN_MESSAGE } from "./billing/lock.js";
 import { BRAND_HOLD_MESSAGE, BrandLimitError, brandLimitMessage, brandLimitOf, brandRefOf, briefLimitOf, type BrandRef } from "./billing/limits.js";
@@ -1702,8 +1703,24 @@ export function createApp(config: AppConfig) {
     const parsed = DeleteOrgInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     // Closed, not removed: the workspace and its files are kept for 30 days, and an Owner can open it again.
-    const res = await store!.closeOrg(member.orgId, user.sub, parsed.data.confirmSlug);
+    // Its plan is set to end with the paid month in the same step, under the workspace's lock: a workspace that
+    // is closed with a plan that goes on would be charged for nothing.
+    const billing = config.billing;
+    const planEnd = billing?.end ? { store: store!, end: billing.end, stripe: billing.stripe, change: billing.change } : null;
+    let res;
+    try {
+      res = await store!.closeOrg(member.orgId, user.sub, parsed.data.confirmSlug, planEnd ? (state) => endPlanOnDelete(planEnd, member.orgId, state) : undefined);
+    } catch (err) {
+      if (!planEnd) throw err;
+      console.error("stripe_plan_end_failed", "delete", err instanceof Error ? err.name : "unknown");
+      // Not deleted. If the end was set at Stripe before the fault, it is taken back: the plan carries on as before.
+      await undoPlanEndOnDelete(planEnd, member.orgId).catch(() => console.error("stripe_plan_end_failed", "undo"));
+      return c.json({ error: "try_again", message: "That did not work, so the workspace is not deleted. Try again." }, 502);
+    }
     if (!res.ok && res.reason === "forbidden") return c.json({ error: "forbidden" }, 403);
+    if (!res.ok && res.reason === "checkout_in_progress") {
+      return c.json({ error: "checkout_in_progress", message: "A purchase for this workspace is being finished. Try again in a minute." }, 409);
+    }
     if (!res.ok) return c.json({ error: "confirm_slug_mismatch", message: res.reason }, 400);
     return c.json({ ok: true, closedOrgId: member.orgId, removeAfter: res.removeAfter });
   });
@@ -1714,8 +1731,22 @@ export function createApp(config: AppConfig) {
     const orgId = c.req.param("orgId");
     if (!store || !UUID_RE.test(orgId)) return c.json({ error: "forbidden" }, 403);
     // The store checks that this person is an Owner of this closed workspace. Any other case reads the same.
-    if (!(await store.restoreOrg(orgId, user.sub))) return c.json({ error: "forbidden" }, 403);
-    return c.json({ ok: true, restoredOrgId: orgId });
+    // The plan carries on when its paid month is not over. `plan` says how it stands; not there with no plan to keep.
+    const end = config.billing?.end;
+    let plan: Awaited<ReturnType<typeof keepPlanOnRestore>>["plan"];
+    const restored = await store.restoreOrg(
+      orgId,
+      user.sub,
+      end
+        ? async ({ billing }) => {
+            const kept = await keepPlanOnRestore({ end }, orgId, billing);
+            plan = kept.plan;
+            return kept.billing;
+          }
+        : undefined,
+    );
+    if (!restored) return c.json({ error: "forbidden" }, 403);
+    return c.json({ ok: true, restoredOrgId: orgId, ...(plan ? { plan } : {}) });
   });
 
   // Removes a closed workspace for good, before its 30 days end.
@@ -1729,7 +1760,17 @@ export function createApp(config: AppConfig) {
     const parsed = DeleteOrgInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     const mediaKeys = config.exportStorage ? await store.collectOrgMediaKeys(orgId) : [];
-    const res = await store.deleteOrg(orgId, user.sub, parsed.data.confirmSlug);
+    // The plan ends now, in the same step as the removal: its records are what names the plan, and a restore
+    // at the same moment waits for this or comes first.
+    const end = config.billing?.end;
+    let res;
+    try {
+      res = await store.deleteOrg(orgId, user.sub, parsed.data.confirmSlug, end ? ({ billing }) => endPlanOnRemoval({ end }, orgId, billing) : undefined);
+    } catch (err) {
+      if (!end) throw err;
+      console.error("stripe_plan_end_failed", "removal", err instanceof Error ? err.name : "unknown");
+      return c.json({ error: "try_again", message: "That did not work, so the workspace is not removed. Try again." }, 502);
+    }
     if (!res.ok && res.reason === "forbidden") return c.json({ error: "forbidden" }, 403);
     if (!res.ok) return c.json({ error: "confirm_slug_mismatch", message: res.reason }, 400);
     if (config.exportStorage && mediaKeys.length > 0) {

@@ -37,7 +37,7 @@ export function ClosedWorkspaceRow(props: {
       <div className="min-w-0">
         <p className="truncate text-[14px] font-medium">{org.name}</p>
         <p className="text-[13px] text-muted-foreground" role={note || asking ? "status" : undefined}>
-          {note ?? (asking ? "This cannot be undone. Every ad, photo and export goes." : `Removed for good on ${removalDay(org.removeAfter)}.`)}
+          {note ?? (asking ? "This cannot be undone. Every ad, photo and export goes. A plan that is still on ends now, with no refund." : `Removed for good on ${removalDay(org.removeAfter)}.`)}
         </p>
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-1.5">

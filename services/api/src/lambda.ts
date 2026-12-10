@@ -11,6 +11,7 @@ import { createKmsOAuthSealer } from "./auth/oauth.js";
 import { createAppClientReader } from "./auth/app-clients.js";
 import { createStripePlanChange } from "./billing/change.js";
 import { createStripeBilling } from "./billing/checkout.js";
+import { createStripePlanEnd, endPlanOnRemoval } from "./billing/closed.js";
 import { createSecretReader } from "./billing/secrets.js";
 import { createStripeDisputeReader, createStripeSubscriptionReader, createStripeTrialEnder } from "./billing/stripe.js";
 import { createSesFirstDraftsMailer, createSesInviteMailer, createSesMfaMailer } from "./providers/mail.js";
@@ -89,6 +90,7 @@ const config: Parameters<typeof createApp>[0] = {
       ? {
           stripe: createStripeBilling(stripeSecret(stripeSecretKeyName)),
           change: createStripePlanChange(stripeSecret(stripeSecretKeyName), createStripeSubscriptionReader(stripeSecret(stripeSecretKeyName))),
+          end: createStripePlanEnd(stripeSecret(stripeSecretKeyName), createStripeSubscriptionReader(stripeSecret(stripeSecretKeyName))),
         }
       : undefined,
   // The lock for a workspace that never had a plan. Off unless the stack says so.
@@ -243,6 +245,7 @@ export const handler: typeof http = async (event, context) => {
   }
   if (isRemovalEvent(event)) {
     if (!store) throw new Error("No database is set for the removal of closed workspaces.");
+    const planEnd = config.billing?.end;
     const deleteMediaKeys = config.exportStorage ? (keys: string[]) => config.exportStorage!.deleteMediaKeys(keys) : undefined;
     // A fault in one removal must not stop the other. Both faults reach the function's alarm.
     const runs = await Promise.allSettled([
@@ -251,6 +254,7 @@ export const handler: typeof http = async (event, context) => {
         store,
         deleteMediaKeys,
         purgeSearch: config.enqueueSearchIndex ? (orgId) => config.enqueueSearchIndex!(orgId, { purgeOrg: true }) : undefined,
+        endPlan: planEnd ? (orgId, billing) => endPlanOnRemoval({ end: planEnd }, orgId, billing) : undefined,
       }),
     ]);
     const [items, orgs] = runs;
