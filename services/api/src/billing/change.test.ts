@@ -321,6 +321,22 @@ describe("a change of plan", () => {
     expect(await t.kept()).toMatchObject({ plan: "team", status: "active" });
   });
 
+  it("owes the Owner one email for a change made at once, none when Stripe's message repeats it, and none for a change that waits", async () => {
+    const t = await setup();
+    await t.proveDevice();
+    const target: Target = { plan: "team", extraBrands: 2 };
+    expect((await t.change(target, await t.shown(target))).status).toBe(200);
+    const due = await t.store.listPlanMailsDue();
+    expect(due).toHaveLength(1);
+    // Stripe's message about the same change finds the plan already kept.
+    await t.have(subscription(t.org.id, {}, "team", 2));
+    expect(await t.store.listPlanMailsDue()).toHaveLength(1);
+    expect(await t.store.claimPlanMail(t.org.id, due[0]!.id)).toMatchObject({ kind: "plan_changed", facts: { plan: "team", extraBrands: 2 } });
+    const less: Target = { plan: "team", extraBrands: 1 };
+    expect((await t.change(less, await t.shown(less))).status).toBe(200);
+    expect(await t.store.listPlanMailsDue()).toHaveLength(0);
+  });
+
   it("less starts at the end of the paid month: Stripe's next amount is shown, and the plan stays until then", async () => {
     const t = await setup({ plan: "agency", extraBrands: 2 });
     await t.proveDevice();

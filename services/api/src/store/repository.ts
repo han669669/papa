@@ -1195,11 +1195,12 @@ export interface PapaStore {
   claimTrialCard(input: { subscriptionId: string; cardHash: string; orgId: string }): Promise<"first" | "repeat">;
   /**
    * Runs `fn` under the lock of an open workspace, with its plan and the start of its purchase, and keeps the
-   * `setup` it answers. It also keeps a `billing` it answers: what Stripe says now of the plan the workspace has. Null, and `fn` does not run, when the workspace is closed or gone.
+   * `setup` it answers. It also keeps a `billing` it answers: what Stripe says now of the plan the workspace has. With it, in the same unit, it keeps the emails `mails` says that change owes: Stripe's own message about the change comes later and finds nothing changed. Null, and `fn` does not run, when the workspace is closed or gone.
    */
   withOrgBillingLock<T>(
     orgId: string,
     fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null; house: HousePlan | null; hadHouse: boolean }) => Promise<{ answer: T; setup?: OrgBillingSetup; billing?: OrgBillingInput }>,
+    mails?: (before: OrgBillingRecord | null, after: OrgBillingInput) => PlanMailDraft[],
   ): Promise<T | null>;
   /** Removes one workspace for good, only if it is still closed and its 30 days are over. */
   removeExpiredOrg(orgId: string, plan?: OrgPlanStep<void>): Promise<boolean>;
@@ -3019,12 +3020,14 @@ export class MemoryPapaStore implements PapaStore {
   async withOrgBillingLock<T>(
     orgId: string,
     fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null; house: HousePlan | null; hadHouse: boolean }) => Promise<{ answer: T; setup?: OrgBillingSetup; billing?: OrgBillingInput }>,
+    mails?: (before: OrgBillingRecord | null, after: OrgBillingInput) => PlanMailDraft[],
   ): Promise<T | null> {
     const before = this.billingLocks.get(orgId) ?? Promise.resolve();
     const run = before.then(async () => {
       if (!this.orgs.has(orgId) || this.closedOrgs.has(orgId)) return null;
       const out = await fn({ billing: this.billing.get(orgId) ?? null, setup: this.billingSetups.get(orgId) ?? null, house: this.housePlans.get(orgId) ?? null, hadHouse: this.hadHousePlans.has(orgId) });
       if (out.setup && this.orgs.has(orgId)) this.billingSetups.set(orgId, out.setup);
+      if (out.billing && this.orgs.has(orgId)) for (const mail of mails?.(this.billing.get(orgId) ?? null, out.billing) ?? []) this.owePlanMail(orgId, mail);
       if (out.billing && this.orgs.has(orgId)) this.billing.set(orgId, { ...out.billing, pending: out.billing.pending ?? null, orgId, openDisputes: this.billing.get(orgId)?.openDisputes ?? [], updatedAt: new Date().toISOString() });
       return out.answer;
     });
@@ -5953,6 +5956,7 @@ export class PgPapaStore implements PapaStore {
   async withOrgBillingLock<T>(
     orgId: string,
     fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null; house: HousePlan | null; hadHouse: boolean }) => Promise<{ answer: T; setup?: OrgBillingSetup; billing?: OrgBillingInput }>,
+    mails?: (before: OrgBillingRecord | null, after: OrgBillingInput) => PlanMailDraft[],
   ): Promise<T | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
       // The same lock as Stripe's messages take: a purchase and a message about one workspace run one after the other.
@@ -5985,6 +5989,8 @@ export class PgPapaStore implements PapaStore {
       }
       if (out.billing) {
         const values = billingValues(out.billing);
+        const owed = mails?.(billing ? billingRecord(billing) : null, out.billing) ?? [];
+        if (owed.length) await tx.insert(planMail).values(owed.map((m) => ({ orgId, kind: m.kind, key: m.key, facts: m.facts }))).onConflictDoNothing();
         await tx.insert(orgBilling).values({ orgId, ...values }).onConflictDoUpdate({ target: orgBilling.orgId, set: values });
       }
       return out.answer;

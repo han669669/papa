@@ -1,7 +1,14 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { OrgBillingInput, OrgBillingRecord, PapaStore } from "../store/repository.js";
 import { LOOKUP_KEY as PLAN_LOOKUP_KEY, stripeClient, type Plan } from "./checkout.js";
+import { planMailsFor } from "./plan-mail.js";
 import { billingFromSubscription, EXTRA_BRAND_LOOKUP_KEY, type StripeSubscription } from "./stripe.js";
+
+/**
+ * The emails a change made here owes the Owner. Papa. keeps the new plan itself, so Stripe's message about it
+ * finds nothing changed and owes none. No message names this change, so it gets a name of its own.
+ */
+const owed = (before: OrgBillingRecord | null, after: OrgBillingInput) => planMailsFor(before, after, `change-${randomUUID()}`);
 
 /**
  * A change of the plan a workspace has: another plan, or more or fewer extra brands.
@@ -169,7 +176,7 @@ export async function changePlan(
       // Stripe can make the change and lose its answer: ask what it has before saying "try again".
       return subscriptionId ? reconcile(subscriptionId) : { answer: { ok: false, error: "try_again" } };
     }
-  });
+  }, owed);
   return answer ?? { ok: false, error: "forbidden" };
 }
 
@@ -206,7 +213,7 @@ export async function undoPlanChange(deps: { store: Pick<PapaStore, "withOrgBill
       }
       return { answer: { ok: false, error: "try_again" } };
     }
-  });
+  }, owed);
   return answer ?? { ok: false, error: "forbidden" };
 }
 
