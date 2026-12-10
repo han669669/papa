@@ -332,6 +332,11 @@ export class PapaStack extends Stack {
       mfa: cognito.Mfa.OPTIONAL,
       mfaSecondFactor: { otp: true, sms: false },
       accountRecovery: cognito.AccountRecovery.EMAIL_ONLY,
+      // The sign-in service's own sender takes 50 emails a day for the whole account: sign-up codes and new
+      // passwords stop after that. With a mail domain it sends through SES, from the one address of Papa.
+      email: props.mail
+        ? cognito.UserPoolEmail.withSES({ fromEmail: props.mail.fromAddress, fromName: "Papa.", sesRegion: "ap-southeast-2", sesVerifiedDomain: props.mail.domain })
+        : undefined,
       deletionProtection: isProd,
       removalPolicy,
     });

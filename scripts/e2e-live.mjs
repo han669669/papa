@@ -208,7 +208,8 @@ const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
 // Who mails a test person: Papa. itself, and the sign-in service for a new password.
 const PAPA_SENDER = "han@heypapa.pro";
-const SIGN_IN_SENDER = "@verificationemail.com";
+// The sign-in service mails through Papa.'s own mail service where the stage has a mail domain, and from its own sender where not.
+const SIGN_IN_SENDER = aws("cognito-idp", "describe-user-pool", "--user-pool-id", POOL).UserPool?.EmailConfiguration?.EmailSendingAccount === "DEVELOPER" ? PAPA_SENDER : "@verificationemail.com";
 const papaHomes = () => [WEB, outputs.WebPublicUrl].filter(Boolean).map((u) => new URL(u).origin);
 const isCodeMail = (subject) => /^\d{6} is your Papa\. code$/.test(subject);
 /**
@@ -611,7 +612,7 @@ try {
       await inbox.skipOld(email);
       const client = ["--client-id", outputs.WebClientId, "--username", email];
       aws("cognito-idp", "forgot-password", ...client);
-      const mail = await inbox.next(email, SIGN_IN_SENDER);
+      const mail = await inbox.next(email, SIGN_IN_SENDER, (s) => !isCodeMail(s));
       const code = /\bThe verification code to your new account is (\d{6})\b/.exec(mail?.text ?? "")?.[1];
       if (!code) return false;
       inbox.fromMail("Forgot your password?");
