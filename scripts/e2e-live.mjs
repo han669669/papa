@@ -358,7 +358,12 @@ try {
     expect(mine, "a new Owner has no workspace");
     const billing = async () => (await rest(first, `/v1/orgs/${mine.id}/billing`)).json();
     const now = await billing();
-    if (!now.locked) return { skipped: "the lock is off on this stage" };
+    expect(typeof now.locked === "boolean", `the plan read has no lock state: ${JSON.stringify(now).slice(0, 200)}`);
+    if (now.locked === false) {
+      // a11-dev has the lock on. Off there is a fault, not a reason to leave the step out.
+      expect(STACK !== "PapaDevStack", "the lock is off on a11-dev");
+      return { skipped: "the lock is off on this stage" };
+    }
     lockOn = true;
     expect(now.billing === null && now.house === null && now.trial === true, `a new workspace reads ${JSON.stringify(now)}`);
     // One screen, and no other part of the workspace.
@@ -390,7 +395,8 @@ try {
     const read = await rest(first, `/v1/orgs/${mine.id}/brands`);
     expect(read.status === 200 && (await read.json()).brands.length === 0, `a locked workspace reads its brands -> ${read.status}`);
     // No request of the Owner gives a plan: only Checkout, or the owner of Papa. by hand.
-    await rest(first, `/v1/orgs/${mine.id}/billing`, { method: "POST", body: JSON.stringify({ house: { plan: "agency" }, locked: false, plan: "agency" }) });
+    const claim = await rest(first, `/v1/orgs/${mine.id}/billing`, { method: "POST", body: JSON.stringify({ house: { plan: "agency" }, locked: false, plan: "agency" }) });
+    expect(claim.status === 402 && (await claim.json()).error === "plan_required", `a request that names a plan -> ${claim.status}`);
     expect((await billing()).locked === true, "a request of the Owner opened the workspace");
     await refusedAll();
     // The owner of Papa. gives the free plan with his script: the workspace opens, and the rest of this test runs in it.
