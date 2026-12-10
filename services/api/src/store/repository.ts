@@ -5802,7 +5802,7 @@ export class PgPapaStore implements PapaStore {
     return this.db.transaction(async (tx) => {
       // With no workspace set, the tenant rule shows no row. The rule of migration 0029 shows this step the
       // emails of the last 3 days that are not sent, and no other. The oldest come first, and a run sends as
-      // many as its time allows: the number here only bounds what one run holds in memory.
+      // many as its time allows. All are listed, two ids each, so the count of what is left is true.
       await tx.execute(sql`SELECT set_config('app.plan_mail', 'on', true)`);
       const now = Date.now();
       return tx
@@ -5815,8 +5815,7 @@ export class PgPapaStore implements PapaStore {
             or(isNull(planMail.takenAt), lt(planMail.takenAt, new Date(now - PLAN_MAIL_HOLD_MS))),
           ),
         )
-        .orderBy(asc(planMail.createdAt))
-        .limit(1000);
+        .orderBy(asc(planMail.createdAt));
     });
   }
 
