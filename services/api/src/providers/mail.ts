@@ -186,7 +186,7 @@ export function createSesReadOnlyMailer(options: { region: string; fromAddress: 
 }
 
 export interface PlanMail {
-  kind: "trial_started" | "payment_failed" | "plan_changed" | "dispute_opened";
+  kind: "trial_started" | "payment_failed" | "plan_changed" | "dispute_opened" | "charge_soon" | "read_only_soon";
   facts: { plan?: "solo" | "team" | "agency"; extraBrands?: number; trialEnd?: string };
   to: string;
   workspaceName: string;
@@ -207,8 +207,21 @@ export function renderPlanMail(mail: PlanMail): { subject: string; text: string;
   const where = "Settings, Plan and billing";
   let subject: string;
   let lines: string[];
-  if (mail.kind === "trial_started") {
-    const day = mail.facts.trialEnd ? new Date(mail.facts.trialEnd).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }) : "";
+  const day = mail.facts.trialEnd ? new Date(mail.facts.trialEnd).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }) : "";
+  if (mail.kind === "charge_soon") {
+    const total = (mail.facts.plan ? PLAN_USD[mail.facts.plan] : 0) + extra * EXTRA_BRAND_USD;
+    subject = `Your free trial on Papa. ends on ${day}`;
+    lines = [
+      `The free trial of ${name} ends on ${day}. On that day your card is charged for the first month of the ${plan} plan${extra > 0 ? ` with ${extra} extra ${extra === 1 ? "brand" : "brands"}` : ""}: US$${total}, plus tax where it applies.`,
+      `To keep the plan, do nothing. To pay nothing, cancel before that day in ${where}.`,
+    ];
+  } else if (mail.kind === "read_only_soon") {
+    subject = "Your Papa. workspace becomes read-only in 2 days";
+    lines = [
+      `The payment for ${name} is still open. If it is not paid in 2 days, the workspace becomes read-only: you can see, download and delete, and nothing is lost.`,
+      `To pay now or change the card, open ${where}.`,
+    ];
+  } else if (mail.kind === "trial_started") {
     subject = "Your 30 days free on Papa. have started";
     lines = [
       `${name} is on the ${plan} plan, free for 30 days.`,

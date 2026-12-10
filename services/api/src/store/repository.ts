@@ -105,7 +105,7 @@ export interface OrgBillingRecord extends OrgBillingInput {
   updatedAt: string;
 }
 
-export type PlanMailKind = "trial_started" | "payment_failed" | "plan_changed" | "dispute_opened";
+export type PlanMailKind = "trial_started" | "payment_failed" | "plan_changed" | "dispute_opened" | "charge_soon" | "read_only_soon";
 export interface PlanMailFacts {
   plan?: OrgBillingInput["plan"];
   extraBrands?: number;
@@ -1154,6 +1154,13 @@ export interface PapaStore {
   getOrgBilling(orgId: string): Promise<OrgBillingRecord | null>;
   /** The emails about a plan that are owed, not sent and not held by a run, of the last 3 days, the oldest first. */
   listPlanMailsDue(): Promise<Array<{ orgId: string; id: string }>>;
+  /** The workspaces whose plan can owe an email by date now: a free trial that ends within 3 days, or an open payment. */
+  listPlanDateOrgs(): Promise<string[]>;
+  /**
+   * Keeps the emails by date that `mails` says an open workspace owes, under its lock. `failedAt` is the moment
+   * the newest "payment failed" email was owed, or null. Answers how many were new.
+   */
+  owePlanDateMails(orgId: string, mails: (billing: OrgBillingRecord, failedAt: string | null) => PlanMailDraft[]): Promise<number>;
   /** Takes one such email: answers what it says and who gets it, or null (sent, held by a run, too old, a closed workspace, no Owner). */
   claimPlanMail(orgId: string, id: string): Promise<PlanMailClaim | null>;
   /** Gives the email back after the mail service refused it, so the next run tries again. Only the taking that `token` names. */
@@ -2900,6 +2907,24 @@ export class MemoryPapaStore implements PapaStore {
   private planMailIsDue(mail: { createdAt: number; takenAt: number | null; sent: boolean }): boolean {
     const now = Date.now();
     return !mail.sent && mail.createdAt > now - PLAN_MAIL_KEEP_MS && (mail.takenAt === null || mail.takenAt <= now - PLAN_MAIL_HOLD_MS);
+  }
+
+  async listPlanDateOrgs(): Promise<string[]> {
+    const now = Date.now();
+    return [...this.billing.values()]
+      .filter((b) => b.status === "past_due" || (b.status === "trialing" && b.trialEnd !== null && Date.parse(b.trialEnd) > now && Date.parse(b.trialEnd) <= now + 3 * 86_400_000))
+      .map((b) => b.orgId);
+  }
+
+  async owePlanDateMails(orgId: string, mails: (billing: OrgBillingRecord, failedAt: string | null) => PlanMailDraft[]): Promise<number> {
+    return this.underBillingLock(orgId, async () => {
+      const billing = this.billing.get(orgId);
+      if (!billing || !this.orgs.has(orgId) || this.closedOrgs.has(orgId)) return 0;
+      const failed = [...this.planMails.values()].filter((m) => m.orgId === orgId && m.kind === "payment_failed").sort((a, b) => b.createdAt - a.createdAt)[0];
+      const before = this.planMails.size;
+      for (const mail of mails(billing, failed ? new Date(failed.createdAt).toISOString() : null)) this.owePlanMail(orgId, mail);
+      return this.planMails.size - before;
+    });
   }
 
   async listPlanMailsDue(): Promise<Array<{ orgId: string; id: string }>> {
@@ -5799,6 +5824,45 @@ export class PgPapaStore implements PapaStore {
   async releaseFirstDraftsMail(orgId: string): Promise<void> {
     await withTenantTx(this.db, orgId, async (tx) => {
       await tx.update(orgBilling).set({ firstDraftsMailAt: null }).where(eq(orgBilling.orgId, orgId));
+    });
+  }
+
+  async listPlanDateOrgs(): Promise<string[]> {
+    return this.db.transaction(async (tx) => {
+      // With no workspace set, the tenant rule shows no row. The rule of migration 0030 shows this step the
+      // trials that end within 3 days and the plans with an open payment, and no other. In pages: one answer
+      // of the database has a largest size.
+      await tx.execute(sql`SELECT set_config('app.plan_mail', 'on', true)`);
+      const orgs: string[] = [];
+      for (;;) {
+        const page = await tx.select({ orgId: orgBilling.orgId }).from(orgBilling).orderBy(asc(orgBilling.orgId)).limit(PLAN_MAIL_PAGE).offset(orgs.length);
+        orgs.push(...page.map((r) => r.orgId));
+        if (page.length < PLAN_MAIL_PAGE) return orgs;
+      }
+    });
+  }
+
+  async owePlanDateMails(orgId: string, mails: (billing: OrgBillingRecord, failedAt: string | null) => PlanMailDraft[]): Promise<number> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      // The lock makes this and a message from Stripe about the workspace go one after the other.
+      const [org] = await tx.select({ status: organisations.status }).from(organisations).where(eq(organisations.id, orgId)).limit(1).for("update");
+      if (org?.status !== "active") return 0;
+      const [row] = await tx.select().from(orgBilling).where(eq(orgBilling.orgId, orgId)).limit(1);
+      if (!row) return 0;
+      const [failed] = await tx
+        .select({ createdAt: planMail.createdAt })
+        .from(planMail)
+        .where(and(eq(planMail.orgId, orgId), eq(planMail.kind, "payment_failed")))
+        .orderBy(desc(planMail.createdAt))
+        .limit(1);
+      const owed = mails(billingRecord(row), failed ? failed.createdAt.toISOString() : null);
+      if (!owed.length) return 0;
+      const kept = await tx
+        .insert(planMail)
+        .values(owed.map((m) => ({ orgId, kind: m.kind, key: m.key, facts: m.facts })))
+        .onConflictDoNothing()
+        .returning({ id: planMail.id });
+      return kept.length;
     });
   }
 
