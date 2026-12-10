@@ -79,6 +79,8 @@ let extToken;
 let orgId;
 let grantId;
 let orgSlug;
+// True on a stage where a workspace that never had a plan is locked. The first billing step reads it.
+let lockOn = false;
 
 const b64url = (buf) => Buffer.from(buf).toString("base64url");
 const jwtClaims = (t) => JSON.parse(Buffer.from(t.split(".")[1], "base64url").toString("utf8"));
@@ -344,6 +346,72 @@ try {
     await page.waitForURL((u) => u.origin === new URL(WEB).origin && !u.pathname.startsWith("/auth/callback"), { timeout: 45000 });
     await page.getByRole("button", { name: "Sign out", exact: true }).waitFor({ timeout: 30000 });
     return { pkce: authUrl.searchParams.get("code_challenge_method") ?? "see authorize redirect" };
+  });
+
+  await step("billing: a new workspace is locked until it has a plan: one screen, every change refused, and the free plan from Papa. opens it", async () => {
+    const first = await page.evaluate(() => sessionStorage.getItem("papa.auth.access_token"));
+    let mine;
+    for (let i = 0; i < 30 && !mine; i += 1) {
+      mine = (await (await rest(first, "/v1/orgs")).json()).orgs?.[0];
+      if (!mine) await page.waitForTimeout(1000);
+    }
+    expect(mine, "a new Owner has no workspace");
+    const billing = async () => (await rest(first, `/v1/orgs/${mine.id}/billing`)).json();
+    const now = await billing();
+    expect(typeof now.locked === "boolean", `the plan read has no lock state: ${JSON.stringify(now).slice(0, 200)}`);
+    if (now.locked === false) {
+      // a11-dev has the lock on. Off there is a fault, not a reason to leave the step out.
+      expect(STACK !== "PapaDevStack", "the lock is off on a11-dev");
+      return { skipped: "the lock is off on this stage" };
+    }
+    lockOn = true;
+    expect(now.billing === null && now.house === null && now.trial === true, `a new workspace reads ${JSON.stringify(now)}`);
+    // One screen, and no other part of the workspace.
+    await page.getByRole("heading", { name: "Start your 30 days free" }).waitFor({ timeout: 30000 });
+    expect(await page.getByText("One free trial per card.").isVisible(), "the screen does not say one free trial per card");
+    for (const name of ["Start 30 days free", "Start Team", "Start Agency", "Sign out"]) {
+      expect(await page.getByRole("button", { name, exact: true }).isVisible(), `the screen has no "${name}" button`);
+    }
+    for (const name of ["Settings", "Brands", "Studio", "Share"]) {
+      expect(!(await page.getByRole("button", { name, exact: true }).first().isVisible().catch(() => false)), `a locked workspace shows "${name}"`);
+    }
+    // The server refuses each change, whatever the screen shows, and still lets the workspace be read.
+    const changes = [
+      ["POST", "/brands", { name: "E2E Locked", slug: "e2e-locked" }],
+      ["PUT", "/byok/fal", { apiKey: "not-a-real-key-0123456789" }],
+      ["POST", "/invites", { email: simulated("e2e-nobody"), role: "member" }],
+      ["POST", "/agent-grants/approve", { request: "x", scopeMode: "read_only" }],
+      ["POST", "/batches", {}],
+      ["POST", "/billing/change", {}],
+      ["POST", "/a-route-nobody-made", {}],
+    ];
+    const refusedAll = async () => {
+      for (const [method, path, body] of changes) {
+        const shut = await rest(first, `/v1/orgs/${mine.id}${path}`, { method, body: JSON.stringify(body) });
+        expect(shut.status === 402 && (await shut.json()).error === "plan_required", `a locked workspace: ${method} ${path} -> ${shut.status}`);
+      }
+    };
+    await refusedAll();
+    const read = await rest(first, `/v1/orgs/${mine.id}/brands`);
+    expect(read.status === 200 && (await read.json()).brands.length === 0, `a locked workspace reads its brands -> ${read.status}`);
+    // No request of the Owner gives a plan: only Checkout, or the owner of Papa. by hand.
+    const claim = await rest(first, `/v1/orgs/${mine.id}/billing`, { method: "POST", body: JSON.stringify({ house: { plan: "agency" }, locked: false, plan: "agency" }) });
+    expect(claim.status === 402 && (await claim.json()).error === "plan_required", `a request that names a plan -> ${claim.status}`);
+    expect((await billing()).locked === true, "a request of the Owner opened the workspace");
+    await refusedAll();
+    // The owner of Papa. gives the free plan with his script: the workspace opens, and the rest of this test runs in it.
+    let given;
+    try {
+      given = execFileSync("node", ["scripts/house-plan.mjs", "--org", mine.id, "--plan", "solo", "--name", mine.name, "--apply"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    } catch (err) {
+      expect(false, `the script did not give the plan: ${`${err.stdout ?? ""}${err.stderr ?? ""}`.slice(0, 200)}`);
+    }
+    const open = await billing();
+    expect(open.locked === false && open.house?.plan === "solo" && open.trial === false, `with the free plan the workspace reads ${JSON.stringify(open)}`);
+    await page.reload();
+    await page.getByRole("button", { name: "Settings", exact: true }).first().waitFor({ timeout: 30000 });
+    expect(!(await page.getByRole("heading", { name: "Start your 30 days free" }).isVisible().catch(() => false)), "a workspace with a plan shows the lock screen");
+    return { given: given.trim().split("\n").at(-1) };
   });
 
   await step("site: Sign in reads Open workspace for a person who is signed in, and Sign in again after Sign out", async () => {
@@ -796,6 +864,15 @@ try {
     const rows = (org) => inDb("app.org_id", org, "SELECT plan FROM org_house_plan WHERE ended_at IS NULL", []).length;
     const name = inDb("app.org_id", orgId, "SELECT name FROM organisations WHERE id = :org::uuid", [["org", orgId]])[0][0].stringValue;
     const add = "INSERT INTO org_house_plan (org_id, plan) VALUES (:org::uuid, 'agency')";
+    const brandTry = () => rest(webToken, `/v1/orgs/${orgId}/brands`, { method: "POST", body: JSON.stringify({ name: "E2E Locked", slug: "e2e-locked" }) });
+    if (lockOn) {
+      // This run's workspace has the free plan from the first billing step. Taken away, with nothing from Stripe, it is locked again.
+      const removed = script("--org", orgId, "--remove", "--name", name, "--apply");
+      expect(removed.code === 0, `the script did not take the first free plan away: ${removed.out.slice(0, 200)}`);
+      const now = await billing();
+      expect(now.locked === true && now.house === null && now.trial === false, `with the free plan taken away the workspace reads ${JSON.stringify(now)}`);
+      expect((await brandTry()).status === 402, "a workspace whose free plan was taken away can make a brand");
+    }
     try {
       expect((await billing()).house === null, "a new workspace has a free plan");
       // The app's database user, as this workspace and as any other, cannot give the plan.
@@ -808,6 +885,7 @@ try {
       expect(given.code === 0, `the script did not give the plan: ${given.out.slice(0, 200)}`);
       const seen = (await billing()).house;
       expect(seen?.plan === "team" && seen.brandLimit === 7, `the workspace reads ${JSON.stringify(seen)}`);
+      if (lockOn) expect((await billing()).locked === false, "a workspace with the free plan is locked");
       expect(rows(randomUUID()) === 0, "another workspace can read this free plan");
       // What is given stays as given: the app's database user cannot raise it or remove it.
       expect(fails("UPDATE org_house_plan SET plan = 'agency', brand_limit = 9999 WHERE org_id = :org::uuid"), "the app's database user can change a free plan");
@@ -824,7 +902,7 @@ try {
     expect((await billing()).house === null && rows(orgId) === 0, "the free plan was not taken away");
     const acts = (await (await rest(webToken, `/v1/orgs/${orgId}/audit`)).json()).events.filter((e) => e.action.startsWith("billing.house_plan_"));
     expect(
-      acts.length === 2 && acts.some((e) => e.action === "billing.house_plan_set" && e.metadata.plan === "team" && e.metadata.brandLimit === 7) && acts.some((e) => e.action === "billing.house_plan_removed"),
+      acts.length === (lockOn ? 4 : 2) && acts.some((e) => e.action === "billing.house_plan_set" && e.metadata.plan === "team" && e.metadata.brandLimit === 7) && acts.some((e) => e.action === "billing.house_plan_removed"),
       `Activity holds ${JSON.stringify(acts.map((e) => e.action))}`,
     );
   });
@@ -836,6 +914,11 @@ try {
     const buy = (plan) => rest(webToken, `/v1/orgs/${orgId}/billing/checkout`, { method: "POST", body: JSON.stringify({ plan }) });
     const bad = await buy("house");
     expect(bad.status === 400, `an unknown plan gave ${bad.status}`);
+    if (lockOn) {
+      // The workspace is locked here: Checkout is its one way out, and it stays locked until Stripe's message.
+      const now = await (await rest(webToken, `/v1/orgs/${orgId}/billing`)).json();
+      expect(now.locked === true, "the workspace is not locked before Checkout");
+    }
     const key = aws("secretsmanager", "get-secret-value", "--secret-id", "STRIPE_PAPA_SANDBOX_SECRET_KEY").SecretString.trim();
     expect(key.startsWith("sk_test_"), "the key is not a sandbox key");
     const stripe = async (method, path) => {
@@ -871,6 +954,11 @@ try {
       const plan = await rest(webToken, `/v1/orgs/${orgId}/billing`);
       const planBody = await plan.text();
       expect(plan.status === 200 && JSON.parse(planBody).billing === null && !/cus_|cs_/.test(planBody), `the plan read ${plan.status} ${planBody.slice(0, 80)}`);
+      if (lockOn) {
+        expect(JSON.parse(planBody).locked === true, "a Checkout that nobody paid opened the workspace");
+        const shut = await rest(webToken, `/v1/orgs/${orgId}/brands`, { method: "POST", body: JSON.stringify({ name: "E2E Locked", slug: "e2e-locked" }) });
+        expect(shut.status === 402, `with an open Checkout a brand gave ${shut.status}`);
+      }
       const portal = await rest(webToken, `/v1/orgs/${orgId}/billing/portal`, { method: "POST" });
       expect(portal.status === 409, `Stripe's page gave ${portal.status}`);
     } finally {
@@ -935,6 +1023,8 @@ try {
         plan = (await (await rest(webToken, `/v1/orgs/${orgId}/billing`)).json()).billing;
       }
       expect(plan?.status === "active" && plan.plan === "solo", `the plan is ${plan?.status ?? "not there"} after 90 seconds`);
+      // Stripe's message brought the plan: the workspace is open, and stays open for the rest of this test.
+      if (lockOn) expect((await (await rest(webToken, `/v1/orgs/${orgId}/billing`)).json()).locked === false, "a workspace with a paid plan is locked");
       // Stripe itself: the trial is over and the first month is paid.
       const now = await stripe("GET", `subscriptions/${made.id}?expand[]=latest_invoice`);
       expect(now.status === "active" && now.trial_end <= Math.floor(Date.now() / 1000), `at Stripe the subscription is ${now.status}`);
