@@ -122,9 +122,13 @@ export interface PlanMailClaim {
   facts: PlanMailFacts;
   to: string;
   workspaceName: string;
+  /** Names this taking. Only the run that holds it can give the email back or mark it as sent. */
+  token: string;
 }
 /** An email about the plan is not sent later than this after its cause. */
 export const PLAN_MAIL_KEEP_MS = 3 * 24 * 3600_000;
+/** A run that took an email and died holds it this long. It is far longer than a run can last. */
+export const PLAN_MAIL_HOLD_MS = 15 * 60_000;
 
 /** A free plan the owner of Papa. gave the workspace by hand. `brandLimit` null: the plan's own number. */
 export interface HousePlan {
@@ -1147,12 +1151,14 @@ export interface PapaStore {
     next: (current: OrgBillingRecord | null) => Promise<{ id: string; open: boolean } | null>,
   ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace" | "no_plan">;
   getOrgBilling(orgId: string): Promise<OrgBillingRecord | null>;
-  /** The emails about a plan that are owed and not taken, of the last 3 days, the oldest first. */
+  /** The emails about a plan that are owed, not sent and not held by a run, of the last 3 days, the oldest first. */
   listPlanMailsDue(): Promise<Array<{ orgId: string; id: string }>>;
-  /** Takes one such email, once: answers what it says and who gets it, or null (taken before, too old, a closed workspace, no Owner). */
+  /** Takes one such email: answers what it says and who gets it, or null (sent, held by a run, too old, a closed workspace, no Owner). */
   claimPlanMail(orgId: string, id: string): Promise<PlanMailClaim | null>;
-  /** Gives the email back after the mail service refused it, so the next run tries again. */
-  releasePlanMail(orgId: string, id: string): Promise<void>;
+  /** Gives the email back after the mail service refused it, so the next run tries again. Only the taking that `token` names. */
+  releasePlanMail(orgId: string, id: string, token: string): Promise<void>;
+  /** Marks the email as sent, so no run takes it again. Only the taking that `token` names. */
+  markPlanMailSent(orgId: string, id: string, token: string): Promise<void>;
   /** The free plan the owner of Papa. gave this workspace by hand, or null. Nothing in the app can set it. */
   getHousePlan(orgId: string): Promise<HousePlan | null>;
   /** True when the workspace has or ever had that free plan. Such a workspace gets no 30-day free trial. */
@@ -2882,16 +2888,21 @@ export class MemoryPapaStore implements PapaStore {
     this.firstDraftsMailed.delete(orgId);
   }
 
-  private planMails = new Map<string, PlanMailDraft & { id: string; orgId: string; createdAt: number; taken: boolean }>();
+  private planMails = new Map<string, PlanMailDraft & { id: string; orgId: string; createdAt: number; takenAt: number | null; token: string | null; sent: boolean }>();
 
   private owePlanMail(orgId: string, mail: PlanMailDraft): void {
     const key = `${orgId}:${mail.key}`;
-    if (!this.planMails.has(key)) this.planMails.set(key, { ...mail, id: randomUUID(), orgId, createdAt: Date.now(), taken: false });
+    if (!this.planMails.has(key)) this.planMails.set(key, { ...mail, id: randomUUID(), orgId, createdAt: Date.now(), takenAt: null, token: null, sent: false });
+  }
+
+  private planMailIsDue(mail: { createdAt: number; takenAt: number | null; sent: boolean }): boolean {
+    const now = Date.now();
+    return !mail.sent && mail.createdAt > now - PLAN_MAIL_KEEP_MS && (mail.takenAt === null || mail.takenAt <= now - PLAN_MAIL_HOLD_MS);
   }
 
   async listPlanMailsDue(): Promise<Array<{ orgId: string; id: string }>> {
     return [...this.planMails.values()]
-      .filter((m) => !m.taken && m.createdAt > Date.now() - PLAN_MAIL_KEEP_MS)
+      .filter((m) => this.planMailIsDue(m))
       .sort((a, b) => a.createdAt - b.createdAt)
       .map((m) => ({ orgId: m.orgId, id: m.id }));
   }
@@ -2900,17 +2911,26 @@ export class MemoryPapaStore implements PapaStore {
     return this.underBillingLock(orgId, async () => {
       const mail = [...this.planMails.values()].find((m) => m.orgId === orgId && m.id === id);
       const org = this.orgs.get(orgId);
-      if (!mail || mail.taken || mail.createdAt <= Date.now() - PLAN_MAIL_KEEP_MS || !org || this.closedOrgs.has(orgId)) return null;
+      if (!mail || !this.planMailIsDue(mail) || !org || this.closedOrgs.has(orgId)) return null;
       const owner = this.memberships.find((m) => m.orgId === orgId && m.role === "owner" && m.status === "active");
       if (!owner) return null;
-      mail.taken = true;
-      return { kind: mail.kind, facts: mail.facts, to: owner.email, workspaceName: org.name };
+      mail.takenAt = Date.now();
+      mail.token = randomUUID();
+      return { kind: mail.kind, facts: mail.facts, to: owner.email, workspaceName: org.name, token: mail.token };
     });
   }
 
-  async releasePlanMail(orgId: string, id: string): Promise<void> {
+  async releasePlanMail(orgId: string, id: string, token: string): Promise<void> {
     const mail = [...this.planMails.values()].find((m) => m.orgId === orgId && m.id === id);
-    if (mail) mail.taken = false;
+    if (mail && mail.token === token && !mail.sent) {
+      mail.takenAt = null;
+      mail.token = null;
+    }
+  }
+
+  async markPlanMailSent(orgId: string, id: string, token: string): Promise<void> {
+    const mail = [...this.planMails.values()].find((m) => m.orgId === orgId && m.id === id);
+    if (mail && mail.token === token) mail.sent = true;
   }
 
   private readOnlyClocks = new Map<string, ReadOnlyClock>();
@@ -5781,12 +5801,20 @@ export class PgPapaStore implements PapaStore {
   async listPlanMailsDue(): Promise<Array<{ orgId: string; id: string }>> {
     return this.db.transaction(async (tx) => {
       // With no workspace set, the tenant rule shows no row. The rule of migration 0029 shows this step the
-      // emails of the last 3 days that are not taken, and no other.
+      // emails of the last 3 days that are not sent, and no other. The oldest come first, and a run sends as
+      // many as its time allows: the number here only bounds what one run holds in memory.
       await tx.execute(sql`SELECT set_config('app.plan_mail', 'on', true)`);
+      const now = Date.now();
       return tx
         .select({ orgId: planMail.orgId, id: planMail.id })
         .from(planMail)
-        .where(and(isNull(planMail.takenAt), gt(planMail.createdAt, new Date(Date.now() - PLAN_MAIL_KEEP_MS))))
+        .where(
+          and(
+            isNull(planMail.sentAt),
+            gt(planMail.createdAt, new Date(now - PLAN_MAIL_KEEP_MS)),
+            or(isNull(planMail.takenAt), lt(planMail.takenAt, new Date(now - PLAN_MAIL_HOLD_MS))),
+          ),
+        )
         .orderBy(asc(planMail.createdAt))
         .limit(1000);
     });
@@ -5798,21 +5826,34 @@ export class PgPapaStore implements PapaStore {
       const [org] = await tx.select({ name: organisations.name, status: organisations.status }).from(organisations).where(eq(organisations.id, orgId)).limit(1).for("update");
       if (!org || org.status !== "active") return null;
       const [mail] = await tx.select().from(planMail).where(and(eq(planMail.orgId, orgId), eq(planMail.id, id))).limit(1);
-      if (!mail || mail.takenAt || mail.createdAt.getTime() <= Date.now() - PLAN_MAIL_KEEP_MS) return null;
+      const now = Date.now();
+      if (!mail || mail.sentAt || mail.createdAt.getTime() <= now - PLAN_MAIL_KEEP_MS) return null;
+      if (mail.takenAt && mail.takenAt.getTime() > now - PLAN_MAIL_HOLD_MS) return null;
       const [owner] = await tx
         .select({ email: orgMemberships.email })
         .from(orgMemberships)
         .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.role, "owner"), eq(orgMemberships.status, "active")))
         .limit(1);
       if (!owner) return null;
-      await tx.update(planMail).set({ takenAt: new Date() }).where(and(eq(planMail.orgId, orgId), eq(planMail.id, id)));
-      return { kind: mail.kind as PlanMailKind, facts: mail.facts as PlanMailFacts, to: owner.email, workspaceName: org.name };
+      // The moment of the taking names it. A whole millisecond, so the database keeps it as it is given.
+      const takenAt = new Date(now);
+      await tx.update(planMail).set({ takenAt }).where(and(eq(planMail.orgId, orgId), eq(planMail.id, id)));
+      return { kind: mail.kind as PlanMailKind, facts: mail.facts as PlanMailFacts, to: owner.email, workspaceName: org.name, token: takenAt.toISOString() };
     });
   }
 
-  async releasePlanMail(orgId: string, id: string): Promise<void> {
+  async releasePlanMail(orgId: string, id: string, token: string): Promise<void> {
     await withTenantTx(this.db, orgId, async (tx) => {
-      await tx.update(planMail).set({ takenAt: null }).where(and(eq(planMail.orgId, orgId), eq(planMail.id, id)));
+      await tx
+        .update(planMail)
+        .set({ takenAt: null })
+        .where(and(eq(planMail.orgId, orgId), eq(planMail.id, id), eq(planMail.takenAt, new Date(token)), isNull(planMail.sentAt)));
+    });
+  }
+
+  async markPlanMailSent(orgId: string, id: string, token: string): Promise<void> {
+    await withTenantTx(this.db, orgId, async (tx) => {
+      await tx.update(planMail).set({ sentAt: new Date() }).where(and(eq(planMail.orgId, orgId), eq(planMail.id, id), eq(planMail.takenAt, new Date(token))));
     });
   }
 

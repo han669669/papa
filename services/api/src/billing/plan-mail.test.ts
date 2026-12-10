@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderPlanMail, type PlanMail } from "../providers/mail.js";
 import { createTestEnvelopeVault } from "../security/kms-vault.js";
-import { MemoryPapaStore, type OrgBillingInput, type OrgBillingRecord } from "../store/repository.js";
+import { MemoryPapaStore, PLAN_MAIL_HOLD_MS, PLAN_MAIL_KEEP_MS, type OrgBillingInput, type OrgBillingRecord } from "../store/repository.js";
 import { isPlanMailEvent, planMailsFor, sendPlanMails } from "./plan-mail.js";
 
 const plan = (status: string, over: Partial<OrgBillingInput> = {}): OrgBillingInput => ({
@@ -33,6 +33,8 @@ describe("the emails a message of Stripe owes", () => {
   it("owes 'payment failed' when the plan goes past due, once for a month", () => {
     expect(kinds(kept("active"), plan("past_due"))).toEqual(["payment_failed"]);
     expect(kinds(kept("past_due"), plan("past_due"))).toEqual([]);
+    // Still unpaid when the next month comes due: that month owes its own email.
+    expect(kinds(kept("past_due"), plan("past_due", { currentPeriodEnd: "2027-02-28T00:00:00.000Z" }))).toEqual(["payment_failed"]);
     expect(kinds(kept("trialing"), plan("past_due"))).toEqual(["payment_failed"]);
     expect(planMailsFor(kept("active"), plan("past_due"), "evt_1")[0]!.key).toBe("payment_failed:sub_1:2027-01-31T00:00:00.000Z");
   });
@@ -62,6 +64,46 @@ async function setup() {
 }
 
 describe("the step that sends the emails about a plan", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("tries a refused email for 3 days and not after", async () => {
+    const t = await setup();
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(start);
+    await t.set("trialing");
+    expect(await t.run(false)).toEqual({ sent: 0, left: 1 });
+    vi.setSystemTime(start + PLAN_MAIL_KEEP_MS - 1000);
+    expect(await t.run(false)).toEqual({ sent: 0, left: 1 });
+    vi.setSystemTime(start + PLAN_MAIL_KEEP_MS);
+    expect(await t.run()).toEqual({ sent: 0, left: 0 });
+    expect(t.sent).toHaveLength(2);
+  });
+
+  it("an email a dead run took is taken again after 15 minutes, and a late giving back does not undo the new taking", async () => {
+    const t = await setup();
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(start);
+    await t.set("trialing");
+    const [due] = await t.store.listPlanMailsDue();
+    const dead = await t.store.claimPlanMail(t.org.id, due!.id);
+    expect(dead).not.toBeNull();
+    expect(await t.run()).toEqual({ sent: 0, left: 0 });
+    vi.setSystemTime(start + PLAN_MAIL_HOLD_MS - 1000);
+    expect((await t.run()).sent).toBe(0);
+    vi.setSystemTime(start + PLAN_MAIL_HOLD_MS);
+    const second = await t.store.claimPlanMail(t.org.id, due!.id);
+    expect(second && second.token !== dead!.token).toBe(true);
+    await t.store.releasePlanMail(t.org.id, due!.id, dead!.token);
+    expect(await t.store.listPlanMailsDue()).toEqual([]);
+    await t.store.markPlanMailSent(t.org.id, due!.id, dead!.token);
+    await t.store.releasePlanMail(t.org.id, due!.id, second!.token);
+    expect((await t.run()).sent).toBe(1);
+    vi.setSystemTime(start + 2 * PLAN_MAIL_HOLD_MS + 1000);
+    expect(await t.store.listPlanMailsDue()).toEqual([]);
+  });
+
   it("sends each email once to the Owner", async () => {
     const t = await setup();
     await t.set("trialing");
@@ -81,7 +123,7 @@ describe("the step that sends the emails about a plan", () => {
   it("two runs at once send one email, and a refused email is tried again", async () => {
     const t = await setup();
     await t.set("trialing");
-    expect((await t.run(false)).sent).toBe(0);
+    expect(await t.run(false)).toEqual({ sent: 0, left: 1 });
     const both = await Promise.all([t.run(), t.run()]);
     expect(both[0].sent + both[1].sent).toBe(1);
     expect(t.sent).toHaveLength(2);
@@ -141,6 +183,8 @@ describe("the words of the emails about a plan", () => {
     expect(file).toContain("FORCE ROW LEVEL SECURITY");
     expect(file).toMatch(/CREATE POLICY plan_mail_send_read ON plan_mail\s+FOR SELECT/);
     expect(file).toContain("current_setting('app.plan_mail', true) = 'on'");
-    expect(file).toContain("GRANT SELECT, INSERT, UPDATE ON plan_mail TO papa_app");
+    expect(file).toContain("REVOKE ALL ON plan_mail FROM papa_app");
+    expect(file.match(/GRANT[^;]*ON plan_mail[^;]*;/g)).toEqual(["GRANT SELECT, INSERT, UPDATE ON plan_mail TO papa_app;"]);
+    expect(file).toContain("AND sent_at IS NULL");
   });
 });

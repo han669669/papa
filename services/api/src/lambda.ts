@@ -113,7 +113,7 @@ const config: Parameters<typeof createApp>[0] = {
           fetchDispute: createStripeDisputeReader(stripeSecret(stripeSecretKeyName)),
         }
       : undefined,
-  sendPlanMails: planMails ? () => planMails(3_000) : undefined,
+  sendPlanMails: planMails ? () => planMails(2_000) : undefined,
   sendInviteMail:
     // No configuration set, no mail: the set is what suppresses bounced addresses and needs TLS.
     mailFromAddress && mailConfigurationSet && webAppUrl

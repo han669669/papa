@@ -430,6 +430,7 @@ export const planMail = pgTable("plan_mail", {
   facts: jsonb("facts").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   takenAt: timestamp("taken_at", { withTimezone: true }),
+  sentAt: timestamp("sent_at", { withTimezone: true }),
 });
 
 /** The plan of a workspace as Stripe had it at the last message. See 0020_billing.sql. */

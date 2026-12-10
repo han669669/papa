@@ -1133,10 +1133,10 @@ try {
 
       // The emails about the plan. Each is owed in the same unit as Stripe's message and sent right after it.
       const planMailOf = async (kind, subject, parts) => {
-        const row = () => inDb("app.org_id", orgId, "SELECT COALESCE(taken_at::text, '') FROM plan_mail WHERE org_id = :org::uuid AND kind = :kind", [["org", orgId], ["kind", kind]]).map((r) => r[0].stringValue);
+        const row = () => inDb("app.org_id", orgId, "SELECT COALESCE(sent_at::text, '') FROM plan_mail WHERE org_id = :org::uuid AND kind = :kind", [["org", orgId], ["kind", kind]]).map((r) => r[0].stringValue);
         let rows = row();
         for (const until = Date.now() + 90_000; Date.now() < until && !(rows.length === 1 && rows[0] !== ""); rows = row()) await new Promise((r) => setTimeout(r, 3000));
-        expect(rows.length === 1 && rows[0] !== "", `the "${kind}" email: ${rows.length} owed, ${rows.filter(Boolean).length} taken`);
+        expect(rows.length === 1 && rows[0] !== "", `the "${kind}" email: ${rows.length} owed, ${rows.filter(Boolean).length} sent`);
         const mail = await inbox.next(email, PAPA_SENDER, (s) => s === subject, 180);
         if (inbox.mode !== "agentmail") return inbox.fellBack(`"${kind}" email`);
         expect(mail, `the "${kind}" email did not reach the Owner's mailbox in 180 seconds${inbox.lastFault ? ` (the mailbox service: ${inbox.lastFault})` : ""}`);
@@ -1146,7 +1146,8 @@ try {
       await planMailOf("plan_changed", "Your Papa. plan has changed", ["Team plan with 1 extra brand: US$154 a month"]);
       // This card had a trial before, so the trial ended at once: no "trial started" email is owed.
       expect(inDb("app.org_id", orgId, "SELECT 1 FROM plan_mail WHERE org_id = :org::uuid AND kind = 'trial_started'", [["org", orgId]]).length === 0, "a trial that was ended at once owed a \"trial started\" email");
-      // An enabled hourly schedule asks the API function to try a refused email again, and a run with nothing owed sends none.
+      // An enabled hourly schedule asks the API function for these emails, and the function takes that event
+      // without a fault. Nothing is owed by now, so this proves the schedule and not a second try.
       const fn = outputs.ApiFunctionName;
       const fnArn = aws("lambda", "get-function-configuration", "--function-name", fn).FunctionArn;
       const asks = (aws("events", "list-rule-names-by-target", "--target-arn", fnArn).RuleNames ?? []).filter((name) => {
