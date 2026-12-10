@@ -434,6 +434,8 @@ export const orgBilling = pgTable("org_billing", {
   pendingPlan: text("pending_plan"),
   pendingExtraBrands: integer("pending_extra_brands"),
   pendingAt: timestamp("pending_at", { withTimezone: true }),
+  // When Papa. took the day-3 email of the trial for this workspace. See 0025_trial_mail.sql.
+  firstDraftsMailAt: timestamp("first_drafts_mail_at", { withTimezone: true }),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 

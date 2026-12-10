@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { and, asc, desc, eq, gt, ilike, inArray, isNull, gte, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, ilike, inArray, isNull, isNotNull, gte, lt, or, sql } from "drizzle-orm";
 import {
   canPromoteToFinal,
   deriveQaStatus,
@@ -103,6 +103,23 @@ export interface OrgBillingRecord extends OrgBillingInput {
 export interface HousePlan {
   plan: OrgBillingInput["plan"];
   brandLimit: number | null;
+}
+
+/** A free trial is 30 days. The day-3 email is due from day 3 and is not sent after day 9. */
+export const TRIAL_MAIL_FROM_DAYS_LEFT = 27;
+export const TRIAL_MAIL_UNTIL_DAYS_LEFT = 20;
+const DAY_MS = 24 * 3600_000;
+/** True when a trial that ends at `trialEnd` is on day 3 to day 9. */
+export function isTrialMailDue(status: string, trialEnd: string | null | undefined, now = Date.now()): boolean {
+  if (status !== "trialing" || !trialEnd) return false;
+  const left = new Date(trialEnd).getTime() - now;
+  return left <= TRIAL_MAIL_FROM_DAYS_LEFT * DAY_MS && left > TRIAL_MAIL_UNTIL_DAYS_LEFT * DAY_MS;
+}
+
+export interface FirstDraftsMailClaim {
+  to: string;
+  workspaceName: string;
+  trialEnd: string;
 }
 
 /** The workspace's customer at Stripe and its last Checkout. */
@@ -1034,6 +1051,15 @@ export interface PapaStore {
   getHousePlan(orgId: string): Promise<HousePlan | null>;
   /** True when the workspace has or ever had that free plan. Such a workspace gets no 30-day free trial. */
   hadHousePlan(orgId: string): Promise<boolean>;
+  /** The workspaces on day 3 to day 9 of a free trial that have no day-3 email yet. 50 at most. */
+  listTrialsDueFirstDraftsMail(): Promise<string[]>;
+  /**
+   * Takes the day-3 email for the workspace, once: answers who gets it, or null when it is not due (no such
+   * trial, taken before, a closed workspace, or a workspace that has made an image, a deleted one too).
+   */
+  claimFirstDraftsMail(orgId: string): Promise<FirstDraftsMailClaim | null>;
+  /** Gives the email back after the mail service refused it, so the next day tries again. */
+  releaseFirstDraftsMail(orgId: string): Promise<void>;
   /**
    * Keeps the card of a subscription that has or had a free trial. "repeat" when another subscription had a
    * trial with this card before, on any workspace. The answer for one subscription never changes, and of two
@@ -2511,6 +2537,31 @@ export class MemoryPapaStore implements PapaStore {
 
   async getOrgBilling(orgId: string): Promise<OrgBillingRecord | null> {
     return this.billing.get(orgId) ?? null;
+  }
+
+  private firstDraftsMailed = new Set<string>();
+
+  async listTrialsDueFirstDraftsMail(): Promise<string[]> {
+    return [...this.billing.values()]
+      .filter((b) => isTrialMailDue(b.status, b.trialEnd) && !this.firstDraftsMailed.has(b.orgId))
+      .map((b) => b.orgId)
+      .slice(0, 50);
+  }
+
+  async claimFirstDraftsMail(orgId: string): Promise<FirstDraftsMailClaim | null> {
+    const billing = this.billing.get(orgId);
+    const org = this.orgs.get(orgId);
+    if (!billing || !org || this.closedOrgs.has(orgId) || this.firstDraftsMailed.has(orgId)) return null;
+    if (!isTrialMailDue(billing.status, billing.trialEnd)) return null;
+    if (this.creativesList.some((c) => c.orgId === orgId && c.mediaKey)) return null;
+    const owner = this.memberships.find((m) => m.orgId === orgId && m.role === "owner" && m.status === "active");
+    if (!owner) return null;
+    this.firstDraftsMailed.add(orgId);
+    return { to: owner.email, workspaceName: org.name, trialEnd: billing.trialEnd! };
+  }
+
+  async releaseFirstDraftsMail(orgId: string): Promise<void> {
+    this.firstDraftsMailed.delete(orgId);
   }
 
   private housePlans = new Map<string, HousePlan>();
@@ -5061,6 +5112,43 @@ export class PgPapaStore implements PapaStore {
     return withTenantTx(this.db, orgId, async (tx) => {
       const [row] = await tx.select().from(orgHousePlan).where(eq(orgHousePlan.orgId, orgId)).limit(1);
       return row && !row.endedAt ? { plan: row.plan as HousePlan["plan"], brandLimit: row.brandLimit } : null;
+    });
+  }
+
+  async listTrialsDueFirstDraftsMail(): Promise<string[]> {
+    return this.db.transaction(async (tx) => {
+      // With no workspace set, the tenant rule shows no row. The rule of migration 0025 shows this step the
+      // trials on day 3 to day 9 with no such email yet, and no other.
+      await tx.execute(sql`SELECT set_config('app.trial_mail', 'on', true)`);
+      const rows = await tx.select({ orgId: orgBilling.orgId }).from(orgBilling).orderBy(orgBilling.trialEnd).limit(50);
+      return rows.map((r) => r.orgId);
+    });
+  }
+
+  async claimFirstDraftsMail(orgId: string): Promise<FirstDraftsMailClaim | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      // The lock makes two runs, and a message from Stripe about this workspace, go one after the other.
+      const [org] = await tx.select({ name: organisations.name, status: organisations.status }).from(organisations).where(eq(organisations.id, orgId)).limit(1).for("update");
+      if (!org || org.status !== "active") return null;
+      const [row] = await tx.select().from(orgBilling).where(eq(orgBilling.orgId, orgId)).limit(1);
+      if (!row || row.firstDraftsMailAt || !isTrialMailDue(row.status, row.trialEnd?.toISOString())) return null;
+      // A deleted ad still has its row for 30 days, so an image made and deleted counts as made.
+      const [made] = await tx.select({ id: creatives.id }).from(creatives).where(and(eq(creatives.orgId, orgId), isNotNull(creatives.mediaKey))).limit(1);
+      if (made) return null;
+      const [owner] = await tx
+        .select({ email: orgMemberships.email })
+        .from(orgMemberships)
+        .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.role, "owner"), eq(orgMemberships.status, "active")))
+        .limit(1);
+      if (!owner) return null;
+      await tx.update(orgBilling).set({ firstDraftsMailAt: new Date() }).where(eq(orgBilling.orgId, orgId));
+      return { to: owner.email, workspaceName: org.name, trialEnd: row.trialEnd!.toISOString() };
+    });
+  }
+
+  async releaseFirstDraftsMail(orgId: string): Promise<void> {
+    await withTenantTx(this.db, orgId, async (tx) => {
+      await tx.update(orgBilling).set({ firstDraftsMailAt: null }).where(eq(orgBilling.orgId, orgId));
     });
   }
 

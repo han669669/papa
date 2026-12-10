@@ -977,6 +977,13 @@ function handler(event) {
       schedule: events.Schedule.rate(Duration.days(1)),
       targets: [new eventTargets.LambdaFunction(apiFunction, { event: events.RuleTargetInput.fromObject({ removeClosedOrgs: true }) })],
     });
+    // Once a day: the email on day 3 of a free trial to a workspace that has made no image. No mail set, no rule.
+    if (props.mail) {
+      new events.Rule(this, "TrialMailSchedule", {
+        schedule: events.Schedule.rate(Duration.days(1)),
+        targets: [new eventTargets.LambdaFunction(apiFunction, { event: events.RuleTargetInput.fromObject({ trialMail: true }) })],
+      });
+    }
     // A sign-in that could not be queued for Activity still lets the person in; the function logs this word.
     const signInNotQueued = new logs.MetricFilter(this, "SignInNotQueuedFilter", {
       logGroup: passwordResetLogs,
