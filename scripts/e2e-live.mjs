@@ -1494,7 +1494,9 @@ try {
 
   await step("billing: a brand more than the plan has room for is refused, and the plan shows how many are in use", async () => {
     if (STACK !== "PapaDevStack") return { skipped: "a11-dev only" };
-    const before = (await get("/billing")).json;
+    const read = await get("/billing");
+    expect(read.status === 200 && read.json.brands, `the plan -> ${read.status}`);
+    const before = read.json;
     // Taking the free plan away again would lock a workspace that Stripe knows nothing of.
     if (!before.billing || before.house) return { skipped: "needs the Stripe steps of this run" };
     const name = (await (await rest(webToken, "/v1/orgs")).json()).orgs.find((o) => (o.id ?? o.orgId) === orgId).name;
@@ -1511,10 +1513,14 @@ try {
       expect(over.status === 409 && over.json.error === "brand_limit" && over.json.limit === used, `a brand past the plan -> ${over.status} ${over.json.error}`);
       expect((await get("/brands")).json.brands.length === used, "a refused brand was written");
       house("--plan", "agency", "--brands", String(used + 1));
-      const room = await post("/brands", { name: "E2E Room For One", slug: `e2e-room-${Date.now()}` });
-      expect(room.status === 201, `a brand the plan has room for -> ${room.status}`);
-      const gone = await post(`/brands/${(room.json.brand ?? room.json).id}`, undefined, "DELETE");
-      expect(gone.status === 200, `deleting the brand -> ${gone.status}`);
+      // Two at one moment, with room for one: the database lets one through.
+      const both = await Promise.all(["a", "b"].map((x) => post("/brands", { name: `E2E Room For One ${x}`, slug: `e2e-room-${x}-${Date.now()}` })));
+      const room = both.filter((r) => r.status === 201);
+      expect(room.length === 1 && both.some((r) => r.status === 409 && r.json.error === "brand_limit"), `two brands at one moment with room for one -> ${both.map((r) => r.status).join(" ")}`);
+      for (const r of room) {
+        const gone = await post(`/brands/${(r.json.brand ?? r.json).id}`, undefined, "DELETE");
+        expect(gone.status === 200, `deleting the brand -> ${gone.status}`);
+      }
     } finally {
       if (given) execFileSync("node", ["scripts/house-plan.mjs", "--org", orgId, "--remove", "--name", name, "--apply"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     }

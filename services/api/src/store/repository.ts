@@ -881,8 +881,8 @@ export interface PapaStore {
   listBrands(orgId: string): Promise<BrandRecord[]>;
   /** Throws `BrandLimitError`, with nothing written, when the plan has no room for one more brand. */
   createBrand(orgId: string, actorSub: string, input: CreateBrandInput): Promise<BrandRecord>;
-  /** Brands that are not deleted, and the plan's number of them (null: no plan sets one). */
-  getBrandRoom(orgId: string): Promise<{ used: number; limit: number | null }>;
+  /** How many brands of the workspace are not deleted. */
+  countBrands(orgId: string): Promise<number>;
   updateBrand(orgId: string, actorSub: string, brandId: string, input: UpdateBrandInput): Promise<BrandRecord | null>;
 
   listProducts(orgId: string, brandId?: string): Promise<ProductRecord[]>;
@@ -1423,8 +1423,8 @@ export class MemoryPapaStore implements PapaStore {
     };
   }
 
-  async getBrandRoom(orgId: string): Promise<{ used: number; limit: number | null }> {
-    return this.brandRoomNow(orgId);
+  async countBrands(orgId: string): Promise<number> {
+    return this.brandRoomNow(orgId).used;
   }
 
   async createBrand(orgId: string, actorSub: string, input: CreateBrandInput): Promise<BrandRecord> {
@@ -3205,8 +3205,8 @@ export class PgPapaStore implements PapaStore {
     return { used: Number(count?.n ?? 0), limit: brandLimitOf(billingRow ? billingRecord(billingRow) : null, house) };
   }
 
-  async getBrandRoom(orgId: string): Promise<{ used: number; limit: number | null }> {
-    return withTenantTx(this.db, orgId, (tx) => this.brandRoom(tx, orgId, false));
+  async countBrands(orgId: string): Promise<number> {
+    return withTenantTx(this.db, orgId, async (tx) => (await this.brandRoom(tx, orgId, false)).used);
   }
 
   async createBrand(orgId: string, actorSub: string, input: CreateBrandInput): Promise<BrandRecord> {

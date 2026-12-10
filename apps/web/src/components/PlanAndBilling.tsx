@@ -55,6 +55,15 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
     };
   }, [config, accessToken, orgId]);
 
+  /** After a change of the plan: the plan as it now is, and the number of brands it has room for. */
+  function changed(next: PlanState | null) {
+    setBilling(next);
+    new PapaApiClient(config.apiUrl, accessToken)
+      .getBilling(orgId)
+      .then((res) => setRoom(brandRoomWords(res.brands)))
+      .catch(() => setRoom(null));
+  }
+
   async function openStripe() {
     if (busy) return;
     setBusy(true);
@@ -113,8 +122,8 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
         {room && !plan.ended && <p className="mt-1 text-[13px] text-muted-foreground">{room}</p>}
         {waits && <p className="mt-1 text-[13px] text-muted-foreground">{waits}</p>}
       </div>
-      {isOwner && billing.pending && <PendingChange {...props} pending={billing.pending} onBilling={setBilling} />}
-      {isOwner && !billing.pending && canChange(billing) && <ChangePlan {...props} billing={billing} onBilling={setBilling} />}
+      {isOwner && billing.pending && <PendingChange {...props} pending={billing.pending} onBilling={changed} />}
+      {isOwner && !billing.pending && canChange(billing) && <ChangePlan {...props} billing={billing} onBilling={changed} />}
       {isOwner ? (
         <div>
           <Button variant={plan.needsCard ? "primary" : "secondary"} disabled={busy} onClick={() => void openStripe()}>
