@@ -110,6 +110,42 @@ export function renderMfaMail(mail: MfaMail): { subject: string; text: string; h
   return { subject, text, html };
 }
 
+/** The email on day 3 of a free trial to the Owner of a workspace that has made no image. `link` opens the app. */
+export interface FirstDraftsMail {
+  to: string;
+  workspaceName: string;
+  /** The end of the trial, as an ISO date. */
+  trialEnd: string;
+  link: string;
+}
+
+/** Sends it. It resolves to false when the mail was not handed to the mail service. */
+export type FirstDraftsMailer = (mail: FirstDraftsMail) => Promise<boolean>;
+
+export function renderFirstDraftsMail(mail: FirstDraftsMail): { subject: string; text: string; html: string } {
+  const name = oneLine(mail.workspaceName) || "Your workspace";
+  const ends = new Date(mail.trialEnd).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+  const subject = "Your first drafts on Papa. are 3 steps away";
+  const lead = `${name} has no ad yet. Your 30 days free end on ${ends}.`;
+  const steps = ["Add your fal.ai key.", "Add a brand.", "Make your first drafts."];
+  const quiet = "Stuck? Reply to this email and a person answers.";
+  const text = [lead, "", ...steps.map((st, i) => `${i + 1}. ${st}`), "", mail.link, "", quiet].join("\n");
+  const html = [
+    '<div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;font-size:16px;line-height:1.5;color:#191B19">',
+    `<p>${escapeHtml(lead)}</p>`,
+    `<ol>${steps.map((st) => `<li>${escapeHtml(st)}</li>`).join("")}</ol>`,
+    `<p><a href="${escapeHtml(mail.link)}" style="display:inline-block;padding:12px 20px;border-radius:999px;background:#0B0C0B;color:#FBFAF7;text-decoration:none">Open Papa.</a></p>`,
+    `<p style="color:#5b5f5b;font-size:14px">${escapeHtml(quiet)}</p>`,
+    "</div>",
+  ].join("");
+  return { subject, text, html };
+}
+
+export function createSesFirstDraftsMailer(options: { region: string; fromAddress: string; configurationSet: string }): FirstDraftsMailer {
+  const send = createSesSender(options);
+  return async (mail) => send(mail.to, renderFirstDraftsMail(mail), "first_drafts_mail_failed");
+}
+
 export function createSesMfaMailer(options: { region: string; fromAddress: string; configurationSet: string }): MfaMailer {
   const send = createSesSender(options);
   return async (mail) => send(mail.to, renderMfaMail(mail), "mfa_mail_failed");

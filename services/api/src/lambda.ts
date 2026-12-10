@@ -13,7 +13,8 @@ import { createStripePlanChange } from "./billing/change.js";
 import { createStripeBilling } from "./billing/checkout.js";
 import { createSecretReader } from "./billing/secrets.js";
 import { createStripeSubscriptionReader, createStripeTrialEnder } from "./billing/stripe.js";
-import { createSesInviteMailer, createSesMfaMailer } from "./providers/mail.js";
+import { createSesFirstDraftsMailer, createSesInviteMailer, createSesMfaMailer } from "./providers/mail.js";
+import { isTrialMailEvent, sendFirstDraftsMails } from "./billing/trial-mail.js";
 import { createDataApiDb } from "./db/rls.js";
 import { createAwsKmsVault } from "./security/kms-vault.js";
 import { PgPapaStore } from "./store/repository.js";
@@ -230,6 +231,15 @@ const app = createApp(config);
 const http = handle(app);
 
 export const handler: typeof http = async (event, context) => {
+  if (isTrialMailEvent(event)) {
+    if (!store) throw new Error("No database is set for the day-3 email of the trial.");
+    // No configuration set, no mail, as for every other email.
+    if (!mailFromAddress || !mailConfigurationSet || !webAppUrl) throw new Error("No mail is set for the day-3 email of the trial.");
+    const send = createSesFirstDraftsMailer({ region, fromAddress: mailFromAddress, configurationSet: mailConfigurationSet });
+    const { sent, left } = await sendFirstDraftsMails({ store, send, webAppUrl });
+    console.log(`first_drafts_mails_sent ${sent} left ${left}`);
+    return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
+  }
   if (isRemovalEvent(event)) {
     if (!store) throw new Error("No database is set for the removal of closed workspaces.");
     const deleteMediaKeys = config.exportStorage ? (keys: string[]) => config.exportStorage!.deleteMediaKeys(keys) : undefined;

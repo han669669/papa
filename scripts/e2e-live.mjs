@@ -1090,6 +1090,72 @@ try {
     }
   });
 
+  await step("billing: on day 3 of a free trial a workspace with no image gets one email, and a second run sends none", async () => {
+    if (STACK !== "PapaDevStack") return { skipped: "sandbox only" };
+    const fn = outputs.ApiFunctionName;
+    const fnArn = aws("lambda", "get-function-configuration", "--function-name", fn).FunctionArn;
+    // An enabled daily schedule asks the API function for this email.
+    const asks = (aws("events", "list-rule-names-by-target", "--target-arn", fnArn).RuleNames ?? []).filter((name) => {
+      const rule = aws("events", "describe-rule", "--name", name);
+      const input = aws("events", "list-targets-by-rule", "--rule", name).Targets?.find((target) => target.Arn === fnArn)?.Input;
+      return rule.State === "ENABLED" && rule.ScheduleExpression === "rate(1 day)" && Boolean(input) && JSON.parse(input).trialMail === true;
+    });
+    expect(asks.length === 1, `${asks.length} daily rule(s) ask the function for the day-3 email`);
+    const run = () => {
+      const out = path.join(tmpdir(), `papa-e2e-trial-mail-${process.pid}.json`);
+      try {
+        const res = aws("lambda", "invoke", "--function-name", fn, "--cli-binary-format", "raw-in-base64-out", "--payload", JSON.stringify({ trialMail: true }), out);
+        expect(!res.FunctionError, `the day-3 email step failed: ${res.FunctionError}`);
+      } finally {
+        rmSync(out, { force: true });
+      }
+    };
+    const asOrg = (statement, more = []) => inDb("app.org_id", orgId, statement, [["org", orgId], ...more]);
+    const row = () => asOrg("SELECT status, COALESCE(trial_end::text, ''), COALESCE(first_drafts_mail_at::text, '') FROM org_billing WHERE org_id = :org::uuid")[0]?.map((f) => f.stringValue);
+    // The step before ended this workspace's plan at Stripe. Wait for that message, so it cannot land in the middle.
+    let before = row();
+    const until = Date.now() + 60_000;
+    while (Date.now() < until && before?.[0] !== "canceled") {
+      await new Promise((r) => setTimeout(r, 3000));
+      before = row();
+    }
+    expect(before?.[0] === "canceled", `the workspace's plan reads ${before?.[0]}, not "canceled"`);
+    const hasImage = asOrg("SELECT 1 FROM creatives WHERE org_id = :org::uuid AND media_key IS NOT NULL LIMIT 1").length > 0;
+    const subject = "Your first drafts on Papa. are 3 steps away";
+    try {
+      // Day 2: the trial has 28 days left. No email yet.
+      asOrg("UPDATE org_billing SET status = 'trialing', trial_end = now() + interval '28 days', first_drafts_mail_at = NULL WHERE org_id = :org::uuid");
+      run();
+      expect(row()[2] === "", "the email was taken on day 2 of the trial");
+      // Day 4: 26 days left.
+      asOrg("UPDATE org_billing SET trial_end = now() + interval '26 days' WHERE org_id = :org::uuid");
+      run();
+      const taken = row()[2];
+      if (hasImage) {
+        expect(taken === "", "a workspace that has made an image got the day-3 email");
+        return;
+      }
+      expect(taken !== "", "the email was not taken for the workspace on day 4 of its trial");
+      const mail = await inbox.next(email, PAPA_SENDER, (s) => s === subject);
+      if (inbox.mode === "agentmail") {
+        expect(mail, "the day-3 email did not reach the Owner's mailbox");
+        expect(
+          ["1. Add your fal.ai key.", "2. Add a brand.", "3. Make your first drafts.", new URL(outputs.WebPublicUrl ?? WEB).origin].every((part) => mail.text.includes(part)),
+          "the day-3 email lacks a step or the link to the app",
+        );
+        inbox.fromMail("day-3 email");
+      } else inbox.fellBack("day-3 email");
+      // A second run takes nothing and sends nothing: the moment it was taken does not change.
+      run();
+      expect(row()[2] === taken, "a second run took the email again");
+    } finally {
+      asOrg(
+        "UPDATE org_billing SET status = :status, trial_end = NULLIF(:trialEnd, '')::timestamptz, first_drafts_mail_at = NULL WHERE org_id = :org::uuid",
+        [["status", before[0]], ["trialEnd", before[1]]],
+      );
+    }
+  });
+
   await step("mcp: no token gets 401 with a resource-metadata challenge", async () => {
     const res = await mcp(null, null, { jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
     expect(res.status === 401, `status ${res.status}`);
@@ -1463,10 +1529,13 @@ try {
     const fnArn = aws("lambda", "get-function-configuration", "--function-name", fn).FunctionArn;
     const daily = (aws("events", "list-rule-names-by-target", "--target-arn", fnArn).RuleNames ?? [])
       .map((name) => aws("events", "describe-rule", "--name", name))
-      .filter((rule) => rule.State === "ENABLED" && rule.ScheduleExpression === "rate(1 day)");
-    expect(daily.length === 1, `the daily removal schedule is not there: ${daily.length} daily rule(s) call the function`);
-    const input = aws("events", "list-targets-by-rule", "--rule", daily[0].Name).Targets?.find((target) => target.Arn === fnArn)?.Input;
-    expect(input && JSON.parse(input).removeClosedOrgs === true, "the daily schedule does not ask for the removal");
+      .filter((rule) => rule.State === "ENABLED" && rule.ScheduleExpression === "rate(1 day)")
+      // Other daily rules call the function too (the day-3 email of the trial). This one asks for the removal.
+      .filter((rule) => {
+        const input = aws("events", "list-targets-by-rule", "--rule", rule.Name).Targets?.find((target) => target.Arn === fnArn)?.Input;
+        return Boolean(input) && JSON.parse(input).removeClosedOrgs === true;
+      });
+    expect(daily.length === 1, `the daily removal schedule is not there: ${daily.length} daily rule(s) ask the function for the removal`);
     removal = () => {
       const out = path.join(tmpdir(), `papa-e2e-removal-${process.pid}.json`);
       try {
