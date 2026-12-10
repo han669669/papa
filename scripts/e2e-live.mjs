@@ -8,12 +8,13 @@
 //
 // The steps that buy an image at fal.ai run only with PAPA_E2E_IMAGES=yes (and PAPA_E2E_FAL_KEY). Set it for a
 // change to the image code, the checks or the export, and once before a production deploy (owner, 09-12-2026).
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { openInbox } from "./e2e-inbox.mjs";
 
@@ -424,6 +425,36 @@ try {
     const next = await page.getByRole("list", { name: "First steps" }).locator('[aria-current="step"]').allTextContents();
     expect(next.length === 1 && next[0].includes("Add your fal.ai key"), `the next step reads ${JSON.stringify(next)}`);
     expect(await page.getByRole("button", { name: "Add your key", exact: true }).isVisible(), 'the screen has no "Add your key" button');
+  });
+
+  await step("web and site: the main screens open in WebKit and Firefox at five widths, with nothing sideways, broken or in error", async () => {
+    // WebKit is the engine inside Safari, not Safari itself. A machine with no such browser leaves the step out.
+    const SITE = outputs.MarketingPublicUrl ?? outputs.MarketingUrl;
+    // The sign-in is this browser's own. The other engines get a copy of what it keeps, as a second tab would.
+    const kept = await page.evaluate(() => {
+      const copy = (st) => Object.fromEntries(Array.from({ length: st.length }, (_, i) => [st.key(i), st.getItem(st.key(i))]));
+      return { origin: window.location.origin, session: copy(sessionStorage), local: copy(localStorage) };
+    });
+    // Its own process for each engine: a fault inside one must fail this step, not end the test with its clean-up undone.
+    const ran = [];
+    const faults = [];
+    for (const engine of ["webkit", "firefox"]) {
+      const run = spawnSync(process.execPath, [fileURLToPath(new URL("./e2e-engines.mjs", import.meta.url)), engine], {
+        input: JSON.stringify({ web: WEB, site: SITE, kept, must: process.env.PAPA_E2E_ENGINES === "yes" }),
+        encoding: "utf8",
+        timeout: 300_000,
+      });
+      if (process.env.PAPA_E2E_ENGINES_TRACE) console.error(run.stderr);
+      if (run.status !== 0) {
+        faults.push(`${engine} stopped: ${String(run.stderr).split("\n").filter((line) => /Error|error/.test(line)).slice(0, 2).join(" ").trim().slice(0, 300)}`);
+        continue;
+      }
+      const seen = JSON.parse(run.stdout);
+      ran.push(...seen.ran);
+      faults.push(...seen.faults);
+    }
+    expect(faults.length === 0, faults.slice(0, 8).join(" | "));
+    if (ran.length === 0) return { skipped: "no WebKit or Firefox on this machine (npx playwright install webkit firefox)" };
   });
 
   await step("site: Sign in reads Open workspace for a person who is signed in, and Sign in again after Sign out", async () => {
@@ -1136,9 +1167,10 @@ try {
         return;
       }
       expect(taken !== "", "the email was not taken for the workspace on day 4 of its trial");
-      const mail = await inbox.next(email, PAPA_SENDER, (s) => s === subject);
+      // No code in the database can stand in for this mail, so it gets twice the usual wait.
+      const mail = await inbox.next(email, PAPA_SENDER, (s) => s === subject, 180);
       if (inbox.mode === "agentmail") {
-        expect(mail, "the day-3 email did not reach the Owner's mailbox");
+        expect(mail, `the day-3 email did not reach the Owner's mailbox in 180 seconds${inbox.lastFault ? ` (the mailbox service: ${inbox.lastFault})` : ""}`);
         expect(
           ["1. Add your fal.ai key.", "2. Add a brand.", "3. Make your first drafts.", new URL(outputs.WebPublicUrl ?? WEB).origin].every((part) => mail.text.includes(part)),
           "the day-3 email lacks a step or the link to the app",

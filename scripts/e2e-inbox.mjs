@@ -32,7 +32,7 @@ export async function openInbox(key = process.env.PAPA_AGENTMAIL_API_KEY, wanted
   const off = (reason) => {
     const read = [];
     const fellBack = (what) => read.push({ what, from: "database-fallback" });
-    return { mode: "database-fallback", reason, read, address: () => null, skipOld: async () => {}, next: async () => null, fromMail() {}, fellBack };
+    return { mode: "database-fallback", reason, read, lastFault: null, address: () => null, skipOld: async () => {}, next: async () => null, fromMail() {}, fellBack };
   };
   if (!key) return off("no mailbox key in PAPA_AGENTMAIL_API_KEY");
   let inboxId;
@@ -58,6 +58,8 @@ export async function openInbox(key = process.env.PAPA_AGENTMAIL_API_KEY, wanted
     reason: null,
     /** What was read from a real mail, and what was not, for the report. */
     read: [],
+    /** Why the last failed read of the mailbox failed, or null. */
+    lastFault: null,
     /** One mailbox takes every "name+tag@" address, so each person of each run has an address of their own. */
     address: (label) => `${local}+papa-${label}-${run}@${domain}`,
     /**
@@ -88,8 +90,9 @@ export async function openInbox(key = process.env.PAPA_AGENTMAIL_API_KEY, wanted
             seen.add(found.message_id);
             return { subject: String(full.subject ?? ""), text: plainText(full) };
           }
-        } catch {
-          // A failed poll is tried again until the time is up.
+        } catch (err) {
+          // A failed poll is tried again until the time is up. The last fault is kept, to tell a late mail from a mailbox that did not answer.
+          inbox.lastFault = String(err?.message ?? err).slice(0, 120);
         }
         await new Promise((resolve) => setTimeout(resolve, 3000));
       }
