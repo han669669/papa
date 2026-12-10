@@ -2357,7 +2357,7 @@ export class MemoryPapaStore implements PapaStore {
         waited = lock;
         await lock;
       }
-      if (this.closedOrgs.has(share.orgId)) return null;
+      if (this.closedOrgs.has(share.orgId) || share.status !== "active" || new Date(share.expiresAt).getTime() <= Date.now()) return null;
       if (planHasEnded(this.billing.get(share.orgId) ?? null, this.housePlans.get(share.orgId) ?? null)) return "view_only";
     }
     const creative = this.creativesList.find(
