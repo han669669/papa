@@ -1165,6 +1165,34 @@ try {
         rmSync(out, { force: true });
       }
 
+      // The check against Stripe. The plan on record is made wrong by hand; the check of this one workspace
+      // reads Stripe and puts it right, and a second check changes nothing. The check of one workspace logs
+      // another word than the hourly run, so this sets off no alarm. An enabled hourly rule asks for the run.
+      const checks = (aws("events", "list-rule-names-by-target", "--target-arn", fnArn).RuleNames ?? []).filter((name) => {
+        const rule = aws("events", "describe-rule", "--name", name);
+        const input = aws("events", "list-targets-by-rule", "--rule", name).Targets?.find((target) => target.Arn === fnArn)?.Input;
+        return rule.State === "ENABLED" && rule.ScheduleExpression === "rate(1 hour)" && Boolean(input) && JSON.parse(input).planCheck === true;
+      });
+      expect(checks.length === 1, `${checks.length} hourly rule(s) ask the function for the check against Stripe`);
+      const planNow = () =>
+        inDb("app.org_id", orgId, "SELECT cancel_at_period_end::text, COALESCE(plan_checked_at::text, ''), updated_at::text FROM org_billing WHERE org_id = :org::uuid", [["org", orgId]])[0].map((f) => f.stringValue);
+      const checkPlan = () => {
+        const file = path.join(tmpdir(), `papa-e2e-plan-check-${process.pid}.json`);
+        try {
+          const res = aws("lambda", "invoke", "--function-name", fn, "--cli-binary-format", "raw-in-base64-out", "--payload", JSON.stringify({ planCheck: true, only: orgId }), file);
+          expect(!res.FunctionError, `the check against Stripe failed: ${res.FunctionError}`);
+        } finally {
+          rmSync(file, { force: true });
+        }
+      };
+      const right = planNow();
+      inDb("app.org_id", orgId, "UPDATE org_billing SET cancel_at_period_end = NOT cancel_at_period_end WHERE org_id = :org::uuid", [["org", orgId]]);
+      checkPlan();
+      const corrected = planNow();
+      expect(corrected[0] === right[0] && corrected[1] !== "" && corrected[2] !== right[2], `after the check the plan reads ends ${corrected[0]} (Stripe has ${right[0]}), checked "${corrected[1]}"`);
+      checkPlan();
+      expect(planNow()[2] === corrected[2], "a second check wrote a plan that was right");
+
       // A dispute. Stripe's test card for one: the bank takes a payment of this customer back at once. The
       // workspace is read-only while it is open, with its plan still on, and open again when Stripe closes it.
       if (lockOn) {

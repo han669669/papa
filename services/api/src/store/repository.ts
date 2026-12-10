@@ -1134,14 +1134,23 @@ export interface PapaStore {
    * keeps what `next` answers. Null keeps the row as it is. "repeat" when the message was handled before, or
    * is being handled by another request, which this one waits for. If `next` throws, the message is not
    * marked. A closed workspace is updated too; one that does not exist is not, and its message is marked.
+   * With no message (the check against Stripe) nothing is marked and the answer is never "repeat".
    * `mails` names the emails the change owes the Owner; they are kept in the same unit as the change.
    */
   updateOrgBilling(
     orgId: string,
-    event: { id: string; type: string },
+    event: { id: string; type: string } | null,
     next: (current: OrgBillingRecord | null) => Promise<OrgBillingInput | null>,
     mails?: (before: OrgBillingRecord | null, after: OrgBillingInput) => PlanMailDraft[],
   ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace">;
+  /**
+   * The plans the check against Stripe is due for, of every workspace, the one checked longest ago first:
+   * never checked or last checked before `checkedBefore`, and not written since `writtenBefore`. A cancelled
+   * plan is checked once after it was written, and not again: Stripe never changes it.
+   */
+  listPlansToCheck(checkedBefore: Date, writtenBefore: Date, limit: number): Promise<Array<{ orgId: string; subscriptionId: string }>>;
+  /** Keeps now as the last moment the plan was compared with Stripe. */
+  markPlanChecked(orgId: string): Promise<void>;
   /**
    * Under the workspace's lock, as one unit: marks the message as handled, gives `next` the row as it is, and
    * keeps the dispute `next` answers as open or as closed. Null, or a workspace with no row, keeps the row as
@@ -2803,20 +2812,20 @@ export class MemoryPapaStore implements PapaStore {
 
   async updateOrgBilling(
     orgId: string,
-    event: { id: string; type: string },
+    event: { id: string; type: string } | null,
     next: (current: OrgBillingRecord | null) => Promise<OrgBillingInput | null>,
     mails?: (before: OrgBillingRecord | null, after: OrgBillingInput) => PlanMailDraft[],
   ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace"> {
     // One at a time for a workspace, as the row lock does in the database.
     const before = this.billingLocks.get(orgId) ?? Promise.resolve();
     const run = before.then(async () => {
-      if (this.stripeEventIds.has(event.id)) return "repeat" as const;
+      if (event && this.stripeEventIds.has(event.id)) return "repeat" as const;
       if (!this.orgs.has(orgId)) {
-        this.stripeEventIds.add(event.id);
+        if (event) this.stripeEventIds.add(event.id);
         return "unknown_workspace" as const;
       }
       const billing = await next(this.billing.get(orgId) ?? null);
-      this.stripeEventIds.add(event.id);
+      if (event) this.stripeEventIds.add(event.id);
       if (!this.orgs.has(orgId)) return "unknown_workspace" as const;
       if (!billing) return "kept_as_is" as const;
       for (const mail of mails?.(this.billing.get(orgId) ?? null, billing) ?? []) this.owePlanMail(orgId, mail);
@@ -2973,6 +2982,24 @@ export class MemoryPapaStore implements PapaStore {
   }
 
   private readOnlyChecked = new Map<string, number>();
+  private planChecked = new Map<string, number>();
+  async listPlansToCheck(checkedBefore: Date, writtenBefore: Date, limit: number): Promise<Array<{ orgId: string; subscriptionId: string }>> {
+    return [...this.billing.values()]
+      .filter((b) => {
+        const checked = this.planChecked.get(b.orgId);
+        const written = Date.parse(b.updatedAt);
+        if (written >= writtenBefore.getTime()) return false;
+        if (checked === undefined) return true;
+        return checked < checkedBefore.getTime() && (b.status !== "canceled" || checked < written);
+      })
+      .sort((a, b) => (this.planChecked.get(a.orgId) ?? 0) - (this.planChecked.get(b.orgId) ?? 0))
+      .slice(0, limit)
+      .map((b) => ({ orgId: b.orgId, subscriptionId: b.stripeSubscriptionId }));
+  }
+
+  async markPlanChecked(orgId: string): Promise<void> {
+    if (this.billing.has(orgId)) this.planChecked.set(orgId, Date.now());
+  }
 
   async stepReadOnlyKeep(orgId: string, now = Date.now()): Promise<ReadOnlyKeepStep | null> {
     return this.underBillingLock(orgId, async () => {
@@ -5689,7 +5716,7 @@ export class PgPapaStore implements PapaStore {
 
   async updateOrgBilling(
     orgId: string,
-    event: { id: string; type: string },
+    event: { id: string; type: string } | null,
     next: (current: OrgBillingRecord | null) => Promise<OrgBillingInput | null>,
     mails?: (before: OrgBillingRecord | null, after: OrgBillingInput) => PlanMailDraft[],
   ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace"> {
@@ -5698,9 +5725,11 @@ export class PgPapaStore implements PapaStore {
       const [org] = await tx.select({ id: organisations.id }).from(organisations).where(eq(organisations.id, orgId)).limit(1).for("update");
       // The mark is part of this transaction. A second copy of the message waits here for the first: it finds
       // the mark when the first commits, and adds its own when the first failed.
-      await tx.execute(sql`SELECT set_config('app.stripe_webhook', 'on', true)`);
-      const marked = await tx.insert(stripeEvents).values({ eventId: event.id, type: event.type }).onConflictDoNothing().returning({ eventId: stripeEvents.eventId });
-      if (marked.length === 0) return "repeat";
+      if (event) {
+        await tx.execute(sql`SELECT set_config('app.stripe_webhook', 'on', true)`);
+        const marked = await tx.insert(stripeEvents).values({ eventId: event.id, type: event.type }).onConflictDoNothing().returning({ eventId: stripeEvents.eventId });
+        if (marked.length === 0) return "repeat";
+      }
       if (!org) return "unknown_workspace";
       const [row] = await tx.select().from(orgBilling).where(eq(orgBilling.orgId, orgId)).limit(1);
       const billing = await next(row ? billingRecord(row) : null);
@@ -5931,6 +5960,32 @@ export class PgPapaStore implements PapaStore {
   async markPlanMailSent(orgId: string, id: string, token: string): Promise<void> {
     await withTenantTx(this.db, orgId, async (tx) => {
       await tx.update(planMail).set({ sentAt: new Date() }).where(and(eq(planMail.orgId, orgId), eq(planMail.id, id), eq(planMail.takenAt, new Date(token))));
+    });
+  }
+
+  async listPlansToCheck(checkedBefore: Date, writtenBefore: Date, limit: number): Promise<Array<{ orgId: string; subscriptionId: string }>> {
+    return this.db.transaction(async (tx) => {
+      // With no workspace set, the tenant rule shows no row. The rule of migration 0031 shows this step the plans.
+      await tx.execute(sql`SELECT set_config('app.plan_check', 'on', true)`);
+      const checked = orgBilling.planCheckedAt;
+      return tx
+        .select({ orgId: orgBilling.orgId, subscriptionId: orgBilling.stripeSubscriptionId })
+        .from(orgBilling)
+        .where(
+          sql`${orgBilling.updatedAt} < ${writtenBefore.toISOString()}::timestamptz
+            AND (${checked} IS NULL OR (
+              ${checked} < ${checkedBefore.toISOString()}::timestamptz
+              AND (${orgBilling.status} <> 'canceled' OR ${checked} < ${orgBilling.updatedAt})
+            ))`,
+        )
+        .orderBy(sql`${checked} ASC NULLS FIRST`, asc(orgBilling.orgId))
+        .limit(limit);
+    });
+  }
+
+  async markPlanChecked(orgId: string): Promise<void> {
+    await withTenantTx(this.db, orgId, async (tx) => {
+      await tx.update(orgBilling).set({ planCheckedAt: new Date() }).where(eq(orgBilling.orgId, orgId));
     });
   }
 

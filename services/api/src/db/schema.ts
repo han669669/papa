@@ -458,6 +458,8 @@ export const orgBilling = pgTable("org_billing", {
   readOnlyFirstMailAt: timestamp("read_only_first_mail_at", { withTimezone: true }),
   readOnlyLastMailAt: timestamp("read_only_last_mail_at", { withTimezone: true }),
   readOnlyCheckedAt: timestamp("read_only_checked_at", { withTimezone: true }),
+  // The last moment the plan was compared with Stripe. See 0031_plan_check.sql.
+  planCheckedAt: timestamp("plan_checked_at", { withTimezone: true }),
   // Stripe's ids of the disputes open on a payment of this workspace. See 0027_dispute.sql.
   openDisputes: text("open_disputes").array().notNull().default([]),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),

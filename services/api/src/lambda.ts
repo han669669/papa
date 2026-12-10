@@ -13,7 +13,8 @@ import { createStripePlanChange } from "./billing/change.js";
 import { createStripeBilling } from "./billing/checkout.js";
 import { createStripePlanEnd, endPlanOnRemoval } from "./billing/closed.js";
 import { createSecretReader } from "./billing/secrets.js";
-import { createStripeDisputeReader, createStripeSubscriptionReader, createStripeTrialEnder } from "./billing/stripe.js";
+import { createStripeDisputeReader, createStripeSubscriptionLister, createStripeSubscriptionReader, createStripeTrialEnder } from "./billing/stripe.js";
+import { checkPlans, isPlanCheckEvent } from "./billing/plan-check.js";
 import { createSesFirstDraftsMailer, createSesInviteMailer, createSesMfaMailer, createSesPlanMailer, createSesReadOnlyMailer } from "./providers/mail.js";
 import { isTrialMailEvent, sendFirstDraftsMails } from "./billing/trial-mail.js";
 import { isReadOnlyKeepEvent, keepReadOnlyWorkspaces } from "./billing/keep.js";
@@ -263,6 +264,25 @@ export const handler: typeof http = async (event, context) => {
     const send = createSesFirstDraftsMailer({ region, fromAddress: mailFromAddress, configurationSet: mailConfigurationSet });
     const { sent, left } = await sendFirstDraftsMails({ store, send, webAppUrl });
     console.log(`first_drafts_mails_sent ${sent} left ${left}`);
+    return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
+  }
+  if (isPlanCheckEvent(event)) {
+    // A stage with no Stripe has no plan to check.
+    if (!store || !config.stripe || !stripeSecretKeyName) {
+      console.log("plan_check_off");
+      return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
+    }
+    const only = (event as { only?: unknown }).only;
+    if (only !== undefined && (typeof only !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(only))) {
+      throw new Error("The check of one workspace's plan needs its id.");
+    }
+    const count = await checkPlans({
+      store,
+      stripe: { ...config.stripe, listSubscriptionsSince: createStripeSubscriptionLister(stripeSecret(stripeSecretKeyName)) },
+      live: config.stage === "prod",
+      only,
+    });
+    console.log(`plan_check checked ${count.checked} changed ${count.corrected} gone ${count.missing} failed ${count.failed} left ${count.left}`);
     return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
   }
   if (isReadOnlyKeepEvent(event)) {

@@ -1001,6 +1001,26 @@ function handler(event) {
       schedule: events.Schedule.rate(Duration.days(1)),
       targets: [new eventTargets.LambdaFunction(apiFunction, { event: events.RuleTargetInput.fromObject({ readOnlyKeep: true }) })],
     });
+    // Each hour: the plans not compared with Stripe for a day are compared, and corrected where they differ.
+    // A stage with no Stripe answers at once.
+    new events.Rule(this, "PlanCheckSchedule", {
+      schedule: events.Schedule.rate(Duration.hours(1)),
+      targets: [new eventTargets.LambdaFunction(apiFunction, { event: events.RuleTargetInput.fromObject({ planCheck: true }) })],
+    });
+    // The check logs one of these words for each plan it had to correct, or that Stripe no longer has.
+    const planCheckChanged = new logs.MetricFilter(this, "PlanCheckChangedFilter", {
+      logGroup: apiLogGroup,
+      filterPattern: logs.FilterPattern.anyTerm("plan_check_corrected", "plan_check_missing"),
+      metricNamespace: `Papa/${props.stage}`,
+      metricName: "PlanCheckChanged",
+    });
+    // The route for Stripe's messages logs this word when it could not handle one; Stripe then sends it again.
+    const stripeMessageFailed = new logs.MetricFilter(this, "StripeMessageFailedFilter", {
+      logGroup: apiLogGroup,
+      filterPattern: logs.FilterPattern.literal('"stripe_webhook_failed"'),
+      metricNamespace: `Papa/${props.stage}`,
+      metricName: "StripeMessageFailed",
+    });
     // A sign-in that could not be queued for Activity still lets the person in; the function logs this word.
     const signInNotQueued = new logs.MetricFilter(this, "SignInNotQueuedFilter", {
       logGroup: passwordResetLogs,
@@ -1120,6 +1140,17 @@ function handler(event) {
       "RenderDlqAlarm",
       "An image job failed all its retries and is in the dead-letter queue.",
       renderDlq.metricApproximateNumberOfMessagesVisible({ period: Duration.minutes(5), statistic: "Maximum" }),
+    );
+    alarm(
+      "PlanCheckChangedAlarm",
+      "The check against Stripe had to correct a plan: a message from Stripe did not arrive, or arrived late.",
+      planCheckChanged.metric({ period: Duration.hours(1), statistic: "Sum" }),
+    );
+    alarm(
+      "StripeMessageFailedAlarm",
+      "Papa. could not handle 3 or more messages from Stripe in an hour.",
+      stripeMessageFailed.metric({ period: Duration.hours(1), statistic: "Sum" }),
+      3,
     );
     alarm(
       "SignInNotQueuedAlarm",
