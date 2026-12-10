@@ -179,6 +179,10 @@ describe("the brands a plan has room for", () => {
     expect(brandRoomWords({ used: 2, limit: 13 })).toBe("2 of 13 brands in use.");
     expect(brandRoomWords({ used: 4, limit: null })).toBeNull();
     expect(brandRoomWords(undefined)).toBeNull();
+    const { briefRoomWords } = await import("./plan-summary.js");
+    expect(briefRoomWords(1)).toBe("Images of 1 brief are made at a time.");
+    expect(briefRoomWords(8)).toBe("Images of 8 briefs are made at a time.");
+    expect(briefRoomWords(null)).toBeNull();
   });
 });
 

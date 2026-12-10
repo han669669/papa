@@ -46,7 +46,7 @@ import {
   canManageRole,
 } from "@papa/domain";
 import { withTenantTx, type PapaDb } from "../db/rls.js";
-import { BrandLimitError, brandLimitOf, type BrandHold, type BrandRef, type OpenBrandsResult } from "../billing/limits.js";
+import { BrandLimitError, BriefLimitError, brandLimitOf, briefLimitOf, type BrandHold, type BrandRef, type OpenBrandsResult } from "../billing/limits.js";
 import {
   agentGrants,
   auditEvents,
@@ -898,6 +898,11 @@ export interface PapaStore {
   createBrand(orgId: string, actorSub: string, input: CreateBrandInput): Promise<BrandRecord>;
   /** How many brands of the workspace are not deleted and not paused: the ones that count against the plan. */
   countBrands(orgId: string): Promise<number>;
+  /**
+   * How many briefs of the workspace have an image being made at this moment. An image asked for in one brief
+   * more than the plan makes at a time is refused with `BriefLimitError`, by `queueRenderJob` and `refineCreative`.
+   */
+  countBriefsInMaking(orgId: string): Promise<number>;
   /** How many brands of the workspace are paused. */
   countPausedBrands(orgId: string): Promise<number>;
   /**
@@ -1459,6 +1464,22 @@ export class MemoryPapaStore implements PapaStore {
     return this.brands.filter((b) => b.orgId === orgId && b.pausedAt).length;
   }
 
+  private briefsInMaking(orgId: string): Set<string> {
+    return new Set(this.creativesList.filter((c) => c.orgId === orgId && renderIsRunning(c.productionState, c.updatedAt)).map((c) => c.batchId));
+  }
+
+  async countBriefsInMaking(orgId: string): Promise<number> {
+    return this.briefsInMaking(orgId).size;
+  }
+
+  /** Refuses an image of one more brief than the plan makes at a time. A brief that is being made takes no new room. */
+  private holdBriefRoom(orgId: string, batchId: string): void {
+    const limit = briefLimitOf(this.billing.get(orgId) ?? null, this.housePlans.get(orgId) ?? null);
+    if (limit === null) return;
+    const making = this.briefsInMaking(orgId);
+    if (!making.has(batchId) && making.size >= limit) throw new BriefLimitError(limit);
+  }
+
   async brandHold(orgId: string, ref: BrandRef): Promise<BrandHold | null> {
     const mine = <T extends { orgId: string; id: string }>(list: T[], id: string | undefined) => (id ? list.find((r) => r.orgId === orgId && r.id === id) : undefined);
     // Every brand the change names, by each thing it names: one open brand beside a paused one opens nothing.
@@ -2000,6 +2021,10 @@ export class MemoryPapaStore implements PapaStore {
     ) {
       return "earlier_final";
     }
+    // As in the database: a change of the plan that is under way is waited for, then the count and the job are one step.
+    await this.billingLocks.get(orgId);
+    if (renderIsRunning(creative.productionState, creative.updatedAt)) return "busy";
+    this.holdBriefRoom(orgId, creative.batchId);
     const now = new Date().toISOString();
     const job: RenderJobRecord = {
       id: randomUUID(),
@@ -2033,6 +2058,9 @@ export class MemoryPapaStore implements PapaStore {
       (r) => r.orgId === orgId && r.creativeId === creativeId && r.status === "open" && input.changeRequestIds.includes(r.id),
     );
     if (answered.length !== new Set(input.changeRequestIds).size) return "change_request_not_found";
+    await this.billingLocks.get(orgId);
+    if (renderIsRunning(creative.productionState, creative.updatedAt)) return "busy";
+    this.holdBriefRoom(orgId, creative.batchId);
     const now = new Date().toISOString();
     Object.assign(creative, refinedFields(creative, input), { productionState: "queued", updatedAt: now });
     for (const request of answered) Object.assign(request, { status: "done", resolvedAt: now, resolvedBy: actorSub });
@@ -3272,12 +3300,50 @@ export class PgPapaStore implements PapaStore {
    * moment the second counts the first, and a plan cannot change between the count and the write.
    */
   private async brandRoom(tx: Tx, orgId: string): Promise<{ used: number; limit: number | null }> {
+    const { billing, house } = await this.lockedPlan(tx, orgId);
+    return { used: await this.brandCount(tx, orgId), limit: brandLimitOf(billing, house) };
+  }
+
+  /** The plan of the workspace, read with the workspace's row held until the transaction ends. The free plan from Papa. first, then Stripe's. */
+  private async lockedPlan(tx: Tx, orgId: string): Promise<{ billing: OrgBillingRecord | null; house: HousePlan | null }> {
     await tx.select({ id: organisations.id }).from(organisations).where(eq(organisations.id, orgId)).limit(1).for("update");
-    // The free plan from Papa. first, then Stripe's.
     const [houseRow] = await tx.select().from(orgHousePlan).where(eq(orgHousePlan.orgId, orgId)).limit(1);
     const house = houseRow && !houseRow.endedAt ? { plan: houseRow.plan as HousePlan["plan"], brandLimit: houseRow.brandLimit } : null;
     const [billingRow] = await tx.select().from(orgBilling).where(eq(orgBilling.orgId, orgId)).limit(1);
-    return { used: await this.brandCount(tx, orgId), limit: brandLimitOf(billingRow ? billingRecord(billingRow) : null, house) };
+    return { billing: billingRow ? billingRecord(billingRow) : null, house };
+  }
+
+  /** The briefs with an image being made at this moment: queued, and not stuck (see `renderIsRunning`). */
+  private async briefsInMaking(tx: Tx, orgId: string): Promise<string[]> {
+    const rows = await tx
+      .selectDistinct({ batchId: creatives.batchId })
+      .from(creatives)
+      .where(
+        and(
+          eq(creatives.orgId, orgId),
+          isNull(creatives.binId),
+          eq(creatives.productionState, "queued"),
+          gt(creatives.updatedAt, new Date(Date.now() - RENDER_STUCK_AFTER_MS)),
+        ),
+      );
+    return rows.map((r) => r.batchId);
+  }
+
+  async countBriefsInMaking(orgId: string): Promise<number> {
+    return withTenantTx(this.db, orgId, async (tx) => (await this.briefsInMaking(tx, orgId)).length);
+  }
+
+  /**
+   * Refuses an image of one more brief than the plan makes at a time. It holds the workspace's row, so of two
+   * images asked for at one moment in two briefs the second counts the first. A brief that is being made
+   * takes no new room. Call it before the ad's own row is locked, so two requests take the locks in one order.
+   */
+  private async holdBriefRoom(tx: Tx, orgId: string, batchId: string): Promise<void> {
+    const { billing, house } = await this.lockedPlan(tx, orgId);
+    const limit = briefLimitOf(billing, house);
+    if (limit === null) return;
+    const making = await this.briefsInMaking(tx, orgId);
+    if (!making.includes(batchId) && making.length >= limit) throw new BriefLimitError(limit);
   }
 
   private async brandCount(tx: Tx, orgId: string): Promise<number> {
@@ -4316,6 +4382,9 @@ export class PgPapaStore implements PapaStore {
     input: RefineCreativeInput,
   ): Promise<{ job: RenderJobRecord; creative: CreativeRecord } | RefineRefusal> {
     return withTenantTx(this.db, orgId, async (tx) => {
+      const [seen] = await tx.select({ batchId: creatives.batchId }).from(creatives).where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId))).limit(1);
+      if (!seen) return "not_found";
+      await this.holdBriefRoom(tx, orgId, seen.batchId);
       // The row lock makes two requests for one ad run one after the other, so the one round is used once.
       const [row] = await tx
         .select()
@@ -4412,6 +4481,9 @@ export class PgPapaStore implements PapaStore {
 
   async queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | RenderRefusal | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
+      const [seen] = await tx.select({ batchId: creatives.batchId }).from(creatives).where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId))).limit(1);
+      if (!seen) return null;
+      await this.holdBriefRoom(tx, orgId, seen.batchId);
       // The row lock makes two requests for one creative run one after the other, so only one job is made.
       const [existing] = await tx
         .select()

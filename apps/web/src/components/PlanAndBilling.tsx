@@ -12,6 +12,7 @@ import {
   EXTRA_BRAND_USD,
   brandPickWords,
   brandRoomWords,
+  briefRoomWords,
   brandsNeedPick,
   type BrandRoom,
   houseSummary,
@@ -36,7 +37,8 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
   const [billing, setBilling] = useState<PlanState | null>(null);
   const [house, setHouse] = useState<HousePlan | null>(null);
   const [brands, setBrands] = useState<BrandRoom | null>(null);
-  const room = brandRoomWords(brands);
+  const [briefLimit, setBriefLimit] = useState<number | null>(null);
+  const room = [brandRoomWords(brands), briefRoomWords(briefLimit)].filter(Boolean).join(" ") || null;
   const picker = isOwner && brands && brandsNeedPick(brands) ? <BrandsToKeep {...props} room={brands} onRoom={setBrands} /> : null;
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -46,6 +48,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
     setBilling(null);
     setHouse(null);
     setBrands(null);
+    setBriefLimit(null);
     new PapaApiClient(config.apiUrl, accessToken)
       .getBilling(orgId)
       .then((res) => {
@@ -53,6 +56,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
         setBilling(res.billing);
         setHouse(res.house);
         setBrands(res.brands ?? null);
+        setBriefLimit(res.briefs?.limit ?? null);
       })
       // No answer: the card stays away. Nothing on this screen depends on it.
       .catch(() => undefined);

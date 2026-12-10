@@ -76,6 +76,15 @@ export const BRAND_HOLD_NOTES: Record<string, string> = {
   brand_paused: "This brand is paused: the plan has no room for it. The Owner can open it again in Settings.",
 };
 
+/** The line "Plan and billing" shows for the briefs the plan makes at a time, or null where no plan sets a number. */
+export function briefRoomWords(limit: number | null | undefined): string | null {
+  if (typeof limit !== "number") return null;
+  return `Images of ${limit} ${limit === 1 ? "brief" : "briefs"} are made at a time.`;
+}
+
+/** What a person is told when the plan makes the images of no more briefs at this moment. */
+export const BRIEF_LIMIT_NOTE = "Your plan is making the images of as many briefs as it can at a time. Try again when one is ready, or the Owner can change the plan in Settings.";
+
 /** What a person is told when the plan has no room for one more brand. */
 export const BRAND_LIMIT_NOTE = "Your plan has no room for another brand. Delete a brand, or the Owner can change the plan in Settings.";
 

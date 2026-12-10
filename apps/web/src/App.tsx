@@ -49,7 +49,7 @@ import { SyntheticAdPreview } from "@/components/SyntheticAdPreview";
 import { ClosedWorkspace, ClosedWorkspaceRow, type ClosedOrg } from "@/components/ClosedWorkspace";
 import { DeleteAsk, RecentlyDeleted } from "@/components/DeletedItems";
 import { PlanAndBilling } from "@/components/PlanAndBilling";
-import { BRAND_HOLD_NOTES, BRAND_LIMIT_NOTE } from "@/lib/plan-summary";
+import { BRAND_HOLD_NOTES, BRAND_LIMIT_NOTE, BRIEF_LIMIT_NOTE } from "@/lib/plan-summary";
 import { StartPlan } from "@/components/StartPlan";
 import { firstSteps } from "./lib/first-steps.js";
 import { ConnectApp } from "@/components/ConnectApp";
@@ -240,6 +240,7 @@ function renderBlockerNote(err: unknown): string {
   const code = err instanceof ApiRequestError ? err.code : undefined;
   if (code === "refinement_used") return "This draft has had its round. Make its final first; then it can be changed once more.";
   if (code === "render_in_progress") return "This image is being made. Wait until it is ready.";
+  if (code === "brief_limit") return BRIEF_LIMIT_NOTE;
   if (code === "final_made") return "This image has a final. To change it, change the draft; that makes a new image.";
   if (code === "earlier_final") return "The draft of this final has changed. Make a new final from the draft.";
   if (code === "copy_not_placeable") return "The headline has a character or a word that cannot be placed. Change it.";
