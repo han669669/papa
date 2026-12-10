@@ -1188,6 +1188,37 @@ try {
     }
   });
 
+  // The read-only step below leaves the row of this run's ended plan reading "active", so the later steps can make
+  // things. The free plan is refused beside a plan that is on, so the row reads "canceled" for as long as a step
+  // holds the free plan.
+  let statusUnderHouse = null;
+  const houseOverStripe = (org, name, args) => {
+    const sql = (statement, more = []) => inDb("app.org_id", org, statement, [["org", org], ...more]);
+    const run = () => execFileSync("node", ["scripts/house-plan.mjs", "--org", org, ...args, "--name", name, "--apply"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const back = () => {
+      if (statusUnderHouse === null) return;
+      sql("UPDATE org_billing SET status = :status WHERE org_id = :org::uuid", [["status", statusUnderHouse]]);
+      statusUnderHouse = null;
+    };
+    if (args[0] === "--remove") {
+      try {
+        return run();
+      } finally {
+        back();
+      }
+    }
+    if (statusUnderHouse === null) {
+      statusUnderHouse = sql("SELECT status FROM org_billing WHERE org_id = :org::uuid")[0]?.[0]?.stringValue ?? null;
+      if (statusUnderHouse !== null) sql("UPDATE org_billing SET status = 'canceled' WHERE org_id = :org::uuid");
+    }
+    try {
+      return run();
+    } catch (err) {
+      back();
+      throw err;
+    }
+  };
+
   await step("billing: a workspace whose plan ended at Stripe is read-only: it reads, and a change is refused", async () => {
     if (STACK !== "PapaDevStack") return { skipped: "sandbox only" };
     const base = `/v1/orgs/${orgId}`;
@@ -1521,7 +1552,7 @@ try {
     // Taking the free plan away again would lock a workspace that Stripe knows nothing of.
     if (!before.billing || before.house) return { skipped: "needs the Stripe steps of this run" };
     const name = (await (await rest(webToken, "/v1/orgs")).json()).orgs.find((o) => (o.id ?? o.orgId) === orgId).name;
-    const house = (...args) => execFileSync("node", ["scripts/house-plan.mjs", "--org", orgId, ...args, "--name", name, "--apply"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const house = (...args) => houseOverStripe(orgId, name, args);
     const used = (await get("/brands")).json.brands.length;
     let given = false;
     try {
@@ -1543,7 +1574,7 @@ try {
       expect(room.length === 1 && both.some((r) => r.status === 409 && r.json.error === "brand_limit"), `two brands at one moment with room for one -> ${both.map((r) => r.status).join(" ")}`);
       expect(gone.every((status) => status === 200), `deleting the brand -> ${gone.join(" ")}`);
     } finally {
-      if (given) execFileSync("node", ["scripts/house-plan.mjs", "--org", orgId, "--remove", "--name", name, "--apply"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      if (given) houseOverStripe(orgId, name, ["--remove"]);
     }
     expect((await get("/billing")).json.house === null, "the free plan of this step was not taken away");
     return { refusedAt: used };
@@ -1558,7 +1589,7 @@ try {
     const kept = (await get("/brands")).json.brands;
     if (!kept.length) return { skipped: "needs a brand" };
     const name = (await (await rest(webToken, "/v1/orgs")).json()).orgs.find((o) => (o.id ?? o.orgId) === orgId).name;
-    const house = (...args) => execFileSync("node", ["scripts/house-plan.mjs", "--org", orgId, ...args, "--name", name, "--apply"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const house = (...args) => houseOverStripe(orgId, name, args);
     const used = kept.length;
     const font = (brand) => post(`/brands/${brand.id}`, { fontFamily: brand.fontFamily ?? null }, "PATCH");
     let given = false;
@@ -1601,7 +1632,7 @@ try {
         const gone = await post(`/brands/${brand.id}`, undefined, "DELETE");
         check(gone.status === 200, `deleting the brand of this step -> ${gone.status}`);
       }
-      if (given) execFileSync("node", ["scripts/house-plan.mjs", "--org", orgId, "--remove", "--name", name, "--apply"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      if (given) houseOverStripe(orgId, name, ["--remove"]);
     }
     expect(faults.length === 0, faults.join("; "));
     const after = (await get("/billing")).json;
@@ -1938,7 +1969,7 @@ try {
       expect(before.briefs && before.briefs.making === 0, `the plan shows ${JSON.stringify(before.briefs)} before any image`);
       if (!before.billing || before.house) return { skipped: "needs the Stripe steps of this run" };
       const name = (await (await rest(webToken, "/v1/orgs")).json()).orgs.find((o) => (o.id ?? o.orgId) === orgId).name;
-      const house = (...args) => execFileSync("node", ["scripts/house-plan.mjs", "--org", orgId, ...args, "--name", name, "--apply"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      const house = (...args) => houseOverStripe(orgId, name, args);
       const body = { brandId, productId, campaignId, treatment: "wild", prompt: "A dark glass bottle of cold brew coffee on wet black stone." };
       const drafts = [];
       for (const title of ["E2E brief at a time 1", "E2E brief at a time 2"]) {
@@ -1978,7 +2009,7 @@ try {
         for (let i = 0; i < 40 && (await states()).some((x) => x === "queued"); i += 1) await new Promise((r) => setTimeout(r, 3000));
         expect((await states()).every((x) => x !== "queued"), "the last image with a made-up key did not fail");
       } finally {
-        if (given) execFileSync("node", ["scripts/house-plan.mjs", "--org", orgId, "--remove", "--name", name, "--apply"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+        if (given) houseOverStripe(orgId, name, ["--remove"]);
         const real = await post("/byok/fal", { provider: "fal", apiKey: FAL_KEY }, "PUT");
         expect(real.status < 300, `put the key back -> ${real.status}`);
       }
