@@ -35,6 +35,7 @@ import {
   type Failure,
   type ProductionDeps,
 } from "../services/production.js";
+import { NO_PLAN_MESSAGE } from "../billing/lock.js";
 import type { PapaStore } from "../store/repository.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -54,6 +55,26 @@ export interface JsonRpcRequest {
   params?: Record<string, unknown>;
 }
 
+/** The tools that only read. A workspace that never had a plan can call these and no other. */
+const NO_PLAN_READS = new Set([
+  "workspace_ping",
+  "rules_get",
+  "brands_list",
+  "products_list",
+  "brand_facts_list",
+  "byok_status",
+  "batches_list",
+  "campaign_list",
+  "creatives_list",
+  "change_requests_list",
+  "creative_media_url",
+  "exports_list",
+  "export_download_url",
+  "share_links_list",
+  "visual_references_list",
+  "workspace_search",
+]);
+
 export interface McpContext {
   /** Says if the pixel service can place this copy exactly. */
   copyIsPlaceable?: (headline: string, subline?: string | null) => Promise<boolean>;
@@ -62,6 +83,8 @@ export interface McpContext {
   actorRole?: OrgRole;
   grantId: string;
   scopeMode: string;
+  /** The workspace never had a plan: the app can read, and each change is refused with the words for that. */
+  noPlan?: boolean;
   store?: PapaStore;
   deleteMediaKeys?: (keys: string[]) => Promise<void>;
   /** The same production steps the web routes run. */
@@ -684,6 +707,8 @@ export async function handleMcpMessage(
     }
 
     const isReadOnly = ctx.scopeMode === "read_only";
+    // A workspace that never had a plan: only the tools named as reads run, so a tool added later is locked from its first day.
+    if (ctx.noPlan && !NO_PLAN_READS.has(name)) return toolError(id, "forbidden", NO_PLAN_MESSAGE);
     // A read-only grant gets its own refusal from each tool; a writer must have read the current house rules.
     const gate = isReadOnly ? null : rulesGate(name, args);
     if (gate) return toolError(id, "invalid_arguments", gate);

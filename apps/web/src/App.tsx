@@ -49,6 +49,7 @@ import { SyntheticAdPreview } from "@/components/SyntheticAdPreview";
 import { ClosedWorkspace, ClosedWorkspaceRow, type ClosedOrg } from "@/components/ClosedWorkspace";
 import { DeleteAsk, RecentlyDeleted } from "@/components/DeletedItems";
 import { PlanAndBilling } from "@/components/PlanAndBilling";
+import { StartPlan } from "@/components/StartPlan";
 import { ConnectApp } from "@/components/ConnectApp";
 import { clearMfaSetupAsked, MfaSetup, mfaSetupAsked } from "@/components/MfaSetup";
 import { ChangeKindPicker, changeKindLabel, changePoints } from "@/components/ChangeKinds";
@@ -506,6 +507,8 @@ export function App() {
   const [activeOrgId, setActiveOrgId] = useState<string | null>(null);
   const [activeOrgSlug, setActiveOrgSlug] = useState<string | null>(null);
   const [closedOrgs, setClosedOrgs] = useState<ClosedOrg[]>([]);
+  /** Set for a workspace that never had a plan: it shows one screen, "Start your 30 days free". */
+  const [noPlan, setNoPlan] = useState<{ isOwner: boolean; others: Array<{ id: string; name: string }> } | null>(null);
   const [deleteAsked, setDeleteAsked] = useState(false);
   const [deleteNote, setDeleteNote] = useState<string | null>(null);
   const [deletedItems, setDeletedItems] = useState<DeletedItem[] | "failed" | null>(null);
@@ -665,6 +668,15 @@ export function App() {
           firstOrgId = created.org.id;
         }
         if (isStale()) return;
+        // The lock is the server's: this only picks the screen. With no answer the workspace opens, and each change is still refused.
+        const plan = await api.getBilling(firstOrgId).catch(() => null);
+        if (isStale()) return;
+        if (plan?.locked) {
+          const role = created ? "owner" : orgs.find((o) => o.id === firstOrgId)?.role;
+          setNoPlan({ isOwner: role === "owner", others: orgs.filter((o) => o.id !== firstOrgId).map((o) => ({ id: o.id, name: o.name })) });
+          setActiveOrgId(firstOrgId);
+          return;
+        }
         setActiveOrgId(firstOrgId);
         setActiveOrgSlug(orgs.find((o) => o.id === firstOrgId)?.slug ?? created?.org.slug ?? null);
         const [
@@ -2388,6 +2400,27 @@ export function App() {
               }
             : undefined
         }
+        onSignOut={() => {
+          clearStoredAccessToken();
+          clearMfaSetupAsked();
+          endCognitoSession(liveConfig);
+        }}
+      />
+    );
+  }
+
+  if (liveConfig && accessToken && activeOrgId && noPlan) {
+    return (
+      <StartPlan
+        config={liveConfig}
+        accessToken={accessToken}
+        orgId={activeOrgId}
+        isOwner={noPlan.isOwner}
+        others={noPlan.others}
+        onOpen={(orgId) => {
+          rememberOrgId(orgId);
+          window.location.reload();
+        }}
         onSignOut={() => {
           clearStoredAccessToken();
           clearMfaSetupAsked();
