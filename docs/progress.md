@@ -68,7 +68,7 @@ His clicks or his accounts:
 
 ## Known gaps, not yet planned
 
-- A dispute of a customer that was deleted at Stripe cannot be matched to its workspace, so it would stay kept. Papa. never deletes the customer of a workspace that still exists; only the live test does, and it clears its own row. (billing step 8b)
+- A dispute of a customer that was deleted at Stripe cannot be matched to its workspace, so its id would stay in `open_disputes` and the workspace would stay read-only after the dispute closes. Papa. never deletes the customer of a workspace that still exists; only the live test does, and it clears its own row. (billing step 8b)
 - Site against product, read on 08-12-2026. Still open after the items in "Next": the banned product types on the Acceptable use page are checked by nobody; of the plans on the Pricing page, the number of brands is enforced on a11-dev (billing steps 7a and 7b) and briefs at a time once step 7c is merged; nothing is charged or enforced on production until billing opens there; a Member sees every brand of a workspace.
 - When the brand list fails to load, the workspace shows sample data with no error. Older than the MFA change.
 - A render worker stopped at its hard 240-second limit cannot record the failure: the draft stays "queued" until it can be sent again after 15 minutes. The worker bounds its own waits (120 seconds for the image), so this is rare. A failure step in the state machine that marks the draft at once is not built (cubic, PR #116).
