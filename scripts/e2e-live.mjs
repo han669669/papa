@@ -1188,6 +1188,27 @@ try {
     }
   });
 
+  await step("billing: a workspace whose plan ended at Stripe is read-only: it reads, and a change is refused", async () => {
+    if (STACK !== "PapaDevStack") return { skipped: "sandbox only" };
+    const base = `/v1/orgs/${orgId}`;
+    const asOrg = (statement) => inDb("app.org_id", orgId, statement, [["org", orgId]]);
+    const res = await rest(webToken, `${base}/billing`);
+    expect(res.status === 200, `the plan -> ${res.status}`);
+    const read = await res.json();
+    if (read.billing?.status !== "canceled" || read.house) return { skipped: "needs the Stripe steps of this run" };
+    try {
+      expect(read.readOnly === true && read.locked === false, `the plan reads readOnly ${read.readOnly}, locked ${read.locked}`);
+      expect((await rest(webToken, `${base}/brands`)).status === 200, "a read-only workspace could not read its brands");
+      const refused = await rest(webToken, `${base}/brands`, { method: "POST", body: JSON.stringify({ name: "E2E read-only", slug: `e2e-read-only-${Date.now()}` }) });
+      expect(refused.status === 402 && (await refused.json()).error === "plan_ended", `a new brand in a read-only workspace -> ${refused.status}`);
+    } finally {
+      // The steps after this one make things. The plan at Stripe is gone for good, so its row is set to a plan that is on.
+      asOrg("UPDATE org_billing SET status = 'active', plan = 'agency' WHERE org_id = :org::uuid");
+    }
+    expect((await (await rest(webToken, `${base}/billing`)).json()).readOnly === false, "a plan that is on still reads read-only");
+    return { refused: "plan_ended" };
+  });
+
   await step("mcp: no token gets 401 with a resource-metadata challenge", async () => {
     const res = await mcp(null, null, { jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
     expect(res.status === 401, `status ${res.status}`);
@@ -1705,6 +1726,52 @@ try {
         if (left.orgs.some((o) => o.id === id) || left.closed.some((o) => o.id === id)) await del(id, itsSlug, "/closed");
       }
     }
+  });
+
+  await step("billing: read-only keeps seeing, downloading and deleting, and a review link shows the ads and takes no decision; the 7 days of grace stay open", async () => {
+    if (STACK !== "PapaDevStack") return { skipped: "a11-dev only" };
+    const plan = await get("/billing");
+    expect(plan.status === 200, `the plan -> ${plan.status}`);
+    const before = plan.json;
+    if (!before.billing || before.house) return { skipped: "needs the Stripe steps of this run" };
+    const set = (status) => inDb("app.org_id", orgId, "UPDATE org_billing SET status = :status WHERE org_id = :org::uuid", [["org", orgId], ["status", status]]);
+    const body = { brandId, productId, campaignId, treatment: "wild", prompt: "A dark glass bottle of cold brew coffee on wet black stone." };
+    const brief = await post("/batches", { ...body, title: "E2E read-only" });
+    expect(brief.status === 201, `brief -> ${brief.status}`);
+    const draftId = brief.json.drafts[0].id;
+    const share = await post("/shares", { batchId: brief.json.batch.id, label: "E2E read-only" });
+    expect(share.status === 201, `share -> ${share.status}`);
+    const link = `${API}${share.json.reviewPath}`;
+    const view = async () => JSON.parse(await (await fetch(link)).text());
+    const decide = () => fetch(`${link}/creatives/${draftId}/decision`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ decision: "approved", imageVersion: "0".repeat(32) }) });
+    try {
+      // The 7 days of grace: everything works, and the link can decide.
+      set("past_due");
+      expect((await view()).canApprove === true, "in the days of grace the link cannot decide");
+      expect((await post("/batches", { ...body, title: "E2E grace" })).status === 201, "in the days of grace a brief was refused");
+      set("canceled");
+      expect((await get("/billing")).json.readOnly === true, "the plan does not read read-only");
+      const seen = await view();
+      expect(seen.canApprove === false && seen.creatives.length > 0, `the link shows ${seen.creatives?.length} ads, canApprove ${seen.canApprove}`);
+      const no = await decide();
+      const words = await no.text();
+      expect(no.status === 403 && JSON.parse(words).error === "view_only" && !/plan|pay|bill/i.test(words), `a decision by link -> ${no.status} ${words.slice(0, 120)}`);
+      const made = await post("/batches", { ...body, title: "E2E refused" });
+      expect(made.status === 402 && made.json.error === "plan_ended", `a brief in a read-only workspace -> ${made.status}`);
+      const asked = await post(`/creatives/${draftId}/approval`, { approvalState: "approved" });
+      expect(asked.status === 402, `an approval in a read-only workspace -> ${asked.status}`);
+      for (const path of ["/brands", "/creatives", "/exports", "/audit"]) expect((await get(path)).status === 200, `read ${path} failed`);
+      // A download: the request is let through to its own rule. This brief has no final, so that rule refuses it
+      // with its own 409. A pack that downloads needs a final, which costs an image: not in this step.
+      const pack = await post("/exports", { scope: "batch_pack", batchId: brief.json.batch.id });
+      expect(pack.status === 409, `a download in a read-only workspace -> ${pack.status}`);
+      expect((await post(`/creatives/${draftId}`, undefined, "DELETE")).status === 200, "a read-only workspace could not delete an ad");
+      expect((await post(`/shares/${share.json.share.id}/revoke`)).status === 200, "a read-only workspace could not switch a link off");
+      expect((await fetch(link)).status === 404, "a link that was switched off still opens");
+    } finally {
+      set(before.billing.status);
+    }
+    return { refused: "plan_ended" };
   });
 
   await step("delete: a deleted brand, product or ad is hidden at once, comes back whole on a restore, and one deleted for 31 days is removed for good", async () => {

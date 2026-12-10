@@ -49,7 +49,7 @@ import { SyntheticAdPreview } from "@/components/SyntheticAdPreview";
 import { ClosedWorkspace, ClosedWorkspaceRow, type ClosedOrg } from "@/components/ClosedWorkspace";
 import { DeleteAsk, RecentlyDeleted } from "@/components/DeletedItems";
 import { PlanAndBilling } from "@/components/PlanAndBilling";
-import { BRAND_HOLD_NOTES, BRAND_LIMIT_NOTE, BRIEF_LIMIT_NOTE } from "@/lib/plan-summary";
+import { BRAND_HOLD_NOTES, BRAND_LIMIT_NOTE, BRIEF_LIMIT_NOTE, READ_ONLY_NOTE } from "@/lib/plan-summary";
 import { StartPlan } from "@/components/StartPlan";
 import { firstSteps } from "./lib/first-steps.js";
 import { ConnectApp } from "@/components/ConnectApp";
@@ -709,6 +709,8 @@ export function App() {
           setActiveOrgId(firstOrgId);
           return;
         }
+        // Read-only is the server's too: this only says so once, before a change is refused.
+        if (plan && "readOnly" in plan && plan.readOnly) setAuthStatusNote(READ_ONLY_NOTE);
         setActiveOrgId(firstOrgId);
         // The role comes with the list of workspaces, so the first screen is right before the people load.
         const roleNow = created ? "owner" : orgs.find((o) => o.id === firstOrgId)?.role;

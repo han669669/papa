@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { checkoutRefusal } from "@/components/StartPlan";
 import { ApiRequestError, PapaApiClient, type LiveAuthConfig } from "@/lib/api-client";
 import { RadioGroup, RadioItem } from "@/components/ui/radio-group";
 import {
@@ -38,6 +39,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
   const [house, setHouse] = useState<HousePlan | null>(null);
   const [brands, setBrands] = useState<BrandRoom | null>(null);
   const [briefLimit, setBriefLimit] = useState<number | null>(null);
+  const [readOnly, setReadOnly] = useState(false);
   const room = [brandRoomWords(brands), briefRoomWords(briefLimit)].filter(Boolean).join(" ") || null;
   const picker = isOwner && brands && brandsNeedPick(brands) ? <BrandsToKeep {...props} room={brands} onRoom={setBrands} /> : null;
   const [busy, setBusy] = useState(false);
@@ -49,6 +51,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
     setHouse(null);
     setBrands(null);
     setBriefLimit(null);
+    setReadOnly(false);
     new PapaApiClient(config.apiUrl, accessToken)
       .getBilling(orgId)
       .then((res) => {
@@ -57,6 +60,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
         setHouse(res.house);
         setBrands(res.brands ?? null);
         setBriefLimit(res.briefs?.limit ?? null);
+        setReadOnly(res.readOnly === true);
       })
       // No answer: the card stays away. Nothing on this screen depends on it.
       .catch(() => undefined);
@@ -73,6 +77,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
       .then((res) => {
         setBrands(res.brands ?? null);
         setBriefLimit(res.briefs?.limit ?? null);
+        setReadOnly(res.readOnly === true);
       })
       .catch(() => {
         setBrands(null);
@@ -121,7 +126,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
     );
   }
   if (!billing) return null;
-  const plan = planSummary(billing, isOwner);
+  const plan = planSummary(billing, isOwner, readOnly);
   const waits = !isOwner && billing.pending ? pendingWords(billing.pending) : null;
 
   return (
@@ -132,7 +137,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
       </div>
       <div className="rounded-2xl bg-card p-3.5">
         <p className="text-[15px] font-medium">{plan.name}</p>
-        {plan.price && !plan.ended && <p className="text-[13px] text-muted-foreground">{plan.price}</p>}
+        {plan.price && <p className="text-[13px] text-muted-foreground">{plan.price}</p>}
         <p className={`mt-1 text-[13px] ${plan.needsCard ? "text-destructive" : "text-muted-foreground"}`} role={plan.needsCard ? "alert" : undefined}>
           {plan.state}
         </p>
@@ -140,8 +145,9 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
         {waits && <p className="mt-1 text-[13px] text-muted-foreground">{waits}</p>}
       </div>
       {!plan.ended && picker}
+      {isOwner && billing.status === "canceled" && <StartAgain {...props} />}
       {isOwner && billing.pending && <PendingChange {...props} pending={billing.pending} onBilling={changed} />}
-      {isOwner && !billing.pending && canChange(billing) && <ChangePlan {...props} billing={billing} onBilling={changed} />}
+      {isOwner && !plan.ended && !billing.pending && canChange(billing) && <ChangePlan {...props} billing={billing} onBilling={changed} />}
       {isOwner ? (
         <div>
           <Button variant={plan.needsCard ? "primary" : "secondary"} disabled={busy} onClick={() => void openStripe()}>
@@ -154,6 +160,50 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
       ) : (
         <p className="text-[13px] text-muted-foreground">Only the Owner can change the plan or the card.</p>
       )}
+    </div>
+  );
+}
+
+const AGAIN: Array<{ plan: "solo" | "team" | "agency"; label: string }> = [
+  { plan: "solo", label: "Start Solo" },
+  { plan: "team", label: "Start Team" },
+  { plan: "agency", label: "Start Agency" },
+];
+
+/** The Owner of a workspace whose plan ended starts a new one at Stripe's Checkout. No free trial: it had a plan before. */
+function StartAgain(props: { config: LiveAuthConfig; accessToken: string; orgId: string }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+
+  async function start(plan: "solo" | "team" | "agency") {
+    if (busy) return;
+    setBusy(plan);
+    setNote(null);
+    try {
+      const { url } = await new PapaApiClient(props.config.apiUrl, props.accessToken).startCheckout(props.orgId, plan);
+      window.location.assign(url);
+    } catch (err) {
+      // The plan came in another tab: the workspace is open.
+      if (err instanceof ApiRequestError && err.code === "plan_exists") return window.location.reload();
+      setNote(checkoutRefusal(err));
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="rounded-2xl bg-card p-3.5">
+      <p className="text-[15px] font-medium">Start a plan again</p>
+      <p className="mt-1 text-[13px] text-muted-foreground">{[...PLANS.values()].map((p) => `${p.name} US$${p.usd}`).join(", ")} a month, plus tax. Your work is as you left it.</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {AGAIN.map((item) => (
+          <Button key={item.plan} variant={item.plan === "solo" ? "primary" : "secondary"} disabled={busy !== null} onClick={() => void start(item.plan)}>
+            {busy === item.plan ? "One moment" : item.label}
+          </Button>
+        ))}
+      </div>
+      <p className="mt-2 text-[13px] text-muted-foreground" role={note ? "alert" : undefined}>
+        {note ?? "Opens Stripe's Checkout."}
+      </p>
     </div>
   );
 }
