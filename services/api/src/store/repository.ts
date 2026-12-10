@@ -74,6 +74,7 @@ import {
   orgBilling,
   orgBillingSetup,
   orgHousePlan,
+  planMail,
   stripeEvents,
   trialCards,
   orgInvites,
@@ -103,6 +104,32 @@ export interface OrgBillingRecord extends OrgBillingInput {
   openDisputes?: string[];
   updatedAt: string;
 }
+
+export type PlanMailKind = "trial_started" | "payment_failed" | "plan_changed" | "dispute_opened";
+export interface PlanMailFacts {
+  plan?: OrgBillingInput["plan"];
+  extraBrands?: number;
+  trialEnd?: string;
+}
+/** An email about the plan that is owed. `key` names its cause: one cause owes one email. */
+export interface PlanMailDraft {
+  kind: PlanMailKind;
+  key: string;
+  facts: PlanMailFacts;
+}
+export interface PlanMailClaim {
+  kind: PlanMailKind;
+  facts: PlanMailFacts;
+  to: string;
+  workspaceName: string;
+  /** Names this taking. Only the run that holds it can give the email back or mark it as sent. */
+  token: string;
+}
+/** An email about the plan is not sent later than this after its cause. */
+export const PLAN_MAIL_KEEP_MS = 3 * 24 * 3600_000;
+/** A run that took an email and died holds it this long. It is far longer than a run can last. */
+export const PLAN_MAIL_HOLD_MS = 15 * 60_000;
+const PLAN_MAIL_PAGE = 1000;
 
 /** A free plan the owner of Papa. gave the workspace by hand. `brandLimit` null: the plan's own number. */
 export interface HousePlan {
@@ -1105,16 +1132,19 @@ export interface PapaStore {
    * keeps what `next` answers. Null keeps the row as it is. "repeat" when the message was handled before, or
    * is being handled by another request, which this one waits for. If `next` throws, the message is not
    * marked. A closed workspace is updated too; one that does not exist is not, and its message is marked.
+   * `mails` names the emails the change owes the Owner; they are kept in the same unit as the change.
    */
   updateOrgBilling(
     orgId: string,
     event: { id: string; type: string },
     next: (current: OrgBillingRecord | null) => Promise<OrgBillingInput | null>,
+    mails?: (before: OrgBillingRecord | null, after: OrgBillingInput) => PlanMailDraft[],
   ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace">;
   /**
    * Under the workspace's lock, as one unit: marks the message as handled, gives `next` the row as it is, and
    * keeps the dispute `next` answers as open or as closed. Null, or a workspace with no row, keeps the row as
-   * it is. The answers are those of `updateOrgBilling`.
+   * it is. The answers are those of `updateOrgBilling`. A dispute that was not open before owes the Owner
+   * one email, kept in the same unit.
    */
   setOrgDispute(
     orgId: string,
@@ -1122,6 +1152,14 @@ export interface PapaStore {
     next: (current: OrgBillingRecord | null) => Promise<{ id: string; open: boolean } | null>,
   ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace" | "no_plan">;
   getOrgBilling(orgId: string): Promise<OrgBillingRecord | null>;
+  /** The emails about a plan that are owed, not sent and not held by a run, of the last 3 days, the oldest first. */
+  listPlanMailsDue(): Promise<Array<{ orgId: string; id: string }>>;
+  /** Takes one such email: answers what it says and who gets it, or null (sent, held by a run, too old, a closed workspace, no Owner). */
+  claimPlanMail(orgId: string, id: string): Promise<PlanMailClaim | null>;
+  /** Gives the email back after the mail service refused it, so the next run tries again. Only the taking that `token` names. */
+  releasePlanMail(orgId: string, id: string, token: string): Promise<void>;
+  /** Marks the email as sent, so no run takes it again. Only the taking that `token` names. */
+  markPlanMailSent(orgId: string, id: string, token: string): Promise<void>;
   /** The free plan the owner of Papa. gave this workspace by hand, or null. Nothing in the app can set it. */
   getHousePlan(orgId: string): Promise<HousePlan | null>;
   /** True when the workspace has or ever had that free plan. Such a workspace gets no 30-day free trial. */
@@ -2757,6 +2795,7 @@ export class MemoryPapaStore implements PapaStore {
     orgId: string,
     event: { id: string; type: string },
     next: (current: OrgBillingRecord | null) => Promise<OrgBillingInput | null>,
+    mails?: (before: OrgBillingRecord | null, after: OrgBillingInput) => PlanMailDraft[],
   ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace"> {
     // One at a time for a workspace, as the row lock does in the database.
     const before = this.billingLocks.get(orgId) ?? Promise.resolve();
@@ -2770,6 +2809,7 @@ export class MemoryPapaStore implements PapaStore {
       this.stripeEventIds.add(event.id);
       if (!this.orgs.has(orgId)) return "unknown_workspace" as const;
       if (!billing) return "kept_as_is" as const;
+      for (const mail of mails?.(this.billing.get(orgId) ?? null, billing) ?? []) this.owePlanMail(orgId, mail);
       this.billing.set(orgId, { ...billing, pending: billing.pending ?? null, orgId, openDisputes: this.billing.get(orgId)?.openDisputes ?? [], updatedAt: new Date().toISOString() });
       if (!planHasEnded(billing, null)) this.readOnlyClocks.delete(orgId);
       // The Checkout did its work: Stripe's message about its plan is here.
@@ -2802,6 +2842,7 @@ export class MemoryPapaStore implements PapaStore {
       const row = this.billing.get(orgId);
       if (!dispute || !row) return "kept_as_is" as const;
       const others = (row.openDisputes ?? []).filter((id) => id !== dispute.id);
+      if (dispute.open && !(row.openDisputes ?? []).includes(dispute.id)) this.owePlanMail(orgId, { kind: "dispute_opened", key: `dispute_opened:${dispute.id}`, facts: {} });
       this.billing.set(orgId, { ...row, openDisputes: dispute.open ? [...others, dispute.id] : others, updatedAt: new Date().toISOString() });
       // The 90 days of a read-only workspace do not run in a dispute: they start from the top when it closes.
       if (dispute.open) this.readOnlyClocks.delete(orgId);
@@ -2846,6 +2887,51 @@ export class MemoryPapaStore implements PapaStore {
 
   async releaseFirstDraftsMail(orgId: string): Promise<void> {
     this.firstDraftsMailed.delete(orgId);
+  }
+
+  private planMails = new Map<string, PlanMailDraft & { id: string; orgId: string; createdAt: number; takenAt: number | null; token: string | null; sent: boolean }>();
+
+  private owePlanMail(orgId: string, mail: PlanMailDraft): void {
+    const key = `${orgId}:${mail.key}`;
+    if (!this.planMails.has(key)) this.planMails.set(key, { ...mail, id: randomUUID(), orgId, createdAt: Date.now(), takenAt: null, token: null, sent: false });
+  }
+
+  private planMailIsDue(mail: { createdAt: number; takenAt: number | null; sent: boolean }): boolean {
+    const now = Date.now();
+    return !mail.sent && mail.createdAt > now - PLAN_MAIL_KEEP_MS && (mail.takenAt === null || mail.takenAt <= now - PLAN_MAIL_HOLD_MS);
+  }
+
+  async listPlanMailsDue(): Promise<Array<{ orgId: string; id: string }>> {
+    return [...this.planMails.values()]
+      .filter((m) => this.planMailIsDue(m))
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map((m) => ({ orgId: m.orgId, id: m.id }));
+  }
+
+  async claimPlanMail(orgId: string, id: string): Promise<PlanMailClaim | null> {
+    return this.underBillingLock(orgId, async () => {
+      const mail = [...this.planMails.values()].find((m) => m.orgId === orgId && m.id === id);
+      const org = this.orgs.get(orgId);
+      if (!mail || !this.planMailIsDue(mail) || !org || this.closedOrgs.has(orgId)) return null;
+      const owner = this.memberships.find((m) => m.orgId === orgId && m.role === "owner" && m.status === "active");
+      if (!owner) return null;
+      mail.takenAt = Date.now();
+      mail.token = randomUUID();
+      return { kind: mail.kind, facts: mail.facts, to: owner.email, workspaceName: org.name, token: mail.token };
+    });
+  }
+
+  async releasePlanMail(orgId: string, id: string, token: string): Promise<void> {
+    const mail = [...this.planMails.values()].find((m) => m.orgId === orgId && m.id === id);
+    if (mail && mail.token === token && !mail.sent) {
+      mail.takenAt = null;
+      mail.token = null;
+    }
+  }
+
+  async markPlanMailSent(orgId: string, id: string, token: string): Promise<void> {
+    const mail = [...this.planMails.values()].find((m) => m.orgId === orgId && m.id === id);
+    if (mail && mail.token === token) mail.sent = true;
   }
 
   private readOnlyClocks = new Map<string, ReadOnlyClock>();
@@ -2950,6 +3036,7 @@ export class MemoryPapaStore implements PapaStore {
     this.closedOrgs.delete(orgId);
     this.readOnlyClocks.delete(orgId);
     this.readOnlyChecked.delete(orgId);
+    for (const [key, mail] of this.planMails) if (mail.orgId === orgId) this.planMails.delete(key);
     this.billing.delete(orgId);
     this.billingSetups.delete(orgId);
     this.housePlans.delete(orgId);
@@ -5574,6 +5661,7 @@ export class PgPapaStore implements PapaStore {
     orgId: string,
     event: { id: string; type: string },
     next: (current: OrgBillingRecord | null) => Promise<OrgBillingInput | null>,
+    mails?: (before: OrgBillingRecord | null, after: OrgBillingInput) => PlanMailDraft[],
   ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace"> {
     return withTenantTx(this.db, orgId, async (tx) => {
       // The lock makes two messages about one workspace, and a removal of it, run one after the other.
@@ -5588,6 +5676,8 @@ export class PgPapaStore implements PapaStore {
       const billing = await next(row ? billingRecord(row) : null);
       if (!billing) return "kept_as_is";
       const values = billingValues(billing);
+      const owed = mails?.(row ? billingRecord(row) : null, billing) ?? [];
+      if (owed.length) await tx.insert(planMail).values(owed.map((m) => ({ orgId, kind: m.kind, key: m.key, facts: m.facts }))).onConflictDoNothing();
       await tx.insert(orgBilling).values({ orgId, ...values }).onConflictDoUpdate({ target: orgBilling.orgId, set: values });
       // A plan that is on again ends the 90 days of a read-only workspace: they start from the top if it ends later.
       if (!planHasEnded(billing, null)) {
@@ -5617,6 +5707,9 @@ export class PgPapaStore implements PapaStore {
       const dispute = await next(billingRecord(row));
       if (!dispute) return "kept_as_is";
       const others = row.openDisputes.filter((id) => id !== dispute.id);
+      if (dispute.open && !row.openDisputes.includes(dispute.id)) {
+        await tx.insert(planMail).values({ orgId, kind: "dispute_opened", key: `dispute_opened:${dispute.id}`, facts: {} }).onConflictDoNothing();
+      }
       await tx
         .update(orgBilling)
         .set({
@@ -5703,6 +5796,72 @@ export class PgPapaStore implements PapaStore {
   async releaseFirstDraftsMail(orgId: string): Promise<void> {
     await withTenantTx(this.db, orgId, async (tx) => {
       await tx.update(orgBilling).set({ firstDraftsMailAt: null }).where(eq(orgBilling.orgId, orgId));
+    });
+  }
+
+  async listPlanMailsDue(): Promise<Array<{ orgId: string; id: string }>> {
+    return this.db.transaction(async (tx) => {
+      // With no workspace set, the tenant rule shows no row. The rule of migration 0029 shows this step the
+      // emails of the last 3 days that are not sent, and no other. The oldest come first, and a run sends as
+      // many as its time allows. All are listed, so the count of what is left is true, in pages: one answer
+      // of the database has a largest size.
+      await tx.execute(sql`SELECT set_config('app.plan_mail', 'on', true)`);
+      const now = Date.now();
+      const due: Array<{ orgId: string; id: string }> = [];
+      for (;;) {
+        const page = await tx
+          .select({ orgId: planMail.orgId, id: planMail.id })
+          .from(planMail)
+          .where(
+            and(
+              isNull(planMail.sentAt),
+              gt(planMail.createdAt, new Date(now - PLAN_MAIL_KEEP_MS)),
+              or(isNull(planMail.takenAt), lt(planMail.takenAt, new Date(now - PLAN_MAIL_HOLD_MS))),
+            ),
+          )
+          .orderBy(asc(planMail.createdAt), asc(planMail.id))
+          .limit(PLAN_MAIL_PAGE)
+          .offset(due.length);
+        due.push(...page);
+        if (page.length < PLAN_MAIL_PAGE) return due;
+      }
+    });
+  }
+
+  async claimPlanMail(orgId: string, id: string): Promise<PlanMailClaim | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      // The lock makes two runs take one email one after the other.
+      const [org] = await tx.select({ name: organisations.name, status: organisations.status }).from(organisations).where(eq(organisations.id, orgId)).limit(1).for("update");
+      if (!org || org.status !== "active") return null;
+      const [mail] = await tx.select().from(planMail).where(and(eq(planMail.orgId, orgId), eq(planMail.id, id))).limit(1);
+      const now = Date.now();
+      if (!mail || mail.sentAt || mail.createdAt.getTime() <= now - PLAN_MAIL_KEEP_MS) return null;
+      if (mail.takenAt && mail.takenAt.getTime() > now - PLAN_MAIL_HOLD_MS) return null;
+      const [owner] = await tx
+        .select({ email: orgMemberships.email })
+        .from(orgMemberships)
+        .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.role, "owner"), eq(orgMemberships.status, "active")))
+        .limit(1);
+      if (!owner) return null;
+      // The moment of the taking names it. A whole millisecond, so the database keeps it as it is given.
+      const takenAt = new Date(now);
+      await tx.update(planMail).set({ takenAt }).where(and(eq(planMail.orgId, orgId), eq(planMail.id, id)));
+      return { kind: mail.kind as PlanMailKind, facts: mail.facts as PlanMailFacts, to: owner.email, workspaceName: org.name, token: takenAt.toISOString() };
+    });
+  }
+
+  async releasePlanMail(orgId: string, id: string, token: string): Promise<void> {
+    await withTenantTx(this.db, orgId, async (tx) => {
+      await tx
+        .update(planMail)
+        .set({ takenAt: null })
+        .where(and(eq(planMail.orgId, orgId), eq(planMail.id, id), eq(planMail.takenAt, new Date(token)), isNull(planMail.sentAt)));
+    });
+  }
+
+  async markPlanMailSent(orgId: string, id: string, token: string): Promise<void> {
+    await withTenantTx(this.db, orgId, async (tx) => {
+      await tx.update(planMail).set({ sentAt: new Date() }).where(and(eq(planMail.orgId, orgId), eq(planMail.id, id), eq(planMail.takenAt, new Date(token))));
     });
   }
 

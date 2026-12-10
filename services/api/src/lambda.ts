@@ -14,9 +14,10 @@ import { createStripeBilling } from "./billing/checkout.js";
 import { createStripePlanEnd, endPlanOnRemoval } from "./billing/closed.js";
 import { createSecretReader } from "./billing/secrets.js";
 import { createStripeDisputeReader, createStripeSubscriptionReader, createStripeTrialEnder } from "./billing/stripe.js";
-import { createSesFirstDraftsMailer, createSesInviteMailer, createSesMfaMailer, createSesReadOnlyMailer } from "./providers/mail.js";
+import { createSesFirstDraftsMailer, createSesInviteMailer, createSesMfaMailer, createSesPlanMailer, createSesReadOnlyMailer } from "./providers/mail.js";
 import { isTrialMailEvent, sendFirstDraftsMails } from "./billing/trial-mail.js";
 import { isReadOnlyKeepEvent, keepReadOnlyWorkspaces } from "./billing/keep.js";
+import { isPlanMailEvent, sendPlanMails } from "./billing/plan-mail.js";
 import { createDataApiDb } from "./db/rls.js";
 import { createAwsKmsVault } from "./security/kms-vault.js";
 import { PgPapaStore } from "./store/repository.js";
@@ -59,6 +60,13 @@ const store =
         createDataApiDb({ resourceArn: dbClusterArn, secretArn: dbSecretArn, database: dbName, region }),
         createAwsKmsVault({ keyArn: byokKmsKeyArn, region }),
       )
+    : undefined;
+
+// The emails about a plan. No configuration set, no mail, as for every other email.
+const planMails =
+  store && mailFromAddress && mailConfigurationSet && webAppUrl
+    ? (budgetMs?: number) =>
+        sendPlanMails({ store, send: createSesPlanMailer({ region, fromAddress: mailFromAddress, configurationSet: mailConfigurationSet }), webAppUrl, budgetMs })
     : undefined;
 
 const config: Parameters<typeof createApp>[0] = {
@@ -105,6 +113,7 @@ const config: Parameters<typeof createApp>[0] = {
           fetchDispute: createStripeDisputeReader(stripeSecret(stripeSecretKeyName)),
         }
       : undefined,
+  sendPlanMails: planMails ? () => planMails(2_000) : undefined,
   sendInviteMail:
     // No configuration set, no mail: the set is what suppresses bounced addresses and needs TLS.
     mailFromAddress && mailConfigurationSet && webAppUrl
@@ -235,6 +244,12 @@ const app = createApp(config);
 const http = handle(app);
 
 export const handler: typeof http = async (event, context) => {
+  if (isPlanMailEvent(event)) {
+    if (!planMails) throw new Error("No database or no mail is set for the emails about a plan.");
+    const { sent, left } = await planMails();
+    console.log(`plan_mails_sent ${sent} left ${left}`);
+    return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
+  }
   if (isTrialMailEvent(event)) {
     if (!store) throw new Error("No database is set for the day-3 email of the trial.");
     // No configuration set, no mail, as for every other email.

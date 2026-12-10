@@ -185,6 +185,73 @@ export function createSesReadOnlyMailer(options: { region: string; fromAddress: 
   return async (mail) => send(mail.to, renderReadOnlyMail(mail), "read_only_mail_failed");
 }
 
+export interface PlanMail {
+  kind: "trial_started" | "payment_failed" | "plan_changed" | "dispute_opened";
+  facts: { plan?: "solo" | "team" | "agency"; extraBrands?: number; trialEnd?: string };
+  to: string;
+  workspaceName: string;
+  link: string;
+}
+
+/** Sends it. It resolves to false when the mail was not handed to the mail service. */
+export type PlanMailer = (mail: PlanMail) => Promise<boolean>;
+
+const PLAN_NAME = { solo: "Solo", team: "Team", agency: "Agency" } as const;
+const PLAN_USD = { solo: 49, team: 129, agency: 299 } as const;
+const EXTRA_BRAND_USD = 25;
+
+export function renderPlanMail(mail: PlanMail): { subject: string; text: string; html: string } {
+  const name = oneLine(mail.workspaceName) || "Your workspace";
+  const plan = mail.facts.plan ? PLAN_NAME[mail.facts.plan] : "";
+  const extra = mail.facts.extraBrands ?? 0;
+  const where = "Settings, Plan and billing";
+  let subject: string;
+  let lines: string[];
+  if (mail.kind === "trial_started") {
+    const day = mail.facts.trialEnd ? new Date(mail.facts.trialEnd).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }) : "";
+    subject = "Your 30 days free on Papa. have started";
+    lines = [
+      `${name} is on the ${plan} plan, free for 30 days.`,
+      `The first charge is on ${day}: US$${mail.facts.plan ? PLAN_USD[mail.facts.plan] : ""} a month, plus tax where it applies. Cancel before that day in ${where} and you pay nothing.`,
+    ];
+  } else if (mail.kind === "payment_failed") {
+    subject = "Your payment for Papa. did not go through";
+    lines = [
+      `The payment for ${name} did not go through. Your card will be tried again.`,
+      `To pay now or change the card, open ${where}. If it is not paid in 7 days, the workspace becomes read-only: you can see, download and delete, and nothing is lost.`,
+    ];
+  } else if (mail.kind === "plan_changed") {
+    const total = (mail.facts.plan ? PLAN_USD[mail.facts.plan] : 0) + extra * EXTRA_BRAND_USD;
+    subject = "Your Papa. plan has changed";
+    lines = [
+      `${name} is now on the ${plan} plan${extra > 0 ? ` with ${extra} extra ${extra === 1 ? "brand" : "brands"}` : ""}: US$${total} a month, plus tax where it applies.`,
+      `You can see or change the plan in ${where}. If you did not ask for this, reply to this email.`,
+    ];
+  } else {
+    subject = "A payment for Papa. is in dispute";
+    lines = [
+      `Your bank told us that a payment for ${name} is in dispute. Until the dispute closes the workspace is read-only: you can see, download and delete.`,
+      "If this was a mistake, reply to this email and we sort it out with you.",
+    ];
+  }
+  const quiet = "Questions? Reply to this email and a person answers.";
+  const text = [lines[0], "", lines[1], "", mail.link, "", quiet].join("\n");
+  const html = [
+    '<div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;font-size:16px;line-height:1.5;color:#191B19">',
+    `<p>${escapeHtml(lines[0]!)}</p>`,
+    `<p>${escapeHtml(lines[1]!)}</p>`,
+    `<p><a href="${escapeHtml(mail.link)}" style="display:inline-block;padding:12px 20px;border-radius:999px;background:#0B0C0B;color:#FBFAF7;text-decoration:none">Open Papa.</a></p>`,
+    `<p style="color:#5b5f5b;font-size:14px">${escapeHtml(quiet)}</p>`,
+    "</div>",
+  ].join("");
+  return { subject, text, html };
+}
+
+export function createSesPlanMailer(options: { region: string; fromAddress: string; configurationSet: string }): PlanMailer {
+  const send = createSesSender(options);
+  return async (mail) => send(mail.to, renderPlanMail(mail), "plan_mail_failed");
+}
+
 export function createSesMfaMailer(options: { region: string; fromAddress: string; configurationSet: string }): MfaMailer {
   const send = createSesSender(options);
   return async (mail) => send(mail.to, renderMfaMail(mail), "mfa_mail_failed");

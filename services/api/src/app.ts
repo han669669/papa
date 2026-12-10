@@ -83,6 +83,8 @@ import {
 
 /** Stripe's largest message is well under this. */
 const STRIPE_WEBHOOK_MAX_BYTES = 512 * 1024;
+/** The longest the answer to a message of Stripe waits for the emails that the message owes. */
+const PLAN_MAIL_AFTER_WEBHOOK_MS = 4_000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** `audience` is set when the client asked for a token for one address (OAuth resource binding). */
@@ -163,6 +165,8 @@ export interface AppConfig {
   webAppUrl?: string;
   /** Stripe's messages. Without it (a stage with no Stripe secret) the route answers 503. */
   stripe?: StripeWebhookConfig;
+  /** Sends the emails about a plan that are owed. Called after each message of Stripe; an hourly step tries again. */
+  sendPlanMails?: () => Promise<unknown>;
   /** The switch for purchases. Without it, the routes that start a Checkout or open Stripe's page answer 503. */
   billing?: BillingConfig;
   /**
@@ -351,6 +355,14 @@ export function createApp(config: AppConfig) {
         rawBody,
         c.req.header("stripe-signature"),
       );
+      // The message is kept by now. A fault of the mail never makes Stripe send it again, and a slow mail
+      // never holds the answer for more than 4 seconds: an email this leaves is sent by the hourly step.
+      if (answer.status === 200 && config.sendPlanMails) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const mails = config.sendPlanMails().catch((err: unknown) => console.error("plan_mail_after_webhook_failed", err instanceof Error ? err.name : "unknown"));
+        await Promise.race([mails, new Promise((resolve) => (timer = setTimeout(resolve, PLAN_MAIL_AFTER_WEBHOOK_MS)))]);
+        clearTimeout(timer);
+      }
       return c.json(answer.body, answer.status);
     } catch (err) {
       // Stripe sends the message again. The fault is named, not printed: it can hold an answer from Stripe.

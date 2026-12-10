@@ -1033,7 +1033,7 @@ try {
     }
   });
 
-  await step("billing: a card that had a free trial gets no second one and is charged at once; then the Owner changes the plan for the amount Stripe showed, and undoes a change that waits; then a dispute makes the workspace read-only until it closes", async () => {
+  await step("billing: a card that had a free trial gets no second one and is charged at once; then the Owner changes the plan for the amount Stripe showed, and undoes a change that waits; then a dispute makes the workspace read-only until it closes; the Owner gets an email for the change and for the dispute", async () => {
     if (STACK !== "PapaDevStack") return { skipped: "sandbox only" };
     const key = aws("secretsmanager", "get-secret-value", "--secret-id", "STRIPE_PAPA_SANDBOX_SECRET_KEY").SecretString.trim();
     expect(key.startsWith("sk_test_"), "the key is not a sandbox key");
@@ -1131,6 +1131,39 @@ try {
       expect(undone.http === 200 && undone.billing?.pending === null, `the undo gave ${undone.http} ${undone.error ?? ""}`);
       expect((await lines()).at.schedule === null, "at Stripe the change still waits");
 
+      // The emails about the plan. Each is owed in the same unit as Stripe's message and sent right after it.
+      const planMailOf = async (kind, subject, parts) => {
+        const row = () => inDb("app.org_id", orgId, "SELECT COALESCE(sent_at::text, '') FROM plan_mail WHERE org_id = :org::uuid AND kind = :kind", [["org", orgId], ["kind", kind]]).map((r) => r[0].stringValue);
+        let rows = row();
+        for (const until = Date.now() + 90_000; Date.now() < until && !(rows.length === 1 && rows[0] !== ""); rows = row()) await new Promise((r) => setTimeout(r, 3000));
+        expect(rows.length === 1 && rows[0] !== "", `the "${kind}" email: ${rows.length} owed, ${rows.filter(Boolean).length} sent`);
+        const mail = await inbox.next(email, PAPA_SENDER, (s) => s === subject, 180);
+        if (inbox.mode !== "agentmail") return inbox.fellBack(`"${kind}" email`);
+        expect(mail, `the "${kind}" email did not reach the Owner's mailbox in 180 seconds${inbox.lastFault ? ` (the mailbox service: ${inbox.lastFault})` : ""}`);
+        expect([...parts, new URL(outputs.WebPublicUrl ?? WEB).origin].every((part) => mail.text.includes(part)), `the "${kind}" email lacks a fact or the link to the app`);
+        inbox.fromMail(`"${kind}" email`);
+      };
+      await planMailOf("plan_changed", "Your Papa. plan has changed", ["Team plan with 1 extra brand: US$154 a month"]);
+      // This card had a trial before, so the trial ended at once: no "trial started" email is owed.
+      expect(inDb("app.org_id", orgId, "SELECT 1 FROM plan_mail WHERE org_id = :org::uuid AND kind = 'trial_started'", [["org", orgId]]).length === 0, "a trial that was ended at once owed a \"trial started\" email");
+      // An enabled hourly schedule asks the API function for these emails, and the function takes that event
+      // without a fault. Nothing is owed by now, so this proves the schedule and not a second try.
+      const fn = outputs.ApiFunctionName;
+      const fnArn = aws("lambda", "get-function-configuration", "--function-name", fn).FunctionArn;
+      const asks = (aws("events", "list-rule-names-by-target", "--target-arn", fnArn).RuleNames ?? []).filter((name) => {
+        const rule = aws("events", "describe-rule", "--name", name);
+        const input = aws("events", "list-targets-by-rule", "--rule", name).Targets?.find((target) => target.Arn === fnArn)?.Input;
+        return rule.State === "ENABLED" && rule.ScheduleExpression === "rate(1 hour)" && Boolean(input) && JSON.parse(input).planMail === true;
+      });
+      expect(asks.length === 1, `${asks.length} hourly rule(s) ask the function for the emails about a plan`);
+      const out = path.join(tmpdir(), `papa-e2e-plan-mail-${process.pid}.json`);
+      try {
+        const res = aws("lambda", "invoke", "--function-name", fn, "--cli-binary-format", "raw-in-base64-out", "--payload", JSON.stringify({ planMail: true }), out);
+        expect(!res.FunctionError, `the step for the emails about a plan failed: ${res.FunctionError}`);
+      } finally {
+        rmSync(out, { force: true });
+      }
+
       // A dispute. Stripe's test card for one: the bank takes a payment of this customer back at once. The
       // workspace is read-only while it is open, with its plan still on, and open again when Stripe closes it.
       if (lockOn) {
@@ -1148,6 +1181,7 @@ try {
         expect(during.disputed === true && during.readOnly === true && during.locked === false && during.billing?.status === "active", `after 90 seconds a dispute reads disputed ${during.disputed}, readOnly ${during.readOnly}, plan ${during.billing?.status}`);
         const refused = await rest(webToken, `/v1/orgs/${orgId}/brands`, { method: "POST", body: JSON.stringify({ name: "E2E dispute", slug: `e2e-dispute-${Date.now()}` }) });
         expect(refused.status === 402 && (await refused.json()).error === "payment_disputed", `a new brand in a disputed workspace -> ${refused.status}`);
+        await planMailOf("dispute_opened", "A payment for Papa. is in dispute", ["is in dispute", "read-only"]);
         expect((await rest(webToken, `/v1/orgs/${orgId}/brands`)).status === 200, "a disputed workspace could not read its brands");
         // Stripe's test words for evidence that wins: the dispute closes.
         const dispute = (await stripe("GET", `disputes?payment_intent=${paid.id}`)).data?.[0];
