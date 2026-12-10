@@ -37,17 +37,44 @@ export function houseSummary(house: HousePlan): { name: string; state: string } 
   return { name: `${PLANS.get(house.plan)?.name ?? "Your plan"}, free`, state: "Papa. gave this workspace its plan. Nothing is charged." };
 }
 
-/** How many brands the workspace has, and the plan's number of them (null: no plan sets one). */
+/** How many brands of the workspace are open, the plan's number of them (null: no plan sets one), and how many are paused. */
 export interface BrandRoom {
   used: number;
   limit: number | null;
+  paused?: number;
 }
 
 /** The line "Plan and billing" shows for the brands, or null where no plan sets a number. */
 export function brandRoomWords(room: BrandRoom | null | undefined): string | null {
   if (!room || room.limit === null) return null;
-  return `${room.used} of ${room.limit} ${room.limit === 1 ? "brand" : "brands"} in use.`;
+  const paused = room.paused ? ` ${room.paused} paused.` : "";
+  return `${room.used} of ${room.limit} ${room.limit === 1 ? "brand" : "brands"} in use.${paused}`;
 }
+
+/** True when the workspace has more open brands than its plan has room for: nothing new is made until the Owner picks. */
+export function brandsAreOver(room: BrandRoom | null | undefined): boolean {
+  return Boolean(room && room.limit !== null && room.used > room.limit);
+}
+
+/** True when the Owner has brands to pick: too many are open, or some are paused. */
+export function brandsNeedPick(room: BrandRoom | null | undefined): boolean {
+  return brandsAreOver(room) || Boolean(room && room.limit !== null && room.paused);
+}
+
+/** The words above the Owner's pick of the brands that stay open. */
+export function brandPickWords(room: BrandRoom): { title: string; line: string } {
+  const n = room.limit ?? 0;
+  const brands = `${n} ${n === 1 ? "brand" : "brands"}`;
+  return brandsAreOver(room)
+    ? { title: "Pick the brands that stay", line: `Your plan has room for ${brands}. The others are paused, never deleted: you can still see, download and delete them. Nothing new can be made until you pick.` }
+    : { title: "Open and paused brands", line: `Your plan has room for ${brands}. A paused brand is kept whole: you can see, download and delete it, and nothing new is made in it.` };
+}
+
+/** What a person is told when a change is refused because of the brands of the plan. */
+export const BRAND_HOLD_NOTES: Record<string, string> = {
+  brands_over_limit: "This workspace has more brands than its plan has room for. Nothing new can be made until the Owner picks which brands stay, in Settings.",
+  brand_paused: "This brand is paused: the plan has no room for it. The Owner can open it again in Settings.",
+};
 
 /** What a person is told when the plan has no room for one more brand. */
 export const BRAND_LIMIT_NOTE = "Your plan has no room for another brand. Delete a brand, or the Owner can change the plan in Settings.";

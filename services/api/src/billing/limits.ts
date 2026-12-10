@@ -38,3 +38,43 @@ export class BrandLimitError extends Error {
 export function brandLimitMessage(limit: number): string {
   return `This workspace's plan has room for ${limit} ${limit === 1 ? "brand" : "brands"}. Delete a brand, or the Owner can change the plan in Settings.`;
 }
+
+/** Why a change is refused: the workspace has more open brands than its plan has room for, or this brand is paused. */
+export type BrandHold = "over" | "paused";
+
+/** What names the brand a change belongs to. A change that names none of these is not held. */
+export interface BrandRef {
+  brandId?: string;
+  productId?: string;
+  campaignId?: string;
+  batchId?: string;
+  creativeId?: string;
+  changeRequestId?: string;
+  /** A reference image of a brand. An AI app names it `refId`. */
+  refId?: string;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const REF_KEYS = ["brandId", "productId", "campaignId", "batchId", "creativeId", "changeRequestId", "refId"] as const;
+
+/** The brand a request names, from its body or an AI app's arguments. Null when it names none. */
+export function brandRefOf(from: unknown): BrandRef | null {
+  if (!from || typeof from !== "object") return null;
+  const ref: BrandRef = {};
+  for (const key of REF_KEYS) {
+    const value = (from as Record<string, unknown>)[key];
+    // Only a well-formed id is looked up; the route answers for any other.
+    if (typeof value === "string" && UUID.test(value)) ref[key] = value;
+  }
+  return Object.keys(ref).length ? ref : null;
+}
+
+export const BRAND_HOLD_MESSAGE: Record<BrandHold, string> = {
+  over: "This workspace has more brands than its plan has room for. Nothing new can be made until the Owner picks which brands stay, in Settings.",
+  paused: "This brand is paused: the plan has no room for it. It can be seen, downloaded and deleted. The Owner can open it again in Settings.",
+};
+
+export type OpenBrandsResult =
+  | { ok: true; used: number; limit: number; paused: number }
+  | { ok: false; reason: "no_limit" | "unknown_brand" }
+  | { ok: false; reason: "too_many"; limit: number };
