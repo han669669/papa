@@ -136,6 +136,6 @@ describe("a brand more than the plan allows", () => {
     const t = await setup();
     await t.setPlan(plan("team", "active", 1));
     await t.add("one");
-    expect(((await (await t.call("GET", "/billing")).json()) as { brands: unknown }).brands).toEqual({ used: 1, limit: 4 });
+    expect(((await (await t.call("GET", "/billing")).json()) as { brands: unknown }).brands).toEqual({ used: 1, limit: 4, paused: 0 });
   });
 });

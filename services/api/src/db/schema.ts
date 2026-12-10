@@ -56,6 +56,8 @@ export const brands = pgTable("brands", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   // Set while the row is deleted and kept for 30 days: see 0017_item_recovery.sql.
   binId: uuid("bin_id"),
+  // Set while the brand is paused: the plan had room for fewer and the Owner kept others. See 0026_brand_pause.sql.
+  pausedAt: timestamp("paused_at", { withTimezone: true }),
 });
 
 export const brandProducts = pgTable("brand_products", {

@@ -87,6 +87,19 @@ export const EMAIL_CODE_REQUIRED = "email_code_required";
 /** The app is on but no recovery code is left: the person makes new ones before the next sensitive act. */
 export const RECOVERY_CODES_REQUIRED = "recovery_codes_required";
 export const RECOVERY_CODES_REQUIRED_EVENT = "papa:recovery-codes-required";
+/** Sent when a change is refused because of the brands of the plan. Its `detail` is the API's `error` value and the mark of the sign-in the request was made with. */
+export const BRAND_HOLD_EVENT = "papa:brand-hold";
+
+let lastSignIn: { token: string; mark: string } | null = null;
+/**
+ * A name for a sign-in that says nothing of its token. Only the last token asked for is kept, so a token
+ * that is no longer used is not held: two askings with the same token in a row give the same mark, and
+ * any other token gives a new one.
+ */
+export function signInMark(token: string): string {
+  if (lastSignIn?.token !== token) lastSignIn = { token, mark: crypto.randomUUID() };
+  return lastSignIn.mark;
+}
 
 /** Lets the signed-in person change their own sign-in settings. The authenticator app set-up needs it. */
 export const SIGN_IN_SETTINGS_SCOPE = "aws.cognito.signin.user.admin";
@@ -393,6 +406,11 @@ export class PapaApiClient {
     return this.request<{ billing: PlanState | null; house: HousePlan | null; locked: boolean; trial: boolean; brands?: BrandRoom }>(`/v1/orgs/${orgId}/billing`);
   }
 
+  /** The Owner's pick: these brands stay open and every other brand of the workspace is paused. */
+  setOpenBrands(orgId: string, open: string[]) {
+    return this.request<{ brands: BrandRoom }>(`/v1/orgs/${orgId}/billing/brands`, { method: "PUT", body: JSON.stringify({ open }) });
+  }
+
   /** The address of Stripe's Checkout for this plan. Owner only, with the email code. It gives no plan. */
   startCheckout(orgId: string, plan: "solo" | "team" | "agency") {
     return this.request<{ url: string }>(`/v1/orgs/${orgId}/billing/checkout`, { method: "POST", body: JSON.stringify({ plan }) });
@@ -457,6 +475,10 @@ export class PapaApiClient {
       }
       // Any request can meet this (a role can change mid-session), so the app hears it in one place.
       if (res.status === 403 && body?.error === RECOVERY_CODES_REQUIRED) window.dispatchEvent(new Event(RECOVERY_CODES_REQUIRED_EVENT));
+      // Any change can meet this, so the app says why in one place.
+      if (res.status === 409 && (body?.error === "brands_over_limit" || body?.error === "brand_paused")) {
+        window.dispatchEvent(new CustomEvent(BRAND_HOLD_EVENT, { detail: { error: body.error, signIn: signInMark(this.accessToken) } }));
+      }
       throw new ApiRequestError(res.status, typeof body?.error === "string" ? body.error : undefined);
     }
     return (await res.json()) as T;
@@ -505,7 +527,7 @@ export class PapaApiClient {
   }
 
   listBrands(orgId: string) {
-    return this.request<{ brands: Array<{ id: string; name: string; slug: string; fontFamily?: string | null }> }>(
+    return this.request<{ brands: Array<{ id: string; name: string; slug: string; fontFamily?: string | null; pausedAt?: string | null }> }>(
       `/v1/orgs/${orgId}/brands`,
     );
   }

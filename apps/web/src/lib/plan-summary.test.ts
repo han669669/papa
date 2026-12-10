@@ -181,3 +181,22 @@ describe("the brands a plan has room for", () => {
     expect(brandRoomWords(undefined)).toBeNull();
   });
 });
+
+describe("brands over the plan's number", () => {
+  it("names the paused brands, and asks the Owner to pick only when there is something to pick", async () => {
+    const { brandRoomWords, brandsAreOver, brandsNeedPick, brandPickWords } = await import("./plan-summary.js");
+    expect(brandRoomWords({ used: 1, limit: 1, paused: 2 })).toBe("1 of 1 brand in use. 2 paused.");
+    expect(brandRoomWords({ used: 1, limit: 3, paused: 0 })).toBe("1 of 3 brands in use.");
+    expect(brandsAreOver({ used: 3, limit: 1 })).toBe(true);
+    expect(brandsAreOver({ used: 1, limit: 1, paused: 2 })).toBe(false);
+    expect(brandsAreOver({ used: 9, limit: null })).toBe(false);
+    expect(brandsNeedPick({ used: 3, limit: 1 })).toBe(true);
+    expect(brandsNeedPick({ used: 1, limit: 1, paused: 2 })).toBe(true);
+    expect(brandsNeedPick({ used: 1, limit: 3, paused: 0 })).toBe(false);
+    expect(brandsNeedPick({ used: 4, limit: null, paused: 1 })).toBe(false);
+    expect(brandsNeedPick(undefined)).toBe(false);
+    expect(brandPickWords({ used: 3, limit: 1 }).title).toBe("Pick the brands that stay");
+    expect(brandPickWords({ used: 3, limit: 1 }).line).toContain("room for 1 brand.");
+    expect(brandPickWords({ used: 1, limit: 2, paused: 1 }).title).toBe("Open and paused brands");
+  });
+});

@@ -59,7 +59,7 @@ import { appLinkOf, appOfRequest, mountOAuthLayer, type OAuthLayerConfig } from 
 import { changePlan, MAX_EXTRA_BRANDS, previewPlanChange, undoPlanChange, type Target } from "./billing/change.js";
 import { openPortal, PLANS, publicBilling, startCheckout, type BillingConfig, type Plan } from "./billing/checkout.js";
 import { hasNoPlanYet, hasTrialLeft, NO_PLAN_MESSAGE } from "./billing/lock.js";
-import { BrandLimitError, brandLimitMessage, brandLimitOf } from "./billing/limits.js";
+import { BRAND_HOLD_MESSAGE, BrandLimitError, brandLimitMessage, brandLimitOf, brandRefOf, type BrandRef } from "./billing/limits.js";
 import { handleStripeWebhook, type StripeWebhookConfig } from "./billing/stripe.js";
 import { handleMcpMessage } from "./mcp/server.js";
 import type { InviteMailer, MfaMailer } from "./providers/mail.js";
@@ -483,6 +483,27 @@ export function createApp(config: AppConfig) {
     const member = user ? await requireOrgMember(orgId, user.sub) : null;
     if (!member || !(await hasNoPlan(member.orgId))) return next();
     return c.json({ error: "plan_required", message: NO_PLAN_MESSAGE }, 402);
+  });
+
+  // The hold. A workspace with more open brands than its plan has room for makes nothing new until the Owner
+  // picks which stay, and a paused brand makes nothing new at all. Reading, downloading and deleting stay open.
+  // The brand is read from the path or the body here, before the route runs.
+  const HELD = new Set(["brands", "products", "batches", "campaigns", "creatives", "change-requests", "research", "shares"]);
+  const PATH_REF: Record<string, keyof BrandRef> = { brands: "brandId", campaigns: "campaignId", creatives: "creativeId", "change-requests": "changeRequestId" };
+  app.use("/v1/orgs/:orgId/*", async (c, next) => {
+    if (c.req.method === "GET" || c.req.method === "OPTIONS" || c.req.method === "DELETE" || !store) return next();
+    const [, , , orgId = "", first = "", second] = new URL(c.req.url).pathname.split("/");
+    if (!HELD.has(first)) return next();
+    const user = await requireUser(c.req.header("authorization"));
+    const member = user ? await requireOrgMember(orgId, user.sub) : null;
+    if (!member) return next();
+    // The body is read whatever its content type says, as the routes read it, and beside what the path names.
+    const body: unknown = await c.req.json().catch(() => null);
+    const key = PATH_REF[first];
+    const ref = brandRefOf({ ...(body && typeof body === "object" ? body : {}), ...(key && second ? { [key]: second } : {}) });
+    const hold = ref ? await store.brandHold(member.orgId, ref) : null;
+    if (!hold) return next();
+    return c.json({ error: hold === "over" ? "brands_over_limit" : "brand_paused", message: BRAND_HOLD_MESSAGE[hold] }, 409);
   });
 
   app.get("/v1/orgs", async (c) => {
@@ -1481,18 +1502,37 @@ export function createApp(config: AppConfig) {
     if (member.role === "client_reviewer") {
       return (await hasNoPlan(member.orgId)) ? c.json({ error: "plan_required", message: NO_PLAN_MESSAGE }, 402) : c.json({ error: "forbidden" }, 403);
     }
-    const [billing, house, hadHouse, used] = await Promise.all([
+    const [billing, house, hadHouse, used, paused] = await Promise.all([
       store!.getOrgBilling(member.orgId),
       store!.getHousePlan(member.orgId),
       store!.hadHousePlan(member.orgId),
       store!.countBrands(member.orgId),
+      store!.countPausedBrands(member.orgId),
     ]);
     const locked = Boolean(config.billingLock && config.billing) && hasNoPlanYet(billing, house);
     // `trial`: Solo would start with its 30 days free, by the rule Checkout itself uses.
-    // `brands`: how many the workspace has, and the number its plan has room for (null: no plan sets one).
-    // The number is worked out from the plan in this same answer, so the two never disagree.
-    const brands = { used, limit: brandLimitOf(billing, house) };
+    // `brands`: how many are open, the number the plan has room for (null: no plan sets one), and how many
+    // are paused. The number is worked out from the plan in this same answer, so the two never disagree.
+    const brands = { used, limit: brandLimitOf(billing, house), paused };
     return c.json({ billing: publicBilling(billing), house, locked, trial: hasTrialLeft(billing, hadHouse), brands });
+  });
+
+  // The Owner's pick of the brands that stay open. Every other brand of the workspace is paused, never deleted.
+  app.put("/v1/orgs/:orgId/billing/brands", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || member.role !== "owner") return c.json({ error: "forbidden" }, 403);
+    const body = (await c.req.json().catch(() => null)) as { open?: unknown } | null;
+    const open = body?.open;
+    if (!Array.isArray(open) || open.length > 100 || !open.every((id) => typeof id === "string" && UUID_RE.test(id))) {
+      return c.json({ error: "invalid_request", message: "open is the list of the ids of the brands that stay open." }, 400);
+    }
+    const answer = await store!.setOpenBrands(member.orgId, user.sub, [...new Set(open as string[])]);
+    if (answer.ok) return c.json({ brands: { used: answer.used, limit: answer.limit, paused: answer.paused } });
+    if (answer.reason === "too_many") return c.json({ error: "brand_limit", limit: answer.limit, message: brandLimitMessage(answer.limit) }, 409);
+    if (answer.reason === "unknown_brand") return c.json({ error: "not_found" }, 404);
+    return c.json({ error: "no_limit", message: "This workspace's plan sets no number of brands." }, 409);
   });
 
   // Sends the Owner to Stripe's Checkout. It gives no plan: only Stripe's message does.

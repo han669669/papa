@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { ApiRequestError, PapaApiClient, type LiveAuthConfig } from "@/lib/api-client";
 import { RadioGroup, RadioItem } from "@/components/ui/radio-group";
 import {
@@ -9,7 +10,10 @@ import {
   changeShows,
   CONFIRMING,
   EXTRA_BRAND_USD,
+  brandPickWords,
   brandRoomWords,
+  brandsNeedPick,
+  type BrandRoom,
   houseSummary,
   MAX_EXTRA_BRANDS,
   pendingWords,
@@ -31,7 +35,9 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
   const { config, accessToken, orgId, isOwner } = props;
   const [billing, setBilling] = useState<PlanState | null>(null);
   const [house, setHouse] = useState<HousePlan | null>(null);
-  const [room, setRoom] = useState<string | null>(null);
+  const [brands, setBrands] = useState<BrandRoom | null>(null);
+  const room = brandRoomWords(brands);
+  const picker = isOwner && brands && brandsNeedPick(brands) ? <BrandsToKeep {...props} room={brands} onRoom={setBrands} /> : null;
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
 
@@ -39,14 +45,14 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
     let stale = false;
     setBilling(null);
     setHouse(null);
-    setRoom(null);
+    setBrands(null);
     new PapaApiClient(config.apiUrl, accessToken)
       .getBilling(orgId)
       .then((res) => {
         if (stale) return;
         setBilling(res.billing);
         setHouse(res.house);
-        setRoom(brandRoomWords(res.brands));
+        setBrands(res.brands ?? null);
       })
       // No answer: the card stays away. Nothing on this screen depends on it.
       .catch(() => undefined);
@@ -60,8 +66,8 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
     setBilling(next);
     new PapaApiClient(config.apiUrl, accessToken)
       .getBilling(orgId)
-      .then((res) => setRoom(brandRoomWords(res.brands)))
-      .catch(() => setRoom(null));
+      .then((res) => setBrands(res.brands ?? null))
+      .catch(() => setBrands(null));
   }
 
   async function openStripe() {
@@ -89,6 +95,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
           <p className="mt-1 text-[13px] text-muted-foreground">{free.state}</p>
           {room && <p className="mt-1 text-[13px] text-muted-foreground">{room}</p>}
         </div>
+        {picker}
         {/* A workspace that paid before keeps the way to its invoices at Stripe. */}
         {isOwner && billing && (
           <div>
@@ -122,6 +129,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
         {room && !plan.ended && <p className="mt-1 text-[13px] text-muted-foreground">{room}</p>}
         {waits && <p className="mt-1 text-[13px] text-muted-foreground">{waits}</p>}
       </div>
+      {!plan.ended && picker}
       {isOwner && billing.pending && <PendingChange {...props} pending={billing.pending} onBilling={changed} />}
       {isOwner && !billing.pending && canChange(billing) && <ChangePlan {...props} billing={billing} onBilling={changed} />}
       {isOwner ? (
@@ -135,6 +143,107 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
         </div>
       ) : (
         <p className="text-[13px] text-muted-foreground">Only the Owner can change the plan or the card.</p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The Owner's pick of the brands that stay open, shown when too many are open or some are paused. A brand
+ * that is not kept is paused, never deleted.
+ */
+function BrandsToKeep(props: { config: LiveAuthConfig; accessToken: string; orgId: string; room: BrandRoom; onRoom: (room: BrandRoom) => void }) {
+  const { config, accessToken, orgId, room, onRoom } = props;
+  const limit = room.limit ?? 0;
+  const [list, setList] = useState<Array<{ id: string; name: string; pausedAt?: string | null }> | null>(null);
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    let stale = false;
+    new PapaApiClient(config.apiUrl, accessToken)
+      .listBrands(orgId)
+      .then((res) => {
+        if (stale) return;
+        setList(res.brands);
+        // Too many open: the Owner starts from none. Else: from the ones open now.
+        const now = res.brands.filter((b) => !b.pausedAt).map((b) => b.id);
+        setOpen(new Set(now.length > limit ? [] : now));
+      })
+      .catch(() => {
+        if (!stale) setNote("The brands did not load. Open Settings again.");
+      });
+    return () => {
+      stale = true;
+    };
+  }, [config, accessToken, orgId, limit]);
+
+  async function save() {
+    if (busy) return;
+    setBusy(true);
+    setNote(null);
+    try {
+      const res = await new PapaApiClient(config.apiUrl, accessToken).setOpenBrands(orgId, [...open]);
+      // The pick is written: the list shows it without a second read that could fail.
+      const at = new Date().toISOString();
+      setList((was) => was && was.map((b) => ({ ...b, pausedAt: open.has(b.id) ? null : (b.pausedAt ?? at) })));
+      onRoom(res.brands);
+      setNote("Saved.");
+    } catch (err) {
+      const code = err instanceof ApiRequestError ? err.code : undefined;
+      setNote(code === "brand_limit" ? "That is more brands than your plan has room for." : code === "forbidden" ? "Only the Owner can do this." : "The pick was not saved. Try again.");
+    }
+    setBusy(false);
+  }
+
+  const words = brandPickWords(room);
+  const same = list !== null && list.every((b) => open.has(b.id) === !b.pausedAt);
+  return (
+    <div className="space-y-3 rounded-2xl bg-card p-3.5">
+      <div>
+        <p className="text-[15px] font-medium">{words.title}</p>
+        <p className="text-[13px] text-muted-foreground">{words.line}</p>
+      </div>
+      {list && (
+        <div>
+          {list.map((b) => {
+            const on = open.has(b.id);
+            return (
+              <label key={b.id} className="flex min-h-11 cursor-pointer items-center gap-3 text-sm text-foreground">
+                <Checkbox
+                  className="size-5"
+                  checked={on}
+                  disabled={busy || (!on && open.size >= limit)}
+                  onCheckedChange={(next) => {
+                    setNote(null);
+                    setOpen((was) => {
+                      const now = new Set(was);
+                      if (next) now.add(b.id);
+                      else now.delete(b.id);
+                      return now;
+                    });
+                  }}
+                />
+                <span className="min-w-0 break-words">{b.name}</span>
+                {b.pausedAt && <span className="ml-auto shrink-0 text-[13px] text-muted-foreground">Paused</span>}
+              </label>
+            );
+          })}
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <Button disabled={busy || !list || same || open.size > limit} onClick={() => void save()}>
+          {busy ? "One moment" : "Keep these brands"}
+        </Button>
+        <p className="text-[13px] text-muted-foreground" aria-live="polite">
+          {open.size} of {limit} picked
+        </p>
+      </div>
+      {note && (
+        <p className="text-[13px] text-muted-foreground" role="status">
+          {note}
+        </p>
       )}
     </div>
   );

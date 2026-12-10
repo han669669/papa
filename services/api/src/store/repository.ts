@@ -46,7 +46,7 @@ import {
   canManageRole,
 } from "@papa/domain";
 import { withTenantTx, type PapaDb } from "../db/rls.js";
-import { BrandLimitError, brandLimitOf } from "../billing/limits.js";
+import { BrandLimitError, brandLimitOf, type BrandHold, type BrandRef, type OpenBrandsResult } from "../billing/limits.js";
 import {
   agentGrants,
   auditEvents,
@@ -249,6 +249,8 @@ export interface BrandRecord {
   fontFamily: string | null;
   status: string;
   createdAt: string;
+  /** Set while the brand is paused: kept whole, nothing new is made in it, and it does not count against the plan. */
+  pausedAt: string | null;
 }
 
 export interface ProductRecord {
@@ -546,6 +548,19 @@ function extForContentType(contentType: string): string {
   if (contentType === "image/jpeg") return "jpg";
   if (contentType === "image/webp") return "webp";
   return "png";
+}
+
+function brandOut(row: typeof brands.$inferSelect): BrandRecord {
+  return {
+    id: row.id,
+    orgId: row.orgId,
+    name: row.name,
+    slug: row.slug,
+    fontFamily: row.fontFamily,
+    status: row.status,
+    createdAt: row.createdAt.toISOString(),
+    pausedAt: row.pausedAt ? row.pausedAt.toISOString() : null,
+  };
 }
 
 function brandSearchPayload(b: Pick<BrandRecord, "id" | "orgId" | "name" | "slug">): Record<string, unknown> {
@@ -881,8 +896,21 @@ export interface PapaStore {
   listBrands(orgId: string): Promise<BrandRecord[]>;
   /** Throws `BrandLimitError`, with nothing written, when the plan has no room for one more brand. */
   createBrand(orgId: string, actorSub: string, input: CreateBrandInput): Promise<BrandRecord>;
-  /** How many brands of the workspace are not deleted. */
+  /** How many brands of the workspace are not deleted and not paused: the ones that count against the plan. */
   countBrands(orgId: string): Promise<number>;
+  /** How many brands of the workspace are paused. */
+  countPausedBrands(orgId: string): Promise<number>;
+  /**
+   * Why a change that names this brand, or something in it, is refused. "over": the workspace has more open
+   * brands than its plan has room for, so nothing new is made in any brand. "paused": this brand is paused.
+   * Null: the change may go on.
+   */
+  brandHold(orgId: string, ref: BrandRef): Promise<BrandHold | null>;
+  /**
+   * The Owner's pick: these brands stay open and every other brand of the workspace is paused. Refused, with
+   * nothing written, when the plan sets no number, has room for fewer, or a brand is not one of the workspace's.
+   */
+  setOpenBrands(orgId: string, actorSub: string, brandIds: string[]): Promise<OpenBrandsResult>;
   updateBrand(orgId: string, actorSub: string, brandId: string, input: UpdateBrandInput): Promise<BrandRecord | null>;
 
   listProducts(orgId: string, brandId?: string): Promise<ProductRecord[]>;
@@ -1418,13 +1446,61 @@ export class MemoryPapaStore implements PapaStore {
 
   private brandRoomNow(orgId: string): { used: number; limit: number | null } {
     return {
-      used: this.brands.filter((b) => b.orgId === orgId).length,
+      used: this.brands.filter((b) => b.orgId === orgId && !b.pausedAt).length,
       limit: brandLimitOf(this.billing.get(orgId) ?? null, this.housePlans.get(orgId) ?? null),
     };
   }
 
   async countBrands(orgId: string): Promise<number> {
     return this.brandRoomNow(orgId).used;
+  }
+
+  async countPausedBrands(orgId: string): Promise<number> {
+    return this.brands.filter((b) => b.orgId === orgId && b.pausedAt).length;
+  }
+
+  async brandHold(orgId: string, ref: BrandRef): Promise<BrandHold | null> {
+    const mine = <T extends { orgId: string; id: string }>(list: T[], id: string | undefined) => (id ? list.find((r) => r.orgId === orgId && r.id === id) : undefined);
+    // Every brand the change names, by each thing it names: one open brand beside a paused one opens nothing.
+    const ad = mine(this.creativesList, ref.creativeId);
+    const asked = mine(this.creativesList, mine(this.changeRequestsList, ref.changeRequestId)?.creativeId);
+    const named = [
+      ref.brandId,
+      mine(this.products, ref.productId)?.brandId,
+      mine(this.campaignsList, ref.campaignId)?.brandId,
+      mine(this.visualRefs, ref.refId)?.brandId,
+      mine(this.batches, ref.batchId)?.brandId,
+      mine(this.batches, ad?.batchId)?.brandId,
+      mine(this.batches, asked?.batchId)?.brandId,
+    ]
+      .map((id) => mine(this.brands, id))
+      // A brand that is deleted or not this workspace's: the route gives its own answer.
+      .filter((b) => b !== undefined);
+    if (!named.length) return null;
+    const room = this.brandRoomNow(orgId);
+    if (room.limit !== null && room.used > room.limit) return "over";
+    return named.some((b) => b.pausedAt) ? "paused" : null;
+  }
+
+  async setOpenBrands(orgId: string, actorSub: string, brandIds: string[]): Promise<OpenBrandsResult> {
+    await this.billingLocks.get(orgId);
+    const { limit } = this.brandRoomNow(orgId);
+    if (limit === null) return { ok: false, reason: "no_limit" };
+    const open = new Set(brandIds);
+    const all = this.brands.filter((b) => b.orgId === orgId);
+    if ([...open].some((id) => !all.some((b) => b.id === id))) return { ok: false, reason: "unknown_brand" };
+    if (open.size > limit) return { ok: false, reason: "too_many", limit };
+    const now = new Date().toISOString();
+    for (const b of all) {
+      if (open.has(b.id) && b.pausedAt) {
+        b.pausedAt = null;
+        this.logAudit(orgId, "brand.resume", "brand", b.id, "ok", { actorSub });
+      } else if (!open.has(b.id) && !b.pausedAt) {
+        b.pausedAt = now;
+        this.logAudit(orgId, "brand.pause", "brand", b.id, "ok", { actorSub });
+      }
+    }
+    return { ok: true, used: open.size, limit, paused: all.length - open.size };
   }
 
   async createBrand(orgId: string, actorSub: string, input: CreateBrandInput): Promise<BrandRecord> {
@@ -1441,6 +1517,7 @@ export class MemoryPapaStore implements PapaStore {
       fontFamily: input.fontFamily ?? null,
       status: "active",
       createdAt: new Date().toISOString(),
+      pausedAt: null,
     };
     this.brands.push(rec);
     this.enqueueOutbox(orgId, "brand", rec.id, "upsert", brandSearchPayload(rec));
@@ -2466,7 +2543,9 @@ export class MemoryPapaStore implements PapaStore {
     if (bin.kind === "brand") {
       await this.billingLocks.get(orgId);
       const room = this.brandRoomNow(orgId);
-      if (room.limit !== null && room.used + rows.brands.length > room.limit) return { ok: false, reason: "brand_limit", limit: room.limit };
+      // A paused brand comes back paused and takes no room.
+      const opened = rows.brands.filter((b) => !b.pausedAt).length;
+      if (room.limit !== null && opened > 0 && room.used + opened > room.limit) return { ok: false, reason: "brand_limit", limit: room.limit };
     }
     if (bin.kind === "product" && !this.brands.some((b) => b.orgId === orgId && b.id === rows.products[0]?.brandId)) {
       return { ok: false, reason: "parent_deleted" };
@@ -3183,7 +3262,7 @@ export class PgPapaStore implements PapaStore {
   async listBrands(orgId: string): Promise<BrandRecord[]> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const rows = await tx.select().from(brands).where(eq(brands.orgId, orgId)).orderBy(desc(brands.createdAt));
-      return rows.map((r) => ({ ...r, createdAt: r.createdAt.toISOString() }));
+      return rows.map(brandOut);
     });
   }
 
@@ -3205,12 +3284,83 @@ export class PgPapaStore implements PapaStore {
     const [count] = await tx
       .select({ n: sql<number>`count(*)::int` })
       .from(brands)
-      .where(and(eq(brands.orgId, orgId), isNull(brands.binId)));
+      .where(and(eq(brands.orgId, orgId), isNull(brands.binId), isNull(brands.pausedAt)));
     return Number(count?.n ?? 0);
   }
 
   async countBrands(orgId: string): Promise<number> {
     return withTenantTx(this.db, orgId, (tx) => this.brandCount(tx, orgId));
+  }
+
+  async countPausedBrands(orgId: string): Promise<number> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const [count] = await tx
+        .select({ n: sql<number>`count(*)::int` })
+        .from(brands)
+        .where(and(eq(brands.orgId, orgId), isNull(brands.binId), isNotNull(brands.pausedAt)));
+      return Number(count?.n ?? 0);
+    });
+  }
+
+  async brandHold(orgId: string, ref: BrandRef): Promise<BrandHold | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      // Every brand the change names, by each thing it names: one open brand beside a paused one opens nothing.
+      const one = async (query: Promise<Array<{ id: string | null }>>) => (await query)[0]?.id ?? undefined;
+      const ofBatch = (batchId: string | undefined) =>
+        batchId ? one(tx.select({ id: creativeBatches.brandId }).from(creativeBatches).where(and(eq(creativeBatches.orgId, orgId), eq(creativeBatches.id, batchId))).limit(1)) : undefined;
+      const ofAd = async (creativeId: string | undefined) =>
+        creativeId ? ofBatch(await one(tx.select({ id: creatives.batchId }).from(creatives).where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId))).limit(1))) : undefined;
+      const ids = new Set<string>();
+      const add = (id: string | undefined) => void (id && ids.add(id));
+      add(ref.brandId);
+      if (ref.productId) add(await one(tx.select({ id: brandProducts.brandId }).from(brandProducts).where(and(eq(brandProducts.orgId, orgId), eq(brandProducts.id, ref.productId))).limit(1)));
+      if (ref.campaignId) add(await one(tx.select({ id: campaigns.brandId }).from(campaigns).where(and(eq(campaigns.orgId, orgId), eq(campaigns.id, ref.campaignId))).limit(1)));
+      if (ref.refId) add(await one(tx.select({ id: visualReferences.brandId }).from(visualReferences).where(and(eq(visualReferences.orgId, orgId), eq(visualReferences.id, ref.refId))).limit(1)));
+      add(await ofBatch(ref.batchId));
+      add(await ofAd(ref.creativeId));
+      if (ref.changeRequestId) {
+        add(await ofAd(await one(tx.select({ id: changeRequests.creativeId }).from(changeRequests).where(and(eq(changeRequests.orgId, orgId), eq(changeRequests.id, ref.changeRequestId))).limit(1))));
+      }
+      if (!ids.size) return null;
+      // A brand that is deleted or not this workspace's: the route gives its own answer.
+      const named = await tx.select({ pausedAt: brands.pausedAt }).from(brands).where(and(eq(brands.orgId, orgId), isNull(brands.binId), inArray(brands.id, [...ids])));
+      if (!named.length) return null;
+      // A plain read, with no lock: this only refuses, and the next request reads again. A change that is
+      // let through a moment before a pause lands as if it came just before it.
+      const [houseRow] = await tx.select().from(orgHousePlan).where(eq(orgHousePlan.orgId, orgId)).limit(1);
+      const house = houseRow && !houseRow.endedAt ? { plan: houseRow.plan as HousePlan["plan"], brandLimit: houseRow.brandLimit } : null;
+      const [billingRow] = await tx.select().from(orgBilling).where(eq(orgBilling.orgId, orgId)).limit(1);
+      const limit = brandLimitOf(billingRow ? billingRecord(billingRow) : null, house);
+      if (limit !== null && (await this.brandCount(tx, orgId)) > limit) return "over";
+      return named.some((b) => b.pausedAt) ? "paused" : null;
+    });
+  }
+
+  async setOpenBrands(orgId: string, actorSub: string, brandIds: string[]): Promise<OpenBrandsResult> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      // The workspace's row is held, so the plan cannot change and no brand is added while the pick is written.
+      const { limit } = await this.brandRoom(tx, orgId);
+      if (limit === null) return { ok: false, reason: "no_limit" };
+      const open = new Set(brandIds);
+      const all = await tx.select({ id: brands.id, pausedAt: brands.pausedAt }).from(brands).where(and(eq(brands.orgId, orgId), isNull(brands.binId)));
+      if ([...open].some((id) => !all.some((b) => b.id === id))) return { ok: false, reason: "unknown_brand" };
+      if (open.size > limit) return { ok: false, reason: "too_many", limit };
+      for (const b of all) {
+        const resume = open.has(b.id) && b.pausedAt !== null;
+        const pause = !open.has(b.id) && b.pausedAt === null;
+        if (!resume && !pause) continue;
+        await tx.update(brands).set({ pausedAt: pause ? new Date() : null }).where(and(eq(brands.orgId, orgId), eq(brands.id, b.id)));
+        await tx.insert(auditEvents).values({
+          orgId,
+          action: pause ? "brand.pause" : "brand.resume",
+          targetType: "brand",
+          targetId: b.id,
+          outcome: "ok",
+          metadata: { actorSub },
+        });
+      }
+      return { ok: true, used: open.size, limit, paused: all.length - open.size };
+    });
   }
 
   async createBrand(orgId: string, actorSub: string, input: CreateBrandInput): Promise<BrandRecord> {
@@ -3236,7 +3386,7 @@ export class PgPapaStore implements PapaStore {
         outcome: "ok",
         metadata: { actorSub, slug: row!.slug },
       });
-      return { ...row!, createdAt: row!.createdAt.toISOString() };
+      return brandOut(row!);
     });
   }
 
@@ -3256,7 +3406,7 @@ export class PgPapaStore implements PapaStore {
         outcome: "ok",
         metadata: { actorSub, fontFamily: row.fontFamily },
       });
-      return { ...row, createdAt: row.createdAt.toISOString() };
+      return brandOut(row);
     });
   }
 
@@ -5532,7 +5682,9 @@ export class PgPapaStore implements PapaStore {
       // is taken. One entry of the kind "brand" holds one brand.
       if (asked.kind === "brand") {
         const room = await this.brandRoom(tx, orgId);
-        if (room.limit !== null && room.used + 1 > room.limit) return { ok: false, reason: "brand_limit", limit: room.limit };
+        // A paused brand comes back paused and takes no room.
+        const [gone] = await tx.select({ pausedAt: brands.pausedAt }).from(brands).where(and(eq(brands.orgId, orgId), eq(brands.binId, deletedId))).limit(1);
+        if (room.limit !== null && !gone?.pausedAt && room.used + 1 > room.limit) return { ok: false, reason: "brand_limit", limit: room.limit };
       }
       // The entry goes first, in one statement with the 30-day check: of two restores at once, one finds no
       // entry, and an item past its 30 days stays with the daily removal. A refusal below puts it back.

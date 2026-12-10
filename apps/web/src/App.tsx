@@ -49,7 +49,7 @@ import { SyntheticAdPreview } from "@/components/SyntheticAdPreview";
 import { ClosedWorkspace, ClosedWorkspaceRow, type ClosedOrg } from "@/components/ClosedWorkspace";
 import { DeleteAsk, RecentlyDeleted } from "@/components/DeletedItems";
 import { PlanAndBilling } from "@/components/PlanAndBilling";
-import { BRAND_LIMIT_NOTE } from "@/lib/plan-summary";
+import { BRAND_HOLD_NOTES, BRAND_LIMIT_NOTE } from "@/lib/plan-summary";
 import { StartPlan } from "@/components/StartPlan";
 import { firstSteps } from "./lib/first-steps.js";
 import { ConnectApp } from "@/components/ConnectApp";
@@ -77,6 +77,8 @@ import {
   readLiveAuthConfig,
   startCognitoPkceLogin,
   RECOVERY_CODES_REQUIRED_EVENT,
+  BRAND_HOLD_EVENT,
+  signInMark,
   endCognitoSession,
 } from "./lib/api-client.js";
 
@@ -558,6 +560,30 @@ export function App() {
     window.addEventListener(RECOVERY_CODES_REQUIRED_EVENT, onNoCodes);
     return () => {
       window.removeEventListener(RECOVERY_CODES_REQUIRED_EVENT, onNoCodes);
+    };
+  }, []);
+  const holdTokenRef = useRef<string | null>(null);
+  holdTokenRef.current = accessToken;
+  useEffect(() => {
+    // A change refused because of the brands of the plan says why. It waits a moment, so it is the last word
+    // after the note of the act that was refused.
+    let timer: number | undefined;
+    const onHold = (event: Event) => {
+      const { error, signIn } = ((event as CustomEvent).detail ?? {}) as { error?: string; signIn?: string };
+      const note = BRAND_HOLD_NOTES[String(error)];
+      // A request that outlived its sign-in says nothing to the next person.
+      // Null after a sign-out: then nothing is compared and nothing is kept.
+      const mine = () => holdTokenRef.current !== null && signInMark(holdTokenRef.current) === signIn;
+      if (!note || !mine()) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (mine()) setAuthStatusNote(note);
+      }, 0);
+    };
+    window.addEventListener(BRAND_HOLD_EVENT, onHold);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener(BRAND_HOLD_EVENT, onHold);
     };
   }, []);
   const queuingRenderIdsRef = useRef<Set<string>>(new Set());

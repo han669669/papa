@@ -36,7 +36,7 @@ import {
   type ProductionDeps,
 } from "../services/production.js";
 import { NO_PLAN_MESSAGE } from "../billing/lock.js";
-import { BrandLimitError, brandLimitMessage } from "../billing/limits.js";
+import { BRAND_HOLD_MESSAGE, BrandLimitError, brandLimitMessage, brandRefOf } from "../billing/limits.js";
 import type { PapaStore } from "../store/repository.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -75,6 +75,9 @@ const NO_PLAN_READS = new Set([
   "visual_references_list",
   "workspace_search",
 ]);
+
+/** The changes a paused brand keeps: a download, and taking something away. */
+const HOLD_FREE = new Set(["export_create", "visual_reference_delete", "share_link_revoke"]);
 
 export interface McpContext {
   /** Says if the pixel service can place this copy exactly. */
@@ -710,6 +713,12 @@ export async function handleMcpMessage(
     const isReadOnly = ctx.scopeMode === "read_only";
     // A workspace that never had a plan: only the tools named as reads run, so a tool added later is locked from its first day.
     if (ctx.noPlan && !NO_PLAN_READS.has(name)) return toolError(id, "forbidden", NO_PLAN_MESSAGE);
+    // More open brands than the plan has room for, or a paused brand: nothing new is made. A tool added later is held from its first day.
+    if (!NO_PLAN_READS.has(name) && !HOLD_FREE.has(name)) {
+      const ref = brandRefOf(args);
+      const hold = ref ? await ctx.store.brandHold(ctx.orgId, ref) : null;
+      if (hold) return toolError(id, "refused", BRAND_HOLD_MESSAGE[hold]);
+    }
     // A read-only grant gets its own refusal from each tool; a writer must have read the current house rules.
     const gate = isReadOnly ? null : rulesGate(name, args);
     if (gate) return toolError(id, "invalid_arguments", gate);

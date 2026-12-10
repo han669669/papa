@@ -1528,6 +1528,67 @@ try {
     return { refusedAt: used };
   });
 
+  await step("billing: with more brands than the plan has room for nothing new is made, the Owner picks which stay, and a paused brand is kept and can be deleted", async () => {
+    if (STACK !== "PapaDevStack") return { skipped: "a11-dev only" };
+    const read = await get("/billing");
+    expect(read.status === 200 && read.json.brands, `the plan -> ${read.status}`);
+    // Taking the free plan away again would lock a workspace that Stripe knows nothing of.
+    if (!read.json.billing || read.json.house) return { skipped: "needs the Stripe steps of this run" };
+    const kept = (await get("/brands")).json.brands;
+    if (!kept.length) return { skipped: "needs a brand" };
+    const name = (await (await rest(webToken, "/v1/orgs")).json()).orgs.find((o) => (o.id ?? o.orgId) === orgId).name;
+    const house = (...args) => execFileSync("node", ["scripts/house-plan.mjs", "--org", orgId, ...args, "--name", name, "--apply"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const used = kept.length;
+    const font = (brand) => post(`/brands/${brand.id}`, { fontFamily: brand.fontFamily ?? null }, "PATCH");
+    let given = false;
+    let extra = null;
+    // A brand that was let in though it had to be refused: deleted in the clean-up too.
+    let wrong = null;
+    const faults = [];
+    const check = (ok, words) => ok || faults.push(words);
+    try {
+      house("--plan", "agency", "--brands", String(used + 1));
+      given = true;
+      const made = await post("/brands", { name: "E2E Not Kept", slug: `e2e-not-kept-${Date.now()}` });
+      expect(made.status === 201, `a brand with room -> ${made.status}`);
+      extra = made.json.brand ?? made.json;
+      // The plan now has room for one fewer, as after a downgrade.
+      house("--plan", "agency", "--brands", String(used));
+      const over = (await get("/billing")).json.brands;
+      check(over?.used === used + 1 && over.limit === used && over.paused === 0, `over the number the plan shows ${JSON.stringify(over)}`);
+      const more = await post("/brands", { name: "E2E Over The Number", slug: `e2e-over-number-${Date.now()}` });
+      check(more.status === 409 && more.json.error === "brand_limit", `a new brand over the number -> ${more.status} ${more.json.error}`);
+      if (more.status === 201) wrong = more.json.brand ?? more.json;
+      const held = await font(kept[0]);
+      check(held.status === 409 && held.json.error === "brands_over_limit", `a change over the number -> ${held.status} ${held.json.error}`);
+      const many = await post("/billing/brands", { open: [...kept.map((b) => b.id), extra.id] }, "PUT");
+      check(many.status === 409 && many.json.error === "brand_limit", `a pick of too many -> ${many.status} ${many.json.error}`);
+      const pick = await post("/billing/brands", { open: kept.map((b) => b.id) }, "PUT");
+      check(pick.status === 200 && pick.json.brands?.used === used && pick.json.brands.paused === 1, `the pick -> ${pick.status} ${JSON.stringify(pick.json.brands)}`);
+      const listed = (await get("/brands")).json.brands;
+      check(listed.length === used + 1 && Boolean(listed.find((b) => b.id === extra.id)?.pausedAt), "the brand not kept is not there as paused");
+      const paused = await font(extra);
+      check(paused.status === 409 && paused.json.error === "brand_paused", `a change in a paused brand -> ${paused.status} ${paused.json.error}`);
+      const open = await font(kept[0]);
+      check(open.status === 200, `a change in a kept brand -> ${open.status}`);
+      const acts = (await get("/audit")).json.events.map((e) => e.action);
+      check(acts.includes("brand.pause"), "Activity does not name brand.pause");
+    } finally {
+      // The brand of this step goes first, so a fault leaves none for the later steps. A paused brand can be deleted.
+      for (const brand of [extra, wrong]) {
+        if (!brand) continue;
+        const gone = await post(`/brands/${brand.id}`, undefined, "DELETE");
+        check(gone.status === 200, `deleting the brand of this step -> ${gone.status}`);
+      }
+      if (given) execFileSync("node", ["scripts/house-plan.mjs", "--org", orgId, "--remove", "--name", name, "--apply"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    }
+    expect(faults.length === 0, faults.join("; "));
+    const after = (await get("/billing")).json;
+    expect(after.house === null, "the free plan of this step was not taken away");
+    expect(after.brands?.paused === 0, `a paused brand is left: ${JSON.stringify(after.brands)}`);
+    return { over: used + 1, kept: used, paused: 1 };
+  });
+
   await step("make: a campaign names its market, and an archived campaign takes no brief", async () => {
     const unknown = await post("/campaigns", { brandId, productId, name: "E2E Summer", targetMarket: "FR" });
     expect(unknown.status === 400, `unknown market -> ${unknown.status}`);
