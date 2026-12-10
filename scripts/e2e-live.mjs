@@ -1714,10 +1714,12 @@ try {
     // The daily removal takes only an item deleted more than 30 days ago, and then nothing can restore it.
     expect(removal, "the step that proves the daily schedule did not run");
     removal();
-    expect((await binned()).length === 2, "the removal took an item deleted a moment ago");
+    // Only this step's two entries: an earlier step may have left a deleted item of its own in the list.
+    const mine = async () => (await binned()).filter((d) => d.id === productGone.id || d.id === brandGone.id).length;
+    expect((await mine()) === 2, "the removal took an item deleted a moment ago");
     inDb("app.org_id", orgId, "UPDATE deleted_items SET deleted_at = now() - interval '31 days' WHERE org_id = :org::uuid AND id = :id::uuid", [["org", orgId], ["id", productGone.id]]);
     inDb("app.org_id", orgId, "UPDATE deleted_items SET deleted_at = now() - interval '31 days' WHERE org_id = :org::uuid AND id = :id::uuid", [["org", orgId], ["id", brandGone.id]]);
-    expect((await binned()).length === 0, "an item deleted 31 days ago is still in the list");
+    expect((await mine()) === 0, "an item deleted 31 days ago is still in the list");
     expect((await restore(brandGone)).status === 404, "an item deleted 31 days ago was restored");
     // The records themselves, read past the rule that hides a deleted row: there before the removal, gone after.
     const kept = [["brands", binBrand], ["creative_batches", batchId], ["creatives", adId]];
