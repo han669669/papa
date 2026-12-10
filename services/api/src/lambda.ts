@@ -283,7 +283,8 @@ export const handler: typeof http = async (event, context) => {
       live: config.stage === "prod",
       only,
     }).catch((error: unknown) => {
-      console.error(`plan_check_run_failed ${error instanceof Error ? error.name : "unknown"}`);
+      // The check of one workspace by hand logs another word, so it sets off no alarm.
+      console.error(`${only ? "plan_check_one_failed" : "plan_check_run_failed"} ${error instanceof Error ? error.name : "unknown"}`);
       throw error;
     });
     if (count.failed && !only) console.error(`plan_check_run_failed ${count.failed}`);

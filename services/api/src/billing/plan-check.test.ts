@@ -151,7 +151,7 @@ describe("the check of each plan against Stripe", () => {
     expect(await t.check()).toMatchObject({ checked: 1, corrected: 1 });
     t.later(PLAN_CHECK_EVERY_MS + 1000);
     expect((await t.check()).checked).toBe(0);
-    // Cancelled when its message came: the check looks once, finds it right, and not again.
+    // Ended for good (`incomplete_expired`) when its message came: the check looks once, finds it right, and not again.
     await t.told(subscription(t.org.id, { status: "incomplete_expired" }));
     t.later(PLAN_CHECK_REST_MS + 1000);
     expect(await t.check()).toMatchObject({ checked: 1, corrected: 0 });
