@@ -50,6 +50,7 @@ import { ClosedWorkspace, ClosedWorkspaceRow, type ClosedOrg } from "@/component
 import { DeleteAsk, RecentlyDeleted } from "@/components/DeletedItems";
 import { PlanAndBilling } from "@/components/PlanAndBilling";
 import { StartPlan } from "@/components/StartPlan";
+import { firstSteps } from "./lib/first-steps.js";
 import { ConnectApp } from "@/components/ConnectApp";
 import { clearMfaSetupAsked, MfaSetup, mfaSetupAsked } from "@/components/MfaSetup";
 import { ChangeKindPicker, changeKindLabel, changePoints } from "@/components/ChangeKinds";
@@ -489,6 +490,8 @@ export function App() {
     },
   ]);
   const [byok, setByok] = useState<ByokItem[]>([]);
+  // What the first load could read: `ads` is the brands and the ads. A read that failed says nothing, so the first steps do not take it for "none".
+  const [loaded, setLoaded] = useState({ ads: false, keys: false });
   const [grants, setGrants] = useState<GrantItem[]>([
     {
       id: "g-1",
@@ -679,6 +682,9 @@ export function App() {
           return;
         }
         setActiveOrgId(firstOrgId);
+        // The role comes with the list of workspaces, so the first screen is right before the people load.
+        const roleNow = created ? "owner" : orgs.find((o) => o.id === firstOrgId)?.role;
+        if (roleNow) setYourRole(roleNow);
         setActiveOrgSlug(orgs.find((o) => o.id === firstOrgId)?.slug ?? created?.org.slug ?? null);
         const [
           brandRes,
@@ -843,6 +849,7 @@ export function App() {
             })),
           );
         }
+        setLoaded({ ads: brandRes.status === "fulfilled" && batchRes.status === "fulfilled" && creativeRes.status === "fulfilled", keys: byokRes.status === "fulfilled" });
         if (byokRes.status === "fulfilled") {
           setByok(
             byokRes.value.providers.map((c) => ({
@@ -1104,6 +1111,7 @@ export function App() {
     setShares([]);
     setExportsList([]);
     setByok([]);
+    setLoaded({ ads: false, keys: false });
     setGrants([]);
     setAudits([]);
     setMembers([]);
@@ -2294,19 +2302,28 @@ export function App() {
     setTab("brands");
     setBrandSubTab(sub);
   };
+  // A workspace with no ad yet gets three steps first: the key, a brand, the first drafts. A sample workspace has none.
+  const hasFalKey = byok.some((k) => k.provider === "fal");
+  const starting = isLiveConnected && loaded.ads ? firstSteps({ hasKey: canAdminister && loaded.keys ? hasFalKey : null, brands: brands.length, ads: creatives.length }) : null;
+  const nextFirstStep = starting?.find((st) => !st.done);
   const setupSteps = [
     { label: "Add a product", done: brandProducts.length > 0, go: () => openBrand("truth") },
     { label: "Add a product photo", done: hasVerifiedPackshot, go: () => openBrand("visuals") },
     { label: "Add a fact with its source", done: brandFacts.some((f) => f.verified), optional: true, go: () => openBrand("truth") },
     // Only an Owner or an Admin can read or save keys. A Member cannot tell if the key is there, so the step is not theirs.
-    ...(isLiveConnected && canAdminister
-      ? [{ label: "Add your fal.ai key", done: byok.some((k) => k.provider === "fal"), go: () => setTab("settings") }]
+    // While the first steps show, the key is the first of them and is not said twice.
+    ...(isLiveConnected && canAdminister && !starting
+      ? [{ label: "Add your fal.ai key", done: hasFalKey, go: () => setTab("settings") }]
       : []),
   ];
   const nextSetupStep = setupSteps.find((st) => !st.done && !("optional" in st));
+  // No brief before the set-up is done, and the key is part of it even when it is not in the brand's list.
+  const setupOpen = Boolean(nextSetupStep) || nextFirstStep?.id === "key";
   const firstToReview = brandCreatives.find(isNeedsDecision);
   const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-  const nextStep: { title: string; body: string; action: string; go: () => void } = !selectedBrand
+  const nextStep: { title: string; body: string; action: string; go: () => void } = nextFirstStep?.id === "key"
+    ? { title: "Add your fal.ai key", body: "Papa. needs it to make images. You pay fal.ai directly.", action: "Add your key", go: () => setTab("settings") }
+    : !selectedBrand
     ? { title: "Add your first brand", body: "Everything in Papa. starts from a brand and its products.", action: "Add a brand", go: () => openBrand("truth") }
     : nextSetupStep
       ? {
@@ -2593,7 +2610,7 @@ export function App() {
             <div className="flex flex-col gap-6 pb-2 lg:flex-row lg:items-end lg:justify-between">
               <div className="min-w-0 space-y-2">
                 <p className="text-[14px] text-muted-foreground">
-                  {selectedBrand ? `${selectedBrand.name} · Next step` : "Next step"}
+                  {nextFirstStep?.id === "key" || !selectedBrand ? "Next step" : `${selectedBrand.name} · Next step`}
                 </p>
                 <h1 dir="auto" className="break-words text-[28px] font-medium leading-[1.05] tracking-[-0.04em] text-foreground sm:text-[40px]">
                   {nextStep.title}
@@ -2606,7 +2623,7 @@ export function App() {
                     Refresh
                   </Button>
                 )}
-                {nextStep.action !== "New brief" && !nextSetupStep && (
+                {nextStep.action !== "New brief" && !setupOpen && (
                   <Button variant="secondary" size="default" leadingIcon={Plus} onClick={() => setShowNewDraft(true)}>
                     New brief
                   </Button>
@@ -2617,8 +2634,34 @@ export function App() {
               </div>
             </div>
 
-            {selectedBrand && nextSetupStep && (
-              <ol aria-label="Setup" className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            {starting && nextFirstStep && (
+              <ol aria-label="First steps" className="grid gap-2 sm:grid-cols-3">
+                {starting.map((st, i) => {
+                  const isNext = st === nextFirstStep;
+                  return (
+                    <li
+                      key={st.id}
+                      aria-current={isNext ? "step" : undefined}
+                      className={`flex min-h-14 items-center gap-3 rounded-2xl px-4 text-[14px] ${isNext ? "bg-foreground text-background" : "bg-secondary text-foreground"}`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`flex size-6 shrink-0 items-center justify-center rounded-full text-[12px] font-medium ${
+                          st.done ? "bg-[#1F7A7E] text-white" : isNext ? "bg-background text-foreground" : "bg-card text-muted-foreground"
+                        }`}
+                      >
+                        {st.done ? <Check className="size-3.5" /> : <span className="centred-label centred-figure">{i + 1}</span>}
+                      </span>
+                      <span className="min-w-0 flex-1">{st.label}</span>
+                      <span className="sr-only">{st.done ? "Done" : isNext ? "Next" : "To do"}</span>
+                    </li>
+                  );
+                })}
+              </ol>
+            )}
+
+            {selectedBrand && nextSetupStep && nextFirstStep?.id !== "key" && (
+              <ol aria-label="Setup" className={`grid gap-2 sm:grid-cols-2 ${setupSteps.length === 3 ? "lg:grid-cols-3" : "lg:grid-cols-4"}`}>
                 {setupSteps.map((st, i) => {
                   const isNext = st === nextSetupStep;
                   return (
@@ -2682,9 +2725,9 @@ export function App() {
                   {brandCreatives.length === 0 ? "No ads yet" : "No ads at this stage"}
                 </p>
                 <p className="mt-1 text-[13px] text-muted-foreground">
-                  {brandCreatives.length === 0 ? (nextSetupStep ? "Finish the setup above, then start a brief." : "Start a brief to make your first drafts.") : "Pick another stage above."}
+                  {brandCreatives.length === 0 ? (setupOpen ? "Finish the setup above, then start a brief." : "Start a brief to make your first drafts.") : "Pick another stage above."}
                 </p>
-                {!nextSetupStep && brandCreatives.length > 0 && (
+                {!setupOpen && brandCreatives.length > 0 && (
                   <div className="mt-5 flex justify-center">
                     <Button variant="secondary" size="default" onClick={() => setStudioFilter("all")}>
                       Show all ads
