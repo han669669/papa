@@ -983,6 +983,12 @@ function handler(event) {
         schedule: events.Schedule.rate(Duration.days(1)),
         targets: [new eventTargets.LambdaFunction(apiFunction, { event: events.RuleTargetInput.fromObject({ trialMail: true }) })],
       });
+      // Once an hour: the emails about a plan (trial started, payment failed, plan changed, a dispute opened)
+      // that the mail service refused when Stripe's message came. Each is tried for 3 days.
+      new events.Rule(this, "PlanMailSchedule", {
+        schedule: events.Schedule.rate(Duration.hours(1)),
+        targets: [new eventTargets.LambdaFunction(apiFunction, { event: events.RuleTargetInput.fromObject({ planMail: true }) })],
+      });
     }
     // Once a day: the 90 days a read-only workspace is kept, with emails to its Owner on day 60 and day 83.
     // With no mail set the function stops with a fault, which reaches its alarm, and deletes nothing.

@@ -1,0 +1,146 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { renderPlanMail, type PlanMail } from "../providers/mail.js";
+import { createTestEnvelopeVault } from "../security/kms-vault.js";
+import { MemoryPapaStore, type OrgBillingInput, type OrgBillingRecord } from "../store/repository.js";
+import { isPlanMailEvent, planMailsFor, sendPlanMails } from "./plan-mail.js";
+
+const plan = (status: string, over: Partial<OrgBillingInput> = {}): OrgBillingInput => ({
+  stripeCustomerId: "cus_1",
+  stripeSubscriptionId: "sub_1",
+  plan: "solo",
+  status,
+  extraBrands: 0,
+  trialEnd: status === "trialing" ? "2027-01-31T00:00:00.000Z" : null,
+  currentPeriodEnd: "2027-01-31T00:00:00.000Z",
+  cancelAtPeriodEnd: false,
+  ...over,
+});
+const kept = (status: string, over: Partial<OrgBillingInput> = {}): OrgBillingRecord => ({ ...plan(status, over), orgId: "o", updatedAt: "" });
+const kinds = (before: OrgBillingRecord | null, after: OrgBillingInput) => planMailsFor(before, after, "evt_1").map((m) => m.kind);
+
+describe("the emails a message of Stripe owes", () => {
+  it("owes 'trial started' once for a trial, and not for a plan that starts paid", () => {
+    expect(kinds(null, plan("trialing"))).toEqual(["trial_started"]);
+    expect(kinds(kept("trialing"), plan("trialing"))).toEqual([]);
+    expect(kinds(kept("canceled", { stripeSubscriptionId: "sub_0" }), plan("trialing"))).toEqual(["trial_started"]);
+    expect(kinds(null, plan("active"))).toEqual([]);
+    expect(planMailsFor(null, plan("trialing"), "evt_1")[0]).toMatchObject({ key: "trial_started:sub_1", facts: { plan: "solo", trialEnd: "2027-01-31T00:00:00.000Z" } });
+  });
+
+  it("owes 'payment failed' when the plan goes past due, once for a month", () => {
+    expect(kinds(kept("active"), plan("past_due"))).toEqual(["payment_failed"]);
+    expect(kinds(kept("past_due"), plan("past_due"))).toEqual([]);
+    expect(kinds(kept("trialing"), plan("past_due"))).toEqual(["payment_failed"]);
+    expect(planMailsFor(kept("active"), plan("past_due"), "evt_1")[0]!.key).toBe("payment_failed:sub_1:2027-01-31T00:00:00.000Z");
+  });
+
+  it("owes 'plan changed' for another plan or another number of extra brands, and for nothing else", () => {
+    expect(kinds(kept("active"), plan("active", { plan: "team" }))).toEqual(["plan_changed"]);
+    expect(kinds(kept("active"), plan("active", { extraBrands: 2 }))).toEqual(["plan_changed"]);
+    expect(kinds(kept("trialing"), plan("active"))).toEqual([]);
+    expect(kinds(kept("active"), plan("canceled", { plan: "team" }))).toEqual([]);
+    expect(kinds(kept("active", { stripeSubscriptionId: "sub_0" }), plan("active", { plan: "team" }))).toEqual([]);
+    expect(kinds(kept("active"), plan("active", { cancelAtPeriodEnd: true }))).toEqual([]);
+    expect(planMailsFor(kept("active"), plan("active", { plan: "team" }), "evt_9")[0]!.key).toBe("plan_changed:evt_9");
+  });
+});
+
+let events = 0;
+async function setup() {
+  const store = new MemoryPapaStore(createTestEnvelopeVault());
+  const org = await store.createOrg("owner", "owner@example.test", { name: "Fizz", slug: "fizz" });
+  const set = (status: string, over: Partial<OrgBillingInput> = {}) => {
+    const id = `evt_${(events += 1)}`;
+    return store.updateOrgBilling(org.id, { id, type: "test" }, async () => plan(status, over), (before, after) => planMailsFor(before, after, id));
+  };
+  const sent: PlanMail[] = [];
+  const run = (ok = true) => sendPlanMails({ store, webAppUrl: "https://app.example.test", send: async (mail) => (sent.push(mail), ok) });
+  return { store, org, set, sent, run };
+}
+
+describe("the step that sends the emails about a plan", () => {
+  it("sends each email once to the Owner", async () => {
+    const t = await setup();
+    await t.set("trialing");
+    await t.set("trialing");
+    expect(await t.run()).toEqual({ sent: 1, left: 0 });
+    expect(await t.run()).toEqual({ sent: 0, left: 0 });
+    await t.set("active", { plan: "team", extraBrands: 1 });
+    await t.set("past_due", { plan: "team", extraBrands: 1 });
+    expect((await t.run()).sent).toBe(2);
+    expect(t.sent.map((m) => [m.to, m.kind, m.link])).toEqual([
+      ["owner@example.test", "trial_started", "https://app.example.test"],
+      ["owner@example.test", "plan_changed", "https://app.example.test"],
+      ["owner@example.test", "payment_failed", "https://app.example.test"],
+    ]);
+  });
+
+  it("two runs at once send one email, and a refused email is tried again", async () => {
+    const t = await setup();
+    await t.set("trialing");
+    expect((await t.run(false)).sent).toBe(0);
+    const both = await Promise.all([t.run(), t.run()]);
+    expect(both[0].sent + both[1].sent).toBe(1);
+    expect(t.sent).toHaveLength(2);
+    const boom = sendPlanMails({ store: t.store, webAppUrl: "x", send: async () => Promise.reject(new Error("down")) });
+    await t.set("past_due");
+    await expect(boom).resolves.toBeDefined();
+    await expect(sendPlanMails({ store: t.store, webAppUrl: "x", send: async () => Promise.reject(new Error("down")) })).rejects.toThrow("down");
+    expect((await t.run()).sent).toBe(1);
+  });
+
+  it("a dispute that opens owes one email, also when Stripe says it twice, and none when it closes", async () => {
+    const t = await setup();
+    await t.set("active");
+    for (const [id, open] of [["evt_a", true], ["evt_b", true], ["evt_c", false]] as const) {
+      await t.store.setOrgDispute(t.org.id, { id, type: "test" }, async () => ({ id: "dp_1", open }));
+    }
+    expect((await t.run()).sent).toBe(1);
+    expect(t.sent[0]).toMatchObject({ kind: "dispute_opened", to: "owner@example.test" });
+  });
+
+  it("sends nothing for a deleted workspace, nor after 3 days, nor past its time", async () => {
+    const t = await setup();
+    await t.set("trialing");
+    expect(await sendPlanMails({ store: t.store, webAppUrl: "x", send: async () => true, budgetMs: 0 })).toEqual({ sent: 0, left: 1 });
+    await t.store.closeOrg(t.org.id, "owner", "fizz");
+    expect((await t.run()).sent).toBe(0);
+  });
+
+  it("knows the schedule's event from a web request", () => {
+    expect(isPlanMailEvent({ planMail: true })).toBe(true);
+    expect(isPlanMailEvent({ planMail: true, requestContext: {} })).toBe(false);
+    expect(isPlanMailEvent({})).toBe(false);
+    expect(isPlanMailEvent(null)).toBe(false);
+  });
+});
+
+describe("the words of the emails about a plan", () => {
+  const base = { to: "o@example.test", workspaceName: "Fizz <b>", link: "https://app.example.test" };
+  it("names the plan, the day and the price, and escapes the name", () => {
+    const trial = renderPlanMail({ ...base, kind: "trial_started", facts: { plan: "solo", trialEnd: "2027-01-31T00:00:00.000Z" } });
+    expect(trial.text).toContain("31 January 2027");
+    expect(trial.text).toContain("US$49 a month, plus tax where it applies");
+    expect(trial.html).toContain("Fizz &lt;b&gt;");
+    expect(trial.html).not.toContain("<b>");
+    const changed = renderPlanMail({ ...base, kind: "plan_changed", facts: { plan: "team", extraBrands: 2 } });
+    expect(changed.text).toContain("Team plan with 2 extra brands: US$179 a month");
+    expect(renderPlanMail({ ...base, kind: "plan_changed", facts: { plan: "agency", extraBrands: 0 } }).text).toContain("Agency plan: US$299 a month");
+    expect(renderPlanMail({ ...base, kind: "payment_failed", facts: { plan: "solo" } }).text).toContain("in 7 days");
+    expect(renderPlanMail({ ...base, kind: "dispute_opened", facts: {} }).text).toContain("read-only");
+    for (const kind of ["trial_started", "payment_failed", "plan_changed", "dispute_opened"] as const) {
+      expect(renderPlanMail({ ...base, kind, facts: { plan: "solo", trialEnd: "2027-01-31T00:00:00.000Z" } }).text).toContain(base.link);
+    }
+  });
+
+  it("the migration gives the step a rule that only reads, and the app no delete", () => {
+    const file = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "../db/migrations/0029_plan_mail.sql"), "utf8");
+    expect(file).toContain("FORCE ROW LEVEL SECURITY");
+    expect(file).toMatch(/CREATE POLICY plan_mail_send_read ON plan_mail\s+FOR SELECT/);
+    expect(file).toContain("current_setting('app.plan_mail', true) = 'on'");
+    expect(file).toContain("GRANT SELECT, INSERT, UPDATE ON plan_mail TO papa_app");
+  });
+});

@@ -419,6 +419,19 @@ export const trialCards = pgTable("trial_cards", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
+/** An email about the plan that Papa. owes an Owner. See 0029_plan_mail.sql. */
+export const planMail = pgTable("plan_mail", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  orgId: uuid("org_id")
+    .notNull()
+    .references(() => organisations.id, { onDelete: "cascade" }),
+  kind: text("kind").notNull(),
+  key: text("key").notNull(),
+  facts: jsonb("facts").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  takenAt: timestamp("taken_at", { withTimezone: true }),
+});
+
 /** The plan of a workspace as Stripe had it at the last message. See 0020_billing.sql. */
 export const orgBilling = pgTable("org_billing", {
   orgId: uuid("org_id")

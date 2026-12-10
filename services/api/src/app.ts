@@ -163,6 +163,8 @@ export interface AppConfig {
   webAppUrl?: string;
   /** Stripe's messages. Without it (a stage with no Stripe secret) the route answers 503. */
   stripe?: StripeWebhookConfig;
+  /** Sends the emails about a plan that are owed. Called after each message of Stripe; an hourly step tries again. */
+  sendPlanMails?: () => Promise<unknown>;
   /** The switch for purchases. Without it, the routes that start a Checkout or open Stripe's page answer 503. */
   billing?: BillingConfig;
   /**
@@ -351,6 +353,10 @@ export function createApp(config: AppConfig) {
         rawBody,
         c.req.header("stripe-signature"),
       );
+      // The message is kept by now. A fault of the mail never makes Stripe send it again: the hourly step tries.
+      if (answer.status === 200) {
+        await config.sendPlanMails?.().catch((err: unknown) => console.error("plan_mail_after_webhook_failed", err instanceof Error ? err.name : "unknown"));
+      }
       return c.json(answer.body, answer.status);
     } catch (err) {
       // Stripe sends the message again. The fault is named, not printed: it can hold an answer from Stripe.

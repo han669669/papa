@@ -1,5 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { OrgBillingInput, PapaStore } from "../store/repository.js";
+import { planMailsFor } from "./plan-mail.js";
 
 /**
  * Stripe's messages to Papa. (Stripe calls them webhook events).
@@ -288,7 +289,7 @@ export async function handleStripeWebhook(
         // not cancel the workspace's new one.
         if (current && current.stripeSubscriptionId !== now.billing.stripeSubscriptionId && ENDED.has(now.billing.status)) return null;
         return now.billing;
-      });
+      }, (before, after) => planMailsFor(before, after, event.id));
       note(outcome + trial);
       return done;
     }
