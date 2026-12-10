@@ -304,6 +304,10 @@ describe("a removal for good", () => {
       store: {
         listOrgsPastKeep: async () => [t.org.id],
         collectOrgMediaKeys: async () => [],
+        endExpiredOrgPlan: async (orgId: string, plan: OrgPlanStep<void>) => {
+          await plan({ billing: await t.store.getOrgBilling(orgId), setup: null });
+          return true;
+        },
         // As the store does it: the plan step runs under the lock, just before the records go.
         removeExpiredOrg: async (orgId: string, plan?: OrgPlanStep<void>) => {
           await plan?.({ billing: await t.store.getOrgBilling(orgId), setup: null });
@@ -321,7 +325,7 @@ describe("a removal for good", () => {
     expect(order).toEqual([]);
     t.stripeState.down = false;
     expect(await removeExpiredOrgs(deps)).toBe(1);
-    expect(order).toEqual(["plan", "records"]);
+    expect(order).toEqual(["plan", "plan", "records"]);
     expect(t.sub.status).toBe("canceled");
   });
 });

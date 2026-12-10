@@ -1148,6 +1148,8 @@ export interface PapaStore {
   ): Promise<T | null>;
   /** Removes one workspace for good, only if it is still closed and its 30 days are over. */
   removeExpiredOrg(orgId: string, plan?: OrgPlanStep<void>): Promise<boolean>;
+  /** Runs the plan step for a workspace closed for more than 30 days, under its lock, and removes nothing. False: no such workspace. */
+  endExpiredOrgPlan(orgId: string, plan: OrgPlanStep<void>): Promise<boolean>;
 
   /**
    * Hides a brand, a product or an ad, with all that hangs on it, and keeps it for 30 days.
@@ -2559,6 +2561,15 @@ export class MemoryPapaStore implements PapaStore {
   async listOrgsPastKeep(): Promise<string[]> {
     const cut = Date.now() - ORG_KEEP_MS;
     return [...this.closedOrgs].filter(([, at]) => at < cut).map(([orgId]) => orgId).slice(0, 50);
+  }
+
+  async endExpiredOrgPlan(orgId: string, plan: OrgPlanStep<void>): Promise<boolean> {
+    return this.underBillingLock(orgId, async () => {
+      const at = this.closedOrgs.get(orgId);
+      if (at === undefined || at >= Date.now() - ORG_KEEP_MS) return false;
+      await plan(this.planState(orgId));
+      return true;
+    });
   }
 
   async removeExpiredOrg(orgId: string, plan?: OrgPlanStep<void>): Promise<boolean> {
@@ -5760,19 +5771,27 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
+  /** Runs the plan step under the lock of a workspace closed for more than 30 days. False: no such workspace. */
+  private async expiredOrgPlan(tx: Tx, orgId: string, plan: OrgPlanStep<void>): Promise<boolean> {
+    // Under the workspace's lock, so a message of Stripe cannot change the plan between the read and the call.
+    const [due] = await tx
+      .select({ id: organisations.id })
+      .from(organisations)
+      .where(and(eq(organisations.id, orgId), eq(organisations.status, "closed"), sql`${organisations.closedAt} < now() - make_interval(days => ${ORG_KEEP_DAYS}::int)`))
+      .limit(1)
+      .for("update");
+    if (!due) return false;
+    await plan(await this.planState(tx, orgId));
+    return true;
+  }
+
+  async endExpiredOrgPlan(orgId: string, plan: OrgPlanStep<void>): Promise<boolean> {
+    return withTenantTx(this.db, orgId, (tx) => this.expiredOrgPlan(tx, orgId, plan));
+  }
+
   async removeExpiredOrg(orgId: string, plan?: OrgPlanStep<void>): Promise<boolean> {
     return withTenantTx(this.db, orgId, async (tx) => {
-      if (plan) {
-        // Under the workspace's lock, so a message of Stripe cannot change the plan between the read and the removal.
-        const [due] = await tx
-          .select({ id: organisations.id })
-          .from(organisations)
-          .where(and(eq(organisations.id, orgId), eq(organisations.status, "closed"), sql`${organisations.closedAt} < now() - make_interval(days => ${ORG_KEEP_DAYS}::int)`))
-          .limit(1)
-          .for("update");
-        if (!due) return false;
-        await plan(await this.planState(tx, orgId));
-      }
+      if (plan && !(await this.expiredOrgPlan(tx, orgId, plan))) return false;
       // The check and the removal are one statement: a workspace restored a moment ago stays.
       const gone = await tx
         .delete(organisations)
