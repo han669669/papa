@@ -19,8 +19,8 @@ import { hasNoPlanYet, NO_PLAN_MESSAGE } from "./lock.js";
  */
 
 const ID = "11111111-1111-4111-8111-111111111111";
-/** Under a workspace, these stay open: the workspace itself, and the routes that start or change a plan. */
-const OPEN = /^\/v1\/orgs\/:orgId(\/(billing(\/.*)?|restore|closed))?$/;
+/** Under a workspace, these stay open: the workspace itself, Checkout, and Stripe's page. */
+const OPEN = /^\/v1\/orgs\/:orgId(\/(billing\/checkout|billing\/portal|restore|closed))?$/;
 
 const stripe: StripeBilling = {
   createCustomer: async () => "cus_1",
@@ -91,6 +91,10 @@ describe("the lock for a workspace that never had a plan", () => {
     // The open names are open only at their own place.
     expect((await t.call("POST", "/v1/orgs/:orgId/restore/brands")).status).toBe(402);
     expect((await t.call("POST", "/v1/orgs/:orgId/brands/billing")).status).toBe(402);
+    // Of billing, only Checkout and Stripe's page are open: a billing route added later is locked too.
+    expect((await t.call("POST", "/v1/orgs/:orgId/billing/a-route-of-next-year")).status).toBe(402);
+    expect((await t.call("POST", "/v1/orgs/:orgId/billing")).status).toBe(402);
+    expect((await t.call("POST", "/v1/orgs/:orgId/billing/checkout/more")).status).toBe(402);
   });
 
   it("says nothing to a person who is signed out or not in the workspace", async () => {
@@ -103,7 +107,7 @@ describe("the lock for a workspace that never had a plan", () => {
 
   it("lets a locked workspace read, start Checkout and be deleted", async () => {
     const t = await setup();
-    expect(await (await t.call("GET", "/v1/orgs/:orgId/billing")).json()).toEqual({ billing: null, house: null, locked: true });
+    expect(await (await t.call("GET", "/v1/orgs/:orgId/billing")).json()).toEqual({ billing: null, house: null, locked: true, trial: true });
     expect((await t.call("GET", "/v1/orgs/:orgId/brands")).status).toBe(200);
     const buy = await t.call("POST", "/v1/orgs/:orgId/billing/checkout", "owner", { plan: "solo" });
     expect(await buy.json()).toEqual({ url: "https://checkout.stripe.test/cs_1" });
@@ -135,6 +139,31 @@ describe("the lock for a workspace that never had a plan", () => {
     expect(hasNoPlanYet({ status: "incomplete" }, { plan: "solo", brandLimit: null })).toBe(false);
     expect(hasNoPlanYet({ status: "active" }, null)).toBe(false);
     expect(hasNoPlanYet({ status: "past_due" }, null)).toBe(false);
+  });
+
+  it("promises the 30 days free only where Checkout gives them", async () => {
+    const trialOf = async (t: Awaited<ReturnType<typeof setup>>) => ((await (await t.call("GET", "/v1/orgs/:orgId/billing")).json()) as { locked: boolean; trial: boolean });
+    // A first payment for a bigger plan that never went through: locked, and Solo now has no trial.
+    const failed = await setup();
+    await save(failed, "incomplete_expired");
+    expect(await trialOf(failed)).toMatchObject({ locked: true, trial: false });
+    // The free plan from Papa., taken away: the same.
+    const was = await setup();
+    was.store.setHousePlanByHand(was.org.id, { plan: "solo", brandLimit: null });
+    was.store.setHousePlanByHand(was.org.id, null);
+    expect(await trialOf(was)).toMatchObject({ locked: true, trial: false });
+  });
+
+  it("tells a client reviewer only that the workspace is locked, never its plan", async () => {
+    const t = await setup();
+    await t.store.addMembershipForTest({ orgId: t.org.id, userSub: "reviewer", email: "reviewer@example.test", role: "client_reviewer", status: "active" });
+    const res = await t.call("GET", "/v1/orgs/:orgId/billing", "reviewer");
+    expect(res.status).toBe(402);
+    expect(await res.json()).toEqual({ error: "plan_required", message: NO_PLAN_MESSAGE });
+    await save(t, "active");
+    const open = await t.call("GET", "/v1/orgs/:orgId/billing", "reviewer");
+    expect(open.status).toBe(403);
+    expect(await open.json()).toEqual({ error: "forbidden" });
   });
 
   it("is off when the switch is off, and on a stage that cannot sell", async () => {

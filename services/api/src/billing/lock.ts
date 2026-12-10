@@ -11,6 +11,14 @@ const NEVER_ON = new Set(["incomplete", "incomplete_expired"]);
  * payment that did not go through. The free plan is read first. A plan that was on and has ended is not this
  * case: that workspace is read-only, which is a later step.
  */
+/**
+ * True when Solo still comes with its 30 days free: Stripe knows no subscription of this workspace, and Papa.
+ * never gave it the free plan. Checkout and the screen that starts it read this one rule.
+ */
+export function hasTrialLeft(billing: unknown | null, hadHouse: boolean): boolean {
+  return !billing && !hadHouse;
+}
+
 export function hasNoPlanYet(billing: Pick<OrgBillingRecord, "status"> | null, house: HousePlan | null): boolean {
   if (house) return false;
   return !billing || NEVER_ON.has(billing.status);

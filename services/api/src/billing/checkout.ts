@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { OrgBillingInput, OrgBillingRecord, PapaStore } from "../store/repository.js";
+import { hasTrialLeft } from "./lock.js";
 import { STRIPE_API_VERSION } from "./stripe.js";
 
 /**
@@ -100,7 +101,7 @@ export async function startCheckout(
       if (closed === "complete") return { answer: { ok: false, error: "checkout_in_progress" } };
     }
     // Free days once for a workspace: one that had any plan before gets none.
-    const trialDays = input.plan === "solo" && !billing && !hadHouse ? SOLO_TRIAL_DAYS : 0;
+    const trialDays = input.plan === "solo" && hasTrialLeft(billing, hadHouse) ? SOLO_TRIAL_DAYS : 0;
     // Every key below is the same when a try is repeated because its answer was lost (a timeout, a failed save),
     // and new when the workspace's state moved on. So a lost answer never leaves a second customer or Checkout.
     const window = Math.floor(nowSeconds / SAME_TRY_SECONDS);

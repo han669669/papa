@@ -596,8 +596,9 @@ function handler(event) {
       // The switch for purchases (Checkout and Stripe's page). On for a11-dev, with the sandbox only. The web app
       // has no button for it yet. Production stays off until the go-live pull request.
       apiFunction.addEnvironment("BILLING_CHECKOUT", "on");
-      // The lock for a workspace that never had a plan is `BILLING_LOCK=on`, set here and nowhere else. It is off:
-      // the live test must know the lock before a11-dev gets it. Production stays off until the go-live pull request.
+      // The lock for a workspace that never had a plan. Set here and nowhere else. Off: the live test must know
+      // the lock before a11-dev gets it. Production has no such line and stays off until the go-live pull request.
+      apiFunction.addEnvironment("BILLING_LOCK", "off");
       apiFunction.addToRolePolicy(
         new iam.PolicyStatement({
           actions: ["ssm:GetParameter"],

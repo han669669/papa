@@ -58,7 +58,7 @@ import {
 import { appLinkOf, appOfRequest, mountOAuthLayer, type OAuthLayerConfig } from "./auth/oauth.js";
 import { changePlan, MAX_EXTRA_BRANDS, previewPlanChange, undoPlanChange, type Target } from "./billing/change.js";
 import { openPortal, PLANS, publicBilling, startCheckout, type BillingConfig, type Plan } from "./billing/checkout.js";
-import { hasNoPlanYet, NO_PLAN_MESSAGE } from "./billing/lock.js";
+import { hasNoPlanYet, hasTrialLeft, NO_PLAN_MESSAGE } from "./billing/lock.js";
 import { handleStripeWebhook, type StripeWebhookConfig } from "./billing/stripe.js";
 import { handleMcpMessage } from "./mcp/server.js";
 import type { InviteMailer, MfaMailer } from "./providers/mail.js";
@@ -472,9 +472,11 @@ export function createApp(config: AppConfig) {
   app.use("/v1/orgs/:orgId/*", async (c, next) => {
     if (c.req.method === "GET" || c.req.method === "OPTIONS" || !config.billingLock || !config.billing) return next();
     const [, , , orgId = "", ...rest] = new URL(c.req.url).pathname.split("/");
-    // The workspace itself (delete, restore, remove for good) and the routes that start a plan stay open.
+    // The workspace itself (delete, restore, remove for good) stays open.
     const first = rest[0] ?? "";
-    if (first === "" || first === "billing" || ((first === "restore" || first === "closed") && rest.length === 1)) return next();
+    const open = first === "" || ((first === "restore" || first === "closed") && rest.length === 1);
+    // Of billing, only the two routes a workspace with no plan needs: Checkout, and Stripe's page for a payment that failed.
+    if (open || (first === "billing" && rest.length === 2 && (rest[1] === "checkout" || rest[1] === "portal"))) return next();
     // A person who is not signed in or not in the workspace gets the route's own refusal.
     const user = await requireUser(c.req.header("authorization"));
     const member = user ? await requireOrgMember(orgId, user.sub) : null;
@@ -1466,10 +1468,15 @@ export function createApp(config: AppConfig) {
     const user = await requireUser(c.req.header("authorization"));
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
-    if (!member || member.role === "client_reviewer") return c.json({ error: "forbidden" }, 403);
-    const [billing, house] = await Promise.all([store!.getOrgBilling(member.orgId), store!.getHousePlan(member.orgId)]);
+    if (!member) return c.json({ error: "forbidden" }, 403);
+    // A client reviewer never sees the plan. In a locked workspace they are told only that it is locked.
+    if (member.role === "client_reviewer") {
+      return (await hasNoPlan(member.orgId)) ? c.json({ error: "plan_required", message: NO_PLAN_MESSAGE }, 402) : c.json({ error: "forbidden" }, 403);
+    }
+    const [billing, house, hadHouse] = await Promise.all([store!.getOrgBilling(member.orgId), store!.getHousePlan(member.orgId), store!.hadHousePlan(member.orgId)]);
     const locked = Boolean(config.billingLock && config.billing) && hasNoPlanYet(billing, house);
-    return c.json({ billing: publicBilling(billing), house, locked });
+    // `trial`: Solo would start with its 30 days free, by the rule Checkout itself uses.
+    return c.json({ billing: publicBilling(billing), house, locked, trial: hasTrialLeft(billing, hadHouse) });
   });
 
   // Sends the Owner to Stripe's Checkout. It gives no plan: only Stripe's message does.

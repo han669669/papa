@@ -23,12 +23,14 @@ export function StartPlan(props: {
   accessToken: string;
   orgId: string;
   isOwner: boolean;
+  /** Solo starts with its 30 days free. False for a workspace that Stripe or Papa. knew before: it pays from day one. */
+  trial: boolean;
   /** The person's other workspaces, to open instead. */
   others: Array<{ id: string; name: string }>;
   onOpen: (orgId: string) => void;
   onSignOut: () => void;
 }) {
-  const { config, accessToken, orgId, isOwner, others } = props;
+  const { config, accessToken, orgId, isOwner, trial, others } = props;
   const [busy, setBusy] = useState<Plan | null>(null);
   const [note, setNote] = useState<string | null>(null);
 
@@ -65,18 +67,20 @@ export function StartPlan(props: {
         <main className="mx-auto w-full max-w-[440px] flex-1 px-4 py-10 sm:py-14">
           {isOwner ? (
             <>
-              <h1 className="text-2xl font-semibold tracking-tight text-foreground">Start your 30 days free</h1>
-              <p className="mt-2 text-sm text-muted-foreground">Solo: 1 brand and 1 brief at a time. Free for 30 days, then US$49 a month. Cancel any time.</p>
+              <h1 className="text-2xl font-semibold tracking-tight text-foreground">{trial ? "Start your 30 days free" : "Start your plan"}</h1>
+              <p className="mt-2 text-sm text-muted-foreground">
+                {trial ? "Solo: 1 brand and 1 brief at a time. Free for 30 days, then US$49 a month. Cancel any time." : "Solo: 1 brand and 1 brief at a time. US$49 a month. Cancel any time."}
+              </p>
               <Button className="mt-6" disabled={busy !== null} onClick={() => void start("solo")}>
-                {busy === "solo" ? "One moment" : "Start 30 days free"}
+                {busy === "solo" ? "One moment" : trial ? "Start 30 days free" : "Start Solo"}
               </Button>
               <p className="mt-2 text-[13px] text-muted-foreground" role={note ? "alert" : undefined}>
-                {note ?? "Opens Stripe's Checkout. A card is needed. One free trial per card."}
+                {note ?? (trial ? "Opens Stripe's Checkout. A card is needed. One free trial per card." : "Opens Stripe's Checkout. This workspace has no free trial.")}
               </p>
               <p className="mt-6 text-sm text-muted-foreground">Need more brands? Upgrade any time, your work comes with you.</p>
               <div className="mt-8 rounded-[20px] bg-secondary p-5">
-                <h2 className="text-[15px] font-medium">Or start on a bigger plan today</h2>
-                <p className="mt-1 text-[13px] text-muted-foreground">No free trial. Team: 3 brands, US$129 a month. Agency: 10 brands, US$299 a month.</p>
+                <h2 className="text-[15px] font-medium">{trial ? "Or start on a bigger plan today" : "Or start on a bigger plan"}</h2>
+                <p className="mt-1 text-[13px] text-muted-foreground">{trial ? "No free trial. " : ""}Team: 3 brands, US$129 a month. Agency: 10 brands, US$299 a month.</p>
                 <div className="mt-3 flex flex-wrap gap-2">
                   <Button variant="secondary" disabled={busy !== null} onClick={() => void start("team")}>
                     {busy === "team" ? "One moment" : "Start Team"}
