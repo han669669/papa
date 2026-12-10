@@ -2800,6 +2800,8 @@ export class MemoryPapaStore implements PapaStore {
       if (!dispute || !row) return "kept_as_is" as const;
       const others = (row.openDisputes ?? []).filter((id) => id !== dispute.id);
       this.billing.set(orgId, { ...row, openDisputes: dispute.open ? [...others, dispute.id] : others, updatedAt: new Date().toISOString() });
+      // The 90 days of a read-only workspace do not run in a dispute: they start from the top when it closes.
+      if (dispute.open) this.readOnlyClocks.delete(orgId);
       return "saved" as const;
     });
     this.billingLocks.set(orgId, run.catch(() => undefined));
@@ -5600,7 +5602,12 @@ export class PgPapaStore implements PapaStore {
       const others = row.openDisputes.filter((id) => id !== dispute.id);
       await tx
         .update(orgBilling)
-        .set({ openDisputes: dispute.open ? [...others, dispute.id] : others, updatedAt: new Date() })
+        .set({
+          openDisputes: dispute.open ? [...others, dispute.id] : others,
+          // The 90 days of a read-only workspace do not run in a dispute: they start from the top when it closes.
+          ...(dispute.open ? { readOnlySince: null, readOnlySubscriptionId: null, readOnlyFirstMailAt: null, readOnlyLastMailAt: null } : {}),
+          updatedAt: new Date(),
+        })
         .where(eq(orgBilling.orgId, orgId));
       return "saved";
     });
