@@ -94,10 +94,10 @@ describe("the check of each plan against Stripe", () => {
   });
 
   it.each([
-    ["the state", { status: "past_due" }],
-    ["the end of the plan", { cancel_at_period_end: true }],
-    ["the plan", { items: { data: [{ quantity: 1, current_period_end: SEC + 30 * 86_400, price: { lookup_key: "papa_team_monthly_usd" } }] } }],
-    ["the paid month", { items: { data: [{ quantity: 1, current_period_end: SEC + 60 * 86_400, price: { lookup_key: "papa_solo_monthly_usd" } }] } }],
+    ["the state", { status: "past_due" }, "status"],
+    ["the end of the plan", { cancel_at_period_end: true }, "cancelAtPeriodEnd"],
+    ["the plan", { items: { data: [{ quantity: 1, current_period_end: SEC + 30 * 86_400, price: { lookup_key: "papa_team_monthly_usd" } }] } }, "plan"],
+    ["the paid month", { items: { data: [{ quantity: 1, current_period_end: SEC + 60 * 86_400, price: { lookup_key: "papa_solo_monthly_usd" } }] } }, "currentPeriodEnd"],
     [
       "an extra brand",
       {
@@ -108,20 +108,21 @@ describe("the check of each plan against Stripe", () => {
           ],
         },
       },
+      "extraBrands",
     ],
     [
       "a change that waits",
       { schedule: { id: "sub_sched_1", status: "active", phases: [{ start_date: SEC + 30 * 86_400, items: [{ quantity: 1, price: { lookup_key: "papa_team_monthly_usd" } }] }] } },
+      "pending",
     ],
-  ] as Array<[string, Partial<StripeSubscription>]>)("corrects %s when its message never came, and says so once", async (_what, change) => {
+  ] as Array<[string, Partial<StripeSubscription>, string]>)("corrects %s when its message never came, and says so once", async (_what, change, fields) => {
     const t = await setup();
     await t.told(subscription(t.org.id));
     t.stripe.set("sub_1", subscription(t.org.id, change));
     t.later(PLAN_CHECK_REST_MS + 1000);
     expect(await t.check()).toMatchObject({ checked: 1, corrected: 1, failed: 0 });
     // The line names the workspace and the fields that differed, never a value.
-    expect(t.notes).toHaveLength(1);
-    expect(t.notes[0]).toMatch(new RegExp(`^plan_check_corrected ${t.org.id} [A-Za-z]+(,[A-Za-z]+)*$`));
+    expect(t.notes).toEqual([`plan_check_corrected ${t.org.id} ${fields}`]);
     const kept = await t.store.getOrgBilling(t.org.id);
     expect(samePlan(kept, billingFromSubscription(t.stripe.get("sub_1")!)!.billing)).toBe(true);
     t.later(PLAN_CHECK_EVERY_MS + 1000);
