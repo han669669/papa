@@ -126,6 +126,15 @@ export interface FirstDraftsMailClaim {
   trialEnd: string;
 }
 
+/**
+ * What a close, a restore or a removal of a workspace does about its plan at Stripe. It runs under the
+ * workspace's lock, the one a purchase and Stripe's messages take, after the store has checked the person
+ * and the state, and before the store writes. When it throws nothing is written.
+ * - close: `refuse` stops the close with that reason; `setup` is kept.
+ * - restore: the plan it answers is kept, as Stripe has it now.
+ */
+export type OrgPlanStep<T> = (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null }) => Promise<T>;
+
 /** The workspace's customer at Stripe and its last Checkout. */
 export interface OrgBillingSetup {
   stripeCustomerId: string;
@@ -1071,13 +1080,13 @@ export interface PapaStore {
    * Closes a workspace: nobody can open it, its provider keys are removed at once, and it is kept for
    * 30 days. Only an Owner can, and only with the workspace's slug.
    */
-  closeOrg(orgId: string, actorSub: string, confirmSlug: string): Promise<{ ok: true; removeAfter: string } | { ok: false; reason: string }>;
+  closeOrg(orgId: string, actorSub: string, confirmSlug: string, plan?: OrgPlanStep<{ refuse?: string; setup?: OrgBillingSetup }>): Promise<{ ok: true; removeAfter: string } | { ok: false; reason: string }>;
   /** The closed workspaces this person is an Owner of, with the day each is removed for good. */
   listClosedOrgs(userSub: string): Promise<ClosedOrgRecord[]>;
   /** Opens a closed workspace again. Only an Owner can, and only inside the 30 days. */
-  restoreOrg(orgId: string, actorSub: string): Promise<boolean>;
+  restoreOrg(orgId: string, actorSub: string, plan?: OrgPlanStep<OrgBillingInput | null>): Promise<boolean>;
   /** Removes a closed workspace for good, before its 30 days end. Only an Owner can, and only with the slug. */
-  deleteOrg(orgId: string, actorSub: string, confirmSlug: string): Promise<{ ok: true } | { ok: false; reason: string }>;
+  deleteOrg(orgId: string, actorSub: string, confirmSlug: string, plan?: OrgPlanStep<void>): Promise<{ ok: true } | { ok: false; reason: string }>;
   /** The workspaces closed for more than 30 days, of every person. At most 50 a call. */
   listOrgsPastKeep(): Promise<string[]>;
 
@@ -2470,34 +2479,54 @@ export class MemoryPapaStore implements PapaStore {
     orgId: string,
     actorSub: string,
     confirmSlug: string,
+    plan?: OrgPlanStep<void>,
   ): Promise<{ ok: true } | { ok: false; reason: string }> {
-    const org = this.orgs.get(orgId);
-    if (!org || !this.closedOrgs.has(orgId)) return { ok: false, reason: "Organisation not found." };
-    if (this.activeRole(orgId, actorSub) !== "owner") return { ok: false, reason: "forbidden" };
-    if (org.slug !== confirmSlug) return { ok: false, reason: "confirmSlug does not match organisation slug." };
-    this.dropOrg(orgId);
-    return { ok: true };
+    return this.underBillingLock(orgId, async () => {
+      const org = this.orgs.get(orgId);
+      if (!org || !this.closedOrgs.has(orgId)) return { ok: false, reason: "Organisation not found." };
+      if (this.activeRole(orgId, actorSub) !== "owner") return { ok: false, reason: "forbidden" };
+      if (org.slug !== confirmSlug) return { ok: false, reason: "confirmSlug does not match organisation slug." };
+      await plan?.(this.planState(orgId));
+      this.dropOrg(orgId);
+      return { ok: true };
+    });
+  }
+
+  /** Runs `fn` when every purchase, message of Stripe, close, restore and removal of this workspace before it is done. */
+  private underBillingLock<T>(orgId: string, fn: () => Promise<T>): Promise<T> {
+    const run = (this.billingLocks.get(orgId) ?? Promise.resolve()).then(fn);
+    this.billingLocks.set(orgId, run.catch(() => undefined));
+    return run;
+  }
+
+  private planState(orgId: string) {
+    return { billing: this.billing.get(orgId) ?? null, setup: this.billingSetups.get(orgId) ?? null };
   }
 
   async closeOrg(
     orgId: string,
     actorSub: string,
     confirmSlug: string,
+    plan?: OrgPlanStep<{ refuse?: string; setup?: OrgBillingSetup }>,
   ): Promise<{ ok: true; removeAfter: string } | { ok: false; reason: string }> {
     // A close waits for a purchase or a message of Stripe that is under way, as the row lock does in the database.
-    await this.billingLocks.get(orgId);
-    const org = this.orgs.get(orgId);
-    if (!org || this.closedOrgs.has(orgId)) return { ok: false, reason: "Organisation not found." };
-    if (this.activeRole(orgId, actorSub) !== "owner") return { ok: false, reason: "forbidden" };
-    if (org.slug !== confirmSlug) return { ok: false, reason: "confirmSlug does not match organisation slug." };
-    const at = Date.now();
-    this.closedOrgs.set(orgId, at);
-    org.status = "closed";
-    for (const k of Array.from(this.byok.keys())) {
-      if (k.startsWith(`${orgId}:`)) this.byok.delete(k);
-    }
-    this.logAudit(orgId, "org.close", "organisation", orgId, "ok", { actorSub });
-    return { ok: true, removeAfter: new Date(at + ORG_KEEP_MS).toISOString() };
+    return this.underBillingLock(orgId, async () => {
+      const org = this.orgs.get(orgId);
+      if (!org || this.closedOrgs.has(orgId)) return { ok: false, reason: "Organisation not found." };
+      if (this.activeRole(orgId, actorSub) !== "owner") return { ok: false, reason: "forbidden" };
+      if (org.slug !== confirmSlug) return { ok: false, reason: "confirmSlug does not match organisation slug." };
+      const step = await plan?.(this.planState(orgId));
+      if (step?.setup) this.billingSetups.set(orgId, step.setup);
+      if (step?.refuse) return { ok: false, reason: step.refuse };
+      const at = Date.now();
+      this.closedOrgs.set(orgId, at);
+      org.status = "closed";
+      for (const k of Array.from(this.byok.keys())) {
+        if (k.startsWith(`${orgId}:`)) this.byok.delete(k);
+      }
+      this.logAudit(orgId, "org.close", "organisation", orgId, "ok", { actorSub });
+      return { ok: true, removeAfter: new Date(at + ORG_KEEP_MS).toISOString() };
+    });
   }
 
   async listClosedOrgs(userSub: string): Promise<ClosedOrgRecord[]> {
@@ -2510,16 +2539,21 @@ export class MemoryPapaStore implements PapaStore {
     return out;
   }
 
-  async restoreOrg(orgId: string, actorSub: string): Promise<boolean> {
-    const org = this.orgs.get(orgId);
-    const closedAt = this.closedOrgs.get(orgId);
-    if (!org || closedAt === undefined || this.activeRole(orgId, actorSub) !== "owner") return false;
-    // After its 30 days a workspace belongs to the daily removal, which may have taken its files already.
-    if (closedAt <= Date.now() - ORG_KEEP_MS) return false;
-    this.closedOrgs.delete(orgId);
-    org.status = "active";
-    this.logAudit(orgId, "org.restore", "organisation", orgId, "ok", { actorSub });
-    return true;
+  async restoreOrg(orgId: string, actorSub: string, plan?: OrgPlanStep<OrgBillingInput | null>): Promise<boolean> {
+    return this.underBillingLock(orgId, async () => {
+      const org = this.orgs.get(orgId);
+      const closedAt = this.closedOrgs.get(orgId);
+      if (!org || closedAt === undefined || this.activeRole(orgId, actorSub) !== "owner") return false;
+      // After its 30 days a workspace belongs to the daily removal, which may have taken its files already.
+      if (closedAt <= Date.now() - ORG_KEEP_MS) return false;
+      const billing = await plan?.(this.planState(orgId));
+      const kept = this.billing.get(orgId);
+      if (billing) this.billing.set(orgId, { ...billing, pending: billing.pending ?? null, orgId, openDisputes: kept?.openDisputes ?? [], updatedAt: new Date().toISOString() });
+      this.closedOrgs.delete(orgId);
+      org.status = "active";
+      this.logAudit(orgId, "org.restore", "organisation", orgId, "ok", { actorSub });
+      return true;
+    });
   }
 
   async listOrgsPastKeep(): Promise<string[]> {
@@ -5393,14 +5427,28 @@ export class PgPapaStore implements PapaStore {
     orgId: string,
     actorSub: string,
     confirmSlug: string,
+    plan?: OrgPlanStep<void>,
   ): Promise<{ ok: true } | { ok: false; reason: string }> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const org = await this.orgForOwner(tx, orgId, actorSub, "closed");
       if (typeof org === "string") return { ok: false, reason: org };
       if (org.slug !== confirmSlug) return { ok: false, reason: "confirmSlug does not match organisation slug." };
+      if (plan) await plan(await this.planState(tx, orgId));
       await tx.delete(organisations).where(eq(organisations.id, orgId));
       return { ok: true };
     });
+  }
+
+  /** The workspace's plan and the start of its purchase, read under the workspace's lock. */
+  private async planState(tx: Tx, orgId: string): Promise<{ billing: OrgBillingRecord | null; setup: OrgBillingSetup | null }> {
+    const [billing] = await tx.select().from(orgBilling).where(eq(orgBilling.orgId, orgId)).limit(1);
+    const [setup] = await tx.select().from(orgBillingSetup).where(eq(orgBillingSetup.orgId, orgId)).limit(1);
+    return {
+      billing: billing ? billingRecord(billing) : null,
+      setup: setup
+        ? { stripeCustomerId: setup.stripeCustomerId, checkoutSessionId: setup.checkoutSessionId, checkoutExpiresAt: setup.checkoutExpiresAt ? setup.checkoutExpiresAt.toISOString() : null }
+        : null,
+    };
   }
 
   /** Reads a workspace in the wanted state for one of its Owners, under a lock, or says why not. */
@@ -5617,11 +5665,23 @@ export class PgPapaStore implements PapaStore {
     orgId: string,
     actorSub: string,
     confirmSlug: string,
+    plan?: OrgPlanStep<{ refuse?: string; setup?: OrgBillingSetup }>,
   ): Promise<{ ok: true; removeAfter: string } | { ok: false; reason: string }> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const org = await this.orgForOwner(tx, orgId, actorSub, "active");
       if (typeof org === "string") return { ok: false, reason: org };
       if (org.slug !== confirmSlug) return { ok: false, reason: "confirmSlug does not match organisation slug." };
+      const step = plan ? await plan(await this.planState(tx, orgId)) : null;
+      if (step?.setup) {
+        const values = {
+          stripeCustomerId: step.setup.stripeCustomerId,
+          checkoutSessionId: step.setup.checkoutSessionId,
+          checkoutExpiresAt: step.setup.checkoutExpiresAt ? new Date(step.setup.checkoutExpiresAt) : null,
+          updatedAt: new Date(),
+        };
+        await tx.insert(orgBillingSetup).values({ orgId, ...values }).onConflictDoUpdate({ target: orgBillingSetup.orgId, set: values });
+      }
+      if (step?.refuse) return { ok: false, reason: step.refuse };
       const closedAt = new Date();
       await tx.update(organisations).set({ status: "closed", closedAt, closedBy: actorSub }).where(eq(organisations.id, orgId));
       // A key for a workspace nobody can open is only a risk. A restored workspace asks for its keys again.
@@ -5654,10 +5714,22 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async restoreOrg(orgId: string, actorSub: string): Promise<boolean> {
+  async restoreOrg(orgId: string, actorSub: string, plan?: OrgPlanStep<OrgBillingInput | null>): Promise<boolean> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const org = await this.orgForOwner(tx, orgId, actorSub, "closed");
       if (typeof org === "string") return false;
+      // Inside its 30 days, by the database's clock: only then is Stripe asked about the plan.
+      const [inTime] = await tx
+        .select({ id: organisations.id })
+        .from(organisations)
+        .where(and(eq(organisations.id, orgId), sql`${organisations.closedAt} > now() - make_interval(days => ${ORG_KEEP_DAYS}::int)`))
+        .limit(1);
+      if (!inTime) return false;
+      const billing = plan ? await plan(await this.planState(tx, orgId)) : null;
+      if (billing) {
+        const values = billingValues(billing);
+        await tx.insert(orgBilling).values({ orgId, ...values }).onConflictDoUpdate({ target: orgBilling.orgId, set: values });
+      }
       // After its 30 days a workspace belongs to the daily removal, which may have taken its files already.
       // The database's own clock decides, the same clock the removal reads.
       const opened = await tx

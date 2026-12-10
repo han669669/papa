@@ -147,6 +147,23 @@ describe("the plan of a deleted workspace", () => {
     expect(await t.isClosed()).toBe(false);
   });
 
+  it("twice at the same moment keeps the end: the one that loses does not take it back", async () => {
+    const t = await setup();
+    const [a, b] = await Promise.all([t.remove(), t.remove()]);
+    expect([a.status, b.status].sort()).toEqual([200, 400]);
+    expect(await t.isClosed()).toBe(true);
+    expect(t.sub.cancel_at_period_end).toBe(true);
+  });
+
+  it("lets no Checkout start between the end of the plan and the close", async () => {
+    const t = await setup({ status: "none" });
+    const [gone, checkout] = await Promise.all([t.remove(), t.call("POST", "/v1/orgs/:orgId/billing/checkout", "owner", { plan: "solo" })]);
+    expect(gone.status).toBe(200);
+    // Either the Checkout came first and the delete ended it, or it came after and found no open workspace.
+    if (checkout.status === 200) expect(t.stripeState.closed).toEqual(["cs_1"]);
+    else expect(t.stripeState.closed).toEqual([]);
+  });
+
   it("is untouched by a person who is not the Owner, and by a wrong name", async () => {
     const t = await setup();
     expect((await t.remove("fizz", "member")).status).toBe(403);
@@ -162,7 +179,7 @@ describe("the plan of a deleted workspace", () => {
     t.sub.metadata.papa_org_id = "22222222-2222-4222-8222-222222222222";
     expect((await t.remove()).status).toBe(200);
     expect(t.sub.cancel_at_period_end).toBe(false);
-    await endPlanOnRemoval({ store: t.store, end: t.end }, t.org.id);
+    await endPlanOnRemoval({ end: t.end }, t.org.id, await t.store.getOrgBilling(t.org.id));
     expect(t.sub.status).toBe("active");
   });
 
@@ -210,6 +227,29 @@ describe("a restore", () => {
     const billing = (await (await t.call("GET", "/v1/orgs/:orgId/billing")).json()) as { readOnly: boolean };
     expect(billing.readOnly).toBe(true);
     expect((await t.call("POST", "/v1/orgs/:orgId/brands", "owner", { name: "New", slug: "new" })).status).toBe(402);
+  });
+
+  it("comes back read-only when Stripe ended the plan and its message has not come yet", async () => {
+    const t = await setup();
+    await t.remove();
+    t.sub.status = "canceled";
+    const res = await t.call("POST", "/v1/orgs/:orgId/restore");
+    expect(((await res.json()) as { plan?: string }).plan).toBe("ended");
+    expect((await t.store.getOrgBilling(t.org.id))?.status).toBe("canceled");
+    expect((await t.call("POST", "/v1/orgs/:orgId/brands", "owner", { name: "New", slug: "new" })).status).toBe(402);
+  });
+
+  it("at the same moment as a removal for good never leaves an open workspace with its plan ended", async () => {
+    for (const order of [0, 1]) {
+      const t = await setup();
+      await t.remove();
+      const acts = [() => t.call("POST", "/v1/orgs/:orgId/restore"), () => t.call("DELETE", "/v1/orgs/:orgId/closed", "owner", { confirmSlug: "fizz" })];
+      const [first, second] = await Promise.all((order ? acts.reverse() : acts).map((act) => act()));
+      const restored = (order ? second : first)!.status === 200;
+      const removed = (order ? first : second)!.status === 200;
+      expect(restored).not.toBe(removed);
+      expect(t.sub.status).toBe(restored ? "active" : "canceled");
+    }
   });
 
   it("still opens the workspace when Stripe cannot be reached, and says the plan still ends", async () => {
@@ -267,7 +307,7 @@ describe("a removal for good", () => {
         removeExpiredOrg: async () => (order.push("records"), true),
       },
       endPlan: async (orgId: string) => {
-        await endPlanOnRemoval({ store: t.store, end: t.end }, orgId);
+        await endPlanOnRemoval({ end: t.end }, orgId, await t.store.getOrgBilling(orgId));
         order.push("plan");
       },
     };

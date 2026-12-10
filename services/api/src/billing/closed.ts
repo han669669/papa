@@ -1,6 +1,7 @@
-import type { PapaStore } from "../store/repository.js";
+import type { OrgBillingInput, OrgBillingRecord, OrgBillingSetup, PapaStore } from "../store/repository.js";
+import type { StripePlanChange } from "./change.js";
 import { stripeClient, type StripeBilling } from "./checkout.js";
-import type { StripeSubscription } from "./stripe.js";
+import { billingFromSubscription, type StripeSubscription } from "./stripe.js";
 
 /**
  * The plan of a workspace that is deleted (owner, 09-12-2026). Nothing here refunds, and nothing here charges.
@@ -35,76 +36,107 @@ export interface StripePlanEnd {
   cancelNow(subscriptionId: string): Promise<void>;
 }
 
-type Deps = { store: Pick<PapaStore, "getOrgBilling">; end: StripePlanEnd };
+type Deps = { end: StripePlanEnd };
+type Kept = OrgBillingRecord | null;
 
 /** The workspace's subscription at Stripe when it is still on and is this workspace's own, else null. */
-async function livePlan(deps: Deps, orgId: string): Promise<StripeSubscription | null> {
-  const billing = await deps.store.getOrgBilling(orgId);
+async function livePlan(deps: Deps, orgId: string, billing: Kept): Promise<StripeSubscription | null> {
   if (!billing || ENDED.has(billing.status)) return null;
   const subscription = await deps.end.readSubscription(billing.stripeSubscriptionId);
-  if (!subscription || ENDED.has(subscription.status)) return null;
-  // Papa.'s copy came from this note. A subscription that does not carry it is not touched.
-  if (subscription.metadata?.papa_org_id?.toLowerCase() !== orgId.toLowerCase()) return null;
+  if (!subscription || ENDED.has(subscription.status) || !isOwn(subscription, orgId)) return null;
   return subscription;
 }
 
+/** Papa.'s copy came from this note. A subscription that does not carry it is not touched. */
+const isOwn = (subscription: StripeSubscription, orgId: string) => subscription.metadata?.papa_org_id?.toLowerCase() === orgId.toLowerCase();
 const setByDelete = (subscription: StripeSubscription) => subscription.cancel_at_period_end && subscription.metadata?.[ENDED_BY_DELETE] === "1";
 
 /**
- * Before a workspace is deleted. Ends an open Checkout, so nobody pays for a workspace that is closed, and sets
- * the plan to end with the paid month. It throws when Stripe cannot be reached: the workspace is then not deleted.
- * `set`: this call set the end, and `undoPlanEndOnDelete` takes it back if the delete then fails.
+ * The step of a delete, run by the store under the workspace's lock before it closes the workspace: no
+ * purchase can start between this and the close. It ends an open Checkout, so nobody pays for a workspace
+ * that is closed, and sets the plan to end with the paid month. It throws when Stripe cannot be reached: the
+ * workspace is then not deleted.
  */
 export async function endPlanOnDelete(
-  deps: Deps & { store: Pick<PapaStore, "getOrgBilling" | "withOrgBillingLock">; stripe: Pick<StripeBilling, "closeCheckoutSession"> },
+  deps: Deps & { stripe: Pick<StripeBilling, "closeCheckoutSession">; change?: Pick<StripePlanChange, "changeAtPeriodEnd"> },
   orgId: string,
-): Promise<"ok" | "set" | "checkout_in_progress"> {
-  // Under the lock Stripe's messages take: a plan that arrives now waits, and is seen below.
-  const checkout = await deps.store.withOrgBillingLock<"ok" | "checkout_in_progress">(orgId, async ({ setup }) => {
-    if (!setup?.checkoutSessionId) return { answer: "ok" };
+  state: { billing: Kept; setup: OrgBillingSetup | null },
+): Promise<{ refuse?: "checkout_in_progress"; setup?: OrgBillingSetup }> {
+  let setup: OrgBillingSetup | undefined;
+  if (state.setup?.checkoutSessionId) {
     // Paid already: Stripe's message with the plan is on its way. The delete waits for it.
-    if ((await deps.stripe.closeCheckoutSession(setup.checkoutSessionId)) === "complete") return { answer: "checkout_in_progress" };
-    return { answer: "ok", setup: { ...setup, checkoutSessionId: null, checkoutExpiresAt: null } };
-  });
-  if (checkout === "checkout_in_progress") return checkout;
-  const subscription = await livePlan(deps, orgId);
+    if ((await deps.stripe.closeCheckoutSession(state.setup.checkoutSessionId)) === "complete") return { refuse: "checkout_in_progress" };
+    setup = { ...state.setup, checkoutSessionId: null, checkoutExpiresAt: null };
+  }
+  const subscription = await livePlan(deps, orgId, state.billing);
   // An end the Owner chose stays the Owner's: it gets no mark, and a restore leaves it.
-  if (!subscription || subscription.cancel_at_period_end) return "ok";
-  await deps.end.setEnd(subscription, true);
-  return "set";
-}
-
-/** Takes back the end that `endPlanOnDelete` set, when the delete itself then failed. */
-export async function undoPlanEndOnDelete(deps: Deps, orgId: string): Promise<void> {
-  const subscription = await livePlan(deps, orgId);
-  if (subscription && setByDelete(subscription)) await deps.end.setEnd(subscription, false);
+  if (!subscription || subscription.cancel_at_period_end) return { setup };
+  try {
+    await deps.end.setEnd(subscription, true);
+  } catch (err) {
+    // The workspace stays open. A change that waited and was let go for the end is set again, as well as it can be.
+    const pending = billingFromSubscription(subscription)?.billing.pending;
+    if (pending && deps.change) {
+      await (async () => {
+        const now = await deps.end.readSubscription(subscription.id);
+        if (!now || now.schedule || now.cancel_at_period_end) return;
+        await deps.change!.changeAtPeriodEnd({ subscription: now, target: { plan: pending.plan, extraBrands: pending.extraBrands }, idempotencyKey: `papa_delete_undo_${subscription.id}_${now.items.data[0]?.current_period_end ?? 0}` });
+      })().catch(() => console.error("stripe_plan_end_failed", "pending_not_set_again"));
+    }
+    throw err;
+  }
+  return { setup };
 }
 
 /**
- * After a workspace is restored. `carries_on`: the plan is on, with no end set by the delete. `ends`: Stripe
- * could not be reached, the end is still set, and the Owner can keep the plan on Stripe's page. `ended`: no plan
- * is on, so a workspace that paid before is read-only. It never throws: the workspace is open again already.
+ * Takes back the end that `endPlanOnDelete` set, when the delete itself then failed. It runs under the
+ * workspace's lock and only for a workspace that is open, so it never takes back the end of another,
+ * finished delete.
  */
-export async function keepPlanOnRestore(deps: Deps, orgId: string): Promise<"carries_on" | "ends" | "ended"> {
+export async function undoPlanEndOnDelete(deps: Deps & { store: Pick<PapaStore, "withOrgBillingLock"> }, orgId: string): Promise<void> {
+  await deps.store.withOrgBillingLock(orgId, async ({ billing }) => {
+    const subscription = await livePlan(deps, orgId, billing);
+    if (subscription && setByDelete(subscription)) await deps.end.setEnd(subscription, false);
+    return { answer: null };
+  });
+}
+
+/**
+ * The step of a restore, run by the store under the workspace's lock before it opens the workspace.
+ * `carries_on`: the plan is on, with no end set by the delete. `ended`: Stripe has no plan that is on, so a
+ * workspace that paid before is read-only. `ends`: Stripe could not be reached; the workspace opens, the end is
+ * still set, and the Owner can keep the plan on Stripe's page. `billing` is the plan as Stripe has it now, for
+ * the store to keep: the workspace must not open on an old copy that says the plan is on. It never throws.
+ */
+export async function keepPlanOnRestore(deps: Deps, orgId: string, billing: Kept): Promise<{ plan?: "carries_on" | "ends" | "ended"; billing: OrgBillingInput | null }> {
+  if (!billing) return { billing: null };
+  if (ENDED.has(billing.status)) return { plan: "ended", billing: null };
   try {
-    const subscription = await livePlan(deps, orgId);
-    if (!subscription) return "ended";
-    if (setByDelete(subscription)) await deps.end.setEnd(subscription, false);
-    return "carries_on";
+    const subscription = await deps.end.readSubscription(billing.stripeSubscriptionId);
+    // Stripe has no such subscription: it is no plan.
+    if (!subscription) return { plan: "ended", billing: { ...billing, status: "canceled", pending: null } };
+    // Not this workspace's own by Stripe's note: nothing is changed, here or there.
+    if (!isOwn(subscription, orgId)) return { plan: "carries_on", billing: null };
+    const now = billingFromSubscription(subscription)?.billing ?? null;
+    if (ENDED.has(subscription.status)) return { plan: "ended", billing: now ?? { ...billing, status: subscription.status, pending: null } };
+    if (!setByDelete(subscription)) return { plan: "carries_on", billing: now };
+    await deps.end.setEnd(subscription, false);
+    return { plan: "carries_on", billing: now ? { ...now, cancelAtPeriodEnd: false } : null };
   } catch (err) {
     console.error("stripe_plan_end_failed", "restore", err instanceof Error ? err.name : "unknown");
-    return "ends";
+    return { plan: "ends", billing: null };
   }
 }
 
 /**
- * Before a workspace is removed for good. Ends its plan at once. It throws when Stripe cannot be reached: the
- * workspace is then not removed, so no plan is left that charges for a workspace that is gone.
+ * The step of a removal for good: ends the plan at once. For an Owner's removal the store runs it under the
+ * workspace's lock, after it has checked that the workspace is still closed, so a restore at the same moment
+ * cannot lose its plan. It throws when Stripe cannot be reached: the workspace is then not removed, so no plan
+ * is left that charges for a workspace that is gone.
  */
-export async function endPlanOnRemoval(deps: Deps, orgId: string): Promise<void> {
-  const subscription = await livePlan(deps, orgId);
-  if (!subscription) return;
-  await deps.end.cancelNow(subscription.id);
+export async function endPlanOnRemoval(deps: Deps, orgId: string, billing: Kept): Promise<void> {
+  const subscription = await livePlan(deps, orgId, billing);
+  if (subscription) await deps.end.cancelNow(subscription.id);
 }
 
 export function createStripePlanEnd(secretKey: () => Promise<string>, readSubscription: StripePlanEnd["readSubscription"]): StripePlanEnd {

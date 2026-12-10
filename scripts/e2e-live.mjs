@@ -1832,13 +1832,14 @@ try {
       expect((await del(late, lateSlug, "/closed")).status === 200, "the third workspace was not removed");
     } finally {
       // Stripe ends every plan of a customer that is deleted: no test plan is left to charge the test card.
-      if (paid?.customer) await paid.stripe("DELETE", `customers/${paid.customer}`).catch(() => {});
+      const customerGone = paid?.customer ? await paid.stripe("DELETE", `customers/${paid.customer}`).then((r) => r.deleted === true, () => false) : true;
       // A fault above must not leave the second workspace behind: remove it now, open or closed.
       const left = await lists();
       for (const [id, itsSlug] of [[gone, slug], [late, lateSlug]]) {
         if (left.orgs.some((o) => o.id === id)) await del(id, itsSlug);
         if (left.orgs.some((o) => o.id === id) || left.closed.some((o) => o.id === id)) await del(id, itsSlug, "/closed");
       }
+      expect(customerGone, "left in the Stripe sandbox: the customer of the second workspace");
     }
   });
 
