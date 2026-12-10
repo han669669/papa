@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderPlanMail, type PlanMail } from "../providers/mail.js";
 import { createTestEnvelopeVault } from "../security/kms-vault.js";
 import { MemoryPapaStore, PLAN_MAIL_HOLD_MS, PLAN_MAIL_KEEP_MS, type OrgBillingInput, type OrgBillingRecord } from "../store/repository.js";
-import { isPlanMailEvent, planMailsFor, sendPlanMails } from "./plan-mail.js";
+import { CHARGE_SOON_MS, GRACE_MS, isPlanMailEvent, owePlanDateMails, planDateMailsFor, planMailsFor, READ_ONLY_SOON_MS, sendPlanMails } from "./plan-mail.js";
 
 const plan = (status: string, over: Partial<OrgBillingInput> = {}): OrgBillingInput => ({
   stripeCustomerId: "cus_1",
@@ -160,6 +160,100 @@ describe("the step that sends the emails about a plan", () => {
   });
 });
 
+describe("the emails a plan owes by date", () => {
+  afterEach(() => vi.useRealTimers());
+  const END = Date.parse("2027-01-31T00:00:00.000Z");
+  const dated = (billing: OrgBillingRecord, failedAt: number | null, now: number) => planDateMailsFor(billing, failedAt === null ? null : new Date(failedAt).toISOString(), now).map((m) => m.kind);
+
+  it("owes the email before the first charge in the last 3 days of a trial, and none for a trial set to end", () => {
+    expect(dated(kept("trialing"), null, END - CHARGE_SOON_MS - 1000)).toEqual([]);
+    expect(dated(kept("trialing"), null, END - CHARGE_SOON_MS)).toEqual(["charge_soon"]);
+    expect(dated(kept("trialing"), null, END - 1000)).toEqual(["charge_soon"]);
+    expect(dated(kept("trialing"), null, END)).toEqual([]);
+    expect(dated(kept("trialing", { cancelAtPeriodEnd: true }), null, END - 1000)).toEqual([]);
+    expect(dated(kept("active"), null, END - 1000)).toEqual([]);
+    expect(planDateMailsFor(kept("trialing", { plan: "team", extraBrands: 1 }), null, END - 1000)[0]).toMatchObject({ key: "charge_soon:sub_1", facts: { plan: "team", extraBrands: 1, trialEnd: "2027-01-31T00:00:00.000Z" } });
+  });
+
+  it("starts at another workspace each run, stops by the clock, and one fault does not stop the others", async () => {
+    const seen: string[] = [];
+    let clock = 0;
+    const store = {
+      listPlanDateOrgs: async () => ["a", "b", "c"],
+      owePlanDateMails: async (orgId: string) => {
+        seen.push(orgId);
+        clock += 10;
+        if (orgId === "c") throw new Error("down");
+        return 1;
+      },
+    };
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await owePlanDateMails({ store, now: () => clock, random: () => 0.7, budgetMs: 1000 })).toBe(2);
+    expect(seen).toEqual(["c", "a", "b"]);
+    seen.length = 0;
+    expect(await owePlanDateMails({ store, now: () => clock, random: () => 0.4, budgetMs: 15 })).toBe(1);
+    expect(seen).toEqual(["b", "c"]);
+    quiet.mockRestore();
+  });
+
+  it("owes the email before read-only from day 5 to day 7 of an open payment, once for each unpaid month", () => {
+    const failed = END;
+    expect(dated(kept("past_due"), failed, failed + READ_ONLY_SOON_MS - 1000)).toEqual([]);
+    expect(dated(kept("past_due"), failed, failed + READ_ONLY_SOON_MS)).toEqual(["read_only_soon"]);
+    expect(dated(kept("past_due"), failed, failed + GRACE_MS - 1000)).toEqual(["read_only_soon"]);
+    expect(dated(kept("past_due"), failed, failed + GRACE_MS)).toEqual([]);
+    expect(dated(kept("past_due"), null, failed + READ_ONLY_SOON_MS)).toEqual([]);
+    expect(dated(kept("active"), failed, failed + READ_ONLY_SOON_MS)).toEqual([]);
+    expect(planDateMailsFor(kept("past_due"), new Date(failed).toISOString(), failed + READ_ONLY_SOON_MS)[0]!.key).toBe("read_only_soon:sub_1:2027-01-31T00:00:00.000Z");
+  });
+
+  it("the hourly step owes each once, sends it, and owes nothing for a closed workspace", async () => {
+    const t = await setup();
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(start);
+    const owe = () => owePlanDateMails({ store: t.store });
+    await t.set("trialing", { trialEnd: new Date(start + 10 * 86_400_000).toISOString() });
+    await t.run();
+    expect(await owe()).toBe(0);
+    vi.setSystemTime(start + 7 * 86_400_000 + 1000);
+    expect(await owe()).toBe(1);
+    expect(await owe()).toBe(0);
+    await t.run();
+    expect(t.sent.map((m) => m.kind)).toEqual(["trial_started", "charge_soon"]);
+    // The first charge fails. Five days later the second email is owed, once.
+    vi.setSystemTime(start + 10 * 86_400_000);
+    await t.set("past_due");
+    await t.run();
+    expect(await owe()).toBe(0);
+    vi.setSystemTime(start + 15 * 86_400_000);
+    expect(await owe()).toBe(1);
+    expect(await owe()).toBe(0);
+    await t.run();
+    expect(t.sent.map((m) => m.kind)).toEqual(["trial_started", "charge_soon", "payment_failed", "read_only_soon"]);
+    // Paid, and the next month fails: its own email, from that month's failure.
+    await t.set("active");
+    vi.setSystemTime(start + 40 * 86_400_000);
+    await t.set("past_due", { currentPeriodEnd: "2027-03-31T00:00:00.000Z" });
+    await t.run();
+    vi.setSystemTime(start + 45 * 86_400_000 - 1000);
+    expect(await owe()).toBe(0);
+    vi.setSystemTime(start + 45 * 86_400_000 + 1000);
+    expect(await owe()).toBe(1);
+    expect(await owe()).toBe(0);
+    await t.run();
+    expect(t.sent.map((m) => m.kind).slice(4)).toEqual(["payment_failed", "read_only_soon"]);
+    expect(t.sent.at(-1)!.facts.readOnlyOn).toBe(new Date(start + 47 * 86_400_000).toISOString());
+    // A third unpaid month of a workspace that is then closed owes none.
+    await t.set("active");
+    vi.setSystemTime(start + 70 * 86_400_000);
+    await t.set("past_due", { currentPeriodEnd: "2027-04-30T00:00:00.000Z" });
+    vi.setSystemTime(start + 75 * 86_400_000 + 1000);
+    expect((await t.store.closeOrg(t.org.id, "owner", "fizz")).ok).toBe(true);
+    expect(await owe()).toBe(0);
+  });
+});
+
 describe("the words of the emails about a plan", () => {
   const base = { to: "o@example.test", workspaceName: "Fizz <b>", link: "https://app.example.test" };
   it("names the plan, the day and the price, and escapes the name", () => {
@@ -173,7 +267,15 @@ describe("the words of the emails about a plan", () => {
     expect(renderPlanMail({ ...base, kind: "plan_changed", facts: { plan: "agency", extraBrands: 0 } }).text).toContain("Agency plan: US$299 a month");
     expect(renderPlanMail({ ...base, kind: "payment_failed", facts: { plan: "solo" } }).text).toContain("in 7 days");
     expect(renderPlanMail({ ...base, kind: "dispute_opened", facts: {} }).text).toContain("read-only");
-    for (const kind of ["trial_started", "payment_failed", "plan_changed", "dispute_opened"] as const) {
+    const soon = renderPlanMail({ ...base, kind: "charge_soon", facts: { plan: "team", extraBrands: 1, trialEnd: "2027-01-31T00:00:00.000Z" } });
+    expect(soon.subject).toBe("Your free trial on Papa. ends on 31 January 2027");
+    expect(soon.text).toContain("Team plan with 1 extra brand: US$154, plus tax where it applies");
+    expect(soon.text).toContain("cancel before that day");
+    const readOnly = renderPlanMail({ ...base, kind: "read_only_soon", facts: { plan: "solo", readOnlyOn: "2027-02-07T09:00:00.000Z" } });
+    expect(readOnly.subject).toBe("Your Papa. workspace becomes read-only on 7 February 2027");
+    expect(readOnly.text).toContain("If it is not paid by 7 February 2027, the workspace becomes read-only");
+    expect(readOnly.text).not.toContain("2 days");
+    for (const kind of ["trial_started", "payment_failed", "plan_changed", "dispute_opened", "charge_soon", "read_only_soon"] as const) {
       expect(renderPlanMail({ ...base, kind, facts: { plan: "solo", trialEnd: "2027-01-31T00:00:00.000Z" } }).text).toContain(base.link);
     }
   });
@@ -186,5 +288,16 @@ describe("the words of the emails about a plan", () => {
     expect(file).toContain("REVOKE ALL ON plan_mail FROM papa_app");
     expect(file.match(/GRANT[^;]*ON plan_mail[^;]*;/g)).toEqual(["GRANT SELECT, INSERT, UPDATE ON plan_mail TO papa_app;"]);
     expect(file).toContain("AND sent_at IS NULL");
+  });
+
+  it("the migration for the emails by date shows the step only trials about to end and open payments, and gives no write", () => {
+    const file = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "../db/migrations/0030_plan_date_mail.sql"), "utf8");
+    expect(file).toMatch(/CREATE POLICY org_billing_plan_date_read ON org_billing\s+FOR SELECT/);
+    expect(file).toContain("current_setting('app.plan_mail', true) = 'on'");
+    expect(file).toContain("status = 'past_due'");
+    expect(file).toContain("trial_end <= now() + interval '3 days'");
+    expect(file).toContain("status = 'trialing' AND cancel_at_period_end = false");
+    expect(file).toContain("'charge_soon', 'read_only_soon'");
+    expect(file).not.toMatch(/GRANT|FOR (ALL|INSERT|UPDATE|DELETE)/);
   });
 });

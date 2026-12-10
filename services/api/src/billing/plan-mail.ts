@@ -24,6 +24,62 @@ export function planMailsFor(before: OrgBillingRecord | null, after: OrgBillingI
   return mails;
 }
 
+const DAY_MS = 86_400_000;
+export const PLAN_DATE_BUDGET_MS = 8_000;
+/** The email before the first charge goes out when the free trial has this long left, or less. */
+export const CHARGE_SOON_MS = 3 * DAY_MS;
+/** A plan with an open payment is on for 7 days. The email goes out from day 5: 2 days before read-only. */
+export const GRACE_MS = 7 * DAY_MS;
+export const READ_ONLY_SOON_MS = 5 * DAY_MS;
+
+/**
+ * The emails a plan owes by date, from the plan as it is kept. `failedAt` is the moment the newest "payment
+ * failed" email was owed: Papa. keeps no other date for an open payment. Each trial owes one email before its
+ * first charge, and each unpaid month one before read-only. A trial set to end owes none: it has no charge.
+ */
+export function planDateMailsFor(billing: OrgBillingRecord, failedAt: string | null, now: number): PlanMailDraft[] {
+  const sub = billing.stripeSubscriptionId;
+  if (billing.status === "trialing" && billing.trialEnd && !billing.cancelAtPeriodEnd) {
+    const left = Date.parse(billing.trialEnd) - now;
+    if (left > 0 && left <= CHARGE_SOON_MS) {
+      return [{ kind: "charge_soon", key: `charge_soon:${sub}`, facts: { plan: billing.plan, extraBrands: billing.extraBrands, trialEnd: billing.trialEnd } }];
+    }
+  }
+  if (billing.status === "past_due" && failedAt) {
+    const since = now - Date.parse(failedAt);
+    if (since >= READ_ONLY_SOON_MS && since < GRACE_MS) {
+      return [{ kind: "read_only_soon", key: `read_only_soon:${sub}:${billing.currentPeriodEnd}`, facts: { plan: billing.plan, readOnlyOn: new Date(Date.parse(failedAt) + GRACE_MS).toISOString() } }];
+    }
+  }
+  return [];
+}
+
+/**
+ * Keeps the emails by date that are owed now. The hourly step runs it before it sends. A workspace it cannot
+ * read does not stop the others, and it stops by the clock so the sending keeps its time: the next hour asks
+ * again. Answers how many were new.
+ */
+export async function owePlanDateMails(deps: { store: Pick<PapaStore, "listPlanDateOrgs" | "owePlanDateMails">; now?: () => number; budgetMs?: number; random?: () => number }): Promise<number> {
+  const now = deps.now ?? Date.now;
+  const until = now() + (deps.budgetMs ?? PLAN_DATE_BUDGET_MS);
+  let owed = 0;
+  let failed = 0;
+  const orgs = await deps.store.listPlanDateOrgs();
+  // Each run starts at another workspace, so one that stops by the clock does not leave the same ones out.
+  const first = orgs.length ? Math.floor((deps.random ?? Math.random)() * orgs.length) : 0;
+  for (const orgId of [...orgs.slice(first), ...orgs.slice(0, first)]) {
+    if (now() >= until) break;
+    try {
+      owed += await deps.store.owePlanDateMails(orgId, (billing, failedAt) => planDateMailsFor(billing, failedAt, now()));
+    } catch (error) {
+      failed += 1;
+      console.error(`plan_date_mail_failed ${orgId} ${error instanceof Error ? error.name : "unknown"}`);
+    }
+  }
+  if (failed) console.error(`plan_date_mails_failed ${failed}`);
+  return owed;
+}
+
 export interface PlanMailDeps {
   store: Pick<PapaStore, "listPlanMailsDue" | "claimPlanMail" | "releasePlanMail" | "markPlanMailSent">;
   send: PlanMailer;

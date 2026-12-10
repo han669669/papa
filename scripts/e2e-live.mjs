@@ -1273,6 +1273,57 @@ try {
     }
   });
 
+  await step("billing: the Owner gets an email 3 days before the first charge of a trial, and one 2 days before an open payment makes the workspace read-only, each once", async () => {
+    if (STACK !== "PapaDevStack") return { skipped: "sandbox only" };
+    const fn = outputs.ApiFunctionName;
+    const run = () => {
+      const out = path.join(tmpdir(), `papa-e2e-plan-date-mail-${process.pid}.json`);
+      try {
+        const res = aws("lambda", "invoke", "--function-name", fn, "--cli-binary-format", "raw-in-base64-out", "--payload", JSON.stringify({ planMail: true }), out);
+        expect(!res.FunctionError, `the hourly step for the emails about a plan failed: ${res.FunctionError}`);
+      } finally {
+        rmSync(out, { force: true });
+      }
+    };
+    const asOrg = (statement, more = []) => inDb("app.org_id", orgId, statement, [["org", orgId], ...more]);
+    const before = asOrg("SELECT status, COALESCE(trial_end::text, ''), cancel_at_period_end::text FROM org_billing WHERE org_id = :org::uuid")[0]?.map((f) => f.stringValue);
+    expect(before, "the workspace has no plan on record");
+    const rows = (kind) => asOrg("SELECT COALESCE(sent_at::text, '') FROM plan_mail WHERE org_id = :org::uuid AND kind = :kind", [["kind", kind]]).map((r) => r[0].stringValue);
+    const read = async (kind, subject, parts) => {
+      expect(rows(kind).length === 1 && rows(kind)[0] !== "", `the "${kind}" email: ${rows(kind).length} owed, ${rows(kind).filter(Boolean).length} sent`);
+      const mail = await inbox.next(email, PAPA_SENDER, (s) => subject(s), 180);
+      if (inbox.mode !== "agentmail") return inbox.fellBack(`"${kind}" email`);
+      expect(mail, `the "${kind}" email did not reach the Owner's mailbox in 180 seconds${inbox.lastFault ? ` (the mailbox service: ${inbox.lastFault})` : ""}`);
+      expect([...parts, new URL(outputs.WebPublicUrl ?? WEB).origin].every((part) => mail.text.includes(part)), `the "${kind}" email lacks a fact or the link to the app`);
+      inbox.fromMail(`"${kind}" email`);
+    };
+    try {
+      // A trial with 4 days left owes nothing; with 2 days left it owes the email, and a second run owes no second.
+      asOrg("UPDATE org_billing SET status = 'trialing', cancel_at_period_end = false, trial_end = now() + interval '4 days' WHERE org_id = :org::uuid");
+      run();
+      expect(rows("charge_soon").length === 0, "a trial with 4 days left owed the email before the first charge");
+      asOrg("UPDATE org_billing SET trial_end = now() + interval '2 days' WHERE org_id = :org::uuid");
+      run();
+      run();
+      await read("charge_soon", (s) => s.startsWith("Your free trial on Papa. ends on "), ["plus tax where it applies", "cancel before that day"]);
+      // An open payment. Papa. counts from the moment the newest "payment failed" email was owed: 4 days owe
+      // nothing, 6 days the email. The row stays; the clean-up removes it with the workspace.
+      asOrg("INSERT INTO plan_mail (org_id, kind, key, facts, created_at, sent_at) VALUES (:org::uuid, 'payment_failed', 'payment_failed:e2e', '{}'::jsonb, now() + interval '1 minute' - interval '4 days', now()) ON CONFLICT (org_id, key) DO UPDATE SET created_at = EXCLUDED.created_at");
+      asOrg("UPDATE org_billing SET status = 'past_due', trial_end = NULL WHERE org_id = :org::uuid");
+      run();
+      expect(rows("read_only_soon").length === 0, "an open payment of 4 days owed the email before read-only");
+      asOrg("UPDATE plan_mail SET created_at = now() - interval '6 days' WHERE org_id = :org::uuid AND key = 'payment_failed:e2e'");
+      run();
+      run();
+      await read("read_only_soon", (s) => s.startsWith("Your Papa. workspace becomes read-only on "), ["If it is not paid by ", "the workspace becomes read-only"]);
+    } finally {
+      asOrg(
+        "UPDATE org_billing SET status = :status, trial_end = NULLIF(:trialEnd, '')::timestamptz, cancel_at_period_end = :ends::boolean WHERE org_id = :org::uuid",
+        [["status", before[0]], ["trialEnd", before[1]], ["ends", before[2]]],
+      );
+    }
+  });
+
   await step("billing: a read-only workspace is kept 90 days: its Owner gets an email on day 60 and day 83, a dispute stops the days, and after day 90 it is deleted and can be restored", async () => {
     if (STACK !== "PapaDevStack") return { skipped: "sandbox only" };
     const fn = outputs.ApiFunctionName;

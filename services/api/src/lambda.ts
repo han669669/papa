@@ -17,7 +17,7 @@ import { createStripeDisputeReader, createStripeSubscriptionReader, createStripe
 import { createSesFirstDraftsMailer, createSesInviteMailer, createSesMfaMailer, createSesPlanMailer, createSesReadOnlyMailer } from "./providers/mail.js";
 import { isTrialMailEvent, sendFirstDraftsMails } from "./billing/trial-mail.js";
 import { isReadOnlyKeepEvent, keepReadOnlyWorkspaces } from "./billing/keep.js";
-import { isPlanMailEvent, sendPlanMails } from "./billing/plan-mail.js";
+import { isPlanMailEvent, owePlanDateMails, sendPlanMails } from "./billing/plan-mail.js";
 import { createDataApiDb } from "./db/rls.js";
 import { createAwsKmsVault } from "./security/kms-vault.js";
 import { PgPapaStore } from "./store/repository.js";
@@ -246,8 +246,14 @@ const http = handle(app);
 export const handler: typeof http = async (event, context) => {
   if (isPlanMailEvent(event)) {
     if (!planMails) throw new Error("No database or no mail is set for the emails about a plan.");
+    // First the emails by date that are owed by now, then all that are owed go out.
+    // A fault there does not stop the sending: the next hour asks again.
+    const owed = await owePlanDateMails({ store: store! }).catch((error) => {
+      console.error(`plan_date_mails_failed ${error instanceof Error ? error.name : "unknown"}`);
+      return 0;
+    });
     const { sent, left } = await planMails();
-    console.log(`plan_mails_sent ${sent} left ${left}`);
+    console.log(`plan_mails_sent ${sent} left ${left} owed_by_date ${owed}`);
     return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
   }
   if (isTrialMailEvent(event)) {
