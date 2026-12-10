@@ -57,6 +57,7 @@ import {
 } from "./auth/mfa.js";
 import { appLinkOf, appOfRequest, mountOAuthLayer, type OAuthLayerConfig } from "./auth/oauth.js";
 import { changePlan, MAX_EXTRA_BRANDS, previewPlanChange, undoPlanChange, type Target } from "./billing/change.js";
+import { endPlanOnDelete, endPlanOnRemoval, keepPlanOnRestore, undoPlanEndOnDelete } from "./billing/closed.js";
 import { openPortal, PLANS, publicBilling, startCheckout, type BillingConfig, type Plan } from "./billing/checkout.js";
 import { DISPUTE_MESSAGE, VIEW_ONLY_MESSAGE, hasNoPlanYet, hasOpenDispute, planHasEnded, hasTrialLeft, NO_PLAN_MESSAGE } from "./billing/lock.js";
 import { BRAND_HOLD_MESSAGE, BrandLimitError, brandLimitMessage, brandLimitOf, brandRefOf, briefLimitOf, type BrandRef } from "./billing/limits.js";
@@ -1701,8 +1702,34 @@ export function createApp(config: AppConfig) {
     await requireSecondStep(member, user.sub, c.req.header("x-papa-device"));
     const parsed = DeleteOrgInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    // The plan is set to end with the paid month before the workspace closes: a workspace that is closed with a
+    // plan that goes on would be charged for nothing. So the name is checked here first, as the store checks it.
+    const planEnd = config.billing?.end ? { store: store!, end: config.billing.end, stripe: config.billing.stripe } : null;
+    let planEndSet = false;
+    if (planEnd) {
+      const slug = (await store!.listUserOrgs(user.sub)).find((org) => org.id === member.orgId)?.slug;
+      if (slug !== parsed.data.confirmSlug) return c.json({ error: "confirm_slug_mismatch", message: "confirmSlug does not match organisation slug." }, 400);
+      let ended;
+      try {
+        ended = await endPlanOnDelete(planEnd, member.orgId);
+      } catch (err) {
+        console.error("stripe_plan_end_failed", "delete", err instanceof Error ? err.name : "unknown");
+        return c.json({ error: "try_again", message: "Stripe did not answer, so the workspace is not deleted. Try again." }, 502);
+      }
+      if (ended === "checkout_in_progress") {
+        return c.json({ error: "checkout_in_progress", message: "A purchase for this workspace is being finished. Try again in a minute." }, 409);
+      }
+      planEndSet = ended === "set";
+    }
     // Closed, not removed: the workspace and its files are kept for 30 days, and an Owner can open it again.
-    const res = await store!.closeOrg(member.orgId, user.sub, parsed.data.confirmSlug);
+    const res = await store!.closeOrg(member.orgId, user.sub, parsed.data.confirmSlug).catch(async (err: unknown) => {
+      if (planEnd && planEndSet) await undoPlanEndOnDelete(planEnd, member.orgId).catch(() => {});
+      throw err;
+    });
+    // Not deleted after all: the plan carries on as before.
+    if (!res.ok && planEnd && planEndSet) {
+      await undoPlanEndOnDelete(planEnd, member.orgId).catch((err: unknown) => console.error("stripe_plan_end_failed", "undo", err instanceof Error ? err.name : "unknown"));
+    }
     if (!res.ok && res.reason === "forbidden") return c.json({ error: "forbidden" }, 403);
     if (!res.ok) return c.json({ error: "confirm_slug_mismatch", message: res.reason }, 400);
     return c.json({ ok: true, closedOrgId: member.orgId, removeAfter: res.removeAfter });
@@ -1715,7 +1742,10 @@ export function createApp(config: AppConfig) {
     if (!store || !UUID_RE.test(orgId)) return c.json({ error: "forbidden" }, 403);
     // The store checks that this person is an Owner of this closed workspace. Any other case reads the same.
     if (!(await store.restoreOrg(orgId, user.sub))) return c.json({ error: "forbidden" }, 403);
-    return c.json({ ok: true, restoredOrgId: orgId });
+    // The plan carries on when its paid month is not over. `plan` says how it stands; not there with no plan to keep.
+    const billing = config.billing?.end ? await store.getOrgBilling(orgId).catch(() => null) : null;
+    const plan = billing && config.billing?.end ? await keepPlanOnRestore({ store, end: config.billing.end }, orgId) : undefined;
+    return c.json({ ok: true, restoredOrgId: orgId, ...(plan ? { plan } : {}) });
   });
 
   // Removes a closed workspace for good, before its 30 days end.
@@ -1724,10 +1754,21 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const orgId = c.req.param("orgId");
     if (!store || !UUID_RE.test(orgId)) return c.json({ error: "forbidden" }, 403);
-    if (!(await store.listClosedOrgs(user.sub)).some((org) => org.id === orgId)) return c.json({ error: "forbidden" }, 403);
+    const closed = (await store.listClosedOrgs(user.sub)).find((org) => org.id === orgId);
+    if (!closed) return c.json({ error: "forbidden" }, 403);
     await requireSecondStep({ role: "owner" }, user.sub, c.req.header("x-papa-device"));
     const parsed = DeleteOrgInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    // The plan ends now, before the workspace goes: its records are what names the plan.
+    if (config.billing?.end) {
+      if (closed.slug !== parsed.data.confirmSlug) return c.json({ error: "confirm_slug_mismatch", message: "confirmSlug does not match organisation slug." }, 400);
+      try {
+        await endPlanOnRemoval({ store, end: config.billing.end }, orgId);
+      } catch (err) {
+        console.error("stripe_plan_end_failed", "removal", err instanceof Error ? err.name : "unknown");
+        return c.json({ error: "try_again", message: "Stripe did not answer, so the workspace is not removed. Try again." }, 502);
+      }
+    }
     const mediaKeys = config.exportStorage ? await store.collectOrgMediaKeys(orgId) : [];
     const res = await store.deleteOrg(orgId, user.sub, parsed.data.confirmSlug);
     if (!res.ok && res.reason === "forbidden") return c.json({ error: "forbidden" }, 403);

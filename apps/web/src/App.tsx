@@ -4139,7 +4139,7 @@ export function App() {
                         <p className="text-[13px] text-muted-foreground" role={deleteNote || deleteAsked ? "status" : undefined}>
                           {deleteNote ??
                             (deleteAsked
-                              ? "People, AI apps and review links lose access now. Provider keys are removed now."
+                              ? "People, AI apps and review links lose access now. Provider keys are removed now. A paid plan ends with the month already paid."
                               : "Every brand, ad, photo and export in it.")}
                         </p>
                       </div>

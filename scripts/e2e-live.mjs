@@ -1708,7 +1708,7 @@ try {
   // Asks the API function for the daily removal, as the schedule does. Set by the step that proves the schedule.
   let removal;
 
-  await step("delete: a deleted workspace closes for the web, an AI app and a review link, an Owner restores it, and one closed for 31 days is removed for good", async () => {
+  await step("delete: a deleted workspace closes for the web, an AI app and a review link, an Owner restores it, and one closed for 31 days is removed for good; its plan ends with the paid month, carries on after a restore, and ends at once on the removal", async () => {
     const brief = await post("/batches", { brandId, productId, campaignId, treatment: "wild", title: "E2E deleted workspace", prompt: "A bottle on wet black stone" });
     expect(brief.status === 201, `brief -> ${brief.status}`);
     const share = await post("/shares", { batchId: brief.json.batch.id, label: "E2E deleted workspace", canApprove: false });
@@ -1768,14 +1768,59 @@ try {
     const gone = (await made.json()).org.id;
     const lateSlug = `e2e-late-${Date.now().toString(36)}`;
     let late;
+    // The plan of a deleted workspace, proved at Stripe's sandbox: null where there is no sandbox.
+    let paid = null;
     try {
+      if (STACK === "PapaDevStack") {
+        const key = aws("secretsmanager", "get-secret-value", "--secret-id", "STRIPE_PAPA_SANDBOX_SECRET_KEY").SecretString.trim();
+        expect(key.startsWith("sk_test_"), "the key is not a sandbox key");
+        const stripe = async (method, at, form) => {
+          const res = await fetch(`https://api.stripe.com/v1/${at}`, {
+            method,
+            headers: { authorization: `Bearer ${key}`, ...(form ? { "content-type": "application/x-www-form-urlencoded" } : {}) },
+            body: form ? new URLSearchParams(form).toString() : undefined,
+          });
+          return { http: res.status, ...(await res.json()) };
+        };
+        paid = { stripe };
+        paid.customer = (await stripe("POST", "customers", { name: "Papa. live test", "metadata[papa_e2e]": "deleted workspace", "metadata[papa_org_id]": gone })).id;
+        expect(paid.customer, "Stripe made no customer");
+        const card = await stripe("POST", "payment_methods/pm_card_visa/attach", { customer: paid.customer });
+        const price = (await stripe("GET", "prices?lookup_keys[]=papa_solo_monthly_usd&active=true")).data?.[0];
+        const sub = await stripe("POST", "subscriptions", { customer: paid.customer, "items[0][price]": price?.id, default_payment_method: card.id, "metadata[papa_org_id]": gone });
+        expect(sub.http === 200 && sub.status === "active", `the plan of the second workspace gave ${sub.http} ${sub.status}`);
+        paid.sub = sub.id;
+        paid.read = async () => {
+          const now = await stripe("GET", `subscriptions/${sub.id}`);
+          return `${now.status} ${now.cancel_at_period_end ? "ends" : "goes on"} ${now.metadata?.papa_ended_by_delete === "1" ? "marked" : "no mark"}`;
+        };
+        // Stripe's message brings the plan to a11-dev: only then does a delete know of it.
+        let plan = null;
+        const until = Date.now() + 90_000;
+        while (Date.now() < until && plan?.status !== "active") {
+          await new Promise((r) => setTimeout(r, 3000));
+          plan = (await (await rest(webToken, `/v1/orgs/${gone}/billing`)).json()).billing;
+        }
+        expect(plan?.status === "active", `the plan of the second workspace is ${plan?.status ?? "not there"} after 90 seconds`);
+
+        // Deleted: the plan is on until the paid month ends, and no longer. Restored: it carries on.
+        expect((await del(gone, slug)).status === 200, "the second workspace with a plan was not deleted");
+        expect((await paid.read()) === "active ends marked", `after the delete the plan at Stripe is: ${await paid.read()}`);
+        const back = await rest(webToken, `/v1/orgs/${gone}/restore`, { method: "POST" });
+        const backPlan = (await back.json()).plan;
+        expect(back.status === 200 && backPlan === "carries_on", `the restore gave ${back.status} with the plan ${backPlan}`);
+        expect((await paid.read()) === "active goes on no mark", `after the restore the plan at Stripe is: ${await paid.read()}`);
+      }
       expect((await del(gone, slug)).status === 200, "the second workspace was not deleted");
+      if (paid) expect((await paid.read()) === "active ends marked", `after the second delete the plan at Stripe is: ${await paid.read()}`);
       removal();
       expect((await lists()).closed.some((o) => o.id === gone), "the removal took a workspace deleted a moment ago");
       inDb("app.org_id", gone, "UPDATE organisations SET closed_at = now() - interval '31 days' WHERE id = :org::uuid", [["org", gone]]);
       removal();
       const after = await lists();
       expect(!after.closed.some((o) => o.id === gone), "a workspace deleted 31 days ago is still there");
+      // Removed for good: the plan ended at once, before the records went.
+      if (paid) expect((await paid.read()).startsWith("canceled"), `after the removal the plan at Stripe is: ${await paid.read()}`);
       expect(after.orgs.some((o) => o.id === orgId), "the removal took the open workspace");
       expect((await rest(webToken, `/v1/orgs/${gone}/restore`, { method: "POST" })).status === 403, "a removed workspace was restored");
 
@@ -1786,6 +1831,8 @@ try {
       expect((await rest(webToken, `/v1/orgs/${late}/restore`, { method: "POST" })).status === 403, "a workspace deleted 31 days ago was restored");
       expect((await del(late, lateSlug, "/closed")).status === 200, "the third workspace was not removed");
     } finally {
+      // Stripe ends every plan of a customer that is deleted: no test plan is left to charge the test card.
+      if (paid?.customer) await paid.stripe("DELETE", `customers/${paid.customer}`).catch(() => {});
       // A fault above must not leave the second workspace behind: remove it now, open or closed.
       const left = await lists();
       for (const [id, itsSlug] of [[gone, slug], [late, lateSlug]]) {
