@@ -1032,6 +1032,8 @@ export interface PapaStore {
   getOrgBilling(orgId: string): Promise<OrgBillingRecord | null>;
   /** The free plan the owner of Papa. gave this workspace by hand, or null. Nothing in the app can set it. */
   getHousePlan(orgId: string): Promise<HousePlan | null>;
+  /** True when the workspace has or ever had that free plan. Such a workspace gets no 30-day free trial. */
+  hadHousePlan(orgId: string): Promise<boolean>;
   /**
    * Keeps the card of a subscription that has or had a free trial. "repeat" when another subscription had a
    * trial with this card before, on any workspace. The answer for one subscription never changes, and of two
@@ -2512,17 +2514,21 @@ export class MemoryPapaStore implements PapaStore {
   }
 
   private housePlans = new Map<string, HousePlan>();
-  private hadHousePlan = new Set<string>();
+  private hadHousePlans = new Set<string>();
 
   async getHousePlan(orgId: string): Promise<HousePlan | null> {
     return this.housePlans.get(orgId) ?? null;
+  }
+
+  async hadHousePlan(orgId: string): Promise<boolean> {
+    return this.hadHousePlans.has(orgId);
   }
 
   /** For tests: what `scripts/house-plan.mjs` does in the database. The Store has no such method. */
   setHousePlanByHand(orgId: string, plan: HousePlan | null) {
     if (plan) {
       this.housePlans.set(orgId, plan);
-      this.hadHousePlan.add(orgId);
+      this.hadHousePlans.add(orgId);
     } else this.housePlans.delete(orgId);
   }
 
@@ -2545,7 +2551,7 @@ export class MemoryPapaStore implements PapaStore {
     const before = this.billingLocks.get(orgId) ?? Promise.resolve();
     const run = before.then(async () => {
       if (!this.orgs.has(orgId) || this.closedOrgs.has(orgId)) return null;
-      const out = await fn({ billing: this.billing.get(orgId) ?? null, setup: this.billingSetups.get(orgId) ?? null, house: this.housePlans.get(orgId) ?? null, hadHouse: this.hadHousePlan.has(orgId) });
+      const out = await fn({ billing: this.billing.get(orgId) ?? null, setup: this.billingSetups.get(orgId) ?? null, house: this.housePlans.get(orgId) ?? null, hadHouse: this.hadHousePlans.has(orgId) });
       if (out.setup && this.orgs.has(orgId)) this.billingSetups.set(orgId, out.setup);
       if (out.billing && this.orgs.has(orgId)) this.billing.set(orgId, { ...out.billing, pending: out.billing.pending ?? null, orgId, updatedAt: new Date().toISOString() });
       return out.answer;
@@ -2559,7 +2565,7 @@ export class MemoryPapaStore implements PapaStore {
     this.billing.delete(orgId);
     this.billingSetups.delete(orgId);
     this.housePlans.delete(orgId);
-    this.hadHousePlan.delete(orgId);
+    this.hadHousePlans.delete(orgId);
     for (const [id, bin] of this.bins) {
       if (bin.orgId === orgId) this.bins.delete(id);
     }
@@ -5055,6 +5061,13 @@ export class PgPapaStore implements PapaStore {
     return withTenantTx(this.db, orgId, async (tx) => {
       const [row] = await tx.select().from(orgHousePlan).where(eq(orgHousePlan.orgId, orgId)).limit(1);
       return row && !row.endedAt ? { plan: row.plan as HousePlan["plan"], brandLimit: row.brandLimit } : null;
+    });
+  }
+
+  async hadHousePlan(orgId: string): Promise<boolean> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const [row] = await tx.select({ orgId: orgHousePlan.orgId }).from(orgHousePlan).where(eq(orgHousePlan.orgId, orgId)).limit(1);
+      return Boolean(row);
     });
   }
 

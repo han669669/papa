@@ -90,6 +90,8 @@ const config: Parameters<typeof createApp>[0] = {
           change: createStripePlanChange(stripeSecret(stripeSecretKeyName), createStripeSubscriptionReader(stripeSecret(stripeSecretKeyName))),
         }
       : undefined,
+  // The lock for a workspace that never had a plan. Off unless the stack says so.
+  billingLock: process.env.BILLING_LOCK === "on",
   stripe:
     stripeSecretKeyName && stripeWebhookSecretName
       ? {
