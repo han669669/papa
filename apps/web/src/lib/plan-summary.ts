@@ -71,9 +71,14 @@ export function brandPickWords(room: BrandRoom): { title: string; line: string }
 }
 
 /** What a person is told when a change is refused because of the brands of the plan. */
+/** What the people of a workspace are told when its plan ended. A client is never shown this. */
+export const READ_ONLY_NOTE = "This workspace's plan has ended, so it is read-only. You can see, download and delete your work. The Owner can start a plan in Settings.";
+
 export const BRAND_HOLD_NOTES: Record<string, string> = {
   brands_over_limit: "This workspace has more brands than its plan has room for. Nothing new can be made until the Owner picks which brands stay, in Settings.",
   brand_paused: "This brand is paused: the plan has no room for it. The Owner can open it again in Settings.",
+  plan_ended: READ_ONLY_NOTE,
+  view_only: "This workspace is for viewing only.",
 };
 
 /** How many briefs have an image being made at this moment, and how many the plan makes at a time (null: no plan sets a number). */
@@ -123,7 +128,8 @@ export function planSummary(billing: PlanState, isOwner: boolean): { name: strin
   const ended = ENDED.has(billing.status);
   const needsCard = FAILED.has(billing.status);
   let state: string;
-  if (ended) state = "This plan has ended.";
+  // A plan that was on: the workspace is read-only. A first payment that never went through was never a plan.
+  if (ended) state = billing.status === "canceled" ? "This plan has ended. The workspace is read-only: you can see, download and delete your work." : "This plan has ended.";
   // Only the Owner can act on the card, so only the Owner is told to.
   else if (needsCard) state = isOwner ? "The last payment did not go through. Update your card." : "The last payment did not go through. The Owner can update the card.";
   else if (billing.status === "trialing") {

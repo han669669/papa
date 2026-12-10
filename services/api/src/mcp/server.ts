@@ -87,8 +87,11 @@ export interface McpContext {
   actorRole?: OrgRole;
   grantId: string;
   scopeMode: string;
-  /** The workspace never had a plan: the app can read, and each change is refused with the words for that. */
-  noPlan?: boolean;
+  /**
+   * "none": the workspace never had a plan; the app can read. "ended": its plan ended and it is read-only; the
+   * app can read, download and take away. Each other change is refused with the words for that.
+   */
+  planGap?: "none" | "ended" | null;
   store?: PapaStore;
   deleteMediaKeys?: (keys: string[]) => Promise<void>;
   /** The same production steps the web routes run. */
@@ -712,7 +715,8 @@ export async function handleMcpMessage(
 
     const isReadOnly = ctx.scopeMode === "read_only";
     // A workspace that never had a plan: only the tools named as reads run, so a tool added later is locked from its first day.
-    if (ctx.noPlan && !NO_PLAN_READS.has(name)) return toolError(id, "forbidden", NO_PLAN_MESSAGE);
+    // A workspace whose plan ended keeps a download and taking something away as well.
+    if (ctx.planGap && !NO_PLAN_READS.has(name) && !(ctx.planGap === "ended" && HOLD_FREE.has(name))) return toolError(id, "forbidden", NO_PLAN_MESSAGE);
     // More open brands than the plan has room for, or a paused brand: nothing new is made. A tool added later is held from its first day.
     if (!NO_PLAN_READS.has(name) && !HOLD_FREE.has(name)) {
       const ref = brandRefOf(args);

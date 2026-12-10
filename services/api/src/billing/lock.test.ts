@@ -107,7 +107,7 @@ describe("the lock for a workspace that never had a plan", () => {
 
   it("lets a locked workspace read, start Checkout and be deleted", async () => {
     const t = await setup();
-    expect(await (await t.call("GET", "/v1/orgs/:orgId/billing")).json()).toEqual({ billing: null, house: null, locked: true, trial: true, brands: { used: 0, limit: null, paused: 0 }, briefs: { making: 0, limit: null } });
+    expect(await (await t.call("GET", "/v1/orgs/:orgId/billing")).json()).toEqual({ billing: null, house: null, locked: true, readOnly: false, trial: true, brands: { used: 0, limit: null, paused: 0 }, briefs: { making: 0, limit: null } });
     expect((await t.call("GET", "/v1/orgs/:orgId/brands")).status).toBe(200);
     const buy = await t.call("POST", "/v1/orgs/:orgId/billing/checkout", "owner", { plan: "solo" });
     expect(await buy.json()).toEqual({ url: "https://checkout.stripe.test/cs_1" });
@@ -177,13 +177,13 @@ describe("the lock for a workspace that never had a plan", () => {
   it("lets an AI app read and refuses each change with the words for a workspace with no plan", async () => {
     const t = await setup();
     const tool = async (name: string, args: Record<string, unknown>, noPlan: boolean) => {
-      const ctx = { orgId: t.org.id, actorSub: "owner", actorRole: "owner" as const, grantId: "grant-1", scopeMode: "owner_equivalent", noPlan, store: t.store, production: { store: t.store } as unknown as ProductionDeps };
+      const ctx = { orgId: t.org.id, actorSub: "owner", actorRole: "owner" as const, grantId: "grant-1", scopeMode: "owner_equivalent", planGap: noPlan ? ("none" as const) : null, store: t.store, production: { store: t.store } as unknown as ProductionDeps };
       const res = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, ctx);
       return JSON.stringify(res.body);
     };
     expect(await tool("brands_list", {}, true)).toContain("brands");
     // Every tool the server lists: one that is not a read by its name is refused. A new tool is in this list too.
-    const listed = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/list" }, { orgId: t.org.id, actorSub: "owner", grantId: "grant-1", scopeMode: "owner_equivalent", noPlan: true, store: t.store });
+    const listed = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/list" }, { orgId: t.org.id, actorSub: "owner", grantId: "grant-1", scopeMode: "owner_equivalent", planGap: "none", store: t.store });
     const names = (listed.body as { result: { tools: Array<{ name: string }> } }).result.tools.map((x) => x.name);
     expect(names.length).toBeGreaterThan(30);
     const reads = /(_list|_status|_ping|_get|_url)$|^workspace_search$/;

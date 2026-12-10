@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { ApiRequestError, PapaApiClient, type LiveAuthConfig } from "@/lib/api-client";
+import { ApiRequestError, EMAIL_CODE_REQUIRED, PapaApiClient, type LiveAuthConfig } from "@/lib/api-client";
 import { RadioGroup, RadioItem } from "@/components/ui/radio-group";
 import {
   canChange,
@@ -140,6 +140,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
         {waits && <p className="mt-1 text-[13px] text-muted-foreground">{waits}</p>}
       </div>
       {!plan.ended && picker}
+      {isOwner && billing.status === "canceled" && <StartAgain {...props} />}
       {isOwner && billing.pending && <PendingChange {...props} pending={billing.pending} onBilling={changed} />}
       {isOwner && !billing.pending && canChange(billing) && <ChangePlan {...props} billing={billing} onBilling={changed} />}
       {isOwner ? (
@@ -154,6 +155,51 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
       ) : (
         <p className="text-[13px] text-muted-foreground">Only the Owner can change the plan or the card.</p>
       )}
+    </div>
+  );
+}
+
+const AGAIN: Array<{ plan: "solo" | "team" | "agency"; label: string }> = [
+  { plan: "solo", label: "Start Solo" },
+  { plan: "team", label: "Start Team" },
+  { plan: "agency", label: "Start Agency" },
+];
+
+/** The Owner of a workspace whose plan ended starts a new one at Stripe's Checkout. No free trial: it had a plan before. */
+function StartAgain(props: { config: LiveAuthConfig; accessToken: string; orgId: string }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+
+  async function start(plan: "solo" | "team" | "agency") {
+    if (busy) return;
+    setBusy(plan);
+    setNote(null);
+    try {
+      const { url } = await new PapaApiClient(props.config.apiUrl, props.accessToken).startCheckout(props.orgId, plan);
+      window.location.assign(url);
+    } catch (err) {
+      const code = err instanceof ApiRequestError ? err.code : undefined;
+      // The plan came in another tab: the workspace is open.
+      if (code === "plan_exists") return window.location.reload();
+      setNote(code === EMAIL_CODE_REQUIRED ? "Type the code from your email to go on." : code === "checkout_in_progress" ? "A payment for this workspace is being confirmed. Try again in a few minutes." : "Checkout did not open. Try again.");
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="rounded-2xl bg-card p-3.5">
+      <p className="text-[15px] font-medium">Start a plan again</p>
+      <p className="mt-1 text-[13px] text-muted-foreground">Solo US$49, Team US$129, Agency US$299 a month, plus tax. Your work is as you left it.</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {AGAIN.map((item) => (
+          <Button key={item.plan} variant={item.plan === "solo" ? "primary" : "secondary"} disabled={busy !== null} onClick={() => void start(item.plan)}>
+            {busy === item.plan ? "One moment" : item.label}
+          </Button>
+        ))}
+      </div>
+      <p className="mt-2 text-[13px] text-muted-foreground" role={note ? "alert" : undefined}>
+        {note ?? "Opens Stripe's Checkout."}
+      </p>
     </div>
   );
 }

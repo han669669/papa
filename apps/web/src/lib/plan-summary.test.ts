@@ -58,7 +58,7 @@ describe("planSummary", () => {
   it("an ended plan says so, with no date of a next payment", () => {
     for (const status of ["canceled", "incomplete_expired"]) {
       const s = of({ status });
-      expect(s.state, status).toBe("This plan has ended.");
+      expect(s.state, status).toBe(status === "canceled" ? "This plan has ended. The workspace is read-only: you can see, download and delete your work." : "This plan has ended.");
       expect(s.ended).toBe(true);
     }
   });

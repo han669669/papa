@@ -58,7 +58,7 @@ import {
 import { appLinkOf, appOfRequest, mountOAuthLayer, type OAuthLayerConfig } from "./auth/oauth.js";
 import { changePlan, MAX_EXTRA_BRANDS, previewPlanChange, undoPlanChange, type Target } from "./billing/change.js";
 import { openPortal, PLANS, publicBilling, startCheckout, type BillingConfig, type Plan } from "./billing/checkout.js";
-import { hasNoPlanYet, hasTrialLeft, NO_PLAN_MESSAGE } from "./billing/lock.js";
+import { VIEW_ONLY_MESSAGE, hasNoPlanYet, planHasEnded, hasTrialLeft, NO_PLAN_MESSAGE } from "./billing/lock.js";
 import { BRAND_HOLD_MESSAGE, BrandLimitError, brandLimitMessage, brandLimitOf, brandRefOf, briefLimitOf, type BrandRef } from "./billing/limits.js";
 import { handleStripeWebhook, type StripeWebhookConfig } from "./billing/stripe.js";
 import { handleMcpMessage } from "./mcp/server.js";
@@ -414,7 +414,7 @@ export function createApp(config: AppConfig) {
       actorRole: grant.role,
       grantId: grant.grantId,
       scopeMode: grant.scopeMode,
-      noPlan: await hasNoPlan(grant.orgId),
+      planGap: await planGap(grant.orgId),
       store,
       deleteMediaKeys: config.exportStorage
         ? (keys) => config.exportStorage!.deleteMediaKeys(keys)
@@ -468,8 +468,16 @@ export function createApp(config: AppConfig) {
     return hasNoPlanYet(billing, house);
   }
 
+  /** "none": never had a plan. "ended": paid before and has no plan now, so it is read-only. Null: open, or the lock is off. */
+  async function planGap(orgId: string): Promise<"none" | "ended" | null> {
+    if (!config.billingLock || !config.billing || !store) return null;
+    const [billing, house] = await Promise.all([store.getOrgBilling(orgId), store.getHousePlan(orgId)]);
+    return hasNoPlanYet(billing, house) ? "none" : planHasEnded(billing, house) ? "ended" : null;
+  }
+
   // The lock. A workspace that never had a plan can read, buy a plan and be deleted. Every other change is
   // refused here, before its route runs, so a new route is locked without a line of its own.
+  // A workspace whose plan ended is read-only: besides the above it can delete and download. Nothing else.
   app.use("/v1/orgs/:orgId/*", async (c, next) => {
     if (c.req.method === "GET" || c.req.method === "OPTIONS" || !config.billingLock || !config.billing) return next();
     const [, , , orgId = "", ...rest] = new URL(c.req.url).pathname.split("/");
@@ -481,8 +489,17 @@ export function createApp(config: AppConfig) {
     // A person who is not signed in or not in the workspace gets the route's own refusal.
     const user = await requireUser(c.req.header("authorization"));
     const member = user ? await requireOrgMember(orgId, user.sub) : null;
-    if (!member || !(await hasNoPlan(member.orgId))) return next();
-    return c.json({ error: "plan_required", message: NO_PLAN_MESSAGE }, 402);
+    const gap = member ? await planGap(member.orgId) : null;
+    if (!member || !gap) return next();
+    if (gap === "none") return c.json({ error: "plan_required", message: NO_PLAN_MESSAGE }, 402);
+    // Taking something away (a delete, or a review link switched off), and a download: an export, which
+    // changes nothing of the work.
+    const download = c.req.method === "POST" && first === "exports" && rest.length === 1;
+    const linkOff = c.req.method === "POST" && first === "shares" && rest.length === 3 && rest[2] === "revoke";
+    if (c.req.method === "DELETE" || download || linkOff) return next();
+    // A client is told nothing about money.
+    if (member.role === "client_reviewer") return c.json({ error: "view_only", message: VIEW_ONLY_MESSAGE }, 403);
+    return c.json({ error: "plan_ended", message: NO_PLAN_MESSAGE }, 402);
   });
 
   // The hold. A workspace with more open brands than its plan has room for makes nothing new until the Owner
@@ -1405,6 +1422,12 @@ export function createApp(config: AppConfig) {
   // The client names the image they saw by this value. The storage key itself never leaves the server.
   const imageVersion = (mediaKey: string) => createHash("sha256").update(mediaKey).digest("hex").slice(0, 32);
 
+  /** True when the workspace of the link is read-only: its plan ended. */
+  async function shareIsViewOnly(token: string): Promise<boolean> {
+    const orgId = await store!.getShareOrgId(token);
+    return orgId ? (await planGap(orgId)) === "ended" : false;
+  }
+
   app.get("/r/:token", async (c) => {
     c.header("Cache-Control", "no-store");
     c.header("Referrer-Policy", "no-referrer");
@@ -1413,6 +1436,8 @@ export function createApp(config: AppConfig) {
     if (!token) return c.json({ error: "not_found" }, 404);
     const view = await store.getPublicShareView(token);
     if (!view) return c.json({ error: "not_found" }, 404);
+    // Read-only: the client still sees the ads and cannot decide. No word about money.
+    if (view.canApprove && (await shareIsViewOnly(token))) view.canApprove = false;
     const storage = config.exportStorage;
     const creatives = await Promise.all(
       view.creatives.map(async ({ mediaKey, ...creative }) => {
@@ -1442,7 +1467,7 @@ export function createApp(config: AppConfig) {
     );
     if (!view) return c.json({ error: "not_found" }, 404);
     const viewOnly = () => c.json({ error: "view_only", message: "This link is for viewing only." }, 403);
-    if (!view.canApprove) return viewOnly();
+    if (!view.canApprove || (await shareIsViewOnly(token))) return viewOnly();
     const stale = () =>
       c.json({ error: "stale_image", message: "This image changed. Look at the new one, then decide." }, 409);
     if (!seen) return view.creatives.some((cr) => cr.id === creativeId) ? stale() : c.json({ error: "not_found" }, 404);
@@ -1511,13 +1536,15 @@ export function createApp(config: AppConfig) {
       store!.countBriefsInMaking(member.orgId),
     ]);
     const locked = Boolean(config.billingLock && config.billing) && hasNoPlanYet(billing, house);
+    // `readOnly`: the workspace paid before and has no plan now. It can see, download and delete.
+    const readOnly = Boolean(config.billingLock && config.billing) && planHasEnded(billing, house);
     // `trial`: Solo would start with its 30 days free, by the rule Checkout itself uses.
     // `brands`: how many are open, the number the plan has room for (null: no plan sets one), and how many
     // are paused. The number is worked out from the plan in this same answer, so the two never disagree.
     const brands = { used, limit: brandLimitOf(billing, house), paused };
     // `briefs`: how many have an image being made at this moment, and how many the plan makes at a time.
     const briefs = { making, limit: briefLimitOf(billing, house) };
-    return c.json({ billing: publicBilling(billing), house, locked, trial: hasTrialLeft(billing, hadHouse), brands, briefs });
+    return c.json({ billing: publicBilling(billing), house, locked, readOnly, trial: hasTrialLeft(billing, hadHouse), brands, briefs });
   });
 
   // The Owner's pick of the brands that stay open. Every other brand of the workspace is paused, never deleted.

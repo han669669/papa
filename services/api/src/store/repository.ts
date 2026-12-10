@@ -1038,6 +1038,8 @@ export interface PapaStore {
   ): Promise<{ share: ShareLinkRecord; rawToken: string } | null>;
   revokeShareLink(orgId: string, actorSub: string, shareId: string): Promise<ShareLinkRecord | null>;
   getPublicShareView(rawToken: string): Promise<PublicShareView | null>;
+  /** The workspace of a review link that is in force, or null. For the server only: it is never sent to the client. */
+  getShareOrgId(rawToken: string): Promise<string | null>;
   /** A decision made by the holder of an active review link, on a creative of the shared brief only. */
   setCreativeApprovalByShare(
     rawToken: string,
@@ -2283,6 +2285,14 @@ export class MemoryPapaStore implements PapaStore {
       createdAt: share.createdAt,
       revokedAt: share.revokedAt,
     };
+  }
+
+  async getShareOrgId(rawToken: string): Promise<string | null> {
+    const hash = hashShareToken(rawToken);
+    const share = this.sharesList.find(
+      (s) => !this.closedOrgs.has(s.orgId) && s.tokenHash === hash && s.status === "active" && new Date(s.expiresAt).getTime() > Date.now(),
+    );
+    return share?.orgId ?? null;
   }
 
   async getPublicShareView(rawToken: string): Promise<PublicShareView | null> {
@@ -4979,6 +4989,16 @@ export class PgPapaStore implements PapaStore {
         createdAt: row.createdAt.toISOString(),
         revokedAt: row.revokedAt ? row.revokedAt.toISOString() : null,
       };
+    });
+  }
+
+  async getShareOrgId(rawToken: string): Promise<string | null> {
+    const tokenHash = hashShareToken(rawToken);
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.share_token_hash', ${tokenHash}, true)`);
+      const [share] = await tx.select().from(shareLinks).where(eq(shareLinks.tokenHash, tokenHash)).limit(1);
+      if (!share || share.status !== "active" || share.expiresAt.getTime() <= Date.now()) return null;
+      return share.orgId;
     });
   }
 
