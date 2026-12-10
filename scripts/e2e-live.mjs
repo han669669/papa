@@ -1735,14 +1735,17 @@ try {
 
     // Restored: all three ways in work again, and Activity names both acts.
     const back = await post("/restore");
-    expect(back.status === 200, "the Owner could not restore the workspace");
-    // This workspace's plan was ended at Stripe by an earlier step, and its row was set to read "active" by hand.
-    // The restore asks Stripe and keeps what it says, so the workspace comes back read-only, not on the old copy.
-    expect(back.json.plan === "ended", `the restore of a workspace whose plan Stripe ended says: ${back.json.plan}`);
-    const ended = await post("/campaigns", { brandId, name: "E2E after an ended plan" });
-    expect(ended.status === 402 && ended.json.error === "plan_ended", `a restored workspace whose plan ended takes a change: ${ended.status}`);
-    // The row reads "active" again, as the read-only step left it, so the later steps can make things.
-    inDb("app.org_id", orgId, "UPDATE org_billing SET status = 'active', plan = 'agency' WHERE org_id = :org::uuid", [["org", orgId]]);
+    try {
+      expect(back.status === 200, "the Owner could not restore the workspace");
+      // This workspace's plan was ended at Stripe by an earlier step, and its row was set to read "active" by hand.
+      // The restore asks Stripe and keeps what it says, so the workspace comes back read-only, not on the old copy.
+      expect(back.json.plan === "ended", `the restore of a workspace whose plan Stripe ended says: ${back.json.plan}`);
+      const ended = await post("/campaigns", { brandId, name: "E2E after an ended plan" });
+      expect(ended.status === 402 && ended.json.error === "plan_ended", `a restored workspace whose plan ended takes a change: ${ended.status}`);
+    } finally {
+      // The row reads "active" again, as the read-only step left it, so the later steps can make things even when a check above fails.
+      inDb("app.org_id", orgId, "UPDATE org_billing SET status = 'active', plan = 'agency' WHERE org_id = :org::uuid", [["org", orgId]]);
+    }
     const open = await ways();
     expect(open === "200 200 200", `for a restored workspace, the web, the AI app and the review link answer ${open}`);
     const acts = (await get("/audit")).json.events.map((e) => e.action);
