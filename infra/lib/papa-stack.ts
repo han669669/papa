@@ -1014,6 +1014,13 @@ function handler(event) {
       metricNamespace: `Papa/${props.stage}`,
       metricName: "PlanCheckChanged",
     });
+    // The check logs this word once for a run that had a fault: Stripe or the database could not be read.
+    const planCheckFailed = new logs.MetricFilter(this, "PlanCheckFailedFilter", {
+      logGroup: apiLogGroup,
+      filterPattern: logs.FilterPattern.literal('"plan_check_run_failed"'),
+      metricNamespace: `Papa/${props.stage}`,
+      metricName: "PlanCheckFailed",
+    });
     // The route for Stripe's messages logs this word when it could not handle one; Stripe then sends it again.
     const stripeMessageFailed = new logs.MetricFilter(this, "StripeMessageFailedFilter", {
       logGroup: apiLogGroup,
@@ -1107,12 +1114,12 @@ function handler(event) {
     alarmTopic.addSubscription(
       new snsSubscriptions.EmailSubscription(ssm.StringParameter.valueForStringParameter(this, ALARM_EMAIL_PARAMETER)),
     );
-    const alarm = (id: string, description: string, metric: cloudwatch.IMetric, threshold = 1) => {
+    const alarm = (id: string, description: string, metric: cloudwatch.IMetric, threshold = 1, periods = 1) => {
       new cloudwatch.Alarm(this, id, {
         alarmDescription: description,
         metric,
         threshold,
-        evaluationPeriods: 1,
+        evaluationPeriods: periods,
         comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
         treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
       }).addAlarmAction(new cloudwatchActions.SnsAction(alarmTopic));
@@ -1143,8 +1150,15 @@ function handler(event) {
     );
     alarm(
       "PlanCheckChangedAlarm",
-      "The check against Stripe had to correct a plan: a message from Stripe did not arrive, or arrived late.",
+      "The check against Stripe had to correct a plan (a message from Stripe did not arrive, or arrived late), or Stripe no longer has a subscription that Papa. keeps.",
       planCheckChanged.metric({ period: Duration.hours(1), statistic: "Sum" }),
+    );
+    alarm(
+      "PlanCheckFailedAlarm",
+      "The check against Stripe had a fault in each of its last 3 hourly runs.",
+      planCheckFailed.metric({ period: Duration.hours(1), statistic: "Sum" }),
+      1,
+      3,
     );
     alarm(
       "StripeMessageFailedAlarm",

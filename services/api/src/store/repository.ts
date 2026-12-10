@@ -1145,8 +1145,9 @@ export interface PapaStore {
   ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace">;
   /**
    * The plans the check against Stripe is due for, of every workspace, the one checked longest ago first:
-   * never checked or last checked before `checkedBefore`, and not written since `writtenBefore`. A cancelled
-   * plan is checked once after it was written, and not again: Stripe never changes it.
+   * never checked or last checked before `checkedBefore`, and not written since `writtenBefore`. A plan
+   * that has ended for good (`canceled`, `incomplete_expired`) is checked once after it was written, and not
+   * again: Stripe never changes it.
    */
   listPlansToCheck(checkedBefore: Date, writtenBefore: Date, limit: number): Promise<Array<{ orgId: string; subscriptionId: string }>>;
   /** Keeps now as the last moment the plan was compared with Stripe. */
@@ -2990,7 +2991,7 @@ export class MemoryPapaStore implements PapaStore {
         const written = Date.parse(b.updatedAt);
         if (written >= writtenBefore.getTime()) return false;
         if (checked === undefined) return true;
-        return checked < checkedBefore.getTime() && (b.status !== "canceled" || checked < written);
+        return checked < checkedBefore.getTime() && ((b.status !== "canceled" && b.status !== "incomplete_expired") || checked < written);
       })
       .sort((a, b) => (this.planChecked.get(a.orgId) ?? 0) - (this.planChecked.get(b.orgId) ?? 0))
       .slice(0, limit)
@@ -5975,7 +5976,7 @@ export class PgPapaStore implements PapaStore {
           sql`${orgBilling.updatedAt} < ${writtenBefore.toISOString()}::timestamptz
             AND (${checked} IS NULL OR (
               ${checked} < ${checkedBefore.toISOString()}::timestamptz
-              AND (${orgBilling.status} <> 'canceled' OR ${checked} < ${orgBilling.updatedAt})
+              AND (${orgBilling.status} NOT IN ('canceled', 'incomplete_expired') OR ${checked} < ${orgBilling.updatedAt})
             ))`,
         )
         .orderBy(sql`${checked} ASC NULLS FIRST`, asc(orgBilling.orgId))

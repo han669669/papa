@@ -10,16 +10,17 @@ export const PLAN_CHECK_EVERY_MS = DAY_MS;
 export const PLAN_CHECK_REST_MS = 3_600_000;
 /** Subscriptions that started at Stripe in this time are looked at, for a workspace whose first message never came. */
 export const PLAN_CHECK_NEW_MS = 2 * DAY_MS;
-/** No new workspace after this long: the function has 30 seconds. */
+/** No new workspace and no new read of Stripe's list after this long: the function has 30 seconds. */
 export const PLAN_CHECK_BUDGET_MS = 18_000;
+/** The most workspaces one run looks at, of both parts together. */
 export const PLAN_CHECK_PAGE = 200;
 const ENDED = new Set(["canceled", "incomplete_expired"]);
 
 export interface PlanCheckDeps {
   store: Pick<PapaStore, "listPlansToCheck" | "markPlanChecked" | "updateOrgBilling" | "getOrgBilling" | "claimTrialCard">;
   stripe: Pick<StripeWebhookConfig, "fetchSubscription" | "endTrial"> & {
-    /** The subscriptions that started at Stripe since this moment, of every state. */
-    listSubscriptionsSince: (sinceMs: number) => Promise<StripeSubscription[]>;
+    /** The subscriptions that started at Stripe since a moment, of every state. It stops at `untilMs`; `cut` says it stopped before the end. */
+    listSubscriptionsSince: (sinceMs: number, untilMs: number) => Promise<{ subscriptions: StripeSubscription[]; cut: boolean }>;
   };
   live: boolean;
   /** Only this workspace, now, whenever it was last checked. For the owner's hand and the live test. */
@@ -61,7 +62,7 @@ export function samePlan(kept: OrgBillingRecord | null, stripe: OrgBillingInput)
  * plan on record or an ended one: its first message never came. It never ends, starts or changes a plan at
  * Stripe, but for the one rule of a message: a second free trial on one card is ended.
  * A workspace it cannot read does not stop the others. The oldest check goes first, so a run that stops by
- * the clock leaves the rest to the next hour.
+ * the clock leaves the rest to the next hour. `failed` counts each fault, and a list of Stripe that was cut.
  */
 export async function checkPlans(deps: PlanCheckDeps): Promise<{ checked: number; corrected: number; missing: number; failed: number; left: number }> {
   const now = deps.now ?? Date.now;
@@ -121,10 +122,16 @@ export async function checkPlans(deps: PlanCheckDeps): Promise<{ checked: number
 
   // A workspace whose first message never came has no row to check: Stripe names it.
   try {
-    for (const subscription of await deps.stripe.listSubscriptionsSince(now() - PLAN_CHECK_NEW_MS)) {
-      if (now() >= until) break;
+    const { subscriptions, cut } = await deps.stripe.listSubscriptionsSince(now() - PLAN_CHECK_NEW_MS, until);
+    if (cut) {
+      count.failed += 1;
+      console.error("plan_check_list_cut");
+    }
+    for (const subscription of subscriptions) {
+      if (now() >= until || done >= PLAN_CHECK_PAGE) break;
       const ours = subscription.livemode === deps.live && !ENDED.has(subscription.status) ? billingFromSubscription(subscription) : null;
       if (!ours) continue;
+      done += 1;
       try {
         const kept = await deps.store.getOrgBilling(ours.orgId);
         if (kept && !ENDED.has(kept.status)) continue;

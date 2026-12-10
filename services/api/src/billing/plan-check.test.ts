@@ -51,7 +51,8 @@ async function setup() {
     const ours = billingFromSubscription(sub)!;
     await store.updateOrgBilling(ours.orgId, { id: `evt_${(events += 1)}`, type: "test" }, async () => ours.billing);
   };
-  const check = (only?: string) =>
+  let cut = false;
+  const check = (only?: string, listCut = false) => ((cut = listCut),
     checkPlans({
       store,
       live: false,
@@ -66,9 +67,9 @@ async function setup() {
           ended.push(id);
           stripe.set(id, { ...stripe.get(id)!, status: "active", trial_end: SEC });
         },
-        listSubscriptionsSince: async () => [...stripe.values()],
+        listSubscriptionsSince: async () => ({ subscriptions: [...stripe.values()], cut }),
       },
-    });
+    }));
   const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
   return { store, org, stripe, down, ended, notes, told, check, later };
 }
@@ -134,6 +135,14 @@ describe("the check of each plan against Stripe", () => {
     expect(await t.store.listPlanMailsDue()).toHaveLength(1);
   });
 
+  it("looks at 200 workspaces a run at most, of both parts together", async () => {
+    const t = await setup();
+    for (let i = 0; i < 205; i += 1) t.stripe.set(`sub_${i}`, subscription(`00000000-0000-4000-8000-${String(i).padStart(12, "0")}`, { id: `sub_${i}` }));
+    const seen = vi.spyOn(t.store, "getOrgBilling");
+    await t.check();
+    expect(seen).toHaveBeenCalledTimes(200);
+  });
+
   it("checks a cancelled plan once, and not again", async () => {
     const t = await setup();
     await t.told(subscription(t.org.id));
@@ -143,7 +152,7 @@ describe("the check of each plan against Stripe", () => {
     t.later(PLAN_CHECK_EVERY_MS + 1000);
     expect((await t.check()).checked).toBe(0);
     // Cancelled when its message came: the check looks once, finds it right, and not again.
-    await t.told(subscription(t.org.id, { status: "canceled", cancel_at_period_end: true }));
+    await t.told(subscription(t.org.id, { status: "incomplete_expired" }));
     t.later(PLAN_CHECK_REST_MS + 1000);
     expect(await t.check()).toMatchObject({ checked: 1, corrected: 0 });
     t.later(PLAN_CHECK_EVERY_MS + 1000);
@@ -193,7 +202,10 @@ describe("the check of each plan against Stripe", () => {
     const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
     expect(await t.check()).toMatchObject({ checked: 1, corrected: 1, failed: 1 });
     t.down.clear();
+    t.later(3_600_000);
     expect(await t.check()).toMatchObject({ checked: 1, corrected: 0, failed: 0 });
+    // A list of Stripe that stopped before its end counts as a fault of the run.
+    expect(await t.check(undefined, true)).toMatchObject({ checked: 0, failed: 1 });
     quiet.mockRestore();
   });
 

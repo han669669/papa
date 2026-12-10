@@ -276,12 +276,17 @@ export const handler: typeof http = async (event, context) => {
     if (only !== undefined && (typeof only !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(only))) {
       throw new Error("The check of one workspace's plan needs its id.");
     }
+    // A run with a fault logs one word, which reaches an alarm when three runs in a row have one.
     const count = await checkPlans({
       store,
       stripe: { ...config.stripe, listSubscriptionsSince: createStripeSubscriptionLister(stripeSecret(stripeSecretKeyName)) },
       live: config.stage === "prod",
       only,
+    }).catch((error: unknown) => {
+      console.error(`plan_check_run_failed ${error instanceof Error ? error.name : "unknown"}`);
+      throw error;
     });
+    if (count.failed && !only) console.error(`plan_check_run_failed ${count.failed}`);
     console.log(`plan_check checked ${count.checked} changed ${count.corrected} gone ${count.missing} failed ${count.failed} left ${count.left}`);
     return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
   }

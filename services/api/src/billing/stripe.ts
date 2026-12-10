@@ -321,27 +321,29 @@ export function planNext(deps: PlanDeps, read: ReturnType<typeof planReader>, or
 
 /**
  * Lists the subscriptions that started at Stripe since a moment, of every state, with the stage's secret key.
- * At most 10 pages of 100: more than 1,000 new plans in 2 days is past what the check is for.
+ * At most 10 pages of 100, and no request after `untilMs` or longer than up to it. `cut` says the list stopped
+ * before its end.
  */
-export function createStripeSubscriptionLister(secretKey: () => Promise<string>): (sinceMs: number) => Promise<StripeSubscription[]> {
-  return async (sinceMs) => {
+export function createStripeSubscriptionLister(secretKey: () => Promise<string>): (sinceMs: number, untilMs: number) => Promise<{ subscriptions: StripeSubscription[]; cut: boolean }> {
+  return async (sinceMs, untilMs) => {
     const all: StripeSubscription[] = [];
     let after = "";
-    for (let page = 0; page < 10; page += 1) {
+    for (let page = 0; ; page += 1) {
+      const left = untilMs - Date.now();
+      if (page >= 10 || left < 500) return { subscriptions: all, cut: true };
       const query = `status=all&limit=100&created[gte]=${Math.floor(sinceMs / 1000)}${after ? `&starting_after=${after}` : ""}`;
       const res = await fetch(`https://api.stripe.com/v1/subscriptions?${query}`, {
         headers: { Authorization: `Bearer ${await secretKey()}`, "Stripe-Version": STRIPE_API_VERSION },
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(Math.min(10_000, left)),
       });
       // The answer is not logged: an error body can name a customer.
       if (!res.ok) throw new Error(`Stripe answered ${res.status} for the list of subscriptions.`);
       const body = (await res.json()) as { data: StripeSubscription[]; has_more?: boolean };
       all.push(...body.data);
       const last = body.data.at(-1)?.id;
-      if (!body.has_more || !last || !SUBSCRIPTION_ID.test(last)) break;
+      if (!body.has_more || !last || !SUBSCRIPTION_ID.test(last)) return { subscriptions: all, cut: false };
       after = last;
     }
-    return all;
   };
 }
 
