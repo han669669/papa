@@ -18,6 +18,14 @@ export interface FalClient {
   renderFourByFive(apiKey: string, req: FalRenderRequest): Promise<FalRenderResult>;
 }
 
+/** fal.ai refused the workspace's own key. That is for the workspace to put right, not a fault of Papa. */
+export class FalKeyRefusedError extends Error {
+  constructor(status: number) {
+    super(`fal.ai refused the key with HTTP ${status}`);
+    this.name = "FalKeyRefusedError";
+  }
+}
+
 /**
  * BYOK fal.ai GPT Image 2.5 Sunburst adapter.
  * Enforces Papa.'s 4:5 output targets: drafts 1024x1280 (low), finals 1536x1920 (high).
@@ -45,6 +53,7 @@ export function createFalClient(fetchImpl: typeof fetch = fetch): FalClient {
           }),
           signal: controller.signal,
         });
+        if (res.status === 401 || res.status === 403) throw new FalKeyRefusedError(res.status);
         if (!res.ok) {
           throw new Error(`fal.ai render failed with HTTP ${res.status}`);
         }

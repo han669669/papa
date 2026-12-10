@@ -14,8 +14,9 @@ import { createStripeBilling } from "./billing/checkout.js";
 import { createStripePlanEnd, endPlanOnRemoval } from "./billing/closed.js";
 import { createSecretReader } from "./billing/secrets.js";
 import { createStripeDisputeReader, createStripeSubscriptionReader, createStripeTrialEnder } from "./billing/stripe.js";
-import { createSesFirstDraftsMailer, createSesInviteMailer, createSesMfaMailer } from "./providers/mail.js";
+import { createSesFirstDraftsMailer, createSesInviteMailer, createSesMfaMailer, createSesReadOnlyMailer } from "./providers/mail.js";
 import { isTrialMailEvent, sendFirstDraftsMails } from "./billing/trial-mail.js";
+import { isReadOnlyKeepEvent, keepReadOnlyWorkspaces } from "./billing/keep.js";
 import { createDataApiDb } from "./db/rls.js";
 import { createAwsKmsVault } from "./security/kms-vault.js";
 import { PgPapaStore } from "./store/repository.js";
@@ -241,6 +242,15 @@ export const handler: typeof http = async (event, context) => {
     const send = createSesFirstDraftsMailer({ region, fromAddress: mailFromAddress, configurationSet: mailConfigurationSet });
     const { sent, left } = await sendFirstDraftsMails({ store, send, webAppUrl });
     console.log(`first_drafts_mails_sent ${sent} left ${left}`);
+    return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
+  }
+  if (isReadOnlyKeepEvent(event)) {
+    if (!store) throw new Error("No database is set for the 90 days of a read-only workspace.");
+    // No mail, no step: a workspace is never deleted without its last email.
+    if (!mailFromAddress || !mailConfigurationSet || !webAppUrl) throw new Error("No mail is set for the 90 days of a read-only workspace.");
+    const send = createSesReadOnlyMailer({ region, fromAddress: mailFromAddress, configurationSet: mailConfigurationSet });
+    const { mails, deleted, left } = await keepReadOnlyWorkspaces({ store, send, webAppUrl });
+    console.log(`read_only_keep mails ${mails} deleted ${deleted} left ${left}`);
     return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
   }
   if (isRemovalEvent(event)) {

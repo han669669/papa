@@ -28,6 +28,20 @@ if (STACK.includes("Prod") && process.env.PAPA_E2E_ALLOW_PROD !== "yes") {
   throw new Error("Refusing to run against a production stack without PAPA_E2E_ALLOW_PROD=yes");
 }
 
+// Checked before anything is made, so a run is never a short one and never stops half way and leaves test items
+// behind. The sign-in for AWS renews itself for as long as its session lasts; a session that has ended fails here.
+if (STACK === "PapaDevStack" && process.env.PAPA_E2E_SHORT !== "yes") {
+  const lacks = ["PAPA_E2E_FAL_KEY", "PAPA_AGENTMAIL_API_KEY"].filter((name) => !process.env[name]);
+  if (lacks.length) {
+    throw new Error(`Not started: ${lacks.join(" and ")} not set, so steps would not run. PAPA_E2E_SHORT=yes runs the short test.`);
+  }
+}
+try {
+  execFileSync("aws", ["sts", "get-caller-identity", "--region", REGION, "--output", "json"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+} catch {
+  throw new Error("Not started: AWS refused the sign-in. Sign in to AWS again, then run the test.");
+}
+
 const aws = (...args) =>
   JSON.parse(execFileSync("aws", [...args, "--region", REGION, "--output", "json"], { encoding: "utf8" }) || "null");
 
@@ -1220,6 +1234,97 @@ try {
       asOrg(
         "UPDATE org_billing SET status = :status, trial_end = NULLIF(:trialEnd, '')::timestamptz, first_drafts_mail_at = NULL WHERE org_id = :org::uuid",
         [["status", before[0]], ["trialEnd", before[1]]],
+      );
+    }
+  });
+
+  await step("billing: a read-only workspace is kept 90 days: its Owner gets an email on day 60 and day 83, a dispute stops the days, and after day 90 it is deleted and can be restored", async () => {
+    if (STACK !== "PapaDevStack") return { skipped: "sandbox only" };
+    const fn = outputs.ApiFunctionName;
+    const fnArn = aws("lambda", "get-function-configuration", "--function-name", fn).FunctionArn;
+    const asks = (aws("events", "list-rule-names-by-target", "--target-arn", fnArn).RuleNames ?? []).filter((name) => {
+      const rule = aws("events", "describe-rule", "--name", name);
+      const input = aws("events", "list-targets-by-rule", "--rule", name).Targets?.find((target) => target.Arn === fnArn)?.Input;
+      return rule.State === "ENABLED" && rule.ScheduleExpression === "rate(1 day)" && Boolean(input) && JSON.parse(input).readOnlyKeep === true;
+    });
+    expect(asks.length === 1, `${asks.length} daily rule(s) ask the function for the 90 days of a read-only workspace`);
+    const run = () => {
+      const out = path.join(tmpdir(), `papa-e2e-read-only-keep-${process.pid}.json`);
+      try {
+        const res = aws("lambda", "invoke", "--function-name", fn, "--cli-binary-format", "raw-in-base64-out", "--payload", JSON.stringify({ readOnlyKeep: true }), out);
+        expect(!res.FunctionError, `the daily step for read-only workspaces failed: ${res.FunctionError}`);
+      } finally {
+        rmSync(out, { force: true });
+      }
+    };
+    const asOrg = (statement, more = []) => inDb("app.org_id", orgId, statement, [["org", orgId], ...more]);
+    const row = () =>
+      asOrg(
+        "SELECT status, COALESCE(read_only_since::text, ''), COALESCE(read_only_first_mail_at::text, ''), COALESCE(read_only_last_mail_at::text, '') FROM org_billing WHERE org_id = :org::uuid",
+      )[0]?.map((f) => f.stringValue);
+    const before = row();
+    if (before?.[0] !== "canceled") return { skipped: "needs the Stripe steps of this run" };
+    const base = `/v1/orgs/${orgId}`;
+    if ((await (await rest(webToken, `${base}/billing`)).json()).house) return { skipped: "the workspace has a free plan" };
+    const origin = new URL(outputs.WebPublicUrl ?? WEB).origin;
+    const read = async (subject, what) => {
+      const mail = await inbox.next(email, PAPA_SENDER, (s) => s.startsWith(subject), 180);
+      if (inbox.mode !== "agentmail") return inbox.fellBack(what);
+      expect(mail, `the ${what} did not reach the Owner's mailbox in 180 seconds${inbox.lastFault ? ` (the mailbox service: ${inbox.lastFault})` : ""}`);
+      expect(["is read-only", "start a plan again in Settings", "restore it for 30 days", origin].every((part) => mail.text.includes(part)), `the ${what} lacks a line or the link to the app`);
+      inbox.fromMail(what);
+    };
+    const since = (days) => asOrg(`UPDATE org_billing SET read_only_since = now() - interval '${Number(days)} days' WHERE org_id = :org::uuid`);
+    let closed = false;
+    try {
+      // The first run starts the days; on day 59 nothing is sent.
+      run();
+      expect(row()[1] !== "", "the 90 days did not start for a workspace whose plan ended");
+      since(59);
+      run();
+      expect(row()[2] === "", "an email was taken on day 59");
+      // Day 61: the first email, once.
+      since(61);
+      run();
+      const first = row()[2];
+      expect(first !== "" && row()[3] === "", "the email of day 60 was not taken, or the last one was");
+      await read("Your Papa. workspace will be deleted on ", "day-60 email");
+      run();
+      expect(row()[2] === first, "a second run took the email of day 60 again");
+      // Day 84: the last email, once.
+      since(84);
+      run();
+      const last = row()[3];
+      expect(last !== "", "the email of day 83 was not taken");
+      await read("Your Papa. workspace is deleted on ", "day-83 email");
+      // Day 91, but the last email went out a moment ago: not deleted before 7 days after it.
+      since(91);
+      run();
+      expect(row()[3] === last && (await rest(webToken, `${base}/brands`)).status === 200, "the workspace was deleted less than 7 days after its last email");
+      // A dispute stops the days, and they start from the top when it closes.
+      asOrg("UPDATE org_billing SET open_disputes = '{dp_e2e_keep}' WHERE org_id = :org::uuid");
+      run();
+      expect(row().slice(1).join("") === "", "the 90 days ran on while a payment was in dispute");
+      asOrg("UPDATE org_billing SET open_disputes = '{}' WHERE org_id = :org::uuid");
+      run();
+      const again = row();
+      expect(again[1] !== "" && again[2] === "" && again[3] === "", "the 90 days did not start from the top when the dispute closed");
+      // Day 91, the last email 8 days ago: deleted as an Owner's delete, kept 30 days, and the Owner restores it.
+      asOrg("UPDATE org_billing SET read_only_since = now() - interval '91 days', read_only_last_mail_at = now() - interval '8 days' WHERE org_id = :org::uuid");
+      run();
+      const lists = async () => (await rest(webToken, "/v1/orgs")).json();
+      closed = Boolean((await lists()).closed?.some((o) => o.id === orgId));
+      expect(closed, "a read-only workspace was not deleted after its 90 days");
+      expect((await rest(webToken, `${base}/brands`)).status === 403, "a workspace deleted after its 90 days still answers");
+      const back = await rest(webToken, `${base}/restore`, { method: "POST", body: "{}" });
+      expect(back.status === 200, `the Owner could not restore it -> ${back.status}`);
+      closed = false;
+      expect(row().slice(1).join("") === "", "a restored workspace did not get new days");
+    } finally {
+      if (closed) await rest(webToken, `${base}/restore`, { method: "POST", body: "{}" }).catch(() => {});
+      asOrg(
+        "UPDATE org_billing SET status = :status, open_disputes = '{}', read_only_since = NULL, read_only_subscription_id = NULL, read_only_first_mail_at = NULL, read_only_last_mail_at = NULL WHERE org_id = :org::uuid",
+        [["status", before[0]]],
       );
     }
   });

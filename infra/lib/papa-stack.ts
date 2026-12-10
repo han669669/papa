@@ -983,6 +983,11 @@ function handler(event) {
         schedule: events.Schedule.rate(Duration.days(1)),
         targets: [new eventTargets.LambdaFunction(apiFunction, { event: events.RuleTargetInput.fromObject({ trialMail: true }) })],
       });
+      // Once a day: the 90 days a read-only workspace is kept, with emails to its Owner on day 60 and day 83.
+      new events.Rule(this, "ReadOnlyKeepSchedule", {
+        schedule: events.Schedule.rate(Duration.days(1)),
+        targets: [new eventTargets.LambdaFunction(apiFunction, { event: events.RuleTargetInput.fromObject({ readOnlyKeep: true }) })],
+      });
     }
     // A sign-in that could not be queued for Activity still lets the person in; the function logs this word.
     const signInNotQueued = new logs.MetricFilter(this, "SignInNotQueuedFilter", {
