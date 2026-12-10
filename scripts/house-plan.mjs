@@ -137,7 +137,8 @@ async function change(db, args) {
       return decision;
     }
     const words = args.remove ? "loses its free plan" : `gets the free ${args.plan} plan, with ${args.brands ?? "the plan's own number of"} brands`;
-    console.log(`"${org.name}" (${people?.n ?? 0} people) ${words}.`);
+    const n = people?.n ?? 0;
+    console.log(`"${org.name}" (${n} ${n === 1 ? "person" : "people"}) ${words}.`);
     if (!args.apply) {
       await db.query("ROLLBACK");
       console.log("Dry run: nothing changed. Add --name and --apply to do it.");
@@ -152,7 +153,7 @@ async function change(db, args) {
       );
     }
     await db.query(
-      "INSERT INTO audit_events (org_id, action, target_type, target_id, outcome, metadata) VALUES ($1, $2, 'organisation', $1::text, 'ok', $3::jsonb)",
+      "INSERT INTO audit_events (org_id, action, target_type, target_id, outcome, metadata) VALUES ($1::uuid, $2, 'organisation', ($1::uuid)::text, 'ok', $3::jsonb)",
       [args.org, decision.action, JSON.stringify(decision.metadata)],
     );
     await db.query("COMMIT");
