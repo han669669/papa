@@ -90,15 +90,15 @@ export const RECOVERY_CODES_REQUIRED_EVENT = "papa:recovery-codes-required";
 /** Sent when a change is refused because of the brands of the plan. Its `detail` is the API's `error` value and the mark of the sign-in the request was made with. */
 export const BRAND_HOLD_EVENT = "papa:brand-hold";
 
-const signInMarks = new Map<string, string>();
-/** A name for a sign-in that says nothing of its token: the same token gives the same mark while the page is open. */
+let lastSignIn: { token: string; mark: string } | null = null;
+/**
+ * A name for a sign-in that says nothing of its token. Only the last token asked for is kept, so a token
+ * that is no longer used is not held: two askings with the same token in a row give the same mark, and
+ * any other token gives a new one.
+ */
 export function signInMark(token: string): string {
-  let mark = signInMarks.get(token);
-  if (!mark) {
-    mark = crypto.randomUUID();
-    signInMarks.set(token, mark);
-  }
-  return mark;
+  if (lastSignIn?.token !== token) lastSignIn = { token, mark: crypto.randomUUID() };
+  return lastSignIn.mark;
 }
 
 /** Lets the signed-in person change their own sign-in settings. The authenticator app set-up needs it. */

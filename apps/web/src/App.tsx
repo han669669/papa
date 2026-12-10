@@ -572,7 +572,8 @@ export function App() {
       const { error, signIn } = ((event as CustomEvent).detail ?? {}) as { error?: string; signIn?: string };
       const note = BRAND_HOLD_NOTES[String(error)];
       // A request that outlived its sign-in says nothing to the next person.
-      const mine = () => Boolean(holdTokenRef.current) && signInMark(holdTokenRef.current!) === signIn;
+      // Null after a sign-out: then nothing is compared and nothing is kept.
+      const mine = () => holdTokenRef.current !== null && signInMark(holdTokenRef.current) === signIn;
       if (!note || !mine()) return;
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
