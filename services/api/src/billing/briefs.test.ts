@@ -64,7 +64,7 @@ async function setup(first: OrgBillingInput | null) {
   const mcp = (name: string, args: Record<string, unknown>) =>
     handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, { orgId: org.id, actorSub: "owner", actorRole: "owner", grantId: "grant-1", scopeMode: "owner_equivalent", store, production: { store } as unknown as ProductionDeps });
   const room = async () => ((await (await call("GET", "/billing")).json()) as { briefs: unknown }).briefs;
-  return { store, org, call, setPlan, briefs, render, stop, mcp, room, queued };
+  return { store, org, call, setPlan, briefs, render, stop, mcp, room, queued, jobOf };
 }
 
 describe("the briefs a plan makes at a time", () => {
@@ -97,6 +97,28 @@ describe("the briefs a plan makes at a time", () => {
     expect((await t.render(t.briefs[1]![0]!)).status).toBe(409);
     await t.stop(t.briefs[0]![1]!);
     expect((await t.render(t.briefs[1]![0]!)).status).toBe(202);
+  });
+
+  it("refuse a round in one brief more and leave the round unused; the ad's own refusal is told first", async () => {
+    const t = await setup(plan("solo"));
+    const [first, second] = [t.briefs[0]![0]!, t.briefs[1]![0]!];
+    const round = (creativeId: string) => t.call("POST", `/creatives/${creativeId}/refine`, { scene: "The same can on a wooden pier at dusk.", changeRequestIds: [] });
+    expect((await t.render(first)).status).toBe(202);
+    // No image yet: that is told, not the plan's number.
+    const early = await round(second);
+    expect([early.status, ((await early.json()) as { error: string }).error]).toEqual([409, "no_image"]);
+    // The second brief gets its image while nothing else is being made.
+    await t.stop(first);
+    expect((await t.render(second)).status).toBe(202);
+    await t.store.completeRenderJob(t.org.id, t.jobOf.get(second)!, second, "media/second.png", [], "pass");
+    expect((await t.render(first)).status).toBe(202);
+    const over = await round(second);
+    expect(over.status).toBe(409);
+    expect(await over.json()).toEqual({ error: "brief_limit", message: briefLimitMessage(1) });
+    const kept = (await t.store.listCreatives(t.org.id)).find((c) => c.id === second)!;
+    expect([kept.refinementRound, kept.productionState === "queued", kept.mediaKey]).toEqual([0, false, "media/second.png"]);
+    await t.stop(first);
+    expect((await round(second)).status).toBe(202);
   });
 
   it("count for the plan in force: more with a bigger plan", async () => {

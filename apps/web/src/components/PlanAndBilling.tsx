@@ -65,13 +65,19 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
     };
   }, [config, accessToken, orgId]);
 
-  /** After a change of the plan: the plan as it now is, and the number of brands it has room for. */
+  /** After a change of the plan: the plan as it now is, and its numbers of brands and of briefs at a time. */
   function changed(next: PlanState | null) {
     setBilling(next);
     new PapaApiClient(config.apiUrl, accessToken)
       .getBilling(orgId)
-      .then((res) => setBrands(res.brands ?? null))
-      .catch(() => setBrands(null));
+      .then((res) => {
+        setBrands(res.brands ?? null);
+        setBriefLimit(res.briefs?.limit ?? null);
+      })
+      .catch(() => {
+        setBrands(null);
+        setBriefLimit(null);
+      });
   }
 
   async function openStripe() {

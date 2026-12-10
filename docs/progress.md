@@ -47,6 +47,8 @@ A decision, a click or an account that only the owner can give. Tell him when yo
 
 Decisions still open:
 
+- The words for briefs at a time (billing step 7c) are a draft until the owner's yes: `BRIEF_LIMIT_NOTE` and `briefRoomWords` in `apps/web/src/lib/plan-summary.ts`, `briefLimitMessage` in `services/api/src/billing/limits.ts`. He was told on 10-12-2026.
+
 - Open: an Owner or Admin with no phone and no recovery code left stays locked out. Propose a rule to the owner (for example a reset by another Owner of the same workspace) before you build one.
 - In production, a deleted file stays recoverable for 7 more days (the versioned bucket guards against a faulty delete). Shorten it, or say it on the Privacy page. Raise it before the production launch.
 - Before paid plans open: read the launch wording that the switch `PAID_PLANS_OPEN` turns on, and say yes or change it. It is in `apps/marketing/src/pages/llms.txt.ts` (`plansAtLaunch`) and in `pricing.astro` ("First 30 days free on Solo", "If a plan ends"). Not served until the switch is on.
@@ -63,7 +65,7 @@ His clicks or his accounts:
 
 ## Known gaps, not yet planned
 
-- Site against product, read on 08-12-2026. Still open after the items in "Next": the banned product types on the Acceptable use page are checked by nobody; the plans on the Pricing page (brands, briefs at a time, the add-on, refunds) are not charged or enforced until billing exists; a Member sees every brand of a workspace.
+- Site against product, read on 08-12-2026. Still open after the items in "Next": the banned product types on the Acceptable use page are checked by nobody; of the plans on the Pricing page, the number of brands is enforced on a11-dev (billing steps 7a and 7b) and briefs at a time once step 7c is merged; nothing is charged or enforced on production until billing opens there; a Member sees every brand of a workspace.
 - When the brand list fails to load, the workspace shows sample data with no error. Older than the MFA change.
 - A render worker stopped at its hard 240-second limit cannot record the failure: the draft stays "queued" until it can be sent again after 15 minutes. The worker bounds its own waits (120 seconds for the image), so this is rare. A failure step in the state machine that marks the draft at once is not built (cubic, PR #116).
 - A live test that is stopped before its clean-up leaves its workspace on a11-dev. Once its test person is gone from Cognito, nobody can reach that workspace and no script can find it: the row rules show a workspace only by its id or to its member. At least two are there from 10-12-2026. They hold no real data and cost nothing to notice. A way to list and remove such workspaces as the database owner is not built.
@@ -282,10 +284,10 @@ Buying media. Publishing to ad accounts. Claims invented by Papa. A generic imag
 - Briefs at a time (billing step 7c, 10-12-2026). Not merged yet: no live test yet. Code: `briefLimitOf` in `services/api/src/billing/limits.ts`, `holdBriefRoom` in `services/api/src/store/repository.ts`; tests in `services/api/src/billing/briefs.test.ts`.
   - The numbers: Solo 1, Team 3, Agency 8. The free plan from Papa. has the number of its tier and is read first. A workspace with no plan in force has no number.
   - What is counted: the briefs of the workspace with at least one image being made at this moment (an ad whose state is `queued` and that is not stuck, the same rule as "This image is being made"). Many images of one brief count once. A brief that is being made takes no new room.
-  - An image of one brief more is refused with 409 `brief_limit`, on the web and for an AI app, by "Make image" and by a refinement round alike. Nothing is written and the round is not used.
+  - An image of one brief more is refused with 409 `brief_limit`, on the web and for an AI app, by "Make image" and by a refinement round alike. Nothing is written and the round is not used. A refusal of the ad itself (being made, has a final, round used) is told first.
   - The count and the new job are one step: the store holds the workspace's row (the lock the brand limit uses) before it locks the ad, so of two images asked for at one moment in two briefs one is let through.
   - `GET /billing` answers `briefs: { making, limit }`, and "Plan and billing" shows the plan's number.
-  - The live test proves it with a made-up fal.ai key: fal refuses it, so nothing is bought.
+  - The live test proves "Make image" with a made-up fal.ai key: fal refuses it, so nothing is bought. A round at the limit is proved in the unit tests only: a round needs a bought image.
   - Not done: images that were let through before a downgrade go on; only new ones are refused. A stuck image stops counting after 15 minutes.
   - Words are a draft until the owner's yes: `BRIEF_LIMIT_NOTE` and `briefRoomWords` in `apps/web/src/lib/plan-summary.ts`, `briefLimitMessage` in `services/api/src/billing/limits.ts`.
 - Change of plan (billing step 5c, 09-12-2026). Live on a11-dev: the routes (5c-1, PR #130) and the screen (5c-2, PR #131). Code: `services/api/src/billing/change.ts`; tests: `change.test.ts`; migration `0023_billing_pending.sql`.

@@ -46,7 +46,7 @@ export class BriefLimitError extends Error {
 }
 
 export function briefLimitMessage(limit: number): string {
-  return `This workspace's plan makes the images of ${limit} ${limit === 1 ? "brief" : "briefs"} at a time, and that many are being made now. Try again when one is ready, or the Owner can change the plan in Settings.`;
+  return `This workspace's plan makes the images of ${limit} ${limit === 1 ? "brief" : "briefs"} at a time, and that many are being made now. Try again when an image that is being made is ready, or the Owner can change the plan in Settings.`;
 }
 
 export class BrandLimitError extends Error {
