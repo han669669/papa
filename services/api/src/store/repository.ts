@@ -3188,30 +3188,34 @@ export class PgPapaStore implements PapaStore {
   }
 
   /**
-   * The brands that are not deleted and the plan's number of them. With `lock`, it holds the workspace's row
-   * until the transaction ends: the lock a purchase and Stripe's messages take, so of two brands added at one
+   * The brands that are not deleted and the plan's number of them. It holds the workspace's row until the
+   * transaction ends: the lock a purchase and Stripe's messages take, so of two brands added at one
    * moment the second counts the first, and a plan cannot change between the count and the write.
    */
-  private async brandRoom(tx: Tx, orgId: string, lock: boolean): Promise<{ used: number; limit: number | null }> {
-    if (lock) await tx.select({ id: organisations.id }).from(organisations).where(eq(organisations.id, orgId)).limit(1).for("update");
+  private async brandRoom(tx: Tx, orgId: string): Promise<{ used: number; limit: number | null }> {
+    await tx.select({ id: organisations.id }).from(organisations).where(eq(organisations.id, orgId)).limit(1).for("update");
     // The free plan from Papa. first, then Stripe's.
     const [houseRow] = await tx.select().from(orgHousePlan).where(eq(orgHousePlan.orgId, orgId)).limit(1);
     const house = houseRow && !houseRow.endedAt ? { plan: houseRow.plan as HousePlan["plan"], brandLimit: houseRow.brandLimit } : null;
     const [billingRow] = await tx.select().from(orgBilling).where(eq(orgBilling.orgId, orgId)).limit(1);
+    return { used: await this.brandCount(tx, orgId), limit: brandLimitOf(billingRow ? billingRecord(billingRow) : null, house) };
+  }
+
+  private async brandCount(tx: Tx, orgId: string): Promise<number> {
     const [count] = await tx
       .select({ n: sql<number>`count(*)::int` })
       .from(brands)
       .where(and(eq(brands.orgId, orgId), isNull(brands.binId)));
-    return { used: Number(count?.n ?? 0), limit: brandLimitOf(billingRow ? billingRecord(billingRow) : null, house) };
+    return Number(count?.n ?? 0);
   }
 
   async countBrands(orgId: string): Promise<number> {
-    return withTenantTx(this.db, orgId, async (tx) => (await this.brandRoom(tx, orgId, false)).used);
+    return withTenantTx(this.db, orgId, (tx) => this.brandCount(tx, orgId));
   }
 
   async createBrand(orgId: string, actorSub: string, input: CreateBrandInput): Promise<BrandRecord> {
     return withTenantTx(this.db, orgId, async (tx) => {
-      const room = await this.brandRoom(tx, orgId, true);
+      const room = await this.brandRoom(tx, orgId);
       if (room.limit !== null && room.used >= room.limit) throw new BrandLimitError(room.limit);
       const [row] = await tx
         .insert(brands)
@@ -5527,7 +5531,7 @@ export class PgPapaStore implements PapaStore {
       // A brand that comes back counts against the plan. The workspace's row is locked first, before the entry
       // is taken. One entry of the kind "brand" holds one brand.
       if (asked.kind === "brand") {
-        const room = await this.brandRoom(tx, orgId, true);
+        const room = await this.brandRoom(tx, orgId);
         if (room.limit !== null && room.used + 1 > room.limit) return { ok: false, reason: "brand_limit", limit: room.limit };
       }
       // The entry goes first, in one statement with the 30-day check: of two restores at once, one finds no

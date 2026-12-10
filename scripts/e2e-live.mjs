@@ -1516,11 +1516,11 @@ try {
       // Two at one moment, with room for one: the database lets one through.
       const both = await Promise.all(["a", "b"].map((x) => post("/brands", { name: `E2E Room For One ${x}`, slug: `e2e-room-${x}-${Date.now()}` })));
       const room = both.filter((r) => r.status === 201);
+      // Deleted first, so a fault here leaves no brand for the later steps.
+      const gone = [];
+      for (const r of room) gone.push((await post(`/brands/${(r.json.brand ?? r.json).id}`, undefined, "DELETE")).status);
       expect(room.length === 1 && both.some((r) => r.status === 409 && r.json.error === "brand_limit"), `two brands at one moment with room for one -> ${both.map((r) => r.status).join(" ")}`);
-      for (const r of room) {
-        const gone = await post(`/brands/${(r.json.brand ?? r.json).id}`, undefined, "DELETE");
-        expect(gone.status === 200, `deleting the brand -> ${gone.status}`);
-      }
+      expect(gone.every((status) => status === 200), `deleting the brand -> ${gone.join(" ")}`);
     } finally {
       if (given) execFileSync("node", ["scripts/house-plan.mjs", "--org", orgId, "--remove", "--name", name, "--apply"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     }
