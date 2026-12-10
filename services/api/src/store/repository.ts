@@ -1051,14 +1051,17 @@ export interface PapaStore {
   getHousePlan(orgId: string): Promise<HousePlan | null>;
   /** True when the workspace has or ever had that free plan. Such a workspace gets no 30-day free trial. */
   hadHousePlan(orgId: string): Promise<boolean>;
-  /** The workspaces on day 3 to day 9 of a free trial that have no day-3 email yet. 50 at most. */
+  /** The workspaces on day 3 to day 9 of a free trial that have no day-3 email yet, the trial that ends first at the top. */
   listTrialsDueFirstDraftsMail(): Promise<string[]>;
   /**
    * Takes the day-3 email for the workspace, once: answers who gets it, or null when it is not due (no such
    * trial, taken before, a closed workspace, or a workspace that has made an image, a deleted one too).
    */
   claimFirstDraftsMail(orgId: string): Promise<FirstDraftsMailClaim | null>;
-  /** Gives the email back after the mail service refused it, so the next day tries again. */
+  /**
+   * Gives the email back after the mail service refused it, so the next day tries again. A mail refused on
+   * day 9, the last day, is not tried again: the email is for the first days of a trial, not for later.
+   */
   releaseFirstDraftsMail(orgId: string): Promise<void>;
   /**
    * Keeps the card of a subscription that has or had a free trial. "repeat" when another subscription had a
@@ -2544,20 +2547,28 @@ export class MemoryPapaStore implements PapaStore {
   async listTrialsDueFirstDraftsMail(): Promise<string[]> {
     return [...this.billing.values()]
       .filter((b) => isTrialMailDue(b.status, b.trialEnd) && !this.firstDraftsMailed.has(b.orgId))
-      .map((b) => b.orgId)
-      .slice(0, 50);
+      .sort((a, b) => (a.trialEnd ?? "").localeCompare(b.trialEnd ?? ""))
+      .map((b) => b.orgId);
   }
 
   async claimFirstDraftsMail(orgId: string): Promise<FirstDraftsMailClaim | null> {
-    const billing = this.billing.get(orgId);
-    const org = this.orgs.get(orgId);
-    if (!billing || !org || this.closedOrgs.has(orgId) || this.firstDraftsMailed.has(orgId)) return null;
-    if (!isTrialMailDue(billing.status, billing.trialEnd)) return null;
-    if (this.creativesList.some((c) => c.orgId === orgId && c.mediaKey)) return null;
-    const owner = this.memberships.find((m) => m.orgId === orgId && m.role === "owner" && m.status === "active");
-    if (!owner) return null;
-    this.firstDraftsMailed.add(orgId);
-    return { to: owner.email, workspaceName: org.name, trialEnd: billing.trialEnd! };
+    // One at a time for a workspace, as the row lock does in the database.
+    const before = this.billingLocks.get(orgId) ?? Promise.resolve();
+    const run = before.then(() => {
+      const billing = this.billing.get(orgId);
+      const org = this.orgs.get(orgId);
+      if (!billing || !org || this.closedOrgs.has(orgId) || this.firstDraftsMailed.has(orgId)) return null;
+      if (!isTrialMailDue(billing.status, billing.trialEnd)) return null;
+      // An image made and then deleted counts as made: its row is in the bin.
+      const binned = [...this.bins.values()].filter((bin) => bin.orgId === orgId).flatMap((bin) => bin.rows.creatives);
+      if ([...this.creativesList, ...binned].some((c) => c.orgId === orgId && c.mediaKey)) return null;
+      const owner = this.memberships.find((m) => m.orgId === orgId && m.role === "owner" && m.status === "active");
+      if (!owner) return null;
+      this.firstDraftsMailed.add(orgId);
+      return { to: owner.email, workspaceName: org.name, trialEnd: billing.trialEnd! };
+    });
+    this.billingLocks.set(orgId, run.catch(() => undefined));
+    return run;
   }
 
   async releaseFirstDraftsMail(orgId: string): Promise<void> {
@@ -5120,7 +5131,9 @@ export class PgPapaStore implements PapaStore {
       // With no workspace set, the tenant rule shows no row. The rule of migration 0025 shows this step the
       // trials on day 3 to day 9 with no such email yet, and no other.
       await tx.execute(sql`SELECT set_config('app.trial_mail', 'on', true)`);
-      const rows = await tx.select({ orgId: orgBilling.orgId }).from(orgBilling).orderBy(orgBilling.trialEnd).limit(50);
+      // No small limit: a workspace this email is not for (closed, an image made, no Owner) stays on this list
+      // for its 7 days, and must not keep the others off it. The step stops by the clock, not by a count.
+      const rows = await tx.select({ orgId: orgBilling.orgId }).from(orgBilling).orderBy(orgBilling.trialEnd, orgBilling.orgId).limit(5000);
       return rows.map((r) => r.orgId);
     });
   }
@@ -5132,7 +5145,10 @@ export class PgPapaStore implements PapaStore {
       if (!org || org.status !== "active") return null;
       const [row] = await tx.select().from(orgBilling).where(eq(orgBilling.orgId, orgId)).limit(1);
       if (!row || row.firstDraftsMailAt || !isTrialMailDue(row.status, row.trialEnd?.toISOString())) return null;
-      // A deleted ad still has its row for 30 days, so an image made and deleted counts as made.
+      // An image made and then deleted counts as made. A deleted ad keeps its row for 30 days, hidden from a
+      // read unless the transaction asks for the bin (0017_item_recovery.sql). Nothing after this reads a
+      // table with a bin.
+      await tx.execute(sql`SELECT set_config('app.show_binned', 'on', true)`);
       const [made] = await tx.select({ id: creatives.id }).from(creatives).where(and(eq(creatives.orgId, orgId), isNotNull(creatives.mediaKey))).limit(1);
       if (made) return null;
       const [owner] = await tx

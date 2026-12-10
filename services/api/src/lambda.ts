@@ -236,7 +236,8 @@ export const handler: typeof http = async (event, context) => {
     // No configuration set, no mail, as for every other email.
     if (!mailFromAddress || !mailConfigurationSet || !webAppUrl) throw new Error("No mail is set for the day-3 email of the trial.");
     const send = createSesFirstDraftsMailer({ region, fromAddress: mailFromAddress, configurationSet: mailConfigurationSet });
-    console.log(`first_drafts_mails_sent ${await sendFirstDraftsMails({ store, send, webAppUrl })}`);
+    const { sent, left } = await sendFirstDraftsMails({ store, send, webAppUrl });
+    console.log(`first_drafts_mails_sent ${sent} left ${left}`);
     return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
   }
   if (isRemovalEvent(event)) {
