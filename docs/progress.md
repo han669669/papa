@@ -247,9 +247,9 @@ Buying media. Publishing to ad accounts. Claims invented by Papa. A generic imag
   - On a11-dev a new account made by hand is locked: use a sandbox test card at Checkout, or ask for the free plan (`node scripts/house-plan.mjs`). The workspaces made there before the lock that have no plan are locked too; they are test data.
   - Not built yet: read-only for a workspace whose plan ended.
 - The first steps (billing step 6c, 10-12-2026). Built; not live until its pull request deploys. Code: `apps/web/src/lib/first-steps.ts`, shown by Studio in `apps/web/src/App.tsx`.
-  - A workspace with no ad yet opens Studio on three steps, in this order: add your fal.ai key, add a brand, make your first drafts. The next one is the headline and the one button. They go away for good when the workspace has its first ad.
-  - It is the screen after Checkout: the return page's "Open workspace" opens Studio. It reads the key, the brands and the ads, never the plan, so a workspace on the free plan from Papa. gets the same steps.
-  - A Member cannot read keys, so a Member sees two steps (brand, drafts). The third step is the brand's own set-up list (product, product photo, fact); while the three steps show, that list does not repeat the key.
+  - A workspace with no ad yet opens Studio on three steps, in this order: add your fal.ai key, add a brand, make your first drafts. The next one is the headline and the one button. They go away when the workspace has an ad, and come back only if every ad is deleted. If the first load could not read the ads, they do not show; if it could not read the keys, the key step does not show.
+  - It is the screen after Checkout: the return page's "Open workspace" opens Studio. The steps look at the key, the brands and the ads, not the plan (Studio still reads the plan for the lock), so a workspace on the free plan from Papa. gets the same steps.
+  - A Member cannot read keys, so a Member sees two steps (brand, drafts). The third step is the brand's own set-up list (product, product photo, fact); while the three steps show, that list does not repeat the key, and "New brief" stays away until the key is saved.
   - The words are a draft and need the owner's yes before paid plans open.
   - Not built yet: the email on day 3 if no image was made.
 - Change of plan (billing step 5c, 09-12-2026). Live on a11-dev: the routes (5c-1, PR #130) and the screen (5c-2, PR #131). Code: `services/api/src/billing/change.ts`; tests: `change.test.ts`; migration `0023_billing_pending.sql`.

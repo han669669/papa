@@ -490,6 +490,8 @@ export function App() {
     },
   ]);
   const [byok, setByok] = useState<ByokItem[]>([]);
+  // What the first load could read. A read that failed says nothing, so the first steps do not take it for "none".
+  const [loaded, setLoaded] = useState({ ads: false, keys: false });
   const [grants, setGrants] = useState<GrantItem[]>([
     {
       id: "g-1",
@@ -847,6 +849,7 @@ export function App() {
             })),
           );
         }
+        setLoaded({ ads: batchRes.status === "fulfilled" && creativeRes.status === "fulfilled", keys: byokRes.status === "fulfilled" });
         if (byokRes.status === "fulfilled") {
           setByok(
             byokRes.value.providers.map((c) => ({
@@ -1108,6 +1111,7 @@ export function App() {
     setShares([]);
     setExportsList([]);
     setByok([]);
+    setLoaded({ ads: false, keys: false });
     setGrants([]);
     setAudits([]);
     setMembers([]);
@@ -2300,7 +2304,7 @@ export function App() {
   };
   // A workspace with no ad yet gets three steps first: the key, a brand, the first drafts. A sample workspace has none.
   const hasFalKey = byok.some((k) => k.provider === "fal");
-  const starting = isLiveConnected ? firstSteps({ hasKey: canAdminister ? hasFalKey : null, brands: brands.length, ads: creatives.length }) : null;
+  const starting = isLiveConnected && loaded.ads ? firstSteps({ hasKey: canAdminister && loaded.keys ? hasFalKey : null, brands: brands.length, ads: creatives.length }) : null;
   const nextFirstStep = starting?.find((st) => !st.done);
   const setupSteps = [
     { label: "Add a product", done: brandProducts.length > 0, go: () => openBrand("truth") },
@@ -2313,6 +2317,8 @@ export function App() {
       : []),
   ];
   const nextSetupStep = setupSteps.find((st) => !st.done && !("optional" in st));
+  // No brief before the set-up is done, and the key is part of it even when it is not in the brand's list.
+  const setupOpen = Boolean(nextSetupStep) || nextFirstStep?.id === "key";
   const firstToReview = brandCreatives.find(isNeedsDecision);
   const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
   const nextStep: { title: string; body: string; action: string; go: () => void } = nextFirstStep?.id === "key"
@@ -2617,7 +2623,7 @@ export function App() {
                     Refresh
                   </Button>
                 )}
-                {nextStep.action !== "New brief" && !nextSetupStep && (
+                {nextStep.action !== "New brief" && !setupOpen && (
                   <Button variant="secondary" size="default" leadingIcon={Plus} onClick={() => setShowNewDraft(true)}>
                     New brief
                   </Button>
@@ -2719,9 +2725,9 @@ export function App() {
                   {brandCreatives.length === 0 ? "No ads yet" : "No ads at this stage"}
                 </p>
                 <p className="mt-1 text-[13px] text-muted-foreground">
-                  {brandCreatives.length === 0 ? (nextSetupStep ? "Finish the setup above, then start a brief." : "Start a brief to make your first drafts.") : "Pick another stage above."}
+                  {brandCreatives.length === 0 ? (setupOpen ? "Finish the setup above, then start a brief." : "Start a brief to make your first drafts.") : "Pick another stage above."}
                 </p>
-                {!nextSetupStep && brandCreatives.length > 0 && (
+                {!setupOpen && brandCreatives.length > 0 && (
                   <div className="mt-5 flex justify-center">
                     <Button variant="secondary" size="default" onClick={() => setStudioFilter("all")}>
                       Show all ads
