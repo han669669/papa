@@ -20,8 +20,9 @@ export function hasNoPlanYet(billing: Pick<OrgBillingRecord, "status"> | null, h
 const OVER = new Set(["canceled", "unpaid", "paused"]);
 
 /**
- * True for a workspace that paid before and has no plan now: it is read-only. Its people see, download and
- * delete; nothing new is made and nothing is changed. Billing never deletes data. The free plan is read first.
+ * True for a read-only workspace: it paid before and has no plan now, or a payment of it is in dispute
+ * (`hasOpenDispute`, with its plan still on). Its people see, download and delete; nothing new is made and
+ * nothing is changed. Billing never deletes data. The free plan is read first.
  */
 export function planHasEnded(billing: Pick<OrgBillingRecord, "status" | "openDisputes"> | null, house: HousePlan | null): boolean {
   if (house || !billing) return false;
@@ -37,7 +38,7 @@ export function hasOpenDispute(billing: Pick<OrgBillingRecord, "openDisputes"> |
 }
 
 /** What an AI app and the web app are told when a workspace with a payment in dispute tries to change something. */
-export const DISPUTE_MESSAGE = "A payment for this workspace is in dispute. It is read-only until the dispute closes.";
+export const DISPUTE_MESSAGE = "A payment for this workspace is in dispute. The workspace is read-only while the dispute is open.";
 
 /** What a client is told in a read-only workspace. No word about money. */
 export const VIEW_ONLY_MESSAGE = "This workspace is for viewing only.";

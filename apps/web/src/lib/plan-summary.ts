@@ -74,7 +74,7 @@ export function brandPickWords(room: BrandRoom): { title: string; line: string }
 export const READ_ONLY_NOTE = "This workspace is read-only. You can see, download and delete your work. The Owner can manage the plan in Settings.";
 
 /** What the people of a workspace are told while a payment is in dispute. A client is never shown this. */
-export const DISPUTE_NOTE = "A payment for this workspace is in dispute. It is read-only until the dispute closes: you can see, download and delete your work.";
+export const DISPUTE_NOTE = "A payment for this workspace is in dispute. The workspace is read-only while the dispute is open: you can see, download and delete your work.";
 
 /** What a person is told when a change is refused because of the brands of the plan. */
 export const BRAND_HOLD_NOTES: Record<string, string> = {
@@ -132,7 +132,7 @@ export function planSummary(billing: PlanState, isOwner: boolean, readOnly = fal
   // changes are not shown. A first payment that never went through was never a plan.
   const over = ENDED.has(billing.status);
   const ended = over || readOnly;
-  const needsCard = FAILED.has(billing.status) || (readOnly && !over && !disputed);
+  const needsCard = !(readOnly && disputed) && (FAILED.has(billing.status) || (readOnly && !over));
   // A plan that ended, or that is read-only, shows no price: nothing is charged for it.
   const price = known && !ended ? `US$${known.usd} a month${extra}, plus tax` : null;
   const kept = " The workspace is read-only: you can see, download and delete your work.";

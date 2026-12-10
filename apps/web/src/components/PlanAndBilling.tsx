@@ -149,7 +149,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
       </div>
       {!plan.ended && picker}
       {isOwner && billing.status === "canceled" && !disputed && <StartAgain {...props} />}
-      {isOwner && billing.pending && <PendingChange {...props} pending={billing.pending} onBilling={changed} />}
+      {isOwner && !plan.ended && billing.pending && <PendingChange {...props} pending={billing.pending} onBilling={changed} />}
       {isOwner && !plan.ended && !billing.pending && canChange(billing) && <ChangePlan {...props} billing={billing} onBilling={changed} />}
       {isOwner ? (
         <div>

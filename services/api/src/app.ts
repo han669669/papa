@@ -482,7 +482,8 @@ export function createApp(config: AppConfig) {
 
   // The lock. A workspace that never had a plan can read, buy a plan and be deleted. Every other change is
   // refused here, before its route runs, so a new route is locked without a line of its own.
-  // A workspace whose plan ended is read-only: besides the above it can delete and download. Nothing else.
+  // A workspace whose plan ended, or with a payment in dispute, is read-only: besides the above it can delete
+  // and download. Nothing else.
   app.use("/v1/orgs/:orgId/*", async (c, next) => {
     if (c.req.method === "GET" || c.req.method === "OPTIONS" || !config.billingLock || !config.billing) return next();
     const [, , , orgId = "", ...rest] = new URL(c.req.url).pathname.split("/");
@@ -1587,6 +1588,8 @@ export function createApp(config: AppConfig) {
     if (!plan) return c.json({ error: "invalid_request", message: "plan is solo, team or agency." }, 400);
     const org = (await store!.listUserOrgs(user.sub)).find((o) => o.id === member.orgId);
     if (!org) return c.json({ error: "forbidden" }, 403);
+    // No new plan while a payment is in dispute: the workspace would be paid for and still read-only.
+    if ((await planGap(member.orgId)) === "disputed") return c.json({ error: "payment_disputed", message: DISPUTE_MESSAGE }, 402);
     // The workspace is the one this Owner was checked for. Nothing else of the body is read.
     const answer = await startCheckout({ store: store!, billing: config.billing, webAppUrl: config.webAppUrl }, { orgId: member.orgId, orgName: org.name, plan });
     if (answer.ok) return c.json({ url: answer.url });

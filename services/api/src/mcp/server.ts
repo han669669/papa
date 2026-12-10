@@ -89,7 +89,8 @@ export interface McpContext {
   scopeMode: string;
   /**
    * "none": the workspace never had a plan; the app can read. "ended": its plan ended and it is read-only; the
-   * app can read, download and take away. Each other change is refused with the words for that.
+   * app can read, download and take away. "disputed": a payment is in dispute; read-only in the same way. Each
+   * other change is refused with the words for that.
    */
   planGap?: "none" | "ended" | "disputed" | null;
   store?: PapaStore;

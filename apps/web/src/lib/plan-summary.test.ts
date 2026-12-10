@@ -77,7 +77,7 @@ describe("planSummary", () => {
   });
 
   it("a dispute is said first, asks for no card, and shows no price", () => {
-    for (const status of ["active", "canceled"]) {
+    for (const status of ["active", "canceled", "unpaid", "past_due"]) {
       const s = planSummary({ ...base, status }, true, true, true);
       expect([status, s.state, s.needsCard, s.ended, s.price]).toEqual([status, DISPUTE_NOTE, false, true, null]);
     }

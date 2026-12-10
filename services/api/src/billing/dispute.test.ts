@@ -104,7 +104,7 @@ describe("a dispute makes the workspace read-only until it closes", () => {
       expect(of(charge)).toBeNull();
     }
     // 6. Only a dispute that took the money and is not decided is open.
-    for (const status of ["needs_response", "under_review"]) expect([status, of({ customer: { id: "cus_1", metadata: { papa_org_id: org } } }, status)?.open]).toEqual([status, true]);
+    for (const status of ["needs_response", "under_review", "appeal_needs_response", "appeal_under_review"]) expect([status, of({ customer: { id: "cus_1", metadata: { papa_org_id: org } } }, status)?.open]).toEqual([status, true]);
     for (const status of ["warning_needs_response", "warning_under_review", "warning_closed", "won", "lost", "prevented", "something_new"]) {
       expect([status, of({ customer: { id: "cus_1", metadata: { papa_org_id: org } } }, status)?.open]).toEqual([status, false]);
     }
@@ -183,9 +183,13 @@ describe("a dispute makes the workspace read-only until it closes", () => {
     t.dispute("du_2", "needs_response", { org: "22222222-2222-4222-8222-222222222222" });
     expect((await t.tell("du_2")).status).toBe(200);
     const other = await t.store.createOrg("other", "other@example.test", { name: "Pop", slug: "pop" });
+    // Its message came before the one that brings the plan: Stripe is told to send it again while it is open.
     t.dispute("du_3", "needs_response", { org: other.id });
-    expect((await t.tell("du_3")).status).toBe(200);
+    expect((await t.tell("du_3", "charge.dispute.created", undefined, "evt_early")).status).toBe(500);
     expect(await t.store.getOrgBilling(other.id)).toBeNull();
+    await t.store.updateOrgBilling(other.id, { id: "evt_late_plan", type: "test" }, async () => plan("active"));
+    expect((await t.tell("du_3", "charge.dispute.created", undefined, "evt_early")).status).toBe(200);
+    expect((await t.store.getOrgBilling(other.id))?.openDisputes).toEqual(["du_3"]);
     expect((await t.state()).disputed).toBe(false);
   });
 
@@ -199,6 +203,14 @@ describe("a dispute makes the workspace read-only until it closes", () => {
     // A plan that ended too: the dispute is said first, and its end leaves the workspace read-only for the plan.
     await t.setPlan("canceled");
     expect(await t.state()).toMatchObject({ readOnly: true, disputed: true });
+    // No new plan while it is open.
+    const again = await t.call("POST", "/v1/orgs/:orgId/billing/checkout", "owner", { plan: "solo" });
+    expect([again.status, ((await again.json()) as { error: string }).error]).toEqual([402, "payment_disputed"]);
+    // An appeal is still open. Then it closes, though the workspace pays with another customer by now.
+    t.dispute("du_1", "appeal_under_review");
+    await t.tell("du_1", "charge.dispute.updated");
+    expect((await t.state()).disputed).toBe(true);
+    await t.store.updateOrgBilling(t.org.id, { id: "evt_new_customer", type: "test" }, async () => ({ ...plan("canceled"), stripeCustomerId: "cus_2" }));
     t.dispute("du_1", "lost");
     await t.tell("du_1", "charge.dispute.closed");
     expect(await t.state()).toMatchObject({ readOnly: true, disputed: false });
@@ -248,5 +260,14 @@ describe("a dispute makes the workspace read-only until it closes", () => {
     expect(await off.state()).toMatchObject({ readOnly: false, disputed: false });
     expect((await off.add("open")).status).toBe(201);
     expect(planHasEnded({ status: "active", openDisputes: ["du_1"] }, { plan: "solo", brandLimit: null })).toBe(false);
+    // The free plan, through the API: the dispute is kept, and the workspace stays open.
+    const free = await setup();
+    free.dispute("du_1", "needs_response");
+    await free.tell("du_1");
+    expect((await free.add("held")).status).toBe(402);
+    free.store.setHousePlanByHand(free.org.id, { plan: "agency", brandLimit: null });
+    expect(await free.state()).toMatchObject({ readOnly: false, disputed: false });
+    expect((await free.add("free")).status).toBe(201);
+    expect((await free.store.getOrgBilling(free.org.id))?.openDisputes).toEqual(["du_1"]);
   });
 });

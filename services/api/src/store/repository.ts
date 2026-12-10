@@ -1105,7 +1105,7 @@ export interface PapaStore {
     orgId: string,
     event: { id: string; type: string },
     next: (current: OrgBillingRecord | null) => Promise<{ id: string; open: boolean } | null>,
-  ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace">;
+  ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace" | "no_plan">;
   getOrgBilling(orgId: string): Promise<OrgBillingRecord | null>;
   /** The free plan the owner of Papa. gave this workspace by hand, or null. Nothing in the app can set it. */
   getHousePlan(orgId: string): Promise<HousePlan | null>;
@@ -2717,7 +2717,7 @@ export class MemoryPapaStore implements PapaStore {
     orgId: string,
     event: { id: string; type: string },
     next: (current: OrgBillingRecord | null) => Promise<{ id: string; open: boolean } | null>,
-  ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace"> {
+  ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace" | "no_plan"> {
     // One at a time for a workspace, as the row lock does in the database.
     const before = this.billingLocks.get(orgId) ?? Promise.resolve();
     const run = before.then(async () => {
@@ -2726,6 +2726,8 @@ export class MemoryPapaStore implements PapaStore {
         this.stripeEventIds.add(event.id);
         return "unknown_workspace" as const;
       }
+      // No plan is kept yet: nothing is marked, so the message can come again after the one that brings the plan.
+      if (!this.billing.has(orgId)) return "no_plan" as const;
       const dispute = await next(this.billing.get(orgId) ?? null);
       this.stripeEventIds.add(event.id);
       if (!this.orgs.has(orgId)) return "unknown_workspace" as const;
@@ -5460,17 +5462,19 @@ export class PgPapaStore implements PapaStore {
     orgId: string,
     event: { id: string; type: string },
     next: (current: OrgBillingRecord | null) => Promise<{ id: string; open: boolean } | null>,
-  ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace"> {
+  ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace" | "no_plan"> {
     return withTenantTx(this.db, orgId, async (tx) => {
       // The same lock and the same mark as a message about the plan: see `updateOrgBilling`.
       const [org] = await tx.select({ id: organisations.id }).from(organisations).where(eq(organisations.id, orgId)).limit(1).for("update");
+      const [row] = org ? await tx.select().from(orgBilling).where(eq(orgBilling.orgId, orgId)).limit(1) : [];
+      // No plan is kept yet: nothing is marked, so the message can come again after the one that brings the plan.
+      if (org && !row) return "no_plan";
       await tx.execute(sql`SELECT set_config('app.stripe_webhook', 'on', true)`);
       const marked = await tx.insert(stripeEvents).values({ eventId: event.id, type: event.type }).onConflictDoNothing().returning({ eventId: stripeEvents.eventId });
       if (marked.length === 0) return "repeat";
-      if (!org) return "unknown_workspace";
-      const [row] = await tx.select().from(orgBilling).where(eq(orgBilling.orgId, orgId)).limit(1);
-      const dispute = await next(row ? billingRecord(row) : null);
-      if (!dispute || !row) return "kept_as_is";
+      if (!org || !row) return "unknown_workspace";
+      const dispute = await next(billingRecord(row));
+      if (!dispute) return "kept_as_is";
       const others = row.openDisputes.filter((id) => id !== dispute.id);
       await tx
         .update(orgBilling)

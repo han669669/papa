@@ -1019,7 +1019,7 @@ try {
     }
   });
 
-  await step("billing: a card that had a free trial gets no second one and is charged at once; then the Owner changes the plan for the amount Stripe showed, and undoes a change that waits", async () => {
+  await step("billing: a card that had a free trial gets no second one and is charged at once; then the Owner changes the plan for the amount Stripe showed, and undoes a change that waits; then a dispute makes the workspace read-only until it closes", async () => {
     if (STACK !== "PapaDevStack") return { skipped: "sandbox only" };
     const key = aws("secretsmanager", "get-secret-value", "--secret-id", "STRIPE_PAPA_SANDBOX_SECRET_KEY").SecretString.trim();
     expect(key.startsWith("sk_test_"), "the key is not a sandbox key");
@@ -1145,7 +1145,15 @@ try {
       }
     } finally {
       // Leave nothing in the sandbox: deleting the customer ends its subscription.
-      if (customer) expect((await stripe("DELETE", `customers/${customer}`)).deleted === true, "left in the Stripe sandbox: the customer");
+      // A dispute that a failed check left open could not be matched once its customer is gone: the row is
+      // cleared here, so the steps after this one can write.
+      if (customer) {
+        try {
+          expect((await stripe("DELETE", `customers/${customer}`)).deleted === true, "left in the Stripe sandbox: the customer");
+        } finally {
+          inDb("app.org_id", orgId, "UPDATE org_billing SET open_disputes = '{}' WHERE org_id = :org::uuid", [["org", orgId]]);
+        }
+      }
     }
   });
 

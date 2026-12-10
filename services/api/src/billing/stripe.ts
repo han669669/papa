@@ -119,7 +119,12 @@ export function disputeIdOf(event: StripeEvent): string | null {
  * is not decided. A question from the bank before a dispute (Stripe's `warning_` words) takes no money and
  * does not; neither does a dispute that is won, lost or was prevented.
  */
-const DISPUTE_OPEN = new Set(["needs_response", "under_review"]);
+const DISPUTE_OPEN = new Set(["needs_response", "under_review", "appeal_needs_response", "appeal_under_review"]);
+
+/** True while Stripe has not decided the dispute. */
+export function disputeIsOpen(dispute: Pick<StripeDispute, "status">): boolean {
+  return DISPUTE_OPEN.has(dispute.status);
+}
 
 /** Whose dispute it is and whether it is open, or null when its payment is not of a workspace of Papa. */
 export function disputeOf(dispute: StripeDispute): { orgId: string; customerId: string; id: string; open: boolean } | null {
@@ -127,7 +132,7 @@ export function disputeOf(dispute: StripeDispute): { orgId: string; customerId: 
   if (!customer || typeof customer !== "object" || customer.deleted) return null;
   const orgId = customer.metadata?.papa_org_id;
   if (!orgId || !UUID.test(orgId) || typeof customer.id !== "string" || !CUSTOMER_ID.test(customer.id) || !DISPUTE_ID.test(dispute.id)) return null;
-  return { orgId: orgId.toLowerCase(), customerId: customer.id, id: dispute.id, open: DISPUTE_OPEN.has(dispute.status) };
+  return { orgId: orgId.toLowerCase(), customerId: customer.id, id: dispute.id, open: disputeIsOpen(dispute) };
 }
 
 /** What Papa. keeps of a subscription, or null when it is not one of Papa.'s plans for a workspace. */
@@ -224,16 +229,24 @@ export async function handleStripeWebhook(
     // says it again inside the workspace's lock, so a late or repeated message ends in the same row.
     const read = async () => {
       const dispute = await deps.stripe.fetchDispute(disputeId);
-      return dispute && dispute.livemode === deps.live ? disputeOf(dispute) : null;
+      return dispute && dispute.livemode === deps.live ? dispute : null;
     };
-    const first = await read();
+    const seen = await read();
+    const first = seen ? disputeOf(seen) : null;
     if (first) {
       const kept = await deps.store.setOrgDispute(first.orgId, { id: event.id, type: event.type }, async (current) => {
-        const now = await read();
+        const dispute = await read();
+        if (!dispute) return null;
+        // A dispute that is kept as open was trusted when it was kept: it is taken away once Stripe says it is
+        // closed, also when the workspace pays with another customer by then.
+        if (!disputeIsOpen(dispute) && current?.openDisputes?.includes(dispute.id)) return { id: dispute.id, open: false };
+        const now = disputeOf(dispute);
         // The customer must be the one this workspace pays with: a customer's own note is not proof alone.
         if (!now || now.orgId !== first.orgId || current?.stripeCustomerId !== now.customerId) return null;
         return { id: now.id, open: now.open };
       });
+      // The message came before the one that brings the plan: Stripe sends it again, and nothing is marked.
+      if (kept === "no_plan" && first.open) throw new Error("A dispute came before its plan.");
       note(`dispute ${kept}`);
       return done;
     }
