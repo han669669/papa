@@ -414,6 +414,18 @@ try {
     return { given: given.trim().split("\n").at(-1) };
   });
 
+  await step("web owner: a workspace with no ad opens on three steps, and the first is the fal.ai key", async () => {
+    await page.getByRole("heading", { name: "Add your fal.ai key" }).waitFor({ timeout: 30000 });
+    const steps = await page.getByRole("list", { name: "First steps" }).getByRole("listitem").allTextContents();
+    expect(
+      steps.length === 3 && steps[0].includes("Add your fal.ai key") && steps[1].includes("Add a brand") && steps[2].includes("Make your first drafts"),
+      `the first steps read ${JSON.stringify(steps)}`,
+    );
+    const next = await page.getByRole("list", { name: "First steps" }).locator('[aria-current="step"]').allTextContents();
+    expect(next.length === 1 && next[0].includes("Add your fal.ai key"), `the next step reads ${JSON.stringify(next)}`);
+    expect(await page.getByRole("button", { name: "Add your key", exact: true }).isVisible(), 'the screen has no "Add your key" button');
+  });
+
   await step("site: Sign in reads Open workspace for a person who is signed in, and Sign in again after Sign out", async () => {
     const SITE = outputs.MarketingPublicUrl;
     const APP = outputs.WebPublicUrl;
