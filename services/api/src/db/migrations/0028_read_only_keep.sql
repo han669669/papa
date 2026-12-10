@@ -7,6 +7,8 @@
 -- read_only_subscription_id: the subscription at Stripe those days are counted for.
 -- read_only_first_mail_at, read_only_last_mail_at: when Papa. took the email of day 60 and of day 83. Each is
 -- set before the mail goes out, so a workspace gets each once at most.
+-- read_only_checked_at: when the daily step last looked at this workspace. The step takes the one it looked at
+-- longest ago first, so a workspace with nothing to do (deleted, or on a free plan) never keeps another waiting.
 -- The daily step runs with no workspace set, so the tenant policy shows it no row. This policy lets it read
 -- the plan of any workspace, but only inside a transaction that sets app.read_only_keep to 'on' (the daily
 -- step alone does), and only a plan that has ended or whose days run. It gives no write: the step changes
@@ -18,6 +20,7 @@ ALTER TABLE org_billing ADD COLUMN IF NOT EXISTS read_only_since timestamptz;
 ALTER TABLE org_billing ADD COLUMN IF NOT EXISTS read_only_subscription_id text;
 ALTER TABLE org_billing ADD COLUMN IF NOT EXISTS read_only_first_mail_at timestamptz;
 ALTER TABLE org_billing ADD COLUMN IF NOT EXISTS read_only_last_mail_at timestamptz;
+ALTER TABLE org_billing ADD COLUMN IF NOT EXISTS read_only_checked_at timestamptz;
 
 DROP POLICY IF EXISTS org_billing_read_only_keep_read ON org_billing;
 CREATE POLICY org_billing_read_only_keep_read ON org_billing

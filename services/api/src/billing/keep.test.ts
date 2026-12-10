@@ -153,6 +153,16 @@ describe("the daily step for read-only workspaces", () => {
     expect((await t.run(110)).mails).toBe(1);
   });
 
+  it("a plan that came on and ended again between two runs starts the days from the top", async () => {
+    const t = await setup();
+    await t.run(0);
+    expect(await t.store.updateOrgBilling(t.org.id, { id: "evt_on", type: "test" }, async () => plan("active"))).toBe("saved");
+    expect(await t.store.updateOrgBilling(t.org.id, { id: "evt_off", type: "test" }, async () => plan("canceled"))).toBe("saved");
+    await t.run(50);
+    expect(await t.run(109)).toEqual({ mails: 0, deleted: 0, left: 0 });
+    expect((await t.run(110)).mails).toBe(1);
+  });
+
   it("does nothing for a plan that is on, and for a workspace its Owner deleted", async () => {
     const on = await setup("active");
     expect(await on.run(500)).toEqual({ mails: 0, deleted: 0, left: 0 });

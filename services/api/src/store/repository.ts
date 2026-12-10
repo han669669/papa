@@ -2540,6 +2540,8 @@ export class MemoryPapaStore implements PapaStore {
       const at = Date.now();
       this.closedOrgs.set(orgId, at);
       org.status = "closed";
+      // A restored workspace gets new days.
+      this.readOnlyClocks.delete(orgId);
       for (const k of Array.from(this.byok.keys())) {
         if (k.startsWith(`${orgId}:`)) this.byok.delete(k);
       }
@@ -2769,6 +2771,7 @@ export class MemoryPapaStore implements PapaStore {
       if (!this.orgs.has(orgId)) return "unknown_workspace" as const;
       if (!billing) return "kept_as_is" as const;
       this.billing.set(orgId, { ...billing, pending: billing.pending ?? null, orgId, openDisputes: this.billing.get(orgId)?.openDisputes ?? [], updatedAt: new Date().toISOString() });
+      if (!planHasEnded(billing, null)) this.readOnlyClocks.delete(orgId);
       // The Checkout did its work: Stripe's message about its plan is here.
       const setup = this.billingSetups.get(orgId);
       if (setup) this.billingSetups.set(orgId, { ...setup, checkoutSessionId: null, checkoutExpiresAt: null });
@@ -2848,13 +2851,20 @@ export class MemoryPapaStore implements PapaStore {
   private readOnlyClocks = new Map<string, ReadOnlyClock>();
 
   async listReadOnlyKeepDue(): Promise<string[]> {
-    return [...this.billing.values()].filter((b) => planHasEnded(b, null) || this.readOnlyClocks.has(b.orgId)).map((b) => b.orgId);
+    // The one looked at longest ago first, as in the database.
+    return [...this.billing.values()]
+      .filter((b) => planHasEnded(b, null) || this.readOnlyClocks.has(b.orgId))
+      .map((b) => b.orgId)
+      .sort((a, b) => (this.readOnlyChecked.get(a) ?? 0) - (this.readOnlyChecked.get(b) ?? 0));
   }
+
+  private readOnlyChecked = new Map<string, number>();
 
   async stepReadOnlyKeep(orgId: string, now = Date.now()): Promise<ReadOnlyKeepStep | null> {
     return this.underBillingLock(orgId, async () => {
       const org = this.orgs.get(orgId);
       const billing = this.billing.get(orgId);
+      this.readOnlyChecked.set(orgId, now);
       if (!org || !billing || this.closedOrgs.has(orgId)) return null;
       const clock = this.readOnlyClocks.get(orgId) ?? { since: null, subscriptionId: null, firstMailAt: null, lastMailAt: null };
       const act = readOnlyKeepAct(billing, this.housePlans.get(orgId) ?? null, clock, now);
@@ -2904,6 +2914,7 @@ export class MemoryPapaStore implements PapaStore {
     if (plan) {
       this.housePlans.set(orgId, plan);
       this.hadHousePlans.add(orgId);
+      this.readOnlyClocks.delete(orgId);
     } else this.housePlans.delete(orgId);
   }
 
@@ -5576,6 +5587,10 @@ export class PgPapaStore implements PapaStore {
       if (!billing) return "kept_as_is";
       const values = billingValues(billing);
       await tx.insert(orgBilling).values({ orgId, ...values }).onConflictDoUpdate({ target: orgBilling.orgId, set: values });
+      // A plan that is on again ends the 90 days of a read-only workspace: they start from the top if it ends later.
+      if (!planHasEnded(billing, null)) {
+        await tx.update(orgBilling).set({ readOnlySince: null, readOnlySubscriptionId: null, readOnlyFirstMailAt: null, readOnlyLastMailAt: null }).where(eq(orgBilling.orgId, orgId));
+      }
       // The Checkout did its work: Stripe's message about its plan is here. A later purchase starts fresh.
       await tx.update(orgBillingSetup).set({ checkoutSessionId: null, checkoutExpiresAt: null, updatedAt: new Date() }).where(eq(orgBillingSetup.orgId, orgId));
       return "saved";
@@ -5709,7 +5724,7 @@ export class PgPapaStore implements PapaStore {
               OR (${orgBilling.readOnlyLastMailAt} <= now() - make_interval(days => ${READ_ONLY_NOTICE_DAYS}::int) AND ${since} <= now() - make_interval(days => ${READ_ONLY_KEEP_DAYS}::int))
             ))`,
         )
-        .orderBy(sql`${since} ASC NULLS LAST`, orgBilling.orgId)
+        .orderBy(sql`${orgBilling.readOnlyCheckedAt} ASC NULLS FIRST`, sql`${since} ASC NULLS LAST`, orgBilling.orgId)
         .limit(5000);
       return rows.map((r) => r.orgId);
     });
@@ -5719,6 +5734,8 @@ export class PgPapaStore implements PapaStore {
     return withTenantTx(this.db, orgId, async (tx) => {
       // The lock makes two runs, a message from Stripe, and an Owner's delete or restore go one after the other.
       const [org] = await tx.select({ name: organisations.name, status: organisations.status }).from(organisations).where(eq(organisations.id, orgId)).limit(1).for("update");
+      // Looked at now, so the next run takes the others first.
+      if (org) await tx.update(orgBilling).set({ readOnlyCheckedAt: new Date(now) }).where(eq(orgBilling.orgId, orgId));
       if (!org || org.status !== "active") return null;
       const [row] = await tx.select().from(orgBilling).where(eq(orgBilling.orgId, orgId)).limit(1);
       if (!row) return null;
@@ -5841,6 +5858,8 @@ export class PgPapaStore implements PapaStore {
       if (step?.refuse) return { ok: false, reason: step.refuse };
       const closedAt = new Date();
       await tx.update(organisations).set({ status: "closed", closedAt, closedBy: actorSub }).where(eq(organisations.id, orgId));
+      // A restored workspace gets new days.
+      await tx.update(orgBilling).set({ readOnlySince: null, readOnlySubscriptionId: null, readOnlyFirstMailAt: null, readOnlyLastMailAt: null }).where(eq(orgBilling.orgId, orgId));
       // A key for a workspace nobody can open is only a risk. A restored workspace asks for its keys again.
       await tx.delete(providerCredentials).where(eq(providerCredentials.orgId, orgId));
       await tx.insert(auditEvents).values({ orgId, action: "org.close", targetType: "organisation", targetId: orgId, outcome: "ok", metadata: { actorSub } });

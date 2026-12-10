@@ -1371,6 +1371,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       ),
     ).resolves.toBeUndefined();
     expect(refusals).toBe(1);
+    expect(await store.claimRenderJob(orgA.id, refusedJob.id)).toBe(false);
     expect((await store.listCreatives(orgA.id, createdBatch.batch.id))[0]?.productionState).toBe("failed");
 
     // Deletion propagates to S3 and search_outbox delete

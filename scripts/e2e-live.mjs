@@ -33,7 +33,7 @@ if (STACK.includes("Prod") && process.env.PAPA_E2E_ALLOW_PROD !== "yes") {
 if (STACK === "PapaDevStack" && process.env.PAPA_E2E_SHORT !== "yes") {
   const lacks = ["PAPA_E2E_FAL_KEY", "PAPA_AGENTMAIL_API_KEY"].filter((name) => !process.env[name]);
   if (lacks.length) {
-    throw new Error(`Not started: ${lacks.join(" and ")} not set, so steps would not run. PAPA_E2E_SHORT=yes runs the short test.`);
+    throw new Error(`Not started: ${lacks.join(" and ")} not set, so the steps that need them would not run. PAPA_E2E_SHORT=yes starts the test without this check.`);
   }
 }
 try {
@@ -1265,7 +1265,9 @@ try {
     const before = row();
     if (before?.[0] !== "canceled") return { skipped: "needs the Stripe steps of this run" };
     const base = `/v1/orgs/${orgId}`;
-    if ((await (await rest(webToken, `${base}/billing`)).json()).house) return { skipped: "the workspace has a free plan" };
+    const billingNow = await rest(webToken, `${base}/billing`);
+    expect(billingNow.status === 200, `the plan could not be read -> ${billingNow.status}`);
+    if ((await billingNow.json()).house) return { skipped: "the workspace has a free plan" };
     const origin = new URL(outputs.WebPublicUrl ?? WEB).origin;
     const read = async (subject, what) => {
       const mail = await inbox.next(email, PAPA_SENDER, (s) => s.startsWith(subject), 180);
