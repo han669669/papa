@@ -1,5 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import type { OrgBillingInput, PapaStore } from "../store/repository.js";
+import type { OrgBillingInput, OrgBillingRecord, PapaStore } from "../store/repository.js";
 import { planMailsFor } from "./plan-mail.js";
 
 /**
@@ -255,11 +255,7 @@ export async function handleStripeWebhook(
   }
   const subscriptionId = disputeId ? null : subscriptionIdOf(event);
   if (subscriptionId) {
-    const read = async () => {
-      const subscription = await deps.stripe.fetchSubscription(subscriptionId);
-      const ours = subscription && subscription.livemode === deps.live ? billingFromSubscription(subscription) : null;
-      return ours && subscription ? { ...ours, subscription } : null;
-    };
+    const read = planReader(deps, subscriptionId);
     // The first read only says which workspace. The store then takes that workspace's lock and reads Stripe
     // again inside it, so of two messages at one moment the later read is the later write.
     const first = await read();
@@ -267,29 +263,12 @@ export async function handleStripeWebhook(
     else {
       // The message is marked as handled in the same unit as the write, so two copies at one moment write once.
       let trial = "";
-      outcome = await deps.store.updateOrgBilling(first.orgId, { id: event.id, type: event.type }, async (current) => {
-        let now = await read();
-        if (!now || now.orgId !== first.orgId) return null;
-        // One free trial per card (owner, 09-12-2026). Stripe does not enforce it, and the card is known only
-        // after Checkout. The card of every subscription that has or had a trial is kept, also when the
-        // trial was cancelled before this message came. A card that had a trial before, on a trial that
-        // still runs: the trial ends now and Stripe charges the first month. If Stripe cannot be reached this
-        // throws, the message comes again, and the answer for this subscription is the same then.
-        if (now.billing.trialEnd) {
-          const cardHash = trialCardHash(now.subscription);
-          if (!cardHash) trial = " trial_card_unknown";
-          else if ((await deps.store.claimTrialCard({ subscriptionId: now.billing.stripeSubscriptionId, cardHash, orgId: now.orgId })) === "repeat" && now.billing.status === "trialing") {
-            await deps.stripe.endTrial(now.billing.stripeSubscriptionId);
-            trial = " trial_card_repeat";
-            now = await read();
-            if (!now || now.orgId !== first.orgId) return null;
-          }
-        }
-        // An ended subscription never replaces another one: a late message about an old subscription must
-        // not cancel the workspace's new one.
-        if (current && current.stripeSubscriptionId !== now.billing.stripeSubscriptionId && ENDED.has(now.billing.status)) return null;
-        return now.billing;
-      }, (before, after) => planMailsFor(before, after, event.id));
+      outcome = await deps.store.updateOrgBilling(
+        first.orgId,
+        { id: event.id, type: event.type },
+        planNext(deps, read, first.orgId, (word) => (trial = word)),
+        (before, after) => planMailsFor(before, after, event.id),
+      );
       note(outcome + trial);
       return done;
     }
@@ -297,6 +276,75 @@ export async function handleStripeWebhook(
   await deps.store.recordStripeEvent(event.id, event.type);
   note(outcome);
   return done;
+}
+
+type PlanDeps = { store: Pick<PapaStore, "claimTrialCard">; stripe: Pick<StripeWebhookConfig, "fetchSubscription" | "endTrial">; live: boolean };
+
+/** Reads one subscription from Stripe as Papa. keeps it, or null when it is not a plan of a workspace on this stage. */
+export function planReader(deps: Pick<PlanDeps, "stripe" | "live">, subscriptionId: string) {
+  return async () => {
+    const subscription = await deps.stripe.fetchSubscription(subscriptionId);
+    const ours = subscription && subscription.livemode === deps.live ? billingFromSubscription(subscription) : null;
+    return ours && subscription ? { ...ours, subscription } : null;
+  };
+}
+
+/**
+ * The step that runs under a workspace's lock, for a message from Stripe and for the check against Stripe:
+ * it reads Stripe again and answers the plan to keep, or null to keep the row as it is.
+ */
+export function planNext(deps: PlanDeps, read: ReturnType<typeof planReader>, orgId: string, trial: (word: string) => void = () => {}) {
+  return async (current: OrgBillingRecord | null): Promise<OrgBillingInput | null> => {
+    let now = await read();
+    if (!now || now.orgId !== orgId) return null;
+    // One free trial per card (owner, 09-12-2026). Stripe does not enforce it, and the card is known only
+    // after Checkout. The card of every subscription that has or had a trial is kept, also when the
+    // trial was cancelled before this message came. A card that had a trial before, on a trial that
+    // still runs: the trial ends now and Stripe charges the first month. If Stripe cannot be reached this
+    // throws, the message comes again, and the answer for this subscription is the same then.
+    if (now.billing.trialEnd) {
+      const cardHash = trialCardHash(now.subscription);
+      if (!cardHash) trial(" trial_card_unknown");
+      else if ((await deps.store.claimTrialCard({ subscriptionId: now.billing.stripeSubscriptionId, cardHash, orgId: now.orgId })) === "repeat" && now.billing.status === "trialing") {
+        await deps.stripe.endTrial(now.billing.stripeSubscriptionId);
+        trial(" trial_card_repeat");
+        now = await read();
+        if (!now || now.orgId !== orgId) return null;
+      }
+    }
+    // An ended subscription never replaces another one: a late message about an old subscription must
+    // not cancel the workspace's new one.
+    if (current && current.stripeSubscriptionId !== now.billing.stripeSubscriptionId && ENDED.has(now.billing.status)) return null;
+    return now.billing;
+  };
+}
+
+/**
+ * Lists the subscriptions that started at Stripe since a moment, of every state, with the stage's secret key.
+ * At most 10 pages of 100, and no request after `untilMs` or longer than up to it. `cut` says the list stopped
+ * before its end.
+ */
+export function createStripeSubscriptionLister(secretKey: () => Promise<string>): (sinceMs: number, untilMs: number) => Promise<{ subscriptions: StripeSubscription[]; cut: boolean }> {
+  return async (sinceMs, untilMs) => {
+    const all: StripeSubscription[] = [];
+    let after = "";
+    for (let page = 0; ; page += 1) {
+      const left = untilMs - Date.now();
+      if (page >= 10 || left < 500) return { subscriptions: all, cut: true };
+      const query = `status=all&limit=100&created[gte]=${Math.floor(sinceMs / 1000)}${after ? `&starting_after=${after}` : ""}`;
+      const res = await fetch(`https://api.stripe.com/v1/subscriptions?${query}`, {
+        headers: { Authorization: `Bearer ${await secretKey()}`, "Stripe-Version": STRIPE_API_VERSION },
+        signal: AbortSignal.timeout(Math.min(10_000, left)),
+      });
+      // The answer is not logged: an error body can name a customer.
+      if (!res.ok) throw new Error(`Stripe answered ${res.status} for the list of subscriptions.`);
+      const body = (await res.json()) as { data: StripeSubscription[]; has_more?: boolean };
+      all.push(...body.data);
+      const last = body.data.at(-1)?.id;
+      if (!body.has_more || !last || !SUBSCRIPTION_ID.test(last)) return { subscriptions: all, cut: false };
+      after = last;
+    }
+  };
 }
 
 /** Reads a subscription from Stripe with the stage's secret key. */

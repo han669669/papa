@@ -1,0 +1,149 @@
+import { randomUUID } from "node:crypto";
+import type { OrgBillingInput, OrgBillingRecord, PapaStore } from "../store/repository.js";
+import { planMailsFor } from "./plan-mail.js";
+import { billingFromSubscription, planNext, planReader, type StripeSubscription, type StripeWebhookConfig } from "./stripe.js";
+
+const DAY_MS = 86_400_000;
+/** A plan is compared with Stripe once in this time. */
+export const PLAN_CHECK_EVERY_MS = DAY_MS;
+/** A plan Stripe's message wrote in the last hour is left alone: it is as new as a check would make it. */
+export const PLAN_CHECK_REST_MS = 3_600_000;
+/** Subscriptions that started at Stripe in this time are looked at, for a workspace whose first message never came. */
+export const PLAN_CHECK_NEW_MS = 2 * DAY_MS;
+/** No new workspace and no new read of Stripe's list after this long: the function has 30 seconds. */
+export const PLAN_CHECK_BUDGET_MS = 18_000;
+/** The most workspaces one run looks at, of both parts together. */
+export const PLAN_CHECK_PAGE = 200;
+const ENDED = new Set(["canceled", "incomplete_expired"]);
+
+export interface PlanCheckDeps {
+  store: Pick<PapaStore, "listPlansToCheck" | "markPlanChecked" | "updateOrgBilling" | "getOrgBilling" | "claimTrialCard">;
+  stripe: Pick<StripeWebhookConfig, "fetchSubscription" | "endTrial"> & {
+    /** The subscriptions that started at Stripe since a moment, of every state. It stops at `untilMs`; `cut` says it stopped before the end. */
+    listSubscriptionsSince: (sinceMs: number, untilMs: number) => Promise<{ subscriptions: StripeSubscription[]; cut: boolean }>;
+  };
+  live: boolean;
+  /** Only this workspace, now, whenever it was last checked. For the owner's hand and the live test. */
+  only?: string;
+  now?: () => number;
+  budgetMs?: number;
+  note?: (line: string) => void;
+}
+
+/** True for the schedule's own event: `{ planCheck: true }`, never an HTTP request. */
+export function isPlanCheckEvent(event: unknown): boolean {
+  const e = event as { planCheck?: unknown; requestContext?: unknown } | null;
+  return Boolean(e && e.planCheck === true && e.requestContext === undefined);
+}
+
+/** True when Papa. keeps the plan as Stripe has it. */
+export function samePlan(kept: OrgBillingRecord | null, stripe: OrgBillingInput): boolean {
+  if (!kept) return false;
+  const at = (iso: string | null | undefined) => (iso ? Date.parse(iso) : null);
+  const a = kept.pending ?? null;
+  const b = stripe.pending ?? null;
+  return (
+    kept.stripeCustomerId === stripe.stripeCustomerId &&
+    kept.stripeSubscriptionId === stripe.stripeSubscriptionId &&
+    kept.plan === stripe.plan &&
+    kept.status === stripe.status &&
+    kept.extraBrands === stripe.extraBrands &&
+    at(kept.trialEnd) === at(stripe.trialEnd) &&
+    at(kept.currentPeriodEnd) === at(stripe.currentPeriodEnd) &&
+    kept.cancelAtPeriodEnd === stripe.cancelAtPeriodEnd &&
+    (a === null ? b === null : b !== null && a.plan === b.plan && a.extraBrands === b.extraBrands && at(a.at) === at(b.at))
+  );
+}
+
+/**
+ * Compares the plans Papa. keeps with Stripe and corrects each that differs, as a message from Stripe would
+ * have: under the workspace's lock, with a second read of Stripe inside it, and with the emails the change
+ * owes. Then it looks at the subscriptions that started at Stripe in the last 2 days, for a workspace with no
+ * plan on record or an ended one: its first message never came. It never ends, starts or changes a plan at
+ * Stripe, but for the one rule of a message: a second free trial on one card is ended.
+ * A workspace it cannot read does not stop the others. The oldest check goes first, so a run that stops by
+ * the clock leaves the rest to the next hour. `failed` counts each fault, and a list of Stripe that was cut.
+ */
+export async function checkPlans(deps: PlanCheckDeps): Promise<{ checked: number; corrected: number; missing: number; failed: number; left: number }> {
+  const now = deps.now ?? Date.now;
+  const note = deps.note ?? console.log;
+  const until = now() + (deps.budgetMs ?? PLAN_CHECK_BUDGET_MS);
+  const count = { checked: 0, corrected: 0, missing: 0, failed: 0, left: 0 };
+  // The word for a correction of the hourly run sets off the alarm. A check of one workspace by hand does not.
+  const word = deps.only ? "plan_check_only" : "plan_check_corrected";
+
+  const checkOne = async (orgId: string, subscriptionId: string, fromRow: boolean): Promise<void> => {
+    const read = planReader(deps, subscriptionId);
+    const first = await read();
+    if (!first || first.orgId !== orgId) {
+      // Stripe has no such subscription for this workspace. Nothing here can say what is right.
+      if (fromRow) {
+        count.missing += 1;
+        note(`${deps.only ? "plan_check_only_missing" : "plan_check_missing"} ${orgId}`);
+      }
+      return;
+    }
+    const next = planNext(deps, read, orgId);
+    const outcome = await deps.store.updateOrgBilling(
+      orgId,
+      null,
+      async (current) => {
+        // The plan was replaced since the list was read: its own message, or the next run, has it.
+        if (fromRow ? current?.stripeSubscriptionId !== subscriptionId : current !== null && !ENDED.has(current.status)) return null;
+        const stripe = await next(current);
+        return stripe && !samePlan(current, stripe) ? stripe : null;
+      },
+      (before, after) => planMailsFor(before, after, `check-${randomUUID()}`),
+    );
+    if (outcome === "saved") {
+      count.corrected += 1;
+      note(`${word} ${orgId}`);
+    }
+  };
+
+  const due = deps.only
+    ? await deps.store.getOrgBilling(deps.only).then((b) => (b ? [{ orgId: b.orgId, subscriptionId: b.stripeSubscriptionId }] : []))
+    : await deps.store.listPlansToCheck(new Date(now() - PLAN_CHECK_EVERY_MS), new Date(now() - PLAN_CHECK_REST_MS), PLAN_CHECK_PAGE);
+  let done = 0;
+  for (const { orgId, subscriptionId } of due) {
+    if (now() >= until) break;
+    done += 1;
+    try {
+      await checkOne(orgId, subscriptionId, true);
+      await deps.store.markPlanChecked(orgId);
+      count.checked += 1;
+    } catch (error) {
+      count.failed += 1;
+      console.error(`plan_check_failed ${orgId} ${error instanceof Error ? error.name : "unknown"}`);
+    }
+  }
+  count.left = due.length - done;
+  if (deps.only || now() >= until) return count;
+
+  // A workspace whose first message never came has no row to check: Stripe names it.
+  try {
+    const { subscriptions, cut } = await deps.stripe.listSubscriptionsSince(now() - PLAN_CHECK_NEW_MS, until);
+    if (cut) {
+      count.failed += 1;
+      console.error("plan_check_list_cut");
+    }
+    for (const subscription of subscriptions) {
+      if (now() >= until || done >= PLAN_CHECK_PAGE) break;
+      const ours = subscription.livemode === deps.live && !ENDED.has(subscription.status) ? billingFromSubscription(subscription) : null;
+      if (!ours) continue;
+      done += 1;
+      try {
+        const kept = await deps.store.getOrgBilling(ours.orgId);
+        if (kept && !ENDED.has(kept.status)) continue;
+        await checkOne(ours.orgId, subscription.id, false);
+      } catch (error) {
+        count.failed += 1;
+        console.error(`plan_check_failed ${ours.orgId} ${error instanceof Error ? error.name : "unknown"}`);
+      }
+    }
+  } catch (error) {
+    count.failed += 1;
+    console.error(`plan_check_list_failed ${error instanceof Error ? error.name : "unknown"}`);
+  }
+  return count;
+}
