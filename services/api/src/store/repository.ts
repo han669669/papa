@@ -48,6 +48,7 @@ import {
 import { withTenantTx, type PapaDb } from "../db/rls.js";
 import { BrandLimitError, BriefLimitError, brandLimitOf, briefLimitOf, type BrandHold, type BrandRef, type OpenBrandsResult } from "../billing/limits.js";
 import { planHasEnded } from "../billing/lock.js";
+import { READ_ONLY_FIRST_MAIL_DAY, READ_ONLY_KEEP_DAYS, READ_ONLY_LAST_MAIL_DAY, READ_ONLY_NOTICE_DAYS, readOnlyDeleteDay, readOnlyKeepAct, type ReadOnlyClock } from "../billing/keep.js";
 import {
   agentGrants,
   auditEvents,
@@ -125,6 +126,11 @@ export interface FirstDraftsMailClaim {
   workspaceName: string;
   trialEnd: string;
 }
+
+/** What the daily step did for a read-only workspace: took an email for its Owner, or deleted it (closed, kept 30 days). */
+export type ReadOnlyKeepStep =
+  | { kind: "mail"; mail: { to: string; workspaceName: string; which: "first" | "last"; deleteOn: string } }
+  | { kind: "deleted" };
 
 /**
  * What a close, a restore or a removal of a workspace does about its plan at Stripe. It runs under the
@@ -1132,6 +1138,17 @@ export interface PapaStore {
    * day 9, the last day, is not tried again: the email is for the first days of a trial, not for later.
    */
   releaseFirstDraftsMail(orgId: string): Promise<void>;
+  /** The open or closed workspaces the daily step for read-only workspaces may have something to do for, the oldest days first. */
+  listReadOnlyKeepDue(): Promise<string[]>;
+  /**
+   * Does the next thing for one read-only workspace under its lock (`readOnlyKeepAct`): starts or clears its
+   * 90 days, takes the email of day 60 or day 83 (answers who gets it), or deletes it after day 90 as an
+   * Owner's delete does, with no person named. Null: nothing to send and nothing deleted. A closed workspace
+   * is left alone.
+   */
+  stepReadOnlyKeep(orgId: string, now?: number): Promise<ReadOnlyKeepStep | null>;
+  /** Gives an email back after the mail service refused it, so the next day tries again. */
+  releaseReadOnlyMail(orgId: string, which: "first" | "last"): Promise<void>;
   /**
    * Keeps the card of a subscription that has or had a free trial. "repeat" when another subscription had a
    * trial with this card before, on any workspace. The answer for one subscription never changes, and of two
@@ -2523,6 +2540,8 @@ export class MemoryPapaStore implements PapaStore {
       const at = Date.now();
       this.closedOrgs.set(orgId, at);
       org.status = "closed";
+      // A restored workspace gets new days.
+      this.readOnlyClocks.delete(orgId);
       for (const k of Array.from(this.byok.keys())) {
         if (k.startsWith(`${orgId}:`)) this.byok.delete(k);
       }
@@ -2752,6 +2771,7 @@ export class MemoryPapaStore implements PapaStore {
       if (!this.orgs.has(orgId)) return "unknown_workspace" as const;
       if (!billing) return "kept_as_is" as const;
       this.billing.set(orgId, { ...billing, pending: billing.pending ?? null, orgId, openDisputes: this.billing.get(orgId)?.openDisputes ?? [], updatedAt: new Date().toISOString() });
+      if (!planHasEnded(billing, null)) this.readOnlyClocks.delete(orgId);
       // The Checkout did its work: Stripe's message about its plan is here.
       const setup = this.billingSetups.get(orgId);
       if (setup) this.billingSetups.set(orgId, { ...setup, checkoutSessionId: null, checkoutExpiresAt: null });
@@ -2783,6 +2803,8 @@ export class MemoryPapaStore implements PapaStore {
       if (!dispute || !row) return "kept_as_is" as const;
       const others = (row.openDisputes ?? []).filter((id) => id !== dispute.id);
       this.billing.set(orgId, { ...row, openDisputes: dispute.open ? [...others, dispute.id] : others, updatedAt: new Date().toISOString() });
+      // The 90 days of a read-only workspace do not run in a dispute: they start from the top when it closes.
+      if (dispute.open) this.readOnlyClocks.delete(orgId);
       return "saved" as const;
     });
     this.billingLocks.set(orgId, run.catch(() => undefined));
@@ -2826,6 +2848,56 @@ export class MemoryPapaStore implements PapaStore {
     this.firstDraftsMailed.delete(orgId);
   }
 
+  private readOnlyClocks = new Map<string, ReadOnlyClock>();
+
+  async listReadOnlyKeepDue(): Promise<string[]> {
+    // The one looked at longest ago first, as in the database.
+    return [...this.billing.values()]
+      .filter((b) => planHasEnded(b, null) || this.readOnlyClocks.has(b.orgId))
+      .map((b) => b.orgId)
+      .sort((a, b) => (this.readOnlyChecked.get(a) ?? 0) - (this.readOnlyChecked.get(b) ?? 0));
+  }
+
+  private readOnlyChecked = new Map<string, number>();
+
+  async stepReadOnlyKeep(orgId: string, now = Date.now()): Promise<ReadOnlyKeepStep | null> {
+    return this.underBillingLock(orgId, async () => {
+      const org = this.orgs.get(orgId);
+      const billing = this.billing.get(orgId);
+      this.readOnlyChecked.set(orgId, now);
+      if (!org || !billing || this.closedOrgs.has(orgId)) return null;
+      const clock = this.readOnlyClocks.get(orgId) ?? { since: null, subscriptionId: null, firstMailAt: null, lastMailAt: null };
+      const act = readOnlyKeepAct(billing, this.housePlans.get(orgId) ?? null, clock, now);
+      const at = new Date(now).toISOString();
+      if (act === "clear") this.readOnlyClocks.delete(orgId);
+      if (act === "start") this.readOnlyClocks.set(orgId, { since: at, subscriptionId: billing.stripeSubscriptionId, firstMailAt: null, lastMailAt: null });
+      if (act === "first_mail" || act === "last_mail") {
+        const owner = this.memberships.find((m) => m.orgId === orgId && m.role === "owner" && m.status === "active");
+        if (!owner) return null;
+        const which = act === "first_mail" ? "first" : "last";
+        this.readOnlyClocks.set(orgId, { ...clock, ...(which === "first" ? { firstMailAt: at } : { lastMailAt: at }) });
+        return { kind: "mail", mail: { to: owner.email, workspaceName: org.name, which, deleteOn: readOnlyDeleteDay(clock.since!, which, now) } };
+      }
+      if (act === "delete") {
+        this.closedOrgs.set(orgId, now);
+        org.status = "closed";
+        for (const k of Array.from(this.byok.keys())) {
+          if (k.startsWith(`${orgId}:`)) this.byok.delete(k);
+        }
+        // A restored workspace gets new days.
+        this.readOnlyClocks.delete(orgId);
+        this.logAudit(orgId, "org.close", "organisation", orgId, "ok", { reason: "plan_ended" });
+        return { kind: "deleted" };
+      }
+      return null;
+    });
+  }
+
+  async releaseReadOnlyMail(orgId: string, which: "first" | "last"): Promise<void> {
+    const clock = this.readOnlyClocks.get(orgId);
+    if (clock) this.readOnlyClocks.set(orgId, { ...clock, ...(which === "first" ? { firstMailAt: null } : { lastMailAt: null }) });
+  }
+
   private housePlans = new Map<string, HousePlan>();
   private hadHousePlans = new Set<string>();
 
@@ -2842,6 +2914,7 @@ export class MemoryPapaStore implements PapaStore {
     if (plan) {
       this.housePlans.set(orgId, plan);
       this.hadHousePlans.add(orgId);
+      this.readOnlyClocks.delete(orgId);
     } else this.housePlans.delete(orgId);
   }
 
@@ -2875,6 +2948,8 @@ export class MemoryPapaStore implements PapaStore {
 
   private dropOrg(orgId: string): void {
     this.closedOrgs.delete(orgId);
+    this.readOnlyClocks.delete(orgId);
+    this.readOnlyChecked.delete(orgId);
     this.billing.delete(orgId);
     this.billingSetups.delete(orgId);
     this.housePlans.delete(orgId);
@@ -5514,6 +5589,10 @@ export class PgPapaStore implements PapaStore {
       if (!billing) return "kept_as_is";
       const values = billingValues(billing);
       await tx.insert(orgBilling).values({ orgId, ...values }).onConflictDoUpdate({ target: orgBilling.orgId, set: values });
+      // A plan that is on again ends the 90 days of a read-only workspace: they start from the top if it ends later.
+      if (!planHasEnded(billing, null)) {
+        await tx.update(orgBilling).set({ readOnlySince: null, readOnlySubscriptionId: null, readOnlyFirstMailAt: null, readOnlyLastMailAt: null }).where(eq(orgBilling.orgId, orgId));
+      }
       // The Checkout did its work: Stripe's message about its plan is here. A later purchase starts fresh.
       await tx.update(orgBillingSetup).set({ checkoutSessionId: null, checkoutExpiresAt: null, updatedAt: new Date() }).where(eq(orgBillingSetup.orgId, orgId));
       return "saved";
@@ -5540,7 +5619,12 @@ export class PgPapaStore implements PapaStore {
       const others = row.openDisputes.filter((id) => id !== dispute.id);
       await tx
         .update(orgBilling)
-        .set({ openDisputes: dispute.open ? [...others, dispute.id] : others, updatedAt: new Date() })
+        .set({
+          openDisputes: dispute.open ? [...others, dispute.id] : others,
+          // The 90 days of a read-only workspace do not run in a dispute: they start from the top when it closes.
+          ...(dispute.open ? { readOnlySince: null, readOnlySubscriptionId: null, readOnlyFirstMailAt: null, readOnlyLastMailAt: null } : {}),
+          updatedAt: new Date(),
+        })
         .where(eq(orgBilling.orgId, orgId));
       return "saved";
     });
@@ -5622,6 +5706,84 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
+  async listReadOnlyKeepDue(): Promise<string[]> {
+    return this.db.transaction(async (tx) => {
+      // With no workspace set, the tenant rule shows no row. The rule of migration 0028 shows this step the
+      // plans that have ended or whose 90 days run, and no other. Of those, only the ones with something to do.
+      await tx.execute(sql`SELECT set_config('app.read_only_keep', 'on', true)`);
+      const ended = sql`${orgBilling.status} IN ('canceled', 'unpaid', 'paused') AND ${orgBilling.openDisputes} = '{}'`;
+      const since = orgBilling.readOnlySince;
+      const rows = await tx
+        .select({ orgId: orgBilling.orgId })
+        .from(orgBilling)
+        .where(
+          sql`(${since} IS NULL AND ${ended})
+            OR (${since} IS NOT NULL AND (
+              NOT (${ended})
+              OR ${orgBilling.readOnlySubscriptionId} IS DISTINCT FROM ${orgBilling.stripeSubscriptionId}
+              OR (${orgBilling.readOnlyFirstMailAt} IS NULL AND ${since} <= now() - make_interval(days => ${READ_ONLY_FIRST_MAIL_DAY}::int))
+              OR (${orgBilling.readOnlyLastMailAt} IS NULL AND ${orgBilling.readOnlyFirstMailAt} IS NOT NULL AND ${since} <= now() - make_interval(days => ${READ_ONLY_LAST_MAIL_DAY}::int))
+              OR (${orgBilling.readOnlyLastMailAt} <= now() - make_interval(days => ${READ_ONLY_NOTICE_DAYS}::int) AND ${since} <= now() - make_interval(days => ${READ_ONLY_KEEP_DAYS}::int))
+            ))`,
+        )
+        .orderBy(sql`${orgBilling.readOnlyCheckedAt} ASC NULLS FIRST`, sql`${since} ASC NULLS LAST`, orgBilling.orgId)
+        .limit(5000);
+      return rows.map((r) => r.orgId);
+    });
+  }
+
+  async stepReadOnlyKeep(orgId: string, now = Date.now()): Promise<ReadOnlyKeepStep | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      // The lock makes two runs, a message from Stripe, and an Owner's delete or restore go one after the other.
+      const [org] = await tx.select({ name: organisations.name, status: organisations.status }).from(organisations).where(eq(organisations.id, orgId)).limit(1).for("update");
+      // Looked at now, so the next run takes the others first.
+      if (org) await tx.update(orgBilling).set({ readOnlyCheckedAt: new Date(now) }).where(eq(orgBilling.orgId, orgId));
+      if (!org || org.status !== "active") return null;
+      const [row] = await tx.select().from(orgBilling).where(eq(orgBilling.orgId, orgId)).limit(1);
+      if (!row) return null;
+      const [houseRow] = await tx.select().from(orgHousePlan).where(eq(orgHousePlan.orgId, orgId)).limit(1);
+      const house = houseRow && !houseRow.endedAt ? { plan: houseRow.plan as HousePlan["plan"], brandLimit: houseRow.brandLimit } : null;
+      const clock: ReadOnlyClock = {
+        since: row.readOnlySince?.toISOString() ?? null,
+        subscriptionId: row.readOnlySubscriptionId,
+        firstMailAt: row.readOnlyFirstMailAt?.toISOString() ?? null,
+        lastMailAt: row.readOnlyLastMailAt?.toISOString() ?? null,
+      };
+      const act = readOnlyKeepAct(billingRecord(row), house, clock, now);
+      const at = new Date(now);
+      const none = { readOnlySince: null, readOnlySubscriptionId: null, readOnlyFirstMailAt: null, readOnlyLastMailAt: null };
+      const set = (values: Partial<typeof orgBilling.$inferInsert>) => tx.update(orgBilling).set(values).where(eq(orgBilling.orgId, orgId));
+      if (act === "clear") await set(none);
+      if (act === "start") await set({ ...none, readOnlySince: at, readOnlySubscriptionId: row.stripeSubscriptionId });
+      if (act === "first_mail" || act === "last_mail") {
+        const [owner] = await tx
+          .select({ email: orgMemberships.email })
+          .from(orgMemberships)
+          .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.role, "owner"), eq(orgMemberships.status, "active")))
+          .limit(1);
+        if (!owner) return null;
+        const which = act === "first_mail" ? "first" : "last";
+        await set(which === "first" ? { readOnlyFirstMailAt: at } : { readOnlyLastMailAt: at });
+        return { kind: "mail", mail: { to: owner.email, workspaceName: org.name, which, deleteOn: readOnlyDeleteDay(clock.since!, which, now) } };
+      }
+      if (act === "delete") {
+        // As an Owner's delete: closed and kept 30 days, its keys gone. No person is named. A restored workspace gets new days.
+        await tx.update(organisations).set({ status: "closed", closedAt: at, closedBy: null }).where(eq(organisations.id, orgId));
+        await tx.delete(providerCredentials).where(eq(providerCredentials.orgId, orgId));
+        await set(none);
+        await tx.insert(auditEvents).values({ orgId, action: "org.close", targetType: "organisation", targetId: orgId, outcome: "ok", metadata: { reason: "plan_ended" } });
+        return { kind: "deleted" };
+      }
+      return null;
+    });
+  }
+
+  async releaseReadOnlyMail(orgId: string, which: "first" | "last"): Promise<void> {
+    await withTenantTx(this.db, orgId, async (tx) => {
+      await tx.update(orgBilling).set(which === "first" ? { readOnlyFirstMailAt: null } : { readOnlyLastMailAt: null }).where(eq(orgBilling.orgId, orgId));
+    });
+  }
+
   async hadHousePlan(orgId: string): Promise<boolean> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const [row] = await tx.select({ orgId: orgHousePlan.orgId }).from(orgHousePlan).where(eq(orgHousePlan.orgId, orgId)).limit(1);
@@ -5698,6 +5860,8 @@ export class PgPapaStore implements PapaStore {
       if (step?.refuse) return { ok: false, reason: step.refuse };
       const closedAt = new Date();
       await tx.update(organisations).set({ status: "closed", closedAt, closedBy: actorSub }).where(eq(organisations.id, orgId));
+      // A restored workspace gets new days.
+      await tx.update(orgBilling).set({ readOnlySince: null, readOnlySubscriptionId: null, readOnlyFirstMailAt: null, readOnlyLastMailAt: null }).where(eq(orgBilling.orgId, orgId));
       // A key for a workspace nobody can open is only a risk. A restored workspace asks for its keys again.
       await tx.delete(providerCredentials).where(eq(providerCredentials.orgId, orgId));
       await tx.insert(auditEvents).values({ orgId, action: "org.close", targetType: "organisation", targetId: orgId, outcome: "ok", metadata: { actorSub } });

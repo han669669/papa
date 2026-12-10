@@ -24,7 +24,7 @@ const plansAtLaunch = `Plans and cost:
 - Agency Scale, custom: 25 or more active brands.
 - One more brand on any plan: US$25 a month.
 - Papa. charges nothing per image; fal.ai bills you direct. You bring your own fal.ai and Parallel keys. ${falCost}
-- A workspace with no active plan is read-only: you can see, download and delete. Billing never deletes your work.
+- A workspace with no active plan is read-only: you can see, download and delete. It is kept 90 days, with an email to the Owner on day 60 and day 83, then deleted 7 days or more after the last email; a deleted workspace can be restored for 30 days.
 - Read the Pricing and Refunds pages for the full terms.`;
 
 const body = `# Papa.

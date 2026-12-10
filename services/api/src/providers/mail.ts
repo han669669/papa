@@ -146,6 +146,45 @@ export function createSesFirstDraftsMailer(options: { region: string; fromAddres
   return async (mail) => send(mail.to, renderFirstDraftsMail(mail), "first_drafts_mail_failed");
 }
 
+/** The email to the Owner of a read-only workspace on day 60 and day 83 of its 90 days. `link` opens the app. */
+export interface ReadOnlyMail {
+  to: string;
+  workspaceName: string;
+  which: "first" | "last";
+  /** The day the workspace is deleted, as an ISO date. */
+  deleteOn: string;
+  link: string;
+}
+
+/** Sends it. It resolves to false when the mail was not handed to the mail service. */
+export type ReadOnlyMailer = (mail: ReadOnlyMail) => Promise<boolean>;
+
+export function renderReadOnlyMail(mail: ReadOnlyMail): { subject: string; text: string; html: string } {
+  const name = oneLine(mail.workspaceName) || "Your workspace";
+  const day = new Date(mail.deleteOn).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+  const subject = mail.which === "last" ? `Your Papa. workspace is deleted on ${day}` : `Your Papa. workspace will be deleted on ${day}`;
+  const lead = `${name} has no plan and is read-only. It is deleted on ${day}.`;
+  const keep = "To keep it, start a plan again in Settings before that day. You can still download your ads.";
+  const after = "After that day an Owner can restore it for 30 days. Then it is removed for good.";
+  const quiet = "Questions? Reply to this email and a person answers.";
+  const text = [lead, "", keep, "", mail.link, "", after, "", quiet].join("\n");
+  const html = [
+    '<div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;font-size:16px;line-height:1.5;color:#191B19">',
+    `<p>${escapeHtml(lead)}</p>`,
+    `<p>${escapeHtml(keep)}</p>`,
+    `<p><a href="${escapeHtml(mail.link)}" style="display:inline-block;padding:12px 20px;border-radius:999px;background:#0B0C0B;color:#FBFAF7;text-decoration:none">Open Papa.</a></p>`,
+    `<p>${escapeHtml(after)}</p>`,
+    `<p style="color:#5b5f5b;font-size:14px">${escapeHtml(quiet)}</p>`,
+    "</div>",
+  ].join("");
+  return { subject, text, html };
+}
+
+export function createSesReadOnlyMailer(options: { region: string; fromAddress: string; configurationSet: string }): ReadOnlyMailer {
+  const send = createSesSender(options);
+  return async (mail) => send(mail.to, renderReadOnlyMail(mail), "read_only_mail_failed");
+}
+
 export function createSesMfaMailer(options: { region: string; fromAddress: string; configurationSet: string }): MfaMailer {
   const send = createSesSender(options);
   return async (mail) => send(mail.to, renderMfaMail(mail), "mfa_mail_failed");

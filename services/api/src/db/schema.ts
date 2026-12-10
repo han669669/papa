@@ -438,6 +438,12 @@ export const orgBilling = pgTable("org_billing", {
   pendingAt: timestamp("pending_at", { withTimezone: true }),
   // When Papa. took the day-3 email of the trial for this workspace. See 0025_trial_mail.sql.
   firstDraftsMailAt: timestamp("first_drafts_mail_at", { withTimezone: true }),
+  // The 90 days a read-only workspace is kept, and their two emails. See 0028_read_only_keep.sql.
+  readOnlySince: timestamp("read_only_since", { withTimezone: true }),
+  readOnlySubscriptionId: text("read_only_subscription_id"),
+  readOnlyFirstMailAt: timestamp("read_only_first_mail_at", { withTimezone: true }),
+  readOnlyLastMailAt: timestamp("read_only_last_mail_at", { withTimezone: true }),
+  readOnlyCheckedAt: timestamp("read_only_checked_at", { withTimezone: true }),
   // Stripe's ids of the disputes open on a payment of this workspace. See 0027_dispute.sql.
   openDisputes: text("open_disputes").array().notNull().default([]),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),

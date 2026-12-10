@@ -3,7 +3,7 @@ import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { deriveQaStatus, QaDefectSchema, type QaDefect } from "@papa/domain";
 import { createDataApiDb } from "./db/rls.js";
-import { createFalClient, type FalClient } from "./providers/fal.js";
+import { createFalClient, FalKeyRefusedError, type FalClient } from "./providers/fal.js";
 import { buildDraftPrompt, buildFinalPrompt, sceneKey } from "./recipe/house.js";
 import { createAwsKmsVault } from "./security/kms-vault.js";
 import { briefOf, finalIsOfCurrentDraft, PgPapaStore, type PapaStore } from "./store/repository.js";
@@ -237,6 +237,12 @@ export async function processRenderMessage(
       await Promise.all([rawKey, finishedKey, finalKey].map((key) => deps.deleteMedia!(key).catch(() => {})));
     }
     await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, "Creative render pipeline failed.");
+    // A key that fal.ai refuses is the workspace's to put right. The job is marked failed above; the run does not
+    // fail, so no alarm calls the operator for it.
+    if (err instanceof FalKeyRefusedError) {
+      console.log("fal_key_refused");
+      return;
+    }
     if (options?.rethrowOnError) {
       throw err;
     }

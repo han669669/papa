@@ -151,6 +151,11 @@ async function change(db, args) {
         "INSERT INTO org_house_plan (org_id, plan, brand_limit) VALUES ($1, $2, $3) ON CONFLICT (org_id) DO UPDATE SET plan = EXCLUDED.plan, brand_limit = EXCLUDED.brand_limit, set_at = now(), ended_at = NULL",
         [args.org, args.plan, args.brands],
       );
+      // The 90 days of a read-only workspace do not run under a free plan: they start from the top when it ends.
+      await db.query(
+        "UPDATE org_billing SET read_only_since = NULL, read_only_subscription_id = NULL, read_only_first_mail_at = NULL, read_only_last_mail_at = NULL WHERE org_id = $1",
+        [args.org],
+      );
     }
     await db.query(
       "INSERT INTO audit_events (org_id, action, target_type, target_id, outcome, metadata) VALUES ($1::uuid, $2, 'organisation', ($1::uuid)::text, 'ok', $3::jsonb)",
