@@ -49,6 +49,7 @@ import { SyntheticAdPreview } from "@/components/SyntheticAdPreview";
 import { ClosedWorkspace, ClosedWorkspaceRow, type ClosedOrg } from "@/components/ClosedWorkspace";
 import { DeleteAsk, RecentlyDeleted } from "@/components/DeletedItems";
 import { PlanAndBilling } from "@/components/PlanAndBilling";
+import { BRAND_LIMIT_NOTE } from "@/lib/plan-summary";
 import { StartPlan } from "@/components/StartPlan";
 import { firstSteps } from "./lib/first-steps.js";
 import { ConnectApp } from "@/components/ConnectApp";
@@ -1875,8 +1876,9 @@ export function App() {
         if (authSessionRef.current !== sid) return;
         id = res.brand.id;
         slug = res.brand.slug;
-      } catch {
-        if (authSessionRef.current === sid) setAuthStatusNote("Couldn't add the brand. Try again.");
+      } catch (err) {
+        const full = err instanceof ApiRequestError && err.code === "brand_limit";
+        if (authSessionRef.current === sid) setAuthStatusNote(full ? BRAND_LIMIT_NOTE : "Couldn't add the brand. Try again.");
         return;
       }
     }

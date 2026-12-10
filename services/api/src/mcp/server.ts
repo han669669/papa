@@ -36,6 +36,7 @@ import {
   type ProductionDeps,
 } from "../services/production.js";
 import { NO_PLAN_MESSAGE } from "../billing/lock.js";
+import { BrandLimitError, brandLimitMessage } from "../billing/limits.js";
 import type { PapaStore } from "../store/repository.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -720,7 +721,12 @@ export async function handleMcpMessage(
       if (isReadOnly) return toolError(id, "forbidden", "Agent grant is read-only.");
       const parsed = CreateBrandInputSchema.safeParse(args);
       if (!parsed.success) return toolError(id, "invalid_arguments", issueText(parsed.error.issues[0]));
-      return textResult(id, { brand: await ctx.store.createBrand(ctx.orgId, ctx.actorSub, parsed.data) });
+      try {
+        return textResult(id, { brand: await ctx.store.createBrand(ctx.orgId, ctx.actorSub, parsed.data) });
+      } catch (err) {
+        if (err instanceof BrandLimitError) return toolError(id, "refused", brandLimitMessage(err.limit));
+        throw err;
+      }
     }
     if (name === "brand_update") {
       if (isReadOnly) return toolError(id, "forbidden", "Agent grant is read-only.");

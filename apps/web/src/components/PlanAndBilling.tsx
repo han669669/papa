@@ -9,6 +9,7 @@ import {
   changeShows,
   CONFIRMING,
   EXTRA_BRAND_USD,
+  brandRoomWords,
   houseSummary,
   MAX_EXTRA_BRANDS,
   pendingWords,
@@ -30,6 +31,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
   const { config, accessToken, orgId, isOwner } = props;
   const [billing, setBilling] = useState<PlanState | null>(null);
   const [house, setHouse] = useState<HousePlan | null>(null);
+  const [room, setRoom] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
 
@@ -37,12 +39,14 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
     let stale = false;
     setBilling(null);
     setHouse(null);
+    setRoom(null);
     new PapaApiClient(config.apiUrl, accessToken)
       .getBilling(orgId)
       .then((res) => {
         if (stale) return;
         setBilling(res.billing);
         setHouse(res.house);
+        setRoom(brandRoomWords(res.brands));
       })
       // No answer: the card stays away. Nothing on this screen depends on it.
       .catch(() => undefined);
@@ -74,6 +78,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
         <div className="rounded-2xl bg-card p-3.5">
           <p className="text-[15px] font-medium">{free.name}</p>
           <p className="mt-1 text-[13px] text-muted-foreground">{free.state}</p>
+          {room && <p className="mt-1 text-[13px] text-muted-foreground">{room}</p>}
         </div>
         {/* A workspace that paid before keeps the way to its invoices at Stripe. */}
         {isOwner && billing && (
@@ -105,6 +110,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
         <p className={`mt-1 text-[13px] ${plan.needsCard ? "text-destructive" : "text-muted-foreground"}`} role={plan.needsCard ? "alert" : undefined}>
           {plan.state}
         </p>
+        {room && !plan.ended && <p className="mt-1 text-[13px] text-muted-foreground">{room}</p>}
         {waits && <p className="mt-1 text-[13px] text-muted-foreground">{waits}</p>}
       </div>
       {isOwner && billing.pending && <PendingChange {...props} pending={billing.pending} onBilling={setBilling} />}

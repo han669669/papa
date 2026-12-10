@@ -171,3 +171,13 @@ describe("a change of plan, in words", () => {
     expect(changeShows({ ...base, plan: "team", extraBrands: 1, pending: { plan: "solo", extraBrands: 0, at: base.currentPeriodEnd } }, team)).toBe(false);
   });
 });
+
+describe("the brands a plan has room for", () => {
+  it("shows the count where a plan sets a number, and nothing where none does", async () => {
+    const { brandRoomWords } = await import("./plan-summary.js");
+    expect(brandRoomWords({ used: 1, limit: 1 })).toBe("1 of 1 brand in use.");
+    expect(brandRoomWords({ used: 2, limit: 13 })).toBe("2 of 13 brands in use.");
+    expect(brandRoomWords({ used: 4, limit: null })).toBeNull();
+    expect(brandRoomWords(undefined)).toBeNull();
+  });
+});

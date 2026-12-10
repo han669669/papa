@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { removalDay } from "@/components/ClosedWorkspace";
 import type { DeletedItem } from "@/lib/api-client";
+import { BRAND_LIMIT_NOTE } from "@/lib/plan-summary";
 
 const KIND_LABEL: Record<DeletedItem["kind"], string> = { brand: "Brand", product: "Product", creative: "Ad" };
 
@@ -9,6 +10,7 @@ const KIND_LABEL: Record<DeletedItem["kind"], string> = { brand: "Brand", produc
 export function deletedItemFault(code: string | undefined): string {
   if (code === "busy") return "An image is being made. Try again when it is ready.";
   if (code === "parent_deleted") return "Restore its brand or product first.";
+  if (code === "brand_limit") return BRAND_LIMIT_NOTE;
   if (code === "final_exists") return "This brief has a newer final. Delete that one first.";
   if (code === "forbidden") return "Only an Owner or Admin can do this.";
   if (code === "not_found") return "It is no longer here. Load the page again.";
