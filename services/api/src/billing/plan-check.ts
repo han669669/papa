@@ -36,23 +36,29 @@ export function isPlanCheckEvent(event: unknown): boolean {
   return Boolean(e && e.planCheck === true && e.requestContext === undefined);
 }
 
-/** True when Papa. keeps the plan as Stripe has it. */
-export function samePlan(kept: OrgBillingRecord | null, stripe: OrgBillingInput): boolean {
-  if (!kept) return false;
+/** The names of the fields in which the plan Papa. keeps differs from Stripe's. `new` when Papa. keeps none. */
+export function planDiffers(kept: OrgBillingRecord | null, stripe: OrgBillingInput): string[] {
+  if (!kept) return ["new"];
   const at = (iso: string | null | undefined) => (iso ? Date.parse(iso) : null);
   const a = kept.pending ?? null;
   const b = stripe.pending ?? null;
-  return (
-    kept.stripeCustomerId === stripe.stripeCustomerId &&
-    kept.stripeSubscriptionId === stripe.stripeSubscriptionId &&
-    kept.plan === stripe.plan &&
-    kept.status === stripe.status &&
-    kept.extraBrands === stripe.extraBrands &&
-    at(kept.trialEnd) === at(stripe.trialEnd) &&
-    at(kept.currentPeriodEnd) === at(stripe.currentPeriodEnd) &&
-    kept.cancelAtPeriodEnd === stripe.cancelAtPeriodEnd &&
-    (a === null ? b === null : b !== null && a.plan === b.plan && a.extraBrands === b.extraBrands && at(a.at) === at(b.at))
-  );
+  const same: Record<string, boolean> = {
+    customer: kept.stripeCustomerId === stripe.stripeCustomerId,
+    subscription: kept.stripeSubscriptionId === stripe.stripeSubscriptionId,
+    plan: kept.plan === stripe.plan,
+    status: kept.status === stripe.status,
+    extraBrands: kept.extraBrands === stripe.extraBrands,
+    trialEnd: at(kept.trialEnd) === at(stripe.trialEnd),
+    currentPeriodEnd: at(kept.currentPeriodEnd) === at(stripe.currentPeriodEnd),
+    cancelAtPeriodEnd: kept.cancelAtPeriodEnd === stripe.cancelAtPeriodEnd,
+    pending: a === null ? b === null : b !== null && a.plan === b.plan && a.extraBrands === b.extraBrands && at(a.at) === at(b.at),
+  };
+  return Object.keys(same).filter((name) => !same[name]);
+}
+
+/** True when Papa. keeps the plan as Stripe has it. */
+export function samePlan(kept: OrgBillingRecord | null, stripe: OrgBillingInput): boolean {
+  return planDiffers(kept, stripe).length === 0;
 }
 
 /**
@@ -84,6 +90,8 @@ export async function checkPlans(deps: PlanCheckDeps): Promise<{ checked: number
       return;
     }
     const next = planNext(deps, read, orgId);
+    // The names of the fields that differed, never their values: for the one who reads the alarm.
+    let differs: string[] = [];
     const outcome = await deps.store.updateOrgBilling(
       orgId,
       null,
@@ -91,13 +99,14 @@ export async function checkPlans(deps: PlanCheckDeps): Promise<{ checked: number
         // The plan was replaced since the list was read: its own message, or the next run, has it.
         if (fromRow ? current?.stripeSubscriptionId !== subscriptionId : current !== null && !ENDED.has(current.status)) return null;
         const stripe = await next(current);
-        return stripe && !samePlan(current, stripe) ? stripe : null;
+        differs = stripe ? planDiffers(current, stripe) : [];
+        return stripe && differs.length ? stripe : null;
       },
       (before, after) => planMailsFor(before, after, `check-${randomUUID()}`),
     );
     if (outcome === "saved") {
       count.corrected += 1;
-      note(`${word} ${orgId}`);
+      note(`${word} ${orgId} ${differs.join(",")}`);
     }
   };
 

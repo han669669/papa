@@ -119,7 +119,9 @@ describe("the check of each plan against Stripe", () => {
     t.stripe.set("sub_1", subscription(t.org.id, change));
     t.later(PLAN_CHECK_REST_MS + 1000);
     expect(await t.check()).toMatchObject({ checked: 1, corrected: 1, failed: 0 });
-    expect(t.notes).toEqual([`plan_check_corrected ${t.org.id}`]);
+    // The line names the workspace and the fields that differed, never a value.
+    expect(t.notes).toHaveLength(1);
+    expect(t.notes[0]).toMatch(new RegExp(`^plan_check_corrected ${t.org.id} [A-Za-z]+(,[A-Za-z]+)*$`));
     const kept = await t.store.getOrgBilling(t.org.id);
     expect(samePlan(kept, billingFromSubscription(t.stripe.get("sub_1")!)!.billing)).toBe(true);
     t.later(PLAN_CHECK_EVERY_MS + 1000);
@@ -235,7 +237,7 @@ describe("the check of each plan against Stripe", () => {
     await t.told(subscription(t.org.id));
     t.stripe.set("sub_1", subscription(t.org.id, { status: "past_due" }));
     expect(await t.check(t.org.id)).toMatchObject({ checked: 1, corrected: 1 });
-    expect(t.notes).toEqual([`plan_check_only ${t.org.id}`]);
+    expect(t.notes).toEqual([`plan_check_only ${t.org.id} status`]);
     expect(await t.check("00000000-0000-4000-8000-000000000000")).toMatchObject({ checked: 0, corrected: 0 });
   });
 
