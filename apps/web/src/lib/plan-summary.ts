@@ -70,10 +70,10 @@ export function brandPickWords(room: BrandRoom): { title: string; line: string }
     : { title: "Open and paused brands", line: `Your plan has room for ${brands}. A paused brand is kept whole: you can see, download and delete it, and nothing new is made in it.` };
 }
 
-/** What a person is told when a change is refused because of the brands of the plan. */
-/** What the people of a workspace are told when its plan ended. A client is never shown this. */
-export const READ_ONLY_NOTE = "This workspace's plan has ended, so it is read-only. You can see, download and delete your work. The Owner can start a plan in Settings.";
+/** What the people of a read-only workspace are told. A client is never shown this. */
+export const READ_ONLY_NOTE = "This workspace is read-only. You can see, download and delete your work. The Owner can manage the plan in Settings.";
 
+/** What a person is told when a change is refused because of the brands of the plan. */
 export const BRAND_HOLD_NOTES: Record<string, string> = {
   brands_over_limit: "This workspace has more brands than its plan has room for. Nothing new can be made until the Owner picks which brands stay, in Settings.",
   brand_paused: "This brand is paused: the plan has no room for it. The Owner can open it again in Settings.",
@@ -115,7 +115,7 @@ const ENDED = new Set(["canceled", "incomplete_expired"]);
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 
 /** The words "Plan and billing" shows for a plan. The exact amount with tax is on Stripe's page, not here. */
-export function planSummary(billing: PlanState, isOwner: boolean): { name: string; price: string | null; state: string; needsCard: boolean; ended: boolean } {
+export function planSummary(billing: PlanState, isOwner: boolean, readOnly = false): { name: string; price: string | null; state: string; needsCard: boolean; ended: boolean } {
   const known = PLANS.get(billing.plan);
   const extra =
     billing.extraBrands === 1
@@ -125,11 +125,16 @@ export function planSummary(billing: PlanState, isOwner: boolean): { name: strin
         : "";
   const price = known ? `US$${known.usd} a month${extra}, plus tax` : null;
   const name = known?.name ?? "Your plan";
-  const ended = ENDED.has(billing.status);
-  const needsCard = FAILED.has(billing.status);
+  // `readOnly` is the API's word: a plan that was on and is not now, where the lock is on. Its price and its
+  // changes are not shown. A first payment that never went through was never a plan.
+  const over = ENDED.has(billing.status);
+  const ended = over || readOnly;
+  const needsCard = FAILED.has(billing.status) || (readOnly && !over);
+  const kept = " The workspace is read-only: you can see, download and delete your work.";
   let state: string;
-  // A plan that was on: the workspace is read-only. A first payment that never went through was never a plan.
-  if (ended) state = billing.status === "canceled" ? "This plan has ended. The workspace is read-only: you can see, download and delete your work." : "This plan has ended.";
+  if (over) state = `This plan has ended.${readOnly ? kept : ""}`;
+  // Stripe still holds this plan (`unpaid`, `paused`): it comes back on Stripe's page, not by a new Checkout.
+  else if (readOnly) state = `This plan is not paid.${kept} ${isOwner ? "Update your card." : "The Owner can update the card."}`;
   // Only the Owner can act on the card, so only the Owner is told to.
   else if (needsCard) state = isOwner ? "The last payment did not go through. Update your card." : "The last payment did not go through. The Owner can update the card.";
   else if (billing.status === "trialing") {

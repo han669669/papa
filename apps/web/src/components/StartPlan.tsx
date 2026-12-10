@@ -6,7 +6,7 @@ import { ApiRequestError, EMAIL_CODE_REQUIRED, PapaApiClient, type LiveAuthConfi
 type Plan = "solo" | "team" | "agency";
 
 /** Why Checkout did not open, in plain words. */
-function refusal(err: unknown): string {
+export function checkoutRefusal(err: unknown): string {
   const code = err instanceof ApiRequestError ? err.code : undefined;
   if (code === EMAIL_CODE_REQUIRED) return "Type the code from your email to go on.";
   if (code === "forbidden") return "Only the Owner can start a plan.";
@@ -44,7 +44,7 @@ export function StartPlan(props: {
     } catch (err) {
       // The plan came in another tab: the workspace is open.
       if (err instanceof ApiRequestError && err.code === "plan_exists") return window.location.reload();
-      setNote(refusal(err));
+      setNote(checkoutRefusal(err));
       setBusy(null);
     }
   }

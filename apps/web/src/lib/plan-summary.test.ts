@@ -58,9 +58,21 @@ describe("planSummary", () => {
   it("an ended plan says so, with no date of a next payment", () => {
     for (const status of ["canceled", "incomplete_expired"]) {
       const s = of({ status });
-      expect(s.state, status).toBe(status === "canceled" ? "This plan has ended. The workspace is read-only: you can see, download and delete your work." : "This plan has ended.");
+      expect(s.state, status).toBe("This plan has ended.");
       expect(s.ended).toBe(true);
     }
+  });
+
+  it("a read-only workspace says so, shows no price to change, and points to the card where Stripe still holds the plan", () => {
+    const kept = "The workspace is read-only: you can see, download and delete your work.";
+    expect(planSummary({ ...base, status: "canceled" }, true, true).state).toBe(`This plan has ended. ${kept}`);
+    for (const status of ["unpaid", "paused"]) {
+      const owner = planSummary({ ...base, status }, true, true);
+      expect([status, owner.state, owner.ended, owner.needsCard]).toEqual([status, `This plan is not paid. ${kept} Update your card.`, true, true]);
+      expect(planSummary({ ...base, status }, false, true).state).toBe(`This plan is not paid. ${kept} The Owner can update the card.`);
+    }
+    // The API did not say read-only (the lock is off): nothing here says it.
+    expect(planSummary({ ...base, status: "canceled" }, true).state).toBe("This plan has ended.");
   });
 
   it("a state Papa. has no words for never claims a payment date", () => {

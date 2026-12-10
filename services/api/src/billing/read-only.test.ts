@@ -159,13 +159,28 @@ describe("read-only for a workspace whose plan ended", () => {
     expect(words).not.toMatch(/plan|pay|bill/i);
   });
 
+  it("5. takes no decision when the plan ends between the look and the write", async () => {
+    const t = await setup();
+    await t.setPlan("canceled");
+    // The Store itself, as the route calls it once its own look said the plan was on.
+    const input = { approvalState: "approved" as const, reviewedMediaKey: "k" };
+    expect(await t.store.setCreativeApprovalByShare(t.token, t.drafts[0]!.id, input, { refuseEndedPlan: true })).toBe("view_only");
+    await t.setPlan("past_due");
+    expect(await t.store.setCreativeApprovalByShare(t.token, t.drafts[0]!.id, input, { refuseEndedPlan: true })).not.toBe("view_only");
+  });
+
   it("5. tells a signed-in client only that the workspace is for viewing", async () => {
     const t = await setup();
     await t.store.addMembershipForTest({ orgId: t.org.id, userSub: "client", email: "client@example.test", role: "client_reviewer", status: "active" });
     await t.setPlan("canceled");
     const res = await t.call("POST", `/v1/orgs/:orgId/creatives/${t.drafts[0]!.id}/approval`, "client", { approvalState: "approved" });
     expect([res.status, await res.json()]).toEqual([403, { error: "view_only", message: VIEW_ONLY_MESSAGE }]);
-    expect((await t.call("GET", "/v1/orgs/:orgId/billing", "client")).status).toBe(403);
+    const billing = await t.call("GET", "/v1/orgs/:orgId/billing", "client");
+    expect([billing.status, await billing.json()]).toEqual([403, { error: "forbidden" }]);
+    // The same from an AI app that acts for the client.
+    const ctx = { orgId: t.org.id, actorSub: "client", actorRole: "client_reviewer" as const, grantId: "grant-1", scopeMode: "owner_equivalent", planGap: "ended" as const, store: t.store };
+    const told = JSON.stringify((await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "brand_create", arguments: {} } }, ctx)).body);
+    expect([told.includes(VIEW_ONLY_MESSAGE), /plan|pay|bill/i.test(told)]).toEqual([true, false]);
   });
 
   it("6. is off on a stage that cannot sell, and with the lock off", async () => {

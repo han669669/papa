@@ -47,6 +47,7 @@ import {
 } from "@papa/domain";
 import { withTenantTx, type PapaDb } from "../db/rls.js";
 import { BrandLimitError, BriefLimitError, brandLimitOf, briefLimitOf, type BrandHold, type BrandRef, type OpenBrandsResult } from "../billing/limits.js";
+import { planHasEnded } from "../billing/lock.js";
 import {
   agentGrants,
   auditEvents,
@@ -1040,11 +1041,16 @@ export interface PapaStore {
   getPublicShareView(rawToken: string): Promise<PublicShareView | null>;
   /** The workspace of a review link that is in force, or null. For the server only: it is never sent to the client. */
   getShareOrgId(rawToken: string): Promise<string | null>;
-  /** A decision made by the holder of an active review link, on a creative of the shared brief only. */
+  /**
+   * A decision made by the holder of an active review link, on a creative of the shared brief only.
+   * `refuseEndedPlan`: the plan is read with the workspace's row held, in the same step as the write, so a
+   * plan that ends at that moment cannot let a decision through. A read-only workspace answers "view_only".
+   */
   setCreativeApprovalByShare(
     rawToken: string,
     creativeId: string,
     input: SetApprovalInput,
+    options?: { refuseEndedPlan?: boolean },
   ): Promise<CreativeRecord | "stale" | "view_only" | null>;
 
   listExports(orgId: string): Promise<ExportRequestRecord[]>;
@@ -2335,6 +2341,7 @@ export class MemoryPapaStore implements PapaStore {
     rawToken: string,
     creativeId: string,
     input: SetApprovalInput,
+    options: { refuseEndedPlan?: boolean } = {},
   ): Promise<CreativeRecord | "stale" | "view_only" | null> {
     const hash = hashShareToken(rawToken);
     const share = this.sharesList.find(
@@ -2342,6 +2349,11 @@ export class MemoryPapaStore implements PapaStore {
     );
     if (!share) return null;
     if (!share.canApprove) return "view_only";
+    if (options.refuseEndedPlan) {
+      // As the row lock does in the database: a message from Stripe that is being saved is waited for.
+      await this.billingLocks.get(share.orgId);
+      if (planHasEnded(this.billing.get(share.orgId) ?? null, await this.getHousePlan(share.orgId))) return "view_only";
+    }
     const creative = this.creativesList.find(
       (c) => c.orgId === share.orgId && c.batchId === share.batchId && c.id === creativeId,
     );
@@ -4998,6 +5010,8 @@ export class PgPapaStore implements PapaStore {
       await tx.execute(sql`SELECT set_config('app.share_token_hash', ${tokenHash}, true)`);
       const [share] = await tx.select().from(shareLinks).where(eq(shareLinks.tokenHash, tokenHash)).limit(1);
       if (!share || share.status !== "active" || share.expiresAt.getTime() <= Date.now()) return null;
+      await tx.execute(sql`SELECT set_config('app.org_id', ${share.orgId}, true)`);
+      if (!(await this.orgIsOpen(tx, share.orgId))) return null;
       return share.orgId;
     });
   }
@@ -5058,6 +5072,7 @@ export class PgPapaStore implements PapaStore {
     rawToken: string,
     creativeId: string,
     input: SetApprovalInput,
+    options: { refuseEndedPlan?: boolean } = {},
   ): Promise<CreativeRecord | "stale" | "view_only" | null> {
     const tokenHash = hashShareToken(rawToken);
     return this.db.transaction(async (tx) => {
@@ -5067,6 +5082,11 @@ export class PgPapaStore implements PapaStore {
       if (!share.canApprove) return "view_only";
       await tx.execute(sql`SELECT set_config('app.org_id', ${share.orgId}, true)`);
       if (!(await this.orgIsOpen(tx, share.orgId))) return null;
+      // The workspace's row is held first, as everywhere: Stripe's message that ends the plan waits, or was saved.
+      if (options.refuseEndedPlan) {
+        const plan = await this.lockedPlan(tx, share.orgId);
+        if (planHasEnded(plan.billing, plan.house)) return "view_only";
+      }
       // Hold the link row until this decision commits, so a revoke cannot land between the check and the write.
       const [live] = await tx
         .select({ id: shareLinks.id })

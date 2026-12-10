@@ -295,7 +295,8 @@ Buying media. Publishing to ad accounts. Claims invented by Papa. A generic imag
   - Who is read-only: a workspace with no free plan from Papa. whose plan at Stripe is `canceled`, `unpaid` or `paused`. `past_due` is the 7 days of grace and stays open. A workspace that never had a plan is locked instead (step 6b). Only where the lock is on (`billingLock`) and the stage can sell.
   - What is refused: every change under the workspace, by the same lock as step 6b, so a new route is held from its first day: 402 `plan_ended`. A signed-in client gets 403 `view_only` with no word about money. An AI app can read; each other tool is refused.
   - What stays open: every read, every DELETE, a download (`POST /exports`, and `export_create` for an AI app), a review link switched off, the workspace's own delete, restore and remove for good, Checkout and Stripe's page. A deleted item is not restored: that would make it active work again.
-  - A review link: the client sees the ads; `canApprove` is false and a decision gets 403 `view_only`.
+  - A review link: the client sees the ads; `canApprove` is false and a decision gets 403 `view_only`. The decision reads the plan again with the workspace's row held, in the same step as the write.
+  - The way back: a `canceled` plan starts again at Checkout. An `unpaid` or `paused` plan is still held by Stripe, so Checkout stays closed for it; the Owner pays or adds a card on Stripe's page.
   - The app says so once at sign-in, and on each refused change. In "Plan and billing" the Owner starts a plan again at Stripe's Checkout (no free trial).
   - The live test proves it on the plan that Stripe itself ended, then sets that row to a plan that is on so the steps after it can write. It does not prove an AI app's refusal on a11-dev; the focused test does.
   - Not built yet: a dispute (8b), the plan of a deleted workspace (8c), the 90 days with mails on day 60 and day 83, the mail 2 days before read-only.

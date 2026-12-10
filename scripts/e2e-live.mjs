@@ -1192,7 +1192,9 @@ try {
     if (STACK !== "PapaDevStack") return { skipped: "sandbox only" };
     const base = `/v1/orgs/${orgId}`;
     const asOrg = (statement) => inDb("app.org_id", orgId, statement, [["org", orgId]]);
-    const read = await (await rest(webToken, `${base}/billing`)).json();
+    const res = await rest(webToken, `${base}/billing`);
+    expect(res.status === 200, `the plan -> ${res.status}`);
+    const read = await res.json();
     if (read.billing?.status !== "canceled" || read.house) return { skipped: "needs the Stripe steps of this run" };
     try {
       expect(read.readOnly === true && read.locked === false, `the plan reads readOnly ${read.readOnly}, locked ${read.locked}`);
@@ -1728,7 +1730,9 @@ try {
 
   await step("billing: read-only keeps seeing, downloading and deleting, and a review link shows the ads and takes no decision; the 7 days of grace stay open", async () => {
     if (STACK !== "PapaDevStack") return { skipped: "a11-dev only" };
-    const before = (await get("/billing")).json;
+    const plan = await get("/billing");
+    expect(plan.status === 200, `the plan -> ${plan.status}`);
+    const before = plan.json;
     if (!before.billing || before.house) return { skipped: "needs the Stripe steps of this run" };
     const set = (status) => inDb("app.org_id", orgId, "UPDATE org_billing SET status = :status WHERE org_id = :org::uuid", [["org", orgId], ["status", status]]);
     const body = { brandId, productId, campaignId, treatment: "wild", prompt: "A dark glass bottle of cold brew coffee on wet black stone." };
@@ -1757,14 +1761,15 @@ try {
       const asked = await post(`/creatives/${draftId}/approval`, { approvalState: "approved" });
       expect(asked.status === 402, `an approval in a read-only workspace -> ${asked.status}`);
       for (const path of ["/brands", "/creatives", "/exports", "/audit"]) expect((await get(path)).status === 200, `read ${path} failed`);
-      // A download: the request is let through to its own rules. This brief has no final, so those refuse it.
-      const pack = await post("/exports", { batchId: brief.json.batch.id });
-      expect(pack.status !== 402 && pack.status !== 403, `a download in a read-only workspace -> ${pack.status}`);
+      // A download: the request is let through to its own rule. This brief has no final, so that rule refuses it
+      // with its own 409. A pack that downloads needs a final, which costs an image: not in this step.
+      const pack = await post("/exports", { scope: "batch_pack", batchId: brief.json.batch.id });
+      expect(pack.status === 409, `a download in a read-only workspace -> ${pack.status}`);
       expect((await post(`/creatives/${draftId}`, undefined, "DELETE")).status === 200, "a read-only workspace could not delete an ad");
       expect((await post(`/shares/${share.json.share.id}/revoke`)).status === 200, "a read-only workspace could not switch a link off");
       expect((await fetch(link)).status === 404, "a link that was switched off still opens");
     } finally {
-      set("active");
+      set(before.billing.status);
     }
     return { refused: "plan_ended" };
   });

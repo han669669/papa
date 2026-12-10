@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { ApiRequestError, EMAIL_CODE_REQUIRED, PapaApiClient, type LiveAuthConfig } from "@/lib/api-client";
+import { checkoutRefusal } from "@/components/StartPlan";
+import { ApiRequestError, PapaApiClient, type LiveAuthConfig } from "@/lib/api-client";
 import { RadioGroup, RadioItem } from "@/components/ui/radio-group";
 import {
   canChange,
@@ -38,6 +39,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
   const [house, setHouse] = useState<HousePlan | null>(null);
   const [brands, setBrands] = useState<BrandRoom | null>(null);
   const [briefLimit, setBriefLimit] = useState<number | null>(null);
+  const [readOnly, setReadOnly] = useState(false);
   const room = [brandRoomWords(brands), briefRoomWords(briefLimit)].filter(Boolean).join(" ") || null;
   const picker = isOwner && brands && brandsNeedPick(brands) ? <BrandsToKeep {...props} room={brands} onRoom={setBrands} /> : null;
   const [busy, setBusy] = useState(false);
@@ -49,6 +51,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
     setHouse(null);
     setBrands(null);
     setBriefLimit(null);
+    setReadOnly(false);
     new PapaApiClient(config.apiUrl, accessToken)
       .getBilling(orgId)
       .then((res) => {
@@ -57,6 +60,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
         setHouse(res.house);
         setBrands(res.brands ?? null);
         setBriefLimit(res.briefs?.limit ?? null);
+        setReadOnly(res.readOnly === true);
       })
       // No answer: the card stays away. Nothing on this screen depends on it.
       .catch(() => undefined);
@@ -121,7 +125,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
     );
   }
   if (!billing) return null;
-  const plan = planSummary(billing, isOwner);
+  const plan = planSummary(billing, isOwner, readOnly);
   const waits = !isOwner && billing.pending ? pendingWords(billing.pending) : null;
 
   return (
@@ -142,7 +146,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
       {!plan.ended && picker}
       {isOwner && billing.status === "canceled" && <StartAgain {...props} />}
       {isOwner && billing.pending && <PendingChange {...props} pending={billing.pending} onBilling={changed} />}
-      {isOwner && !billing.pending && canChange(billing) && <ChangePlan {...props} billing={billing} onBilling={changed} />}
+      {isOwner && !plan.ended && !billing.pending && canChange(billing) && <ChangePlan {...props} billing={billing} onBilling={changed} />}
       {isOwner ? (
         <div>
           <Button variant={plan.needsCard ? "primary" : "secondary"} disabled={busy} onClick={() => void openStripe()}>
@@ -178,10 +182,9 @@ function StartAgain(props: { config: LiveAuthConfig; accessToken: string; orgId:
       const { url } = await new PapaApiClient(props.config.apiUrl, props.accessToken).startCheckout(props.orgId, plan);
       window.location.assign(url);
     } catch (err) {
-      const code = err instanceof ApiRequestError ? err.code : undefined;
       // The plan came in another tab: the workspace is open.
-      if (code === "plan_exists") return window.location.reload();
-      setNote(code === EMAIL_CODE_REQUIRED ? "Type the code from your email to go on." : code === "checkout_in_progress" ? "A payment for this workspace is being confirmed. Try again in a few minutes." : "Checkout did not open. Try again.");
+      if (err instanceof ApiRequestError && err.code === "plan_exists") return window.location.reload();
+      setNote(checkoutRefusal(err));
       setBusy(null);
     }
   }
@@ -189,7 +192,7 @@ function StartAgain(props: { config: LiveAuthConfig; accessToken: string; orgId:
   return (
     <div className="rounded-2xl bg-card p-3.5">
       <p className="text-[15px] font-medium">Start a plan again</p>
-      <p className="mt-1 text-[13px] text-muted-foreground">Solo US$49, Team US$129, Agency US$299 a month, plus tax. Your work is as you left it.</p>
+      <p className="mt-1 text-[13px] text-muted-foreground">{[...PLANS.values()].map((p) => `${p.name} US$${p.usd}`).join(", ")} a month, plus tax. Your work is as you left it.</p>
       <div className="mt-3 flex flex-wrap gap-2">
         {AGAIN.map((item) => (
           <Button key={item.plan} variant={item.plan === "solo" ? "primary" : "secondary"} disabled={busy !== null} onClick={() => void start(item.plan)}>

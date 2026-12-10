@@ -1476,7 +1476,8 @@ export function createApp(config: AppConfig) {
       note: parsed.data.note,
       reviewedMediaKey: seen.mediaKey!,
       changes: parsed.data.changes,
-    });
+    // Read again with the workspace's row held: a plan that ends at this moment lets no decision through.
+    }, { refuseEndedPlan: Boolean(config.billingLock && config.billing) });
     if (!creative) return c.json({ error: "not_found" }, 404);
     if (creative === "stale") return stale();
     if (creative === "view_only") return viewOnly();
