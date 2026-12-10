@@ -490,7 +490,7 @@ export function App() {
     },
   ]);
   const [byok, setByok] = useState<ByokItem[]>([]);
-  // What the first load could read. A read that failed says nothing, so the first steps do not take it for "none".
+  // What the first load could read: `ads` is the brands and the ads. A read that failed says nothing, so the first steps do not take it for "none".
   const [loaded, setLoaded] = useState({ ads: false, keys: false });
   const [grants, setGrants] = useState<GrantItem[]>([
     {
@@ -849,7 +849,7 @@ export function App() {
             })),
           );
         }
-        setLoaded({ ads: batchRes.status === "fulfilled" && creativeRes.status === "fulfilled", keys: byokRes.status === "fulfilled" });
+        setLoaded({ ads: brandRes.status === "fulfilled" && batchRes.status === "fulfilled" && creativeRes.status === "fulfilled", keys: byokRes.status === "fulfilled" });
         if (byokRes.status === "fulfilled") {
           setByok(
             byokRes.value.providers.map((c) => ({
