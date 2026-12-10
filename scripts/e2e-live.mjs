@@ -2199,7 +2199,10 @@ try {
           const same = await post(`/creatives/${drafts[through][1]}/render`);
           const other = await post(`/creatives/${drafts[1 - through][1]}/render`);
           expect(same.status === 202 || (await states()).every((x) => x !== "queued"), `the same brief -> ${same.status} ${same.json.error ?? ""}`);
-          expect(other.status === 409 || (await states()).every((x) => x !== "queued"), `the other brief -> ${other.status}`);
+          // The other brief is let through only when the first brief's images have failed by then. Its own image is
+          // queued now, so only the first brief's images are looked at.
+          const first = (await get("/creatives")).json.creatives.filter((c) => drafts[through].includes(c.id));
+          expect(other.status === 409 || first.every((c) => c.productionState !== "queued"), `the other brief -> ${other.status}`);
         }
         // Once no image is being made, the other brief has room.
         for (let i = 0; i < 40 && (await states()).some((x) => x === "queued"); i += 1) await new Promise((r) => setTimeout(r, 3000));
