@@ -28,6 +28,27 @@ export function brandLimitOf(
 }
 
 /** Thrown by the Store when one more brand would pass the plan's number. Nothing was written. */
+/**
+ * How many briefs can have images being made at one moment, or null when no plan sets a number. The free
+ * plan from Papa. has the number of its tier. Read as `brandLimitOf` is: the free plan first.
+ */
+export function briefLimitOf(billing: Pick<OrgBillingRecord, "plan" | "status"> | null, house: HousePlan | null): number | null {
+  if (house) return PLAN_LIMITS[house.plan].briefs;
+  if (!billing || !PLAN_ON.has(billing.status)) return null;
+  return PLAN_LIMITS[billing.plan].briefs;
+}
+
+/** An image of one more brief than the plan makes at a time was asked for. Nothing was written. */
+export class BriefLimitError extends Error {
+  constructor(readonly limit: number) {
+    super("brief_limit");
+  }
+}
+
+export function briefLimitMessage(limit: number): string {
+  return `This workspace's plan makes the images of ${limit} ${limit === 1 ? "brief" : "briefs"} at a time, and that many are being made now. Try again when an image that is being made is ready, or the Owner can change the plan in Settings.`;
+}
+
 export class BrandLimitError extends Error {
   constructor(readonly limit: number) {
     super("brand_limit");

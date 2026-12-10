@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import type { CreateBatchInput, CreateExportInput, CreateVisualReferenceInput, RefineCreativeInput } from "@papa/domain";
 import type { ExportStorage } from "../app.js";
+import { BriefLimitError, briefLimitMessage } from "../billing/limits.js";
 import type { ParallelClient } from "../providers/parallel.js";
 import {
   briefOf,
@@ -75,7 +76,13 @@ export async function queueRender(
   if (!(await store.getProductLockReference(orgId, target.batch.productId))) {
     return fail(409, "product_photo_missing", "Add and verify a product photo first.");
   }
-  const job = await store.queueRenderJob(orgId, actorSub, creativeId);
+  let job: Awaited<ReturnType<typeof store.queueRenderJob>>;
+  try {
+    job = await store.queueRenderJob(orgId, actorSub, creativeId);
+  } catch (err) {
+    if (err instanceof BriefLimitError) return fail(409, "brief_limit", briefLimitMessage(err.limit));
+    throw err;
+  }
   if (!job) return fail(404, "not_found");
   if (job === "busy") return fail(409, "render_in_progress", "This image is being made. Wait until it is ready or failed.");
   // A final is made from the image of its draft that a person approved. That image stays as it is while it
@@ -146,7 +153,14 @@ export async function refineCreative(
   }
   // Read now: a store may hand out the live record, which the round changes.
   const dropped = target.creative.previousMediaKey;
-  const refined = await store.refineCreative(orgId, actorSub, creativeId, input);
+  let refined: Awaited<ReturnType<typeof store.refineCreative>>;
+  try {
+    refined = await store.refineCreative(orgId, actorSub, creativeId, input);
+  } catch (err) {
+    // Nothing was written: the round is not used.
+    if (err instanceof BriefLimitError) return fail(409, "brief_limit", briefLimitMessage(err.limit));
+    throw err;
+  }
   if (refined === "not_found") return fail(404, "not_found");
   if (typeof refined === "string") {
     const [status, message] = REFINE_REFUSED[refined];
