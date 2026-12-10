@@ -129,6 +129,7 @@ export interface PlanMailClaim {
 export const PLAN_MAIL_KEEP_MS = 3 * 24 * 3600_000;
 /** A run that took an email and died holds it this long. It is far longer than a run can last. */
 export const PLAN_MAIL_HOLD_MS = 15 * 60_000;
+const PLAN_MAIL_PAGE = 1000;
 
 /** A free plan the owner of Papa. gave the workspace by hand. `brandLimit` null: the plan's own number. */
 export interface HousePlan {
@@ -5802,20 +5803,28 @@ export class PgPapaStore implements PapaStore {
     return this.db.transaction(async (tx) => {
       // With no workspace set, the tenant rule shows no row. The rule of migration 0029 shows this step the
       // emails of the last 3 days that are not sent, and no other. The oldest come first, and a run sends as
-      // many as its time allows. All are listed, two ids each, so the count of what is left is true.
+      // many as its time allows. All are listed, so the count of what is left is true, in pages: one answer
+      // of the database has a largest size.
       await tx.execute(sql`SELECT set_config('app.plan_mail', 'on', true)`);
       const now = Date.now();
-      return tx
-        .select({ orgId: planMail.orgId, id: planMail.id })
-        .from(planMail)
-        .where(
-          and(
-            isNull(planMail.sentAt),
-            gt(planMail.createdAt, new Date(now - PLAN_MAIL_KEEP_MS)),
-            or(isNull(planMail.takenAt), lt(planMail.takenAt, new Date(now - PLAN_MAIL_HOLD_MS))),
-          ),
-        )
-        .orderBy(asc(planMail.createdAt));
+      const due: Array<{ orgId: string; id: string }> = [];
+      for (;;) {
+        const page = await tx
+          .select({ orgId: planMail.orgId, id: planMail.id })
+          .from(planMail)
+          .where(
+            and(
+              isNull(planMail.sentAt),
+              gt(planMail.createdAt, new Date(now - PLAN_MAIL_KEEP_MS)),
+              or(isNull(planMail.takenAt), lt(planMail.takenAt, new Date(now - PLAN_MAIL_HOLD_MS))),
+            ),
+          )
+          .orderBy(asc(planMail.createdAt), asc(planMail.id))
+          .limit(PLAN_MAIL_PAGE)
+          .offset(due.length);
+        due.push(...page);
+        if (page.length < PLAN_MAIL_PAGE) return due;
+      }
     });
   }
 
