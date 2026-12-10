@@ -1147,7 +1147,7 @@ export interface PapaStore {
     fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null; house: HousePlan | null; hadHouse: boolean }) => Promise<{ answer: T; setup?: OrgBillingSetup; billing?: OrgBillingInput }>,
   ): Promise<T | null>;
   /** Removes one workspace for good, only if it is still closed and its 30 days are over. */
-  removeExpiredOrg(orgId: string): Promise<boolean>;
+  removeExpiredOrg(orgId: string, plan?: OrgPlanStep<void>): Promise<boolean>;
 
   /**
    * Hides a brand, a product or an ad, with all that hangs on it, and keeps it for 30 days.
@@ -2561,11 +2561,14 @@ export class MemoryPapaStore implements PapaStore {
     return [...this.closedOrgs].filter(([, at]) => at < cut).map(([orgId]) => orgId).slice(0, 50);
   }
 
-  async removeExpiredOrg(orgId: string): Promise<boolean> {
-    const at = this.closedOrgs.get(orgId);
-    if (at === undefined || at >= Date.now() - ORG_KEEP_MS) return false;
-    this.dropOrg(orgId);
-    return true;
+  async removeExpiredOrg(orgId: string, plan?: OrgPlanStep<void>): Promise<boolean> {
+    return this.underBillingLock(orgId, async () => {
+      const at = this.closedOrgs.get(orgId);
+      if (at === undefined || at >= Date.now() - ORG_KEEP_MS) return false;
+      await plan?.(this.planState(orgId));
+      this.dropOrg(orgId);
+      return true;
+    });
   }
 
   async deleteItem(orgId: string, actorSub: string, kind: DeletableKind, itemId: string): Promise<DeleteItemResult> {
@@ -5757,8 +5760,19 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async removeExpiredOrg(orgId: string): Promise<boolean> {
+  async removeExpiredOrg(orgId: string, plan?: OrgPlanStep<void>): Promise<boolean> {
     return withTenantTx(this.db, orgId, async (tx) => {
+      if (plan) {
+        // Under the workspace's lock, so a message of Stripe cannot change the plan between the read and the removal.
+        const [due] = await tx
+          .select({ id: organisations.id })
+          .from(organisations)
+          .where(and(eq(organisations.id, orgId), eq(organisations.status, "closed"), sql`${organisations.closedAt} < now() - make_interval(days => ${ORG_KEEP_DAYS}::int)`))
+          .limit(1)
+          .for("update");
+        if (!due) return false;
+        await plan(await this.planState(tx, orgId));
+      }
       // The check and the removal are one statement: a workspace restored a moment ago stays.
       const gone = await tx
         .delete(organisations)

@@ -254,7 +254,7 @@ export const handler: typeof http = async (event, context) => {
         store,
         deleteMediaKeys,
         purgeSearch: config.enqueueSearchIndex ? (orgId) => config.enqueueSearchIndex!(orgId, { purgeOrg: true }) : undefined,
-        endPlan: planEnd ? async (orgId) => endPlanOnRemoval({ end: planEnd }, orgId, await store.getOrgBilling(orgId)) : undefined,
+        endPlan: planEnd ? (orgId, billing) => endPlanOnRemoval({ end: planEnd }, orgId, billing) : undefined,
       }),
     ]);
     const [items, orgs] = runs;

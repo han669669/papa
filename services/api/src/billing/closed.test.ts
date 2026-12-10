@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createApp } from "../app.js";
 import { removeExpiredOrgs } from "../org-removal.js";
 import { createTestEnvelopeVault } from "../security/kms-vault.js";
-import { MemoryPapaStore, type OrgBillingInput } from "../store/repository.js";
+import { MemoryPapaStore, type OrgBillingInput, type OrgBillingRecord, type OrgPlanStep } from "../store/repository.js";
 import type { StripeBilling } from "./checkout.js";
 import { ENDED_BY_DELETE, endPlanOnRemoval, type StripePlanEnd } from "./closed.js";
 import type { StripeSubscription } from "./stripe.js";
@@ -304,10 +304,15 @@ describe("a removal for good", () => {
       store: {
         listOrgsPastKeep: async () => [t.org.id],
         collectOrgMediaKeys: async () => [],
-        removeExpiredOrg: async () => (order.push("records"), true),
+        // As the store does it: the plan step runs under the lock, just before the records go.
+        removeExpiredOrg: async (orgId: string, plan?: OrgPlanStep<void>) => {
+          await plan?.({ billing: await t.store.getOrgBilling(orgId), setup: null });
+          order.push("records");
+          return true;
+        },
       },
-      endPlan: async (orgId: string) => {
-        await endPlanOnRemoval({ end: t.end }, orgId, await t.store.getOrgBilling(orgId));
+      endPlan: async (orgId: string, billing: OrgBillingRecord | null) => {
+        await endPlanOnRemoval({ end: t.end }, orgId, billing);
         order.push("plan");
       },
     };
