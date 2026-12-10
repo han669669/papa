@@ -2948,6 +2948,8 @@ export class MemoryPapaStore implements PapaStore {
 
   private dropOrg(orgId: string): void {
     this.closedOrgs.delete(orgId);
+    this.readOnlyClocks.delete(orgId);
+    this.readOnlyChecked.delete(orgId);
     this.billing.delete(orgId);
     this.billingSetups.delete(orgId);
     this.housePlans.delete(orgId);
@@ -5719,8 +5721,8 @@ export class PgPapaStore implements PapaStore {
             OR (${since} IS NOT NULL AND (
               NOT (${ended})
               OR ${orgBilling.readOnlySubscriptionId} IS DISTINCT FROM ${orgBilling.stripeSubscriptionId}
-              OR (${orgBilling.readOnlyLastMailAt} IS NULL AND ${orgBilling.readOnlyFirstMailAt} IS NULL AND ${since} <= now() - make_interval(days => ${READ_ONLY_FIRST_MAIL_DAY}::int))
-              OR (${orgBilling.readOnlyLastMailAt} IS NULL AND ${since} <= now() - make_interval(days => ${READ_ONLY_LAST_MAIL_DAY}::int))
+              OR (${orgBilling.readOnlyFirstMailAt} IS NULL AND ${since} <= now() - make_interval(days => ${READ_ONLY_FIRST_MAIL_DAY}::int))
+              OR (${orgBilling.readOnlyLastMailAt} IS NULL AND ${orgBilling.readOnlyFirstMailAt} IS NOT NULL AND ${since} <= now() - make_interval(days => ${READ_ONLY_LAST_MAIL_DAY}::int))
               OR (${orgBilling.readOnlyLastMailAt} <= now() - make_interval(days => ${READ_ONLY_NOTICE_DAYS}::int) AND ${since} <= now() - make_interval(days => ${READ_ONLY_KEEP_DAYS}::int))
             ))`,
         )

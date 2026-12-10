@@ -59,7 +59,7 @@ describe("the rule of the 90 days of a read-only workspace", () => {
   });
 
   it("never deletes without the last email 7 days before, however late the step ran", () => {
-    expect(readOnlyKeepAct(ended, null, clock(), T0 + 200 * DAY)).toBe("last_mail");
+    expect(readOnlyKeepAct(ended, null, clock(), T0 + 200 * DAY)).toBe("first_mail");
     expect(readOnlyKeepAct(ended, null, clock({ firstMailAt: at(60) }), T0 + 200 * DAY)).toBe("last_mail");
     expect(readOnlyKeepAct(ended, null, clock({ lastMailAt: at(200) }), T0 + 206.9 * DAY)).toBe("none");
     expect(readOnlyKeepAct(ended, null, clock({ lastMailAt: at(200) }), T0 + 207 * DAY)).toBe("delete");
@@ -116,7 +116,11 @@ describe("the daily step for read-only workspaces", () => {
   it("tries an email the mail service refused again the next day, and does not delete without it", async () => {
     const t = await setup();
     await t.run(0);
+    // The first email is refused until past day 83: it still goes out first, and the last one after it.
+    expect((await t.run(60, false)).mails).toBe(0);
     expect((await t.run(83, false)).mails).toBe(0);
+    expect((await t.run(84)).mails).toBe(1);
+    expect(t.sent.at(-1)).toMatchObject({ which: "first", deleteOn: at(92) });
     expect(await t.run(95, false)).toEqual({ mails: 0, deleted: 0, left: 0 });
     expect((await t.run(96)).mails).toBe(1);
     expect(t.sent.at(-1)).toMatchObject({ which: "last", deleteOn: at(103) });

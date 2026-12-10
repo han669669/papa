@@ -41,15 +41,17 @@ export function readOnlyKeepAct(
     const told = (now - new Date(clock.lastMailAt).getTime()) / DAY_MS;
     return days >= READ_ONLY_KEEP_DAYS && told >= READ_ONLY_NOTICE_DAYS ? "delete" : "none";
   }
-  if (days >= READ_ONLY_LAST_MAIL_DAY) return "last_mail";
-  if (days >= READ_ONLY_FIRST_MAIL_DAY && !clock.firstMailAt) return "first_mail";
-  return "none";
+  // The first email always goes out before the last, however late: a refused first email is not left out.
+  if (!clock.firstMailAt) return days >= READ_ONLY_FIRST_MAIL_DAY ? "first_mail" : "none";
+  return days >= READ_ONLY_LAST_MAIL_DAY ? "last_mail" : "none";
 }
 
 /** The day the workspace is deleted, as an email sent at `now` names it. */
 export function readOnlyDeleteDay(since: string, which: "first" | "last", now = Date.now()): string {
   const day90 = new Date(since).getTime() + READ_ONLY_KEEP_DAYS * DAY_MS;
-  return new Date(which === "last" ? Math.max(day90, now + READ_ONLY_NOTICE_DAYS * DAY_MS) : day90).toISOString();
+  // A late first email is followed by the last one a day later, and that by 7 days.
+  const soonest = now + (READ_ONLY_NOTICE_DAYS + (which === "first" ? 1 : 0)) * DAY_MS;
+  return new Date(Math.max(day90, soonest)).toISOString();
 }
 
 export interface ReadOnlyKeepDeps {
