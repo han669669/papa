@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* global window, sessionStorage, localStorage */
+/* global window, sessionStorage, localStorage, setTimeout */
 // The live test's look at the main screens in WebKit (the engine inside Safari) and Firefox.
 // It runs as its own process, so a fault inside a browser engine fails one step and not the whole test.
 // One engine a run: node scripts/e2e-engines.mjs webkit|firefox.
@@ -22,7 +22,9 @@ for (const [name, engine] of [engines[process.argv[2]]]) {
   try {
     browser = await engine.launch();
   } catch (err) {
-    if (must) faults.push(`${name} did not start: ${String(err.message).split("\n")[0].slice(0, 160)}`);
+    // Only a browser that is not on the machine may be left out. One that is there and does not start is a fault.
+    const missing = /Executable doesn't exist/.test(String(err.message));
+    if (must || !missing) faults.push(`${name} did not start: ${String(err.message).split("\n")[0].slice(0, 160)}`);
     continue;
   }
   ran.push(name);
@@ -47,6 +49,15 @@ for (const [name, engine] of [engines[process.argv[2]]]) {
       return page;
     };
     const look = async (page, screen) => {
+      // An image far down the page loads only when it is near. Ask for each one now, so a broken one cannot hide.
+      const pending = await page.evaluate(async () => {
+        const images = Array.from(document.images).filter((img) => img.getAttribute("src") || img.getAttribute("srcset"));
+        for (const img of images) img.loading = "eager";
+        const done = (img) => img.complete || new Promise((resolve) => ["load", "error"].forEach((type) => img.addEventListener(type, resolve, { once: true })));
+        await Promise.race([Promise.all(images.map(done)), new Promise((resolve) => setTimeout(resolve, 15000))]);
+        return images.filter((img) => !img.complete).length;
+      });
+      if (pending) faults.push(`${name}: ${screen} has ${pending} image(s) that did not load in 15 seconds`);
       for (const width of WIDTHS) {
         await page.setViewportSize({ width, height: 900 });
         await page.waitForTimeout(150);
