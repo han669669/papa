@@ -123,13 +123,14 @@ export function planSummary(billing: PlanState, isOwner: boolean, readOnly = fal
       : billing.extraBrands > 1
         ? ` and ${billing.extraBrands} extra brands at US$${EXTRA_BRAND_USD} a month each`
         : "";
-  const price = known ? `US$${known.usd} a month${extra}, plus tax` : null;
   const name = known?.name ?? "Your plan";
   // `readOnly` is the API's word: a plan that was on and is not now, where the lock is on. Its price and its
   // changes are not shown. A first payment that never went through was never a plan.
   const over = ENDED.has(billing.status);
   const ended = over || readOnly;
   const needsCard = FAILED.has(billing.status) || (readOnly && !over);
+  // A plan that ended, or that is read-only, shows no price: nothing is charged for it.
+  const price = known && !ended ? `US$${known.usd} a month${extra}, plus tax` : null;
   const kept = " The workspace is read-only: you can see, download and delete your work.";
   let state: string;
   if (over) state = `This plan has ended.${readOnly ? kept : ""}`;

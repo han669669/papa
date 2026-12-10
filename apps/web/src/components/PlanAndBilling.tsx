@@ -77,6 +77,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
       .then((res) => {
         setBrands(res.brands ?? null);
         setBriefLimit(res.briefs?.limit ?? null);
+        setReadOnly(res.readOnly === true);
       })
       .catch(() => {
         setBrands(null);
@@ -136,7 +137,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
       </div>
       <div className="rounded-2xl bg-card p-3.5">
         <p className="text-[15px] font-medium">{plan.name}</p>
-        {plan.price && !plan.ended && <p className="text-[13px] text-muted-foreground">{plan.price}</p>}
+        {plan.price && <p className="text-[13px] text-muted-foreground">{plan.price}</p>}
         <p className={`mt-1 text-[13px] ${plan.needsCard ? "text-destructive" : "text-muted-foreground"}`} role={plan.needsCard ? "alert" : undefined}>
           {plan.state}
         </p>

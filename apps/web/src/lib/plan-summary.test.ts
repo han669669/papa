@@ -65,10 +65,11 @@ describe("planSummary", () => {
 
   it("a read-only workspace says so, shows no price to change, and points to the card where Stripe still holds the plan", () => {
     const kept = "The workspace is read-only: you can see, download and delete your work.";
-    expect(planSummary({ ...base, status: "canceled" }, true, true).state).toBe(`This plan has ended. ${kept}`);
+    expect(planSummary({ ...base, status: "canceled" }, true, true)).toMatchObject({ state: `This plan has ended. ${kept}`, price: null });
+    expect(planSummary(base, true).price).toBe("US$49 a month, plus tax");
     for (const status of ["unpaid", "paused"]) {
       const owner = planSummary({ ...base, status }, true, true);
-      expect([status, owner.state, owner.ended, owner.needsCard]).toEqual([status, `This plan is not paid. ${kept} Update your card.`, true, true]);
+      expect([status, owner.state, owner.ended, owner.needsCard, owner.price]).toEqual([status, `This plan is not paid. ${kept} Update your card.`, true, true, null]);
       expect(planSummary({ ...base, status }, false, true).state).toBe(`This plan is not paid. ${kept} The Owner can update the card.`);
     }
     // The API did not say read-only (the lock is off): nothing here says it.
