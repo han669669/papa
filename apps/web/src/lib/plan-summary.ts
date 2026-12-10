@@ -37,6 +37,21 @@ export function houseSummary(house: HousePlan): { name: string; state: string } 
   return { name: `${PLANS.get(house.plan)?.name ?? "Your plan"}, free`, state: "Papa. gave this workspace its plan. Nothing is charged." };
 }
 
+/** How many brands the workspace has, and the plan's number of them (null: no plan sets one). */
+export interface BrandRoom {
+  used: number;
+  limit: number | null;
+}
+
+/** The line "Plan and billing" shows for the brands, or null where no plan sets a number. */
+export function brandRoomWords(room: BrandRoom | null | undefined): string | null {
+  if (!room || room.limit === null) return null;
+  return `${room.used} of ${room.limit} ${room.limit === 1 ? "brand" : "brands"} in use.`;
+}
+
+/** What a person is told when the plan has no room for one more brand. */
+export const BRAND_LIMIT_NOTE = "Your plan has no room for another brand. Delete a brand, or the Owner can change the plan in Settings.";
+
 export const MAX_EXTRA_BRANDS = 50;
 const RANK = ["solo", "team", "agency"];
 

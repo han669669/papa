@@ -1492,6 +1492,42 @@ try {
     factId = (fact.json.fact ?? fact.json).id;
   });
 
+  await step("billing: a brand more than the plan has room for is refused, and the plan shows how many are in use", async () => {
+    if (STACK !== "PapaDevStack") return { skipped: "a11-dev only" };
+    const read = await get("/billing");
+    expect(read.status === 200 && read.json.brands, `the plan -> ${read.status}`);
+    const before = read.json;
+    // Taking the free plan away again would lock a workspace that Stripe knows nothing of.
+    if (!before.billing || before.house) return { skipped: "needs the Stripe steps of this run" };
+    const name = (await (await rest(webToken, "/v1/orgs")).json()).orgs.find((o) => (o.id ?? o.orgId) === orgId).name;
+    const house = (...args) => execFileSync("node", ["scripts/house-plan.mjs", "--org", orgId, ...args, "--name", name, "--apply"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const used = (await get("/brands")).json.brands.length;
+    let given = false;
+    try {
+      // The free plan is read before Stripe's: its own number of brands is the one that counts.
+      house("--plan", "agency", "--brands", String(used));
+      given = true;
+      const full = (await get("/billing")).json.brands;
+      expect(full?.used === used && full.limit === used, `the plan shows ${JSON.stringify(full)} for ${used} brand(s)`);
+      const over = await post("/brands", { name: "E2E One Too Many", slug: `e2e-over-${Date.now()}` });
+      expect(over.status === 409 && over.json.error === "brand_limit" && over.json.limit === used, `a brand past the plan -> ${over.status} ${over.json.error}`);
+      expect((await get("/brands")).json.brands.length === used, "a refused brand was written");
+      house("--plan", "agency", "--brands", String(used + 1));
+      // Two at one moment, with room for one: the database lets one through.
+      const both = await Promise.all(["a", "b"].map((x) => post("/brands", { name: `E2E Room For One ${x}`, slug: `e2e-room-${x}-${Date.now()}` })));
+      const room = both.filter((r) => r.status === 201);
+      // Deleted first, so a fault here leaves no brand for the later steps.
+      const gone = [];
+      for (const r of room) gone.push((await post(`/brands/${(r.json.brand ?? r.json).id}`, undefined, "DELETE")).status);
+      expect(room.length === 1 && both.some((r) => r.status === 409 && r.json.error === "brand_limit"), `two brands at one moment with room for one -> ${both.map((r) => r.status).join(" ")}`);
+      expect(gone.every((status) => status === 200), `deleting the brand -> ${gone.join(" ")}`);
+    } finally {
+      if (given) execFileSync("node", ["scripts/house-plan.mjs", "--org", orgId, "--remove", "--name", name, "--apply"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    }
+    expect((await get("/billing")).json.house === null, "the free plan of this step was not taken away");
+    return { refusedAt: used };
+  });
+
   await step("make: a campaign names its market, and an archived campaign takes no brief", async () => {
     const unknown = await post("/campaigns", { brandId, productId, name: "E2E Summer", targetMarket: "FR" });
     expect(unknown.status === 400, `unknown market -> ${unknown.status}`);

@@ -46,6 +46,7 @@ import {
   canManageRole,
 } from "@papa/domain";
 import { withTenantTx, type PapaDb } from "../db/rls.js";
+import { BrandLimitError, brandLimitOf } from "../billing/limits.js";
 import {
   agentGrants,
   auditEvents,
@@ -206,7 +207,9 @@ export interface DeletedItemRecord {
 export type DeleteItemResult = { ok: true; deleted: DeletedItemRecord } | { ok: false; reason: "not_found" | "busy" };
 export type RestoreItemResult =
   | { ok: true; restored: DeletedItemRecord }
-  | { ok: false; reason: "not_found" | "forbidden" | "parent_deleted" | "final_exists" };
+  | { ok: false; reason: "not_found" | "forbidden" | "parent_deleted" | "final_exists" }
+  /** The plan has no room for the brand. `limit` is the plan's number of brands. */
+  | { ok: false; reason: "brand_limit"; limit: number };
 
 /** A closed workspace is kept this long, then removed for good. The row rule in migration 0016 names the same days. */
 export const ORG_KEEP_DAYS = 30;
@@ -876,7 +879,10 @@ export interface PapaStore {
   createOrg(ownerSub: string, ownerEmail: string, input: CreateOrgInput): Promise<OrgRecord>;
 
   listBrands(orgId: string): Promise<BrandRecord[]>;
+  /** Throws `BrandLimitError`, with nothing written, when the plan has no room for one more brand. */
   createBrand(orgId: string, actorSub: string, input: CreateBrandInput): Promise<BrandRecord>;
+  /** How many brands of the workspace are not deleted. */
+  countBrands(orgId: string): Promise<number>;
   updateBrand(orgId: string, actorSub: string, brandId: string, input: UpdateBrandInput): Promise<BrandRecord | null>;
 
   listProducts(orgId: string, brandId?: string): Promise<ProductRecord[]>;
@@ -1410,7 +1416,23 @@ export class MemoryPapaStore implements PapaStore {
     return this.brands.filter((b) => b.orgId === orgId);
   }
 
+  private brandRoomNow(orgId: string): { used: number; limit: number | null } {
+    return {
+      used: this.brands.filter((b) => b.orgId === orgId).length,
+      limit: brandLimitOf(this.billing.get(orgId) ?? null, this.housePlans.get(orgId) ?? null),
+    };
+  }
+
+  async countBrands(orgId: string): Promise<number> {
+    return this.brandRoomNow(orgId).used;
+  }
+
   async createBrand(orgId: string, actorSub: string, input: CreateBrandInput): Promise<BrandRecord> {
+    // Wait for a change of the plan that is under way, as the row lock does in the database. The count and
+    // the new brand below are one step with nothing awaited between them.
+    await this.billingLocks.get(orgId);
+    const room = this.brandRoomNow(orgId);
+    if (room.limit !== null && room.used >= room.limit) throw new BrandLimitError(room.limit);
     const rec: BrandRecord = {
       id: randomUUID(),
       orgId,
@@ -2441,6 +2463,11 @@ export class MemoryPapaStore implements PapaStore {
     if (!bin || bin.orgId !== orgId || bin.deletedAt <= Date.now() - ORG_KEEP_MS) return { ok: false, reason: "not_found" };
     if (!mayRestore(bin.kind)) return { ok: false, reason: "forbidden" };
     const { rows } = bin;
+    if (bin.kind === "brand") {
+      await this.billingLocks.get(orgId);
+      const room = this.brandRoomNow(orgId);
+      if (room.limit !== null && room.used + rows.brands.length > room.limit) return { ok: false, reason: "brand_limit", limit: room.limit };
+    }
     if (bin.kind === "product" && !this.brands.some((b) => b.orgId === orgId && b.id === rows.products[0]?.brandId)) {
       return { ok: false, reason: "parent_deleted" };
     }
@@ -3160,8 +3187,36 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
+  /**
+   * The brands that are not deleted and the plan's number of them. It holds the workspace's row until the
+   * transaction ends: the lock a purchase and Stripe's messages take, so of two brands added at one
+   * moment the second counts the first, and a plan cannot change between the count and the write.
+   */
+  private async brandRoom(tx: Tx, orgId: string): Promise<{ used: number; limit: number | null }> {
+    await tx.select({ id: organisations.id }).from(organisations).where(eq(organisations.id, orgId)).limit(1).for("update");
+    // The free plan from Papa. first, then Stripe's.
+    const [houseRow] = await tx.select().from(orgHousePlan).where(eq(orgHousePlan.orgId, orgId)).limit(1);
+    const house = houseRow && !houseRow.endedAt ? { plan: houseRow.plan as HousePlan["plan"], brandLimit: houseRow.brandLimit } : null;
+    const [billingRow] = await tx.select().from(orgBilling).where(eq(orgBilling.orgId, orgId)).limit(1);
+    return { used: await this.brandCount(tx, orgId), limit: brandLimitOf(billingRow ? billingRecord(billingRow) : null, house) };
+  }
+
+  private async brandCount(tx: Tx, orgId: string): Promise<number> {
+    const [count] = await tx
+      .select({ n: sql<number>`count(*)::int` })
+      .from(brands)
+      .where(and(eq(brands.orgId, orgId), isNull(brands.binId)));
+    return Number(count?.n ?? 0);
+  }
+
+  async countBrands(orgId: string): Promise<number> {
+    return withTenantTx(this.db, orgId, (tx) => this.brandCount(tx, orgId));
+  }
+
   async createBrand(orgId: string, actorSub: string, input: CreateBrandInput): Promise<BrandRecord> {
     return withTenantTx(this.db, orgId, async (tx) => {
+      const room = await this.brandRoom(tx, orgId);
+      if (room.limit !== null && room.used >= room.limit) throw new BrandLimitError(room.limit);
       const [row] = await tx
         .insert(brands)
         .values({ orgId, name: input.name, slug: input.slug, fontFamily: input.fontFamily ?? null })
@@ -5473,6 +5528,12 @@ export class PgPapaStore implements PapaStore {
       const [asked] = await tx.select({ kind: deletedItems.kind }).from(deletedItems).where(entry).limit(1);
       if (!asked) return { ok: false, reason: "not_found" };
       if (!mayRestore(asked.kind as DeletableKind)) return { ok: false, reason: "forbidden" };
+      // A brand that comes back counts against the plan. The workspace's row is locked first, before the entry
+      // is taken. One entry of the kind "brand" holds one brand.
+      if (asked.kind === "brand") {
+        const room = await this.brandRoom(tx, orgId);
+        if (room.limit !== null && room.used + 1 > room.limit) return { ok: false, reason: "brand_limit", limit: room.limit };
+      }
       // The entry goes first, in one statement with the 30-day check: of two restores at once, one finds no
       // entry, and an item past its 30 days stays with the daily removal. A refusal below puts it back.
       const [bin] = await tx.delete(deletedItems).where(entry).returning();

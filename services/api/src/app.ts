@@ -59,6 +59,7 @@ import { appLinkOf, appOfRequest, mountOAuthLayer, type OAuthLayerConfig } from 
 import { changePlan, MAX_EXTRA_BRANDS, previewPlanChange, undoPlanChange, type Target } from "./billing/change.js";
 import { openPortal, PLANS, publicBilling, startCheckout, type BillingConfig, type Plan } from "./billing/checkout.js";
 import { hasNoPlanYet, hasTrialLeft, NO_PLAN_MESSAGE } from "./billing/lock.js";
+import { BrandLimitError, brandLimitMessage, brandLimitOf } from "./billing/limits.js";
 import { handleStripeWebhook, type StripeWebhookConfig } from "./billing/stripe.js";
 import { handleMcpMessage } from "./mcp/server.js";
 import type { InviteMailer, MfaMailer } from "./providers/mail.js";
@@ -760,7 +761,13 @@ export function createApp(config: AppConfig) {
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
     const parsed = CreateBrandInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
-    const brand = await store!.createBrand(member.orgId, user.sub, parsed.data);
+    let brand;
+    try {
+      brand = await store!.createBrand(member.orgId, user.sub, parsed.data);
+    } catch (err) {
+      if (err instanceof BrandLimitError) return c.json({ error: "brand_limit", limit: err.limit, message: brandLimitMessage(err.limit) }, 409);
+      throw err;
+    }
     if (config.enqueueSearchIndex) {
       await config.enqueueSearchIndex(member.orgId).catch(() => {});
     }
@@ -967,6 +974,7 @@ export function createApp(config: AppConfig) {
     const deletedId = c.req.param("deletedId");
     if (!UUID_RE.test(deletedId)) return c.json({ error: "not_found" }, 404);
     const res = await store!.restoreItem(member.orgId, user.sub, deletedId, (kind) => mayDelete(member.role, kind));
+    if (!res.ok && res.reason === "brand_limit") return c.json({ error: res.reason, limit: res.limit, message: brandLimitMessage(res.limit) }, 409);
     if (!res.ok) return c.json({ error: res.reason }, res.reason === "not_found" ? 404 : res.reason === "forbidden" ? 403 : 409);
     if (res.restored.kind !== "creative" && config.enqueueSearchIndex) {
       await config.enqueueSearchIndex(member.orgId).catch(() => {});
@@ -1473,10 +1481,18 @@ export function createApp(config: AppConfig) {
     if (member.role === "client_reviewer") {
       return (await hasNoPlan(member.orgId)) ? c.json({ error: "plan_required", message: NO_PLAN_MESSAGE }, 402) : c.json({ error: "forbidden" }, 403);
     }
-    const [billing, house, hadHouse] = await Promise.all([store!.getOrgBilling(member.orgId), store!.getHousePlan(member.orgId), store!.hadHousePlan(member.orgId)]);
+    const [billing, house, hadHouse, used] = await Promise.all([
+      store!.getOrgBilling(member.orgId),
+      store!.getHousePlan(member.orgId),
+      store!.hadHousePlan(member.orgId),
+      store!.countBrands(member.orgId),
+    ]);
     const locked = Boolean(config.billingLock && config.billing) && hasNoPlanYet(billing, house);
     // `trial`: Solo would start with its 30 days free, by the rule Checkout itself uses.
-    return c.json({ billing: publicBilling(billing), house, locked, trial: hasTrialLeft(billing, hadHouse) });
+    // `brands`: how many the workspace has, and the number its plan has room for (null: no plan sets one).
+    // The number is worked out from the plan in this same answer, so the two never disagree.
+    const brands = { used, limit: brandLimitOf(billing, house) };
+    return c.json({ billing: publicBilling(billing), house, locked, trial: hasTrialLeft(billing, hadHouse), brands });
   });
 
   // Sends the Owner to Stripe's Checkout. It gives no plan: only Stripe's message does.
