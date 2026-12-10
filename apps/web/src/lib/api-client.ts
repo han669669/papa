@@ -87,7 +87,7 @@ export const EMAIL_CODE_REQUIRED = "email_code_required";
 /** The app is on but no recovery code is left: the person makes new ones before the next sensitive act. */
 export const RECOVERY_CODES_REQUIRED = "recovery_codes_required";
 export const RECOVERY_CODES_REQUIRED_EVENT = "papa:recovery-codes-required";
-/** Sent when a change is refused because of the brands of the plan, or because the plan ended. Its `detail` is the API's `error` value and the mark of the sign-in the request was made with. */
+/** Sent when a change is refused because of the brands of the plan, or because the workspace is read-only (its plan ended, or a payment is in dispute). Its `detail` is the API's `error` value and the mark of the sign-in the request was made with. */
 export const BRAND_HOLD_EVENT = "papa:brand-hold";
 
 let lastSignIn: { token: string; mark: string } | null = null;
@@ -403,7 +403,7 @@ export class PapaApiClient {
 
   /** The plan of a workspace and its state, or null when it has none. */
   getBilling(orgId: string) {
-    return this.request<{ billing: PlanState | null; house: HousePlan | null; locked: boolean; readOnly?: boolean; trial: boolean; brands?: BrandRoom; briefs: BriefRoom }>(`/v1/orgs/${orgId}/billing`);
+    return this.request<{ billing: PlanState | null; house: HousePlan | null; locked: boolean; readOnly?: boolean; disputed?: boolean; trial: boolean; brands?: BrandRoom; briefs: BriefRoom }>(`/v1/orgs/${orgId}/billing`);
   }
 
   /** The Owner's pick: these brands stay open and every other brand of the workspace is paused. */
@@ -478,8 +478,8 @@ export class PapaApiClient {
       // Any change can meet this, so the app says why in one place.
       const held =
         (res.status === 409 && (body?.error === "brands_over_limit" || body?.error === "brand_paused")) ||
-        // Read-only: the plan of the workspace ended. A client is told only that it is for viewing.
-        (res.status === 402 && body?.error === "plan_ended") ||
+        // Read-only: the plan of the workspace ended, or a payment of it is in dispute. A client is told only that it is for viewing.
+        (res.status === 402 && (body?.error === "plan_ended" || body?.error === "payment_disputed")) ||
         (res.status === 403 && body?.error === "view_only");
       if (held) {
         window.dispatchEvent(new CustomEvent(BRAND_HOLD_EVENT, { detail: { error: body?.error, signIn: signInMark(this.accessToken) } }));

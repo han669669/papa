@@ -98,6 +98,8 @@ export interface OrgBillingInput {
 
 export interface OrgBillingRecord extends OrgBillingInput {
   orgId: string;
+  /** Stripe's ids of the disputes open on a payment of this workspace. Not there or empty: none. */
+  openDisputes?: string[];
   updatedAt: string;
 }
 
@@ -158,6 +160,7 @@ function billingRecord(row: typeof orgBilling.$inferSelect): OrgBillingRecord {
       row.pendingPlan && row.pendingExtraBrands !== null && row.pendingAt
         ? { plan: row.pendingPlan as OrgBillingInput["plan"], extraBrands: row.pendingExtraBrands, at: row.pendingAt.toISOString() }
         : null,
+    openDisputes: row.openDisputes,
     updatedAt: row.updatedAt.toISOString(),
   };
 }
@@ -1093,6 +1096,16 @@ export interface PapaStore {
     event: { id: string; type: string },
     next: (current: OrgBillingRecord | null) => Promise<OrgBillingInput | null>,
   ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace">;
+  /**
+   * Under the workspace's lock, as one unit: marks the message as handled, gives `next` the row as it is, and
+   * keeps the dispute `next` answers as open or as closed. Null, or a workspace with no row, keeps the row as
+   * it is. The answers are those of `updateOrgBilling`.
+   */
+  setOrgDispute(
+    orgId: string,
+    event: { id: string; type: string },
+    next: (current: OrgBillingRecord | null) => Promise<{ id: string; open: boolean } | null>,
+  ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace" | "no_plan">;
   getOrgBilling(orgId: string): Promise<OrgBillingRecord | null>;
   /** The free plan the owner of Papa. gave this workspace by hand, or null. Nothing in the app can set it. */
   getHousePlan(orgId: string): Promise<HousePlan | null>;
@@ -2690,10 +2703,38 @@ export class MemoryPapaStore implements PapaStore {
       this.stripeEventIds.add(event.id);
       if (!this.orgs.has(orgId)) return "unknown_workspace" as const;
       if (!billing) return "kept_as_is" as const;
-      this.billing.set(orgId, { ...billing, pending: billing.pending ?? null, orgId, updatedAt: new Date().toISOString() });
+      this.billing.set(orgId, { ...billing, pending: billing.pending ?? null, orgId, openDisputes: this.billing.get(orgId)?.openDisputes ?? [], updatedAt: new Date().toISOString() });
       // The Checkout did its work: Stripe's message about its plan is here.
       const setup = this.billingSetups.get(orgId);
       if (setup) this.billingSetups.set(orgId, { ...setup, checkoutSessionId: null, checkoutExpiresAt: null });
+      return "saved" as const;
+    });
+    this.billingLocks.set(orgId, run.catch(() => undefined));
+    return run;
+  }
+
+  async setOrgDispute(
+    orgId: string,
+    event: { id: string; type: string },
+    next: (current: OrgBillingRecord | null) => Promise<{ id: string; open: boolean } | null>,
+  ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace" | "no_plan"> {
+    // One at a time for a workspace, as the row lock does in the database.
+    const before = this.billingLocks.get(orgId) ?? Promise.resolve();
+    const run = before.then(async () => {
+      if (this.stripeEventIds.has(event.id)) return "repeat" as const;
+      if (!this.orgs.has(orgId)) {
+        this.stripeEventIds.add(event.id);
+        return "unknown_workspace" as const;
+      }
+      // No plan is kept yet: nothing is marked, so the message can come again after the one that brings the plan.
+      if (!this.billing.has(orgId)) return "no_plan" as const;
+      const dispute = await next(this.billing.get(orgId) ?? null);
+      this.stripeEventIds.add(event.id);
+      if (!this.orgs.has(orgId)) return "unknown_workspace" as const;
+      const row = this.billing.get(orgId);
+      if (!dispute || !row) return "kept_as_is" as const;
+      const others = (row.openDisputes ?? []).filter((id) => id !== dispute.id);
+      this.billing.set(orgId, { ...row, openDisputes: dispute.open ? [...others, dispute.id] : others, updatedAt: new Date().toISOString() });
       return "saved" as const;
     });
     this.billingLocks.set(orgId, run.catch(() => undefined));
@@ -2777,7 +2818,7 @@ export class MemoryPapaStore implements PapaStore {
       if (!this.orgs.has(orgId) || this.closedOrgs.has(orgId)) return null;
       const out = await fn({ billing: this.billing.get(orgId) ?? null, setup: this.billingSetups.get(orgId) ?? null, house: this.housePlans.get(orgId) ?? null, hadHouse: this.hadHousePlans.has(orgId) });
       if (out.setup && this.orgs.has(orgId)) this.billingSetups.set(orgId, out.setup);
-      if (out.billing && this.orgs.has(orgId)) this.billing.set(orgId, { ...out.billing, pending: out.billing.pending ?? null, orgId, updatedAt: new Date().toISOString() });
+      if (out.billing && this.orgs.has(orgId)) this.billing.set(orgId, { ...out.billing, pending: out.billing.pending ?? null, orgId, openDisputes: this.billing.get(orgId)?.openDisputes ?? [], updatedAt: new Date().toISOString() });
       return out.answer;
     });
     this.billingLocks.set(orgId, run.catch(() => undefined));
@@ -5413,6 +5454,32 @@ export class PgPapaStore implements PapaStore {
       await tx.insert(orgBilling).values({ orgId, ...values }).onConflictDoUpdate({ target: orgBilling.orgId, set: values });
       // The Checkout did its work: Stripe's message about its plan is here. A later purchase starts fresh.
       await tx.update(orgBillingSetup).set({ checkoutSessionId: null, checkoutExpiresAt: null, updatedAt: new Date() }).where(eq(orgBillingSetup.orgId, orgId));
+      return "saved";
+    });
+  }
+
+  async setOrgDispute(
+    orgId: string,
+    event: { id: string; type: string },
+    next: (current: OrgBillingRecord | null) => Promise<{ id: string; open: boolean } | null>,
+  ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace" | "no_plan"> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      // The same lock and the same mark as a message about the plan: see `updateOrgBilling`.
+      const [org] = await tx.select({ id: organisations.id }).from(organisations).where(eq(organisations.id, orgId)).limit(1).for("update");
+      const [row] = org ? await tx.select().from(orgBilling).where(eq(orgBilling.orgId, orgId)).limit(1) : [];
+      // No plan is kept yet: nothing is marked, so the message can come again after the one that brings the plan.
+      if (org && !row) return "no_plan";
+      await tx.execute(sql`SELECT set_config('app.stripe_webhook', 'on', true)`);
+      const marked = await tx.insert(stripeEvents).values({ eventId: event.id, type: event.type }).onConflictDoNothing().returning({ eventId: stripeEvents.eventId });
+      if (marked.length === 0) return "repeat";
+      if (!org || !row) return "unknown_workspace";
+      const dispute = await next(billingRecord(row));
+      if (!dispute) return "kept_as_is";
+      const others = row.openDisputes.filter((id) => id !== dispute.id);
+      await tx
+        .update(orgBilling)
+        .set({ openDisputes: dispute.open ? [...others, dispute.id] : others, updatedAt: new Date() })
+        .where(eq(orgBilling.orgId, orgId));
       return "saved";
     });
   }

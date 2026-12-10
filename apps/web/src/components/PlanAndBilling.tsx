@@ -40,6 +40,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
   const [brands, setBrands] = useState<BrandRoom | null>(null);
   const [briefLimit, setBriefLimit] = useState<number | null>(null);
   const [readOnly, setReadOnly] = useState(false);
+  const [disputed, setDisputed] = useState(false);
   const room = [brandRoomWords(brands), briefRoomWords(briefLimit)].filter(Boolean).join(" ") || null;
   const picker = isOwner && brands && brandsNeedPick(brands) ? <BrandsToKeep {...props} room={brands} onRoom={setBrands} /> : null;
   const [busy, setBusy] = useState(false);
@@ -61,6 +62,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
         setBrands(res.brands ?? null);
         setBriefLimit(res.briefs?.limit ?? null);
         setReadOnly(res.readOnly === true);
+        setDisputed(res.disputed === true);
       })
       // No answer: the card stays away. Nothing on this screen depends on it.
       .catch(() => undefined);
@@ -78,6 +80,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
         setBrands(res.brands ?? null);
         setBriefLimit(res.briefs?.limit ?? null);
         setReadOnly(res.readOnly === true);
+        setDisputed(res.disputed === true);
       })
       .catch(() => {
         setBrands(null);
@@ -126,7 +129,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
     );
   }
   if (!billing) return null;
-  const plan = planSummary(billing, isOwner, readOnly);
+  const plan = planSummary(billing, isOwner, readOnly, disputed);
   const waits = !isOwner && billing.pending ? pendingWords(billing.pending) : null;
 
   return (
@@ -145,8 +148,8 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
         {waits && <p className="mt-1 text-[13px] text-muted-foreground">{waits}</p>}
       </div>
       {!plan.ended && picker}
-      {isOwner && billing.status === "canceled" && <StartAgain {...props} />}
-      {isOwner && billing.pending && <PendingChange {...props} pending={billing.pending} onBilling={changed} />}
+      {isOwner && billing.status === "canceled" && !disputed && <StartAgain {...props} />}
+      {isOwner && !plan.ended && billing.pending && <PendingChange {...props} pending={billing.pending} onBilling={changed} />}
       {isOwner && !plan.ended && !billing.pending && canChange(billing) && <ChangePlan {...props} billing={billing} onBilling={changed} />}
       {isOwner ? (
         <div>
