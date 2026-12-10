@@ -717,7 +717,7 @@ export async function handleMcpMessage(
     if (!NO_PLAN_READS.has(name) && !HOLD_FREE.has(name)) {
       const ref = brandRefOf(args);
       const hold = ref ? await ctx.store.brandHold(ctx.orgId, ref) : null;
-      if (hold) return toolError(id, "forbidden", BRAND_HOLD_MESSAGE[hold]);
+      if (hold) return toolError(id, "refused", BRAND_HOLD_MESSAGE[hold]);
     }
     // A read-only grant gets its own refusal from each tool; a writer must have read the current house rules.
     const gate = isReadOnly ? null : rulesGate(name, args);

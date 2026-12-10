@@ -66,7 +66,7 @@ export function brandPickWords(room: BrandRoom): { title: string; line: string }
   const n = room.limit ?? 0;
   const brands = `${n} ${n === 1 ? "brand" : "brands"}`;
   return brandsAreOver(room)
-    ? { title: "Pick the brands that stay", line: `Your plan has room for ${brands}. The others are paused, never deleted: you can still see, download and delete them. Nothing new can be made until you pick.` }
+    ? { title: "Pick the brands that stay", line: `Your plan has room for ${brands}. The brands you do not pick are paused, never deleted: you can still see, download and delete them. Nothing new can be made until you pick.` }
     : { title: "Open and paused brands", line: `Your plan has room for ${brands}. A paused brand is kept whole: you can see, download and delete it, and nothing new is made in it.` };
 }
 

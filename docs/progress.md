@@ -276,6 +276,7 @@ Buying media. Publishing to ad accounts. Claims invented by Papa. A generic imag
   - A paused brand does not count against the plan. A change in it is refused with `brand_paused`. It can be seen, downloaded and deleted. A paused brand that is deleted and restored comes back paused and takes no room.
   - A bigger plan does not open a paused brand by itself: the Owner picks again.
   - A workspace where no plan sets a number is not held.
+  - A change names its brand by any of: brand, product, campaign, brief, ad, change request, reference image. Each one named is looked up, so an open brand named beside something of a paused brand opens nothing. The hold is a read before the change, with no lock: a change let through a moment before a pause lands as if it came just before it.
   - Known gap: a change that names no brand (the workspace's own settings, people, keys, AI apps, a web search) is not held, and a client with a review link can still answer on an ad of a paused brand. "Nothing new is made" means brands and what is in them.
   - The words are a draft until the owner's yes: `apps/web/src/lib/plan-summary.ts` (`brandPickWords`, `BRAND_HOLD_NOTES`) and `BRAND_HOLD_MESSAGE` in `limits.ts`.
 - Change of plan (billing step 5c, 09-12-2026). Live on a11-dev: the routes (5c-1, PR #130) and the screen (5c-2, PR #131). Code: `services/api/src/billing/change.ts`; tests: `change.test.ts`; migration `0023_billing_pending.sql`.

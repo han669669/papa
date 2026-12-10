@@ -561,15 +561,22 @@ export function App() {
       window.removeEventListener(RECOVERY_CODES_REQUIRED_EVENT, onNoCodes);
     };
   }, []);
+  const holdTokenRef = useRef<string | null>(null);
+  holdTokenRef.current = accessToken;
   useEffect(() => {
     // A change refused because of the brands of the plan says why. It waits a moment, so it is the last word
     // after the note of the act that was refused.
     let timer: number | undefined;
     const onHold = (event: Event) => {
-      const note = BRAND_HOLD_NOTES[String((event as CustomEvent).detail)];
-      if (!note) return;
+      const { error, token } = ((event as CustomEvent).detail ?? {}) as { error?: string; token?: string };
+      const note = BRAND_HOLD_NOTES[String(error)];
+      // A request that outlived its sign-in says nothing to the next person.
+      const mine = () => Boolean(token) && holdTokenRef.current === token;
+      if (!note || !mine()) return;
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => setAuthStatusNote(note), 0);
+      timer = window.setTimeout(() => {
+        if (mine()) setAuthStatusNote(note);
+      }, 0);
     };
     window.addEventListener(BRAND_HOLD_EVENT, onHold);
     return () => {

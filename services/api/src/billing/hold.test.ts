@@ -35,6 +35,8 @@ async function setup() {
       headers: { "content-type": "application/json", authorization: `Bearer ${who}` },
       body: method === "GET" ? undefined : JSON.stringify(body),
     });
+  const plain = (method: string, path: string, body: unknown) =>
+    app.request(`https://api.example.test/v1/orgs/${org.id}${path}`, { method, headers: { "content-type": "text/plain", authorization: "Bearer owner" }, body: JSON.stringify(body) });
   const setPlan = (billing: OrgBillingInput) => store.updateOrgBilling(org.id, { id: `evt_${(events += 1)}`, type: "test" }, async () => billing);
   await setPlan(plan("team"));
   const brands: string[] = [];
@@ -49,7 +51,7 @@ async function setup() {
   const room = async () => ((await (await call("GET", "/billing")).json()) as { brands: unknown }).brands;
   const mcp = (name: string, args: Record<string, unknown>) =>
     handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, { orgId: org.id, actorSub: "owner", actorRole: "owner", grantId: "grant-1", scopeMode: "owner_equivalent", store });
-  return { store, org, call, setPlan, brands, products, room, mcp };
+  return { store, org, call, plain, setPlan, brands, products, room, mcp };
 }
 
 describe("the brand a change names", () => {
@@ -128,6 +130,14 @@ describe("a workspace with more brands than its plan has room for", () => {
       expect(r.status).toBe(409);
       expect(await r.json()).toEqual(paused);
     }
+    // An open brand named beside something of a paused one opens nothing, and the content type is not a way round.
+    const beside = await t.call("POST", "/batches", { brandId: t.brands[1], productId: t.products[0] });
+    expect(await beside.json()).toEqual(paused);
+    expect(JSON.stringify(await t.mcp("product_create", { brandId: t.brands[1], productId: t.products[2], name: "n", slug: "n-9", summary: "A drink." }))).toContain(BRAND_HOLD_MESSAGE.paused);
+    const plain = await t.plain("POST", "/products", { brandId: t.brands[0], name: "new", slug: "new-4", summary: "A drink." });
+    expect(plain.status).toBe(409);
+    expect(await plain.json()).toEqual(paused);
+    expect(await t.store.listProducts(t.org.id)).toHaveLength(4);
     expect(JSON.stringify(await t.mcp("brand_fact_add", { brandId: t.brands[0], claim: "Made with oats." }))).toContain(BRAND_HOLD_MESSAGE.paused);
     // It can still be seen and deleted, and no new brand fits beside the kept one.
     expect(JSON.stringify(await t.mcp("products_list", { brandId: t.brands[0] }))).not.toContain(BRAND_HOLD_MESSAGE.paused);

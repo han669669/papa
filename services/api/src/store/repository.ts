@@ -1461,19 +1461,25 @@ export class MemoryPapaStore implements PapaStore {
 
   async brandHold(orgId: string, ref: BrandRef): Promise<BrandHold | null> {
     const mine = <T extends { orgId: string; id: string }>(list: T[], id: string | undefined) => (id ? list.find((r) => r.orgId === orgId && r.id === id) : undefined);
-    const ad = mine(this.creativesList, ref.creativeId ?? mine(this.changeRequestsList, ref.changeRequestId)?.creativeId);
-    const brandId =
-      ref.brandId ??
-      mine(this.products, ref.productId)?.brandId ??
-      mine(this.campaignsList, ref.campaignId)?.brandId ??
-      mine(this.visualRefs, ref.refId)?.brandId ??
-      mine(this.batches, ref.batchId ?? ad?.batchId)?.brandId;
-    const brand = mine(this.brands, brandId);
-    // A brand that is deleted or not this workspace's: the route gives its own answer.
-    if (!brand) return null;
+    // Every brand the change names, by each thing it names: one open brand beside a paused one opens nothing.
+    const ad = mine(this.creativesList, ref.creativeId);
+    const asked = mine(this.creativesList, mine(this.changeRequestsList, ref.changeRequestId)?.creativeId);
+    const named = [
+      ref.brandId,
+      mine(this.products, ref.productId)?.brandId,
+      mine(this.campaignsList, ref.campaignId)?.brandId,
+      mine(this.visualRefs, ref.refId)?.brandId,
+      mine(this.batches, ref.batchId)?.brandId,
+      mine(this.batches, ad?.batchId)?.brandId,
+      mine(this.batches, asked?.batchId)?.brandId,
+    ]
+      .map((id) => mine(this.brands, id))
+      // A brand that is deleted or not this workspace's: the route gives its own answer.
+      .filter((b) => b !== undefined);
+    if (!named.length) return null;
     const room = this.brandRoomNow(orgId);
     if (room.limit !== null && room.used > room.limit) return "over";
-    return brand.pausedAt ? "paused" : null;
+    return named.some((b) => b.pausedAt) ? "paused" : null;
   }
 
   async setOpenBrands(orgId: string, actorSub: string, brandIds: string[]): Promise<OpenBrandsResult> {
@@ -3298,41 +3304,35 @@ export class PgPapaStore implements PapaStore {
 
   async brandHold(orgId: string, ref: BrandRef): Promise<BrandHold | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
-      const one = async (query: Promise<Array<{ id: string }>>) => (await query)[0]?.id;
-      let creativeId = ref.creativeId;
-      if (!creativeId && ref.changeRequestId) {
-        creativeId = await one(
-          tx.select({ id: changeRequests.creativeId }).from(changeRequests).where(and(eq(changeRequests.orgId, orgId), eq(changeRequests.id, ref.changeRequestId))).limit(1),
-        );
+      // Every brand the change names, by each thing it names: one open brand beside a paused one opens nothing.
+      const one = async (query: Promise<Array<{ id: string | null }>>) => (await query)[0]?.id ?? undefined;
+      const ofBatch = (batchId: string | undefined) =>
+        batchId ? one(tx.select({ id: creativeBatches.brandId }).from(creativeBatches).where(and(eq(creativeBatches.orgId, orgId), eq(creativeBatches.id, batchId))).limit(1)) : undefined;
+      const ofAd = async (creativeId: string | undefined) =>
+        creativeId ? ofBatch(await one(tx.select({ id: creatives.batchId }).from(creatives).where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId))).limit(1))) : undefined;
+      const ids = new Set<string>();
+      const add = (id: string | undefined) => void (id && ids.add(id));
+      add(ref.brandId);
+      if (ref.productId) add(await one(tx.select({ id: brandProducts.brandId }).from(brandProducts).where(and(eq(brandProducts.orgId, orgId), eq(brandProducts.id, ref.productId))).limit(1)));
+      if (ref.campaignId) add(await one(tx.select({ id: campaigns.brandId }).from(campaigns).where(and(eq(campaigns.orgId, orgId), eq(campaigns.id, ref.campaignId))).limit(1)));
+      if (ref.refId) add(await one(tx.select({ id: visualReferences.brandId }).from(visualReferences).where(and(eq(visualReferences.orgId, orgId), eq(visualReferences.id, ref.refId))).limit(1)));
+      add(await ofBatch(ref.batchId));
+      add(await ofAd(ref.creativeId));
+      if (ref.changeRequestId) {
+        add(await ofAd(await one(tx.select({ id: changeRequests.creativeId }).from(changeRequests).where(and(eq(changeRequests.orgId, orgId), eq(changeRequests.id, ref.changeRequestId))).limit(1))));
       }
-      let batchId = ref.batchId;
-      if (!batchId && creativeId) {
-        batchId = await one(tx.select({ id: creatives.batchId }).from(creatives).where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId))).limit(1));
-      }
-      let brandId = ref.brandId;
-      if (!brandId && ref.productId) {
-        brandId = await one(tx.select({ id: brandProducts.brandId }).from(brandProducts).where(and(eq(brandProducts.orgId, orgId), eq(brandProducts.id, ref.productId))).limit(1));
-      }
-      if (!brandId && ref.campaignId) {
-        brandId = await one(tx.select({ id: campaigns.brandId }).from(campaigns).where(and(eq(campaigns.orgId, orgId), eq(campaigns.id, ref.campaignId))).limit(1));
-      }
-      if (!brandId && ref.refId) {
-        brandId = await one(tx.select({ id: visualReferences.brandId }).from(visualReferences).where(and(eq(visualReferences.orgId, orgId), eq(visualReferences.id, ref.refId))).limit(1));
-      }
-      if (!brandId && batchId) {
-        brandId = await one(tx.select({ id: creativeBatches.brandId }).from(creativeBatches).where(and(eq(creativeBatches.orgId, orgId), eq(creativeBatches.id, batchId))).limit(1));
-      }
-      if (!brandId) return null;
+      if (!ids.size) return null;
       // A brand that is deleted or not this workspace's: the route gives its own answer.
-      const [brand] = await tx.select({ pausedAt: brands.pausedAt }).from(brands).where(and(eq(brands.orgId, orgId), eq(brands.id, brandId))).limit(1);
-      if (!brand) return null;
-      // A plain read, with no lock: this only refuses, and the next request reads again.
+      const named = await tx.select({ pausedAt: brands.pausedAt }).from(brands).where(and(eq(brands.orgId, orgId), isNull(brands.binId), inArray(brands.id, [...ids])));
+      if (!named.length) return null;
+      // A plain read, with no lock: this only refuses, and the next request reads again. A change that is
+      // let through a moment before a pause lands as if it came just before it.
       const [houseRow] = await tx.select().from(orgHousePlan).where(eq(orgHousePlan.orgId, orgId)).limit(1);
       const house = houseRow && !houseRow.endedAt ? { plan: houseRow.plan as HousePlan["plan"], brandLimit: houseRow.brandLimit } : null;
       const [billingRow] = await tx.select().from(orgBilling).where(eq(orgBilling.orgId, orgId)).limit(1);
       const limit = brandLimitOf(billingRow ? billingRecord(billingRow) : null, house);
       if (limit !== null && (await this.brandCount(tx, orgId)) > limit) return "over";
-      return brand.pausedAt ? "paused" : null;
+      return named.some((b) => b.pausedAt) ? "paused" : null;
     });
   }
 

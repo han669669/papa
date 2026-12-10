@@ -184,9 +184,10 @@ function BrandsToKeep(props: { config: LiveAuthConfig; accessToken: string; orgI
     setBusy(true);
     setNote(null);
     try {
-      const client = new PapaApiClient(config.apiUrl, accessToken);
-      const res = await client.setOpenBrands(orgId, [...open]);
-      setList((await client.listBrands(orgId)).brands);
+      const res = await new PapaApiClient(config.apiUrl, accessToken).setOpenBrands(orgId, [...open]);
+      // The pick is written: the list shows it without a second read that could fail.
+      const at = new Date().toISOString();
+      setList((was) => was && was.map((b) => ({ ...b, pausedAt: open.has(b.id) ? null : (b.pausedAt ?? at) })));
       onRoom(res.brands);
       setNote("Saved.");
     } catch (err) {

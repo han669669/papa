@@ -497,9 +497,10 @@ export function createApp(config: AppConfig) {
     const user = await requireUser(c.req.header("authorization"));
     const member = user ? await requireOrgMember(orgId, user.sub) : null;
     if (!member) return next();
-    const body = (c.req.header("content-type") ?? "").includes("json") ? await c.req.json().catch(() => null) : null;
+    // The body is read whatever its content type says, as the routes read it, and beside what the path names.
+    const body: unknown = await c.req.json().catch(() => null);
     const key = PATH_REF[first];
-    const ref = brandRefOf(key && second ? { [key]: second } : body);
+    const ref = brandRefOf({ ...(body && typeof body === "object" ? body : {}), ...(key && second ? { [key]: second } : {}) });
     const hold = ref ? await store.brandHold(member.orgId, ref) : null;
     if (!hold) return next();
     return c.json({ error: hold === "over" ? "brands_over_limit" : "brand_paused", message: BRAND_HOLD_MESSAGE[hold] }, 409);

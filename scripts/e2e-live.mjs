@@ -1554,6 +1554,8 @@ try {
       house("--plan", "agency", "--brands", String(used));
       const over = (await get("/billing")).json.brands;
       check(over?.used === used + 1 && over.limit === used && over.paused === 0, `over the number the plan shows ${JSON.stringify(over)}`);
+      const more = await post("/brands", { name: "E2E Over The Number", slug: `e2e-over-number-${Date.now()}` });
+      check(more.status === 409 && more.json.error === "brand_limit", `a new brand over the number -> ${more.status} ${more.json.error}`);
       const held = await font(kept[0]);
       check(held.status === 409 && held.json.error === "brands_over_limit", `a change over the number -> ${held.status} ${held.json.error}`);
       const many = await post("/billing/brands", { open: [...kept.map((b) => b.id), extra.id] }, "PUT");
