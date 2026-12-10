@@ -87,8 +87,19 @@ export const EMAIL_CODE_REQUIRED = "email_code_required";
 /** The app is on but no recovery code is left: the person makes new ones before the next sensitive act. */
 export const RECOVERY_CODES_REQUIRED = "recovery_codes_required";
 export const RECOVERY_CODES_REQUIRED_EVENT = "papa:recovery-codes-required";
-/** Sent when a change is refused because of the brands of the plan. Its `detail` is the API's `error` value and the sign-in the request was made with. */
+/** Sent when a change is refused because of the brands of the plan. Its `detail` is the API's `error` value and the mark of the sign-in the request was made with. */
 export const BRAND_HOLD_EVENT = "papa:brand-hold";
+
+const signInMarks = new Map<string, string>();
+/** A name for a sign-in that says nothing of its token: the same token gives the same mark while the page is open. */
+export function signInMark(token: string): string {
+  let mark = signInMarks.get(token);
+  if (!mark) {
+    mark = crypto.randomUUID();
+    signInMarks.set(token, mark);
+  }
+  return mark;
+}
 
 /** Lets the signed-in person change their own sign-in settings. The authenticator app set-up needs it. */
 export const SIGN_IN_SETTINGS_SCOPE = "aws.cognito.signin.user.admin";
@@ -466,7 +477,7 @@ export class PapaApiClient {
       if (res.status === 403 && body?.error === RECOVERY_CODES_REQUIRED) window.dispatchEvent(new Event(RECOVERY_CODES_REQUIRED_EVENT));
       // Any change can meet this, so the app says why in one place.
       if (res.status === 409 && (body?.error === "brands_over_limit" || body?.error === "brand_paused")) {
-        window.dispatchEvent(new CustomEvent(BRAND_HOLD_EVENT, { detail: { error: body.error, token: this.accessToken } }));
+        window.dispatchEvent(new CustomEvent(BRAND_HOLD_EVENT, { detail: { error: body.error, signIn: signInMark(this.accessToken) } }));
       }
       throw new ApiRequestError(res.status, typeof body?.error === "string" ? body.error : undefined);
     }

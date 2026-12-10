@@ -1542,6 +1542,8 @@ try {
     const font = (brand) => post(`/brands/${brand.id}`, { fontFamily: brand.fontFamily ?? null }, "PATCH");
     let given = false;
     let extra = null;
+    // A brand that was let in though it had to be refused: deleted in the clean-up too.
+    let wrong = null;
     const faults = [];
     const check = (ok, words) => ok || faults.push(words);
     try {
@@ -1556,6 +1558,7 @@ try {
       check(over?.used === used + 1 && over.limit === used && over.paused === 0, `over the number the plan shows ${JSON.stringify(over)}`);
       const more = await post("/brands", { name: "E2E Over The Number", slug: `e2e-over-number-${Date.now()}` });
       check(more.status === 409 && more.json.error === "brand_limit", `a new brand over the number -> ${more.status} ${more.json.error}`);
+      if (more.status === 201) wrong = more.json.brand ?? more.json;
       const held = await font(kept[0]);
       check(held.status === 409 && held.json.error === "brands_over_limit", `a change over the number -> ${held.status} ${held.json.error}`);
       const many = await post("/billing/brands", { open: [...kept.map((b) => b.id), extra.id] }, "PUT");
@@ -1572,9 +1575,10 @@ try {
       check(acts.includes("brand.pause"), "Activity does not name brand.pause");
     } finally {
       // The brand of this step goes first, so a fault leaves none for the later steps. A paused brand can be deleted.
-      if (extra) {
-        const gone = await post(`/brands/${extra.id}`, undefined, "DELETE");
-        check(gone.status === 200, `deleting the paused brand -> ${gone.status}`);
+      for (const brand of [extra, wrong]) {
+        if (!brand) continue;
+        const gone = await post(`/brands/${brand.id}`, undefined, "DELETE");
+        check(gone.status === 200, `deleting the brand of this step -> ${gone.status}`);
       }
       if (given) execFileSync("node", ["scripts/house-plan.mjs", "--org", orgId, "--remove", "--name", name, "--apply"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     }

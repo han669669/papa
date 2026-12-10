@@ -78,6 +78,7 @@ import {
   startCognitoPkceLogin,
   RECOVERY_CODES_REQUIRED_EVENT,
   BRAND_HOLD_EVENT,
+  signInMark,
   endCognitoSession,
 } from "./lib/api-client.js";
 
@@ -568,10 +569,10 @@ export function App() {
     // after the note of the act that was refused.
     let timer: number | undefined;
     const onHold = (event: Event) => {
-      const { error, token } = ((event as CustomEvent).detail ?? {}) as { error?: string; token?: string };
+      const { error, signIn } = ((event as CustomEvent).detail ?? {}) as { error?: string; signIn?: string };
       const note = BRAND_HOLD_NOTES[String(error)];
       // A request that outlived its sign-in says nothing to the next person.
-      const mine = () => Boolean(token) && holdTokenRef.current === token;
+      const mine = () => Boolean(holdTokenRef.current) && signInMark(holdTokenRef.current!) === signIn;
       if (!note || !mine()) return;
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
