@@ -125,6 +125,8 @@ interface CreativeItem {
   hasPrevious?: boolean;
   /** False when the workspace says the draft has no image yet, for example a spare an AI did not render. */
   hasImage?: boolean;
+  /** The key of the draft's current image, when the workspace gives it. A new image has a new key. */
+  mediaKey?: string | null;
   /** The second draft of an idea: made only when the first one has a fault, or when someone asks for more. */
   spare?: boolean;
   /** The ad's own revised scene and words. A field that is null uses the idea, then the brief. */
@@ -236,7 +238,7 @@ function refinedOf(c: RefinedCreative) {
     sourceRound: c.sourceRound,
     refinementRound: c.refinementRound,
     hasPrevious: Boolean(c.previousMediaKey),
-    ...(c.mediaKey !== undefined ? { hasImage: Boolean(c.mediaKey) } : {}),
+    ...(c.mediaKey !== undefined ? { hasImage: Boolean(c.mediaKey), mediaKey: c.mediaKey } : {}),
     spare: isSpareDraft(c),
     refined: { scene: c.refinedScene, headline: c.refinedHeadline, subline: c.refinedSubline },
     idea: { scene: c.ideaScene ?? null, headline: c.ideaHeadline ?? null, subline: c.ideaSubline ?? null },
@@ -575,8 +577,9 @@ export function App() {
       window.removeEventListener(RECOVERY_CODES_REQUIRED_EVENT, onNoCodes);
     };
   }, []);
-  // The grid shows each image the workspace has, also one an AI made outside the app. One link per draft is
-  // asked for here; a link that ran out is asked for again when its image fails (handleMediaError).
+  // The grid shows each image the workspace has, also one an AI made outside the app. One link per image is
+  // asked for here: a new image (a new key) is asked for again, and so is one whose link could not be had.
+  // A link that ran out is asked for again when its image fails (handleMediaError).
   const gridMediaAskedRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!liveConfig || !accessToken || !activeOrgId) {
@@ -584,9 +587,12 @@ export function App() {
       return;
     }
     for (const c of creatives) {
-      if (c.hasImage && !gridMediaAskedRef.current.has(c.id)) {
-        gridMediaAskedRef.current.add(c.id);
-        void loadMedia(c.id);
+      const asked = `${c.id}:${c.mediaKey ?? ""}`;
+      if (c.hasImage && !gridMediaAskedRef.current.has(asked)) {
+        gridMediaAskedRef.current.add(asked);
+        void loadMedia(c.id).then((ok) => {
+          if (!ok) gridMediaAskedRef.current.delete(asked);
+        });
       }
     }
   }, [creatives, liveConfig, accessToken, activeOrgId]);
@@ -2092,13 +2098,14 @@ export function App() {
     await loadMedia(creativeId);
   }
 
-  async function loadMedia(creativeId: string) {
-    if (!liveConfig || !accessToken || !activeOrgId) return;
+  /** Asks for a link to the draft's image. True when one came. */
+  async function loadMedia(creativeId: string): Promise<boolean> {
+    if (!liveConfig || !accessToken || !activeOrgId) return false;
     const sid = authSessionRef.current;
     try {
       const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
       const res = await api.getCreativeMedia(activeOrgId, creativeId);
-      if (authSessionRef.current !== sid) return;
+      if (authSessionRef.current !== sid) return false;
       setBrokenMedia((prev) => {
         if (!prev[creativeId]) return prev;
         const next = { ...prev };
@@ -2110,14 +2117,16 @@ export function App() {
       pendingMediaKeysRef.current[creativeId] = { url: res.url, mediaKey: res.mediaKey };
       mediaIssuedAtRef.current[res.url] = Date.now();
       setMediaUrls((prev) => ({ ...prev, [creativeId]: res.url }));
+      return true;
     } catch {
-      if (authSessionRef.current !== sid) return;
+      if (authSessionRef.current !== sid) return false;
       setMediaUrls((prev) => {
         if (!(creativeId in prev)) return prev;
         const next = { ...prev };
         delete next[creativeId];
         return next;
       });
+      return false;
     }
   }
 
@@ -2796,7 +2805,9 @@ export function App() {
             ) : (
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                 {filteredCreatives.map((item) => {
-                  const previewUrl = !brokenMedia[item.id] ? mediaUrls[item.id] : undefined;
+                  // A draft the workspace says has no image shows none, even if an older link is still held.
+                  const previewUrl =
+                    !brokenMedia[item.id] && item.hasImage !== false ? mediaUrls[item.id] : undefined;
                   const noImage = isLiveConnected && item.stage === "draft" && item.hasImage === false;
                   const statusInfo =
                     noImage && item.qaStatus !== "fail"
@@ -2835,9 +2846,23 @@ export function App() {
                             <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-medium uppercase tracking-[0.08em]">
                               {TREATMENT_LABEL[item.treatment]} · {item.stage}
                             </span>
-                            <p className="text-[14px] font-medium">{item.spare ? "Spare draft" : "No image yet"}</p>
+                            <p className="text-[14px] font-medium">
+                              {item.hasImage
+                                ? brokenMedia[item.id]
+                                  ? "Image did not load"
+                                  : "Loading image"
+                                : item.spare
+                                  ? "Spare draft"
+                                  : "No image yet"}
+                            </p>
                             <p className="text-[12px] text-[#B5B2AA]">
-                              {item.spare ? "Made only if draft 1 has a fault. Open it to make it now." : "Open it to make the image."}
+                              {item.hasImage
+                                ? brokenMedia[item.id]
+                                  ? "Open it to try again."
+                                  : "One moment."
+                                : item.spare
+                                  ? "Made only if draft 1 has a fault. Open it to make it now."
+                                  : "Open it to make the image."}
                             </p>
                           </div>
                         ) : (
