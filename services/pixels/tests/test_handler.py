@@ -219,7 +219,7 @@ class TestPixelsHandler(unittest.TestCase):
             lucky_path = os.path.join(td, "lucky_4x5.png")
             lucky_arr = np.full((1280, 1024, 3), 245, dtype=np.uint8)
             lucky_arr[0:1280, 362:662] = (40, 60, 100)  # a column from top to bottom: ratio about 0.25
-            lucky_arr[64:1216, 312:712] = (40, 60, 100)  # and wider in the middle: the box is about 0.5 wide to 1 high
+            lucky_arr[64:1216, 312:712] = (40, 60, 100)  # wider in the middle: inside the checked crop the set is about 400 x 1152 px, ratio about 0.35, near the 0.5 bottle
             Image.fromarray(lucky_arr).save(lucky_path)
             lucky_lock = handler.check_product_lock_proportions(lucky_path, ref_path)
             self.assertFalse(lucky_lock["measured"])
