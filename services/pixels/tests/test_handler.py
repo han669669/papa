@@ -1,4 +1,5 @@
 import os
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -100,18 +101,54 @@ class TestPixelsHandler(unittest.TestCase):
             arr = np.full((1280, 1024, 3), (240, 236, 228), dtype=np.uint8)
             arr[int(1280 * 0.36):1100, 430:594] = (40, 28, 20)
             Image.fromarray(arr).save(src)
-            with mock.patch.object(handler, "HOUSE_AREAS", (handler.HOUSE_AREA,)):  # the house area alone refuses it
+            # The house area alone refuses it: by its edge when no object top is known, by the object top when it is.
+            with mock.patch.object(handler, "HOUSE_AREAS", (handler.HOUSE_AREA,)), mock.patch.object(handler, "object_top", lambda _p: None):
                 alone = handler.house_compose(src, dst, "Steeped 18 hours.", "Poured over ice.", logo)
             self.assertEqual([d["code"] for d in alone["defects"]], ["BRAND_FONT_MISSING", "COPY_ON_EDGE"])
+            # A product that reaches 18% of the height leaves no room above it: no words, and a critical that says why.
+            high = arr.copy()
+            high[int(1280 * 0.18):int(1280 * 0.36), 430:594] = (40, 28, 20)
+            Image.fromarray(high).save(src)
+            refused = handler.house_compose(src, dst, "Steeped 18 hours.", "Poured over ice.", logo)
+            self.assertFalse(refused["copy_exact"])
+            self.assertEqual(refused["defects"][-1]["code"], "COPY_ON_PRODUCT")
+            self.assertEqual(refused["defects"][-1]["severity"], "critical")
+            Image.fromarray(arr).save(src)
             res = handler.house_compose(src, dst, "Steeped 18 hours.", "Poured over ice.", logo)
             self.assertTrue(res["copy_exact"])
-            self.assertIn("bottom 32.9% of the height", res["report"])
+            self.assertLessEqual(float(re.search(r"bottom ([0-9.]+)% of the height", res["report"]).group(1)), 32.0)  # 4% above the top
             self.assertTrue(res["logo_placed"])
             self.assertEqual([d["code"] for d in res["defects"]], ["BRAND_FONT_MISSING"])
             with Image.open(dst) as out:
                 placed = np.asarray(out.convert("RGB"))
                 self.assertLess(int(placed[int(1280 * 0.15):int(1280 * 0.33)].min()), 60)  # the words, above the product
                 self.assertTrue((placed[int(1280 * 0.335):] == arr[int(1280 * 0.335):]).all())  # nothing set on or beside it
+
+            # A pale dropper tip on a cream wall (Phase 4, 11-12-2026): too soft for the edge check, so the words once ran
+            # down onto it. The object top is found, and the words end at least 4% of the height above it.
+            arr = np.full((1280, 1024, 3), (238, 229, 216), dtype=np.uint8)
+            arr[int(1280 * 0.39):int(1280 * 0.47), 492:532] = (255, 255, 255)
+            arr[int(1280 * 0.47):1100, 420:604] = (226, 228, 226)
+            Image.fromarray(arr).save(src)
+            top = handler.object_top(src)
+            self.assertAlmostEqual(top, 0.39, delta=0.01)
+            res = handler.house_compose(src, dst, "Water-based, with no oil or alcohol.", "10% niacinamide, 1% zinc, vegan.", logo)
+            self.assertTrue(res["copy_exact"])
+            bottom = float(re.search(r"bottom ([0-9.]+)% of the height", res["report"]).group(1))
+            self.assertLessEqual(bottom, top * 100 - 4)
+            # A product that rises into the logo band is found there. A dark edge on a light wall is found up to 3% high
+            # (the wide blur spreads it upwards): the safe side, the words sit a little higher.
+            tall = np.full((1280, 1024, 3), (238, 229, 216), dtype=np.uint8)
+            tall[int(1280 * 0.08):1100, 470:554] = (60, 50, 40)
+            Image.fromarray(tall).save(src)
+            self.assertTrue(0.05 <= handler.object_top(src) <= 0.08)
+            # A plain scene has no object, and a split that runs from the top is the backdrop, not an object.
+            Image.new("RGB", (1024, 1280), (240, 236, 228)).save(src)
+            self.assertIsNone(handler.object_top(src))
+            split = np.full((1280, 1024, 3), 240, dtype=np.uint8)
+            split[:, 512:] = 20
+            Image.fromarray(split).save(src)
+            self.assertIsNone(handler.object_top(src))
 
             # Image only: the logo alone. A busy top refuses the logo with a warning, and the ad keeps its scene.
             Image.new("RGB", (1024, 1280), (240, 236, 228)).save(src)
