@@ -243,7 +243,9 @@ def check_product_lock_proportions(creative_path: str, reference_path: str) -> d
     passes = hero_std >= 4.0 and ref_std >= 2.0 and hero_ratio > 0.0 and ref_ratio > 0.0 and ratio_delta <= 0.35
     # A staged scene (a surface, a wall, props) has foreground out to the frame, so the box is the whole set and not the
     # product. Then the shape is not measured here, and a person or the AI checks it against the product photo.
-    measured = not (hero_touches and not passes)
+    # A pass on the whole set's box proves nothing either, so every frame-touching scene is unmeasured (cubic, PR #160).
+    measured = not hero_touches
+    passes = passes and measured
     return {
         "ok": True,
         "passes_product_lock": passes,

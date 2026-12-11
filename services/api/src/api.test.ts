@@ -1332,7 +1332,9 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       },
       { orgId: orgA.id, jobId: sceneJob.id, creativeId: createdBatch.draft.id },
     );
-    const sceneDefects = (await store.listCreatives(orgA.id, createdBatch.batch.id))[0]?.qaDefects ?? [];
+    const sceneCreative = (await store.listCreatives(orgA.id, createdBatch.batch.id))[0];
+    const sceneDefects = sceneCreative?.qaDefects ?? [];
+    expect(sceneCreative?.qaStatus).toBe("pass");
     expect(sceneDefects.map((d) => d.code)).toContain("PRODUCT_LOCK_UNMEASURED");
     expect(sceneDefects.map((d) => d.code)).not.toContain("PRODUCT_LOCK_MISMATCH");
     expect(sceneDefects.find((d) => d.code === "PRODUCT_LOCK_UNMEASURED")?.severity).toBe("warning");

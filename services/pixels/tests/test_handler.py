@@ -215,6 +215,16 @@ class TestPixelsHandler(unittest.TestCase):
             self.assertFalse(scene_lock["passes_product_lock"])
             self.assertFalse(scene_lock["measured"])
 
+            # A staged scene whose whole set happens to have the bottle's shape is not a pass either.
+            lucky_path = os.path.join(td, "lucky_4x5.png")
+            lucky_arr = np.full((1280, 1024, 3), 245, dtype=np.uint8)
+            lucky_arr[0:1280, 362:662] = (40, 60, 100)  # a column from top to bottom: ratio about 0.25
+            lucky_arr[64:1216, 312:712] = (40, 60, 100)  # and wider in the middle: the box is about 0.5 wide to 1 high
+            Image.fromarray(lucky_arr).save(lucky_path)
+            lucky_lock = handler.check_product_lock_proportions(lucky_path, ref_path)
+            self.assertFalse(lucky_lock["measured"])
+            self.assertFalse(lucky_lock["passes_product_lock"])
+
     def test_compose_places_exact_copy_and_logo(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             src, dst, logo = (os.path.join(td, n) for n in ("src.png", "dst.png", "logo.png"))
