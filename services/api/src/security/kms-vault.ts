@@ -10,9 +10,15 @@ export interface EncryptedEnvelope {
   keyHint: string;
 }
 
+/**
+ * What a secret belongs to: a provider key, or one client review link (kept so it can be copied again).
+ * A review link's subject names its own id, so its envelope opens for that link only.
+ */
+export type VaultSubject = ProviderName | `share_link:${string}`;
+
 export interface KmsEnvelopeVault {
-  encrypt(orgId: string, provider: ProviderName, rawKey: string): Promise<EncryptedEnvelope>;
-  decrypt(orgId: string, provider: ProviderName, envelope: EncryptedEnvelope): Promise<string>;
+  encrypt(orgId: string, provider: VaultSubject, rawKey: string): Promise<EncryptedEnvelope>;
+  decrypt(orgId: string, provider: VaultSubject, envelope: EncryptedEnvelope): Promise<string>;
 }
 
 export function maskKeyHint(rawKey: string): string {
@@ -21,13 +27,13 @@ export function maskKeyHint(rawKey: string): string {
   return `••••${tail}`;
 }
 
-function buildAad(orgId: string, provider: ProviderName): Buffer {
+function buildAad(orgId: string, provider: VaultSubject): Buffer {
   return Buffer.from(`papa-byok:${orgId}:${provider}`, "utf8");
 }
 
 function encryptWithDataKey(
   orgId: string,
-  provider: ProviderName,
+  provider: VaultSubject,
   rawKey: string,
   plaintextKey: Uint8Array,
   encryptedDataKey: Uint8Array,
@@ -42,13 +48,14 @@ function encryptWithDataKey(
     encryptedDataKeyB64: Buffer.from(encryptedDataKey).toString("base64"),
     ivB64: iv.toString("base64"),
     authTagB64: authTag.toString("base64"),
-    keyHint: maskKeyHint(rawKey),
+    // A review link needs no hint, and a hint would keep part of the token in plain text.
+    keyHint: provider.startsWith("share_link:") ? "" : maskKeyHint(rawKey),
   };
 }
 
 function decryptWithDataKey(
   orgId: string,
-  provider: ProviderName,
+  provider: VaultSubject,
   envelope: EncryptedEnvelope,
   plaintextKey: Uint8Array,
 ): string {

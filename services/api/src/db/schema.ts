@@ -273,6 +273,15 @@ export const shareLinks = pgTable("share_links", {
     .notNull()
     .references(() => creativeBatches.id, { onDelete: "cascade" }),
   tokenHash: text("token_hash").notNull().unique(),
+  // The token, encrypted with the workspace's KMS envelope, so the link can be copied again. Null for a link
+  // made before 0032_share_link_copy.sql.
+  tokenEnvelope: jsonb("token_envelope").$type<{
+    encryptedKeyB64: string;
+    encryptedDataKeyB64: string;
+    ivB64: string;
+    authTagB64: string;
+    keyHint: string;
+  }>(),
   label: text("label").notNull(),
   status: text("status").notNull().default("active"),
   canApprove: boolean("can_approve").notNull().default(true),

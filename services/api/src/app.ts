@@ -1435,6 +1435,26 @@ export function createApp(config: AppConfig) {
     return c.json({ share });
   });
 
+  // The review link again, for a person who may make one. Papa. keeps the token encrypted with the workspace's
+  // KMS envelope; a link made before that, or one that is switched off or has run out, is not given again.
+  // A GET, so read-only and a held brand leave it open: copying a link changes nothing of the work.
+  app.get("/v1/orgs/:orgId/shares/:shareId/link", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const shareId = c.req.param("shareId");
+    if (!UUID_RE.test(shareId)) return c.json({ error: "invalid_request", message: "shareId must be a valid UUID." }, 400);
+    const copy = await store!.copyShareLink(member.orgId, user.sub, shareId);
+    c.header("Cache-Control", "no-store");
+    if (copy.ok) return c.json({ token: copy.rawToken, reviewPath: `/r/${copy.rawToken}` });
+    if (copy.reason === "not_found") return c.json({ error: "not_found" }, 404);
+    if (copy.reason === "inactive") {
+      return c.json({ error: "share_inactive", message: "This link is switched off or has run out. Make a new link." }, 409);
+    }
+    return c.json({ error: "link_not_kept", message: "This link was made before links could be copied again. Make a new link." }, 409);
+  });
+
   // Public revocable client review endpoint — returns only client-safe fields (no prompts, secrets, or emails).
   // The client review link. The token is the only credential, so each answer holds the least it can.
   const shareToken = (raw: string | undefined) => (raw && raw.length >= 16 && raw.length <= 128 ? raw : null);

@@ -515,7 +515,14 @@ export interface ShareLinkRecord {
   expiresAt: string;
   createdAt: string;
   revokedAt: string | null;
+  /** True when Papa. keeps the link encrypted, so it can be copied again. False for a link made before that. */
+  copyable: boolean;
 }
+
+/** The answer to a copy of a review link. */
+export type ShareLinkCopy =
+  | { ok: true; rawToken: string }
+  | { ok: false; reason: "not_found" | "inactive" | "not_kept" };
 
 export interface PublicShareView {
   label: string;
@@ -1085,6 +1092,8 @@ export interface PapaStore {
     input: CreateShareLinkInput,
   ): Promise<{ share: ShareLinkRecord; rawToken: string } | null>;
   revokeShareLink(orgId: string, actorSub: string, shareId: string): Promise<ShareLinkRecord | null>;
+  /** The link again, for a person of the workspace. Only a link in force, made after 0032_share_link_copy.sql. */
+  copyShareLink(orgId: string, actorSub: string, shareId: string): Promise<ShareLinkCopy>;
   getPublicShareView(rawToken: string): Promise<PublicShareView | null>;
   /** The workspace of a review link that is in force, or null. For the server only: it is never sent to the client. */
   getShareOrgId(rawToken: string): Promise<string | null>;
@@ -1300,7 +1309,7 @@ interface BinRows {
   batches: CreativeBatchRecord[];
   creatives: CreativeRecord[];
   changeRequests: ChangeRequestRecord[];
-  shares: Array<ShareLinkRecord & { tokenHash: string }>;
+  shares: Array<ShareLinkRecord & { tokenHash: string; tokenEnvelope: EncryptedEnvelope | null }>;
   exports: ExportRequestRecord[];
 }
 
@@ -1374,7 +1383,7 @@ export class MemoryPapaStore implements PapaStore {
   private changeRequestsList: ChangeRequestRecord[] = [];
   private creativesList: CreativeRecord[] = [];
   private jobsList: RenderJobRecord[] = [];
-  private sharesList: Array<ShareLinkRecord & { tokenHash: string }> = [];
+  private sharesList: Array<ShareLinkRecord & { tokenHash: string; tokenEnvelope: EncryptedEnvelope | null }> = [];
   private exportsList: ExportRequestRecord[] = [];
   private audits: AuditEventRecord[] = [];
 
@@ -2345,6 +2354,7 @@ export class MemoryPapaStore implements PapaStore {
         expiresAt: s.expiresAt,
         createdAt: s.createdAt,
         revokedAt: s.revokedAt,
+        copyable: s.tokenEnvelope !== null,
       }));
   }
 
@@ -2356,9 +2366,11 @@ export class MemoryPapaStore implements PapaStore {
     const batch = this.batches.find((b) => b.orgId === orgId && b.id === input.batchId);
     if (!batch) return null;
     const rawToken = generateShareToken();
+    const id = randomUUID();
+    const tokenEnvelope = await this.vault.encrypt(orgId, `share_link:${id}`, rawToken);
     const now = new Date();
     const share: ShareLinkRecord = {
-      id: randomUUID(),
+      id,
       orgId,
       batchId: input.batchId,
       label: input.label,
@@ -2367,8 +2379,9 @@ export class MemoryPapaStore implements PapaStore {
       expiresAt: new Date(now.getTime() + input.expiresInHours * 3600_000).toISOString(),
       createdAt: now.toISOString(),
       revokedAt: null,
+      copyable: true,
     };
-    this.sharesList.unshift({ ...share, tokenHash: hashShareToken(rawToken) });
+    this.sharesList.unshift({ ...share, tokenHash: hashShareToken(rawToken), tokenEnvelope });
     this.logAudit(orgId, "share.create", "share_link", share.id, "ok", { actorSub, batchId: input.batchId });
     return { share, rawToken };
   }
@@ -2389,7 +2402,20 @@ export class MemoryPapaStore implements PapaStore {
       expiresAt: share.expiresAt,
       createdAt: share.createdAt,
       revokedAt: share.revokedAt,
+      copyable: share.tokenEnvelope !== null,
     };
+  }
+
+  async copyShareLink(orgId: string, actorSub: string, shareId: string): Promise<ShareLinkCopy> {
+    const share = this.sharesList.find((s) => s.orgId === orgId && s.id === shareId);
+    if (!share) return { ok: false, reason: "not_found" };
+    if (share.status !== "active" || Date.parse(share.expiresAt) <= Date.now()) return { ok: false, reason: "inactive" };
+    if (!share.tokenEnvelope) return { ok: false, reason: "not_kept" };
+    const rawToken = await this.vault.decrypt(orgId, `share_link:${share.id}`, share.tokenEnvelope);
+    // Checked again after the decrypt, as the database holds the row: a revoke in between wins.
+    if (share.status !== "active" || Date.parse(share.expiresAt) <= Date.now()) return { ok: false, reason: "inactive" };
+    this.logAudit(orgId, "share.copy", "share_link", share.id, "ok", { actorSub });
+    return { ok: true, rawToken };
   }
 
   async getShareOrgId(rawToken: string): Promise<string | null> {
@@ -5231,6 +5257,7 @@ export class PgPapaStore implements PapaStore {
         expiresAt: r.expiresAt.toISOString(),
         createdAt: r.createdAt.toISOString(),
         revokedAt: r.revokedAt ? r.revokedAt.toISOString() : null,
+        copyable: r.tokenEnvelope !== null,
       }));
     });
   }
@@ -5240,6 +5267,10 @@ export class PgPapaStore implements PapaStore {
     actorSub: string,
     input: CreateShareLinkInput,
   ): Promise<{ share: ShareLinkRecord; rawToken: string } | null> {
+    // KMS is asked before the brief row is locked, so the lock is not held during the call.
+    const rawToken = generateShareToken();
+    const id = randomUUID();
+    const tokenEnvelope = await this.vault.encrypt(orgId, `share_link:${id}`, rawToken);
     return withTenantTx(this.db, orgId, async (tx) => {
       const [batch] = await tx
         .select({ id: creativeBatches.id })
@@ -5248,14 +5279,15 @@ export class PgPapaStore implements PapaStore {
         .limit(1)
         .for("share");
       if (!batch) return null;
-      const rawToken = generateShareToken();
       const expiresAt = new Date(Date.now() + input.expiresInHours * 3600_000);
       const [row] = await tx
         .insert(shareLinks)
         .values({
+          id,
           orgId,
           batchId: input.batchId,
           tokenHash: hashShareToken(rawToken),
+          tokenEnvelope,
           label: input.label,
           status: "active",
           canApprove: input.canApprove,
@@ -5282,6 +5314,7 @@ export class PgPapaStore implements PapaStore {
           expiresAt: row.expiresAt.toISOString(),
           createdAt: row.createdAt.toISOString(),
           revokedAt: null,
+          copyable: true,
         },
         rawToken,
       };
@@ -5315,8 +5348,36 @@ export class PgPapaStore implements PapaStore {
         expiresAt: row.expiresAt.toISOString(),
         createdAt: row.createdAt.toISOString(),
         revokedAt: row.revokedAt ? row.revokedAt.toISOString() : null,
+        copyable: row.tokenEnvelope !== null,
       };
     });
+  }
+
+  async copyShareLink(orgId: string, actorSub: string, shareId: string): Promise<ShareLinkCopy> {
+    const found = await withTenantTx(this.db, orgId, async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(shareLinks)
+        .where(and(eq(shareLinks.orgId, orgId), eq(shareLinks.id, shareId)))
+        .limit(1)
+        // Held until the copy is logged, so a revoke at the same moment waits and the copy never hands out a revoked link.
+        .for("share");
+      if (!row) return { ok: false as const, reason: "not_found" as const };
+      if (row.status !== "active" || row.expiresAt.getTime() <= Date.now()) return { ok: false as const, reason: "inactive" as const };
+      if (!row.tokenEnvelope) return { ok: false as const, reason: "not_kept" as const };
+      // Decrypted first, so a KMS failure records no successful copy.
+      const rawToken = await this.vault.decrypt(orgId, `share_link:${row.id}`, row.tokenEnvelope);
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "share.copy",
+        targetType: "share_link",
+        targetId: row.id,
+        outcome: "ok",
+        metadata: { actorSub },
+      });
+      return { ok: true as const, rawToken };
+    });
+    return found;
   }
 
   async getShareOrgId(rawToken: string): Promise<string | null> {

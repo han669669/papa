@@ -94,6 +94,8 @@ interface ShareItem {
   status: "active" | "revoked";
   viewOnly: boolean;
   reviewPath: string;
+  /** Signed in: true when Papa. keeps the link, so Copy can ask for it again. */
+  copyable?: boolean;
 }
 
 interface ExportItem {
@@ -898,7 +900,13 @@ export function App() {
               label: s.label,
               status: s.status,
               viewOnly: !s.canApprove,
-              reviewPath: "Link shown once, when made",
+              reviewPath:
+                s.status !== "active"
+                  ? "Switched off"
+                  : s.copyable
+                    ? "Tap copy to get the link"
+                    : "Made before links could be copied again. Make a new link.",
+              copyable: s.status === "active" && Boolean(s.copyable),
             })),
           );
         }
@@ -1822,6 +1830,7 @@ export function App() {
             status: res.share.status,
             viewOnly: !res.share.canApprove,
             reviewPath: `${window.location.origin}${res.reviewPath}`,
+            copyable: true,
           },
           ...prev,
         ]);
@@ -2287,6 +2296,63 @@ export function App() {
     if (removedEmail) setInvites((prev) => prev.filter((i) => i.email.toLowerCase() !== removedEmail));
     setMembers((prev) => prev.filter((m) => m.userSub !== userSub));
     pushAudit("member.remove", "Person");
+  }
+
+  /** Copies a review link. A link listed without its address is asked for again first (it is kept encrypted). */
+  async function handleCopyShare(share: ShareItem) {
+    if (share.reviewPath.startsWith("/") || share.reviewPath.startsWith("http")) {
+      handleCopy(share.id, share.reviewPath);
+      return;
+    }
+    if (!liveConfig || !accessToken || !activeOrgId) return;
+    const sid = authSessionRef.current;
+    const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
+    const url = api.copyShareLink(activeOrgId, share.id).then((res) => `${window.location.origin}${res.reviewPath}`);
+    // Safari copies only inside the tap, so the address is handed to the clipboard as a promise where it can be.
+    const copied =
+      typeof ClipboardItem !== "undefined" && navigator.clipboard?.write
+        ? navigator.clipboard.write([
+            new ClipboardItem({ "text/plain": url.then((u) => new Blob([u], { type: "text/plain" })) }),
+          ])
+        : url.then((u) => {
+            if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+            return navigator.clipboard.writeText(u);
+          });
+    // A link that could not be had is said below; the clipboard's own refusal then adds nothing.
+    copied.catch(() => {});
+    try {
+      const address = await url;
+      if (authSessionRef.current !== sid) return;
+      // The address stays in view, so it can be copied by hand if the clipboard said no.
+      setShares((prev) => prev.map((s) => (s.id === share.id ? { ...s, reviewPath: address } : s)));
+    } catch (err) {
+      if (authSessionRef.current !== sid) return;
+      const code = err instanceof ApiRequestError ? err.code : undefined;
+      if (code === "share_inactive" || code === "link_not_kept") {
+        // The server will refuse it again, so the Copy button goes.
+        setShares((prev) =>
+          prev.map((s) =>
+            s.id === share.id ? { ...s, copyable: false, reviewPath: "Can't be copied. Make a new link." } : s,
+          ),
+        );
+      }
+      setAuthStatusNote(
+        code === "share_inactive"
+          ? "This link is switched off or has run out. Make a new link."
+          : code === "link_not_kept"
+            ? "This link was made before links could be copied again. Make a new link."
+            : "Couldn't get the link. Try again.",
+      );
+      return;
+    }
+    try {
+      await copied;
+      if (authSessionRef.current !== sid) return;
+      setCopiedId(share.id);
+      window.setTimeout(() => setCopiedId((curr) => (curr === share.id ? null : curr)), 1600);
+    } catch {
+      if (authSessionRef.current === sid) setAuthStatusNote("The link is shown. Copy it from there.");
+    }
   }
 
   function handleCopy(id: string, value: string) {
@@ -3698,17 +3764,22 @@ export function App() {
                               </Badge>
                             )}
                           </div>
-                          <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
+                          <p
+                            className={`mt-0.5 font-mono text-[11px] text-muted-foreground ${
+                              s.reviewPath.startsWith("http") ? "select-all break-all" : "truncate"
+                            }`}
+                          >
                             {s.reviewPath}
                           </p>
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">
-                          {(s.reviewPath.startsWith("/") || s.reviewPath.startsWith("http")) && (
+                          {s.status === "active" &&
+                            (s.reviewPath.startsWith("/") || s.reviewPath.startsWith("http") || s.copyable) && (
                             <Button
                               variant="ghost"
                               size="icon-compact"
                               aria-label="Copy link"
-                              onClick={() => handleCopy(s.id, s.reviewPath)}
+                              onClick={() => void handleCopyShare(s)}
                             >
                               {copiedId === s.id ? (
                                 <Check className="h-3.5 w-3.5" />

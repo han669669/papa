@@ -539,6 +539,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       verifyToken: async (token) => {
         if (token === "owner-web") return { sub: "sub-owner", email: "owner@example.test", scope: "papa/org", clientId: "web-client-1" };
         if (token === "editor-web") return { sub: "sub-ed", email: "ed@example.test", scope: "papa/org", clientId: "web-client-1" };
+        if (token === "reviewer-web") return { sub: "sub-rev", email: "rev@example.test", scope: "papa/org", clientId: "web-client-1" };
         return null;
       },
     });
@@ -738,6 +739,42 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(viewOnlyDecision.status).toBe(403);
     expect((await ((await app.request(`https://api.example.test/r/${token}`)).json() as Promise<{ canApprove: boolean }>)).canApprove).toBe(true);
 
+    // The link can be copied again: Papa. keeps it encrypted, gives it to a person who may make links, logs it,
+    // and never puts the envelope in a list.
+    const copyOf = (id: string, bearer = "owner-web") =>
+      app.request(`https://api.example.test/v1/orgs/${org.id}/shares/${id}/link`, { headers: { authorization: `Bearer ${bearer}` } });
+    const copied = await copyOf(share.id);
+    expect(copied.status).toBe(200);
+    expect(copied.headers.get("cache-control")).toBe("no-store");
+    expect(await copied.json()).toEqual({ token, reviewPath: `/r/${token}` });
+    const sharesText = await (await app.request(`https://api.example.test/v1/orgs/${org.id}/shares`, { headers: { authorization: "Bearer owner-web" } })).text();
+    expect(sharesText).toContain('"copyable":true');
+    expect(sharesText).not.toContain(token);
+    expect(sharesText).not.toContain("encryptedKeyB64");
+    expect((await store.listAuditEvents(org.id)).some((e) => e.action === "share.copy")).toBe(true);
+    expect((await copyOf("00000000-0000-4000-8000-000000000000")).status).toBe(404);
+    expect((await copyOf("not-a-uuid")).status).toBe(400);
+    expect((await copyOf(share.id, "nobody")).status).toBe(401);
+    // A client reviewer may not make links, so may not copy one.
+    await store.addMembershipForTest({ orgId: org.id, userSub: "sub-rev", email: "rev@example.test", role: "client_reviewer", status: "active" });
+    expect((await copyOf(share.id, "reviewer-web")).status).toBe(403);
+    // A link that has run out, and one made before links were kept, are refused with their own reason.
+    const kept = (store as unknown as { sharesList: Array<{ id: string; expiresAt: string; tokenEnvelope: unknown }> }).sharesList.find(
+      (s) => s.id === share.id,
+    )!;
+    const keptExpiry = kept.expiresAt;
+    kept.expiresAt = new Date(Date.now() - 1000).toISOString();
+    const expired = await copyOf(share.id);
+    expect(expired.status).toBe(409);
+    expect(((await expired.json()) as { error: string }).error).toBe("share_inactive");
+    kept.expiresAt = keptExpiry;
+    const keptEnvelope = kept.tokenEnvelope;
+    kept.tokenEnvelope = null;
+    const notKept = await copyOf(share.id);
+    expect(notKept.status).toBe(409);
+    expect(((await notKept.json()) as { error: string }).error).toBe("link_not_kept");
+    kept.tokenEnvelope = keptEnvelope;
+
     // Revoking share link immediately invalidates /r/:token
     const revokeShare = await app.request(`https://api.example.test/v1/orgs/${org.id}/shares/${share.id}/revoke`, {
       method: "POST",
@@ -746,6 +783,10 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(revokeShare.status).toBe(200);
     const afterRevoke = await app.request(`https://api.example.test/r/${token}`);
     expect(afterRevoke.status).toBe(404);
+    // A link that is switched off is not given again.
+    const copyAfterRevoke = await copyOf(share.id);
+    expect(copyAfterRevoke.status).toBe(409);
+    expect(((await copyAfterRevoke.json()) as { error: string }).error).toBe("share_inactive");
 
     // Owner/admin export works; editor is forbidden from exports and org deletion
     const edExport = await app.request(`https://api.example.test/v1/orgs/${org.id}/exports`, {

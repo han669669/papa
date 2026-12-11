@@ -960,7 +960,15 @@ export class PapaApiClient {
 
   listShares(orgId: string) {
     return this.request<{
-      shares: Array<{ id: string; label: string; status: "active" | "revoked"; canApprove: boolean; expiresAt: string }>;
+      shares: Array<{
+        id: string;
+        label: string;
+        status: "active" | "revoked";
+        canApprove: boolean;
+        expiresAt: string;
+        /** False for a link made before Papa. kept links to copy again. */
+        copyable?: boolean;
+      }>;
     }>(`/v1/orgs/${orgId}/shares`);
   }
 
@@ -973,6 +981,11 @@ export class PapaApiClient {
       method: "POST",
       body: JSON.stringify({ batchId, label, canApprove }),
     });
+  }
+
+  /** The review link again. Refused (409) for a link that is off, has run out, or was not kept. */
+  copyShareLink(orgId: string, shareId: string) {
+    return this.request<{ token: string; reviewPath: string }>(`/v1/orgs/${orgId}/shares/${shareId}/link`);
   }
 
   revokeShare(orgId: string, shareId: string) {
