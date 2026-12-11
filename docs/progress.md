@@ -82,7 +82,6 @@ His clicks or his accounts:
 - Not yet proven: a restore from backup, and a real alarm from a real fault.
 - A person in two workspaces cannot switch between them (with item 7 in "Next").
 - On a narrow window with a mouse, buttons are 36px high. On a touch screen every button is 44px or more by the shared touch rule in `apps/web/src/styles.css` (measured 08-12-2026 at 320 and 390 with touch on), so the rule for phones holds. Measure with touch on, or the result misleads.
-- The engine's image path has not run on a real render: the house finish, the words and logo set by `headline.py`, and the brand font fetched from Google Fonts inside the pixel Lambda (PR #60, #61). Phase 4 of the engine port proves it.
 
 ## Done and live on a11-dev
 
