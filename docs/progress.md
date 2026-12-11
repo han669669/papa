@@ -65,6 +65,7 @@ Decisions still open:
 His clicks or his accounts:
 
 - Connect Papa. inside each real AI app (see "In work").
+- After the production launch, on the short `heypapa.pro` address: submit Papa. to the Claude Connectors Directory (claude.ai/directory/manage) and to the ChatGPT app directory (OpenAI's developer platform: identity check, and a domain check at `/.well-known/openai-apps-challenge`). Until a listing is reviewed, Claude shows "Anthropic hasn't reviewed this connector" before a tool runs; a person can set the tools to "Always allow" (owner, 11-12-2026).
 - Engine port, Phase 4: upload the photo and logo of each test product to his a11-dev workspace, run the batch prompt in Claude, and review the drafts in Papa.'s review screen (see "In work").
 - On the day of the production launch, remind the owner of two things he asked to be reminded of (10-12-2026): one real purchase by hand on production with a real card, then cancel in the trial (the live test cannot type a card into Stripe's Checkout page, which asks a robot for a captcha); and a 5-minute look at the site and the app on his own iPhone and Mac. He can make the same purchase on a11-dev with the test card `4242 4242 4242 4242` at any time.
 - Tax and the owner's books: before the first live charge the owner asks his accountant about his income from Stripe and GST in Singapore. No agent settles this.
