@@ -1,6 +1,6 @@
 # Engine port: a11-adgen into Papa engine v1 and v2
 
-Status: Phase 1 merged (the picture tools, PR 56). Phase 2 in progress: the house recipe prompts and looks (PR 57), the a11-adgen finish and headline setting in the pixel steps (PR 60), the brand font (PR 61). Phase 3 in progress: `rules_get` with the house rules, role briefs and flow steps, and the `rulesVersion` gate (`services/api/src/mcp/house-rules.ts`). The measure tools for an AI (lock, pack, cap) come after it. Owner approved the plan on 05-12-2026. This file is the contract for the port.
+Status: Phases 1 to 3 merged and deployed to a11-dev: the picture tools (PR 56), the house recipe prompts and looks (PR 57), the a11-adgen finish and headline setting in the pixel steps (PR 60), the brand font (PR 61), and `rules_get` with the house rules, role briefs, flow steps and the `rulesVersion` gate (PR 62). Later owner PRs moved the flow to 2 drafts per scene and gated `creative_refine`. Phase 4 in work (11-12-2026): the owner's Claude runs test batches in his a11-dev workspace, two products, fal.ai cap US$6, a pause after product 1 (see `docs/progress.md`). The measure tools for an AI (lock, pack, cap) come later. Owner approved the plan on 05-12-2026. This file is the contract for the port.
 
 ## 1. Goal and decisions
 
@@ -13,7 +13,7 @@ Owner decisions (05-12-2026):
 | Source | `han669669/a11-adgen` only. Do not read `a11-wild` for this work. |
 | Thinking | Split. Papa runs no language model. Fixed steps go into the pixel service and the web app. The full instructions go to the customer's own AI through the Papa MCP server. |
 | Taste | The owner's taste is Papa's fixed house bar for every workspace. Per-workspace learning is on the backlog, not in this port. |
-| Test spend | Up to US$10 of fal renders for this port without a new yes. Report each batch. |
+| Test spend | Up to US$6 of fal renders for Phase 4 (owner, 11-12-2026; first US$10). Report each batch. |
 | 1000-winning-ads | Not used. No licence; third-party ads; a different bar. |
 
 ## 2. Success criteria
@@ -109,7 +109,7 @@ Owner decisions (05-12-2026):
 | 1 | Port the scripts into `services/pixels` as modules with handler actions, plus their tests | Tests pass; same output as a11-adgen |
 | 2 | House recipe in `services/api`: templates, looks, placement, gates; brand kit fields that the scripts need | Unit tests on built prompts; gates block a final with a failed check |
 | 3 | `rules_get`, role texts and flow steps in the MCP server; `rulesVersion` gate | MCP tests; an external AI run |
-| 4 | Test batches on a11-dev, within US$10 | Owner's judgement |
+| 4 | Test batches on a11-dev, within US$6 | Owner's judgement |
 
 Each phase is its own PR or set of PRs. Nothing deploys to `a11-prod` without the owner's approval.
 
