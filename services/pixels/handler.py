@@ -22,7 +22,7 @@ import zipfile
 from typing import Any
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 Image.MAX_IMAGE_PIXELS = 40_000_000
 MAX_BYTES = 12_000_000
@@ -431,6 +431,30 @@ def brand_fonts(family: str | None, headline: str, subline: str | None) -> tuple
     )
 
 
+def object_top(path: str) -> float | None:
+    """The top of the highest object in the scene, x the height, or None (Phase 4, 11-12-2026: a white dropper tip on a
+    cream wall reached 39% of the height, inside the words area, and no edge check saw it).
+
+    A row counts when at least 8 pixels across the words' width show fine detail (an outline, not a soft shadow or a
+    light fall-off), and the object is the first run of 20 such rows that starts on a plain row.
+    """
+    with Image.open(path, formats=FORMATS) as img:
+        gray = img.convert("L")
+        if gray.height != 1280:
+            gray = gray.resize((round(gray.width * 1280 / gray.height), 1280))
+    fine = np.asarray(gray.filter(ImageFilter.GaussianBlur(2)), dtype=np.float32)
+    wide = np.asarray(gray.filter(ImageFilter.GaussianBlur(20)), dtype=np.float32)
+    w = fine.shape[1]
+    rows = (np.abs(fine - wide)[:, int(w * 0.07):int(w * 0.93)] > 10).sum(axis=1) >= 8  # 6 took soft window shadows
+    # An object starts on a plain row. Detail that already runs from above the search line is the backdrop (a wall
+    # split, a window frame), and the edge check judges it.
+    # The scan starts at the top, so a product that rises into the logo band is found too (cubic, PR #161).
+    for y in range(1, 1280 - 20):
+        if not rows[y - 1] and rows[y:y + 20].all():
+            return round(y / 1280, 4)
+    return None
+
+
 def house_compose(
     src_path: str,
     dst_path: str,
@@ -460,9 +484,15 @@ def house_compose(
                 "--case", "upper", "--leading", "1.0", "--align", "center"]
         if subline:
             base += ["--subline", subline]
+        areas = list(HOUSE_AREAS)
+        top = object_top(src_path)
+        if top is not None:
+            base += ["--product-top", str(top)]  # the words end at least 4% of the height above the highest object
+            if top - 0.04 > 0.15:  # and, last, an area that ends just there; headline.py decides if the words fit
+                areas.append(f"0.07,0.15,0.93,{top - 0.04:.4f}")
         reasons: list[str] = []
         for with_logo in ([True, False] if logo_args else [False]):
-            for area, ink in ((area, ink) for area in HOUSE_AREAS for ink in INKS):
+            for area, ink in ((area, ink) for area in areas for ink in INKS):
                 ok, report = _run_tool(headline_tool.main, base + ["--area", area, "--color", ink] + (logo_args if with_logo else []))
                 if ok:
                     result.update({"copy_exact": True, "ink": ink, "logo_placed": with_logo, "report": report.strip()[-300:]})
@@ -477,7 +507,8 @@ def house_compose(
             scene.convert("RGB").save(dst_path, format="PNG")
         words = next((r for r in reasons if "logo" not in r), reasons[0])
         code = ("COPY_LOW_CONTRAST" if "hard to read" in words else "COPY_ON_EDGE" if "edge runs" in words
-                else "COPY_DOES_NOT_FIT" if "do not fit" in words else "COPY_NOT_PLACED")
+                else "COPY_DOES_NOT_FIT" if "do not fit" in words else "COPY_ON_PRODUCT" if "product top" in words
+                else "COPY_NOT_PLACED")
         result.update({"copy_exact": False})
         result["defects"].append(_defect(code, "critical", f"The headline could not be set: {words}"))
         return result
