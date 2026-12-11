@@ -1843,3 +1843,70 @@ class ToneMatch(Tmp):
 
 if __name__ == "__main__":
     sys.exit(unittest.main())
+
+
+label_lock = load("label_lock")
+
+
+def _label_card(text_lines, size=(360, 480), seed=0):
+    """A white label with dark print on a light grey bottle, as a packshot cutout (RGBA, transparent around)."""
+    from PIL import ImageDraw, ImageFont
+    font = ImageFont.truetype(os.path.join(os.path.dirname(HERE), "fonts", sorted(f for f in os.listdir(os.path.join(os.path.dirname(HERE), "fonts")) if f.endswith(".ttf"))[0]), 22)
+    img = Image.new("RGBA", (600, 800), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rectangle((100, 60, 500, 760), fill=(226, 228, 228, 255))  # the bottle
+    d.rectangle((120, 200, 480, 680), fill=(250, 250, 250, 255))  # the label paper
+    y = 220
+    for line in text_lines:
+        d.text((140, y), line, font=font, fill=(30, 30, 30, 255))
+        y += 34
+    return img
+
+
+class LabelLock(Tmp):
+    LINES = ["Clinical Formulations", "with Integrity.", "Niacinamide 10% + Zinc 1%", "High-Strength Vitamin and",
+             "Mineral Blemish Formula", "Formule Ultra-Vitaminee et", "Minerale contre les", "Imperfections 30ml",
+             "Serum 1 fl oz", "Made in Canada"]
+
+    def scene(self, card, angle=4.0, scale=0.9):
+        """The card in a scene: smaller, turned a little, on a warm wall, as a render would place it."""
+        bg = Image.new("RGB", (1024, 1280), (214, 205, 196))
+        c = card.resize((int(card.width * scale), int(card.height * scale)), Image.LANCZOS).rotate(angle, expand=True, resample=Image.BICUBIC)
+        bg.paste(c, (230, 300), c)
+        return np.asarray(bg, dtype=np.float32)
+
+    def test_a_redrawn_label_gets_the_real_print_back(self):
+        pack = _label_card(self.LINES)
+        wrong = list(self.LINES)
+        wrong[2], wrong[3] = "Niacinamide 10% * Zinc 1%", "High-Strengih Vitamim and"
+        render = self.scene(_label_card(wrong))
+        pk, product = label_lock.flatten(self.save("pack.png", np.asarray(pack)))
+        out, rep = label_lock.lock_label(render, pk, product)
+        self.assertEqual(rep["label"], "locked")
+        self.assertGreaterEqual(rep["inliers"], label_lock.MIN_INLIERS)
+        truth = self.scene(pack)
+        # The print in the new label matches the real print better than the model's print did.
+        box = (slice(300, 900), slice(230, 760))
+
+        def corr(a, b):
+            a, b = 255 - a[box].mean(2), 255 - b[box].mean(2)
+            a, b = a - a.mean(), b - b.mean()
+            return float((a * b).sum() / np.sqrt((a * a).sum() * (b * b).sum()))
+
+        self.assertGreater(corr(out, truth), corr(render, truth))
+        self.assertGreater(corr(out, truth), 0.9)
+
+    def test_a_scene_without_the_label_is_not_found(self):
+        pack = _label_card(self.LINES)
+        pk, product = label_lock.flatten(self.save("pack.png", np.asarray(pack)))
+        render = np.full((1280, 1024, 3), 200, np.float32)
+        out, rep = label_lock.lock_label(render, pk, product)
+        self.assertIsNone(out)
+        self.assertEqual(rep["label"], "not_found")
+
+    def test_a_product_with_no_print_has_no_label_to_lock(self):
+        pack = _label_card([])
+        pk, product = label_lock.flatten(self.save("pack.png", np.asarray(pack)))
+        out, rep = label_lock.lock_label(self.scene(pack), pk, product)
+        self.assertIsNone(out)
+        self.assertEqual(rep["label"], "none")

@@ -690,7 +690,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     // The image, and the raw scene that the final starts from.
     expect(uploadedKeys).toHaveLength(2);
     expect(uploadedKeys[1]).toBe(sceneKey(draft.id));
-    expect(pixelActions).toEqual(["check_copy", "verify_s3_4x5", "photo_finish_s3", "compose_s3", "check_product_lock_s3"]);
+    expect(pixelActions).toEqual(["check_copy", "verify_s3_4x5", "label_lock_s3", "photo_finish_s3", "compose_s3", "check_product_lock_s3"]);
     const updatedCreatives = await store.listCreatives(org.id, batch.id);
     expect(updatedCreatives[0]?.mediaKey).toMatch(/^obj\/[a-f0-9-]+\.png$/);
     expect(updatedCreatives[0]?.qaStatus).toBe("pass");
@@ -1379,6 +1379,72 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(sceneDefects.map((d) => d.code)).toContain("PRODUCT_LOCK_UNMEASURED");
     expect(sceneDefects.map((d) => d.code)).not.toContain("PRODUCT_LOCK_MISMATCH");
     expect(sceneDefects.find((d) => d.code === "PRODUCT_LOCK_UNMEASURED")?.severity).toBe("warning");
+
+    // A scene whose real label cannot be found is made once more; then the ad fails its check with the reason
+    // (owner, 11-12-2026). The finish runs on the scene with the real label, never on the raw render.
+    let labelRenders = 0;
+    const finishedFrom: unknown[] = [];
+    const labelJob = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id)) as RenderJobRecord;
+    await processRenderMessage(
+      {
+        store,
+        falClient: {
+          async renderFourByFive() {
+            labelRenders += 1;
+            return { imageUrl: "https://cdn.example.test/draft.png", stage: "draft", width: 1024, height: 1280 };
+          },
+        },
+        async uploadMedia() {},
+        async readMedia() {
+          return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
+        },
+        async fetchImageBytes() {
+          return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
+        },
+        async invokePixels(payload) {
+          if (payload.action === "label_lock_s3") return { ok: true, label: "not_found", inliers: 4 };
+          if (payload.action === "photo_finish_s3") finishedFrom.push(payload.key);
+          if (payload.action === "check_product_lock_s3") return { ok: true, passes_product_lock: true };
+          return { ok: true, placeable: true };
+        },
+      },
+      { orgId: orgA.id, jobId: labelJob.id, creativeId: createdBatch.draft.id },
+    );
+    expect(labelRenders).toBe(2);
+    const labelCreative = (await store.listCreatives(orgA.id, createdBatch.batch.id))[0];
+    expect(labelCreative?.qaStatus).toBe("fail");
+    expect(labelCreative?.qaDefects.find((d) => d.code === "LABEL_NOT_VERIFIED")?.severity).toBe("critical");
+    expect(finishedFrom).toHaveLength(1);
+
+    // A label that is found is locked at once: one render, no label defect.
+    labelRenders = 0;
+    const lockedJob = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id)) as RenderJobRecord;
+    await processRenderMessage(
+      {
+        store,
+        falClient: {
+          async renderFourByFive() {
+            labelRenders += 1;
+            return { imageUrl: "https://cdn.example.test/draft.png", stage: "draft", width: 1024, height: 1280 };
+          },
+        },
+        async uploadMedia() {},
+        async readMedia() {
+          return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
+        },
+        async fetchImageBytes() {
+          return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
+        },
+        async invokePixels(payload) {
+          if (payload.action === "label_lock_s3") return { ok: true, label: "locked", inliers: 120 };
+          if (payload.action === "check_product_lock_s3") return { ok: true, passes_product_lock: true };
+          return { ok: true, placeable: true };
+        },
+      },
+      { orgId: orgA.id, jobId: lockedJob.id, creativeId: createdBatch.draft.id },
+    );
+    expect(labelRenders).toBe(1);
+    expect((await store.listCreatives(orgA.id, createdBatch.batch.id))[0]?.qaDefects.map((d) => d.code)).not.toContain("LABEL_NOT_VERIFIED");
 
     // A read that throws after the claim must fail the job, not leave it "running".
     const brokenJob = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id)) as RenderJobRecord;
