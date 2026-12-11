@@ -418,7 +418,7 @@ def object_top(path: str) -> float | None:
     cream wall reached 39% of the height, inside the words area, and no edge check saw it).
 
     A row counts when at least 8 pixels across the words' width show fine detail (an outline, not a soft shadow or a
-    light fall-off), and the object is the first run of 20 such rows below the logo band that starts on a plain row.
+    light fall-off), and the object is the first run of 20 such rows that starts on a plain row.
     """
     with Image.open(path, formats=FORMATS) as img:
         gray = img.convert("L")
@@ -430,13 +430,11 @@ def object_top(path: str) -> float | None:
     rows = (np.abs(fine - wide)[:, int(w * 0.07):int(w * 0.93)] > 10).sum(axis=1) >= 8  # 6 took soft window shadows
     # An object starts on a plain row. Detail that already runs from above the search line is the backdrop (a wall
     # split, a window frame), and the edge check judges it.
-    for y in range(int(1280 * OBJECT_SEARCH_FROM), 1280 - 20):
+    # The scan starts at the top, so a product that rises into the logo band is found too (cubic, PR #161).
+    for y in range(1, 1280 - 20):
         if not rows[y - 1] and rows[y:y + 20].all():
             return round(y / 1280, 4)
     return None
-
-
-OBJECT_SEARCH_FROM = 0.12  # under the logo band
 
 
 def house_compose(
@@ -472,7 +470,7 @@ def house_compose(
         top = object_top(src_path)
         if top is not None:
             base += ["--product-top", str(top)]  # the words end at least 4% of the height above the highest object
-            if top - 0.04 >= 0.23:  # and, last, an area that ends just there
+            if top - 0.04 > 0.15:  # and, last, an area that ends just there; headline.py decides if the words fit
                 areas.append(f"0.07,0.15,0.93,{top - 0.04:.4f}")
         reasons: list[str] = []
         for with_logo in ([True, False] if logo_args else [False]):
