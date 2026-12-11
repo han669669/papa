@@ -2144,6 +2144,9 @@ try {
     const share = await post("/shares", { batchId, label: "E2E deleted item", canApprove: false });
     expect(share.status === 201, `share -> ${share.status}`);
     const link = `${API}${share.json.reviewPath}`;
+    // A review link can be copied again (owner, 11-12-2026): the same address, from the copy Papa. keeps encrypted.
+    const again = await get(`/shares/${share.json.share.id}/link`);
+    expect(again.status === 200 && again.json.reviewPath === share.json.reviewPath, `a copy of the review link -> ${again.status}`);
     const adId = (await get(`/creatives?batchId=${batchId}`)).json.creatives?.[0]?.id;
     expect(adId, "the brief has no draft");
     // What a person, a client and a download see of the brand: brand, product, brief, ad, review link.

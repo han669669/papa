@@ -10,9 +10,12 @@ export interface EncryptedEnvelope {
   keyHint: string;
 }
 
+/** What a secret belongs to: a provider key, or a client review link (kept so it can be copied again). */
+export type VaultSubject = ProviderName | "share_link";
+
 export interface KmsEnvelopeVault {
-  encrypt(orgId: string, provider: ProviderName, rawKey: string): Promise<EncryptedEnvelope>;
-  decrypt(orgId: string, provider: ProviderName, envelope: EncryptedEnvelope): Promise<string>;
+  encrypt(orgId: string, provider: VaultSubject, rawKey: string): Promise<EncryptedEnvelope>;
+  decrypt(orgId: string, provider: VaultSubject, envelope: EncryptedEnvelope): Promise<string>;
 }
 
 export function maskKeyHint(rawKey: string): string {
@@ -21,13 +24,13 @@ export function maskKeyHint(rawKey: string): string {
   return `••••${tail}`;
 }
 
-function buildAad(orgId: string, provider: ProviderName): Buffer {
+function buildAad(orgId: string, provider: VaultSubject): Buffer {
   return Buffer.from(`papa-byok:${orgId}:${provider}`, "utf8");
 }
 
 function encryptWithDataKey(
   orgId: string,
-  provider: ProviderName,
+  provider: VaultSubject,
   rawKey: string,
   plaintextKey: Uint8Array,
   encryptedDataKey: Uint8Array,
@@ -48,7 +51,7 @@ function encryptWithDataKey(
 
 function decryptWithDataKey(
   orgId: string,
-  provider: ProviderName,
+  provider: VaultSubject,
   envelope: EncryptedEnvelope,
   plaintextKey: Uint8Array,
 ): string {

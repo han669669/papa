@@ -738,6 +738,23 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(viewOnlyDecision.status).toBe(403);
     expect((await ((await app.request(`https://api.example.test/r/${token}`)).json() as Promise<{ canApprove: boolean }>)).canApprove).toBe(true);
 
+    // The link can be copied again: Papa. keeps it encrypted, gives it to a person who may make links, logs it,
+    // and never puts the envelope in a list.
+    const copyOf = (id: string, bearer = "owner-web") =>
+      app.request(`https://api.example.test/v1/orgs/${org.id}/shares/${id}/link`, { headers: { authorization: `Bearer ${bearer}` } });
+    const copied = await copyOf(share.id);
+    expect(copied.status).toBe(200);
+    expect(copied.headers.get("cache-control")).toBe("no-store");
+    expect(await copied.json()).toEqual({ token, reviewPath: `/r/${token}` });
+    const sharesText = await (await app.request(`https://api.example.test/v1/orgs/${org.id}/shares`, { headers: { authorization: "Bearer owner-web" } })).text();
+    expect(sharesText).toContain('"copyable":true');
+    expect(sharesText).not.toContain(token);
+    expect(sharesText).not.toContain("encryptedKeyB64");
+    expect((await store.listAuditEvents(org.id)).some((e) => e.action === "share.copy")).toBe(true);
+    expect((await copyOf("00000000-0000-4000-8000-000000000000")).status).toBe(404);
+    expect((await copyOf("not-a-uuid")).status).toBe(400);
+    expect((await copyOf(share.id, "nobody")).status).toBe(401);
+
     // Revoking share link immediately invalidates /r/:token
     const revokeShare = await app.request(`https://api.example.test/v1/orgs/${org.id}/shares/${share.id}/revoke`, {
       method: "POST",
@@ -746,6 +763,10 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(revokeShare.status).toBe(200);
     const afterRevoke = await app.request(`https://api.example.test/r/${token}`);
     expect(afterRevoke.status).toBe(404);
+    // A link that is switched off is not given again.
+    const copyAfterRevoke = await copyOf(share.id);
+    expect(copyAfterRevoke.status).toBe(409);
+    expect(((await copyAfterRevoke.json()) as { error: string }).error).toBe("share_inactive");
 
     // Owner/admin export works; editor is forbidden from exports and org deletion
     const edExport = await app.request(`https://api.example.test/v1/orgs/${org.id}/exports`, {
