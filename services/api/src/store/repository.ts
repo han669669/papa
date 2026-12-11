@@ -5264,6 +5264,9 @@ export class PgPapaStore implements PapaStore {
     actorSub: string,
     input: CreateShareLinkInput,
   ): Promise<{ share: ShareLinkRecord; rawToken: string } | null> {
+    // KMS is asked before the brief row is locked, so the lock is not held during the call.
+    const rawToken = generateShareToken();
+    const tokenEnvelope = await this.vault.encrypt(orgId, "share_link", rawToken);
     return withTenantTx(this.db, orgId, async (tx) => {
       const [batch] = await tx
         .select({ id: creativeBatches.id })
@@ -5272,9 +5275,6 @@ export class PgPapaStore implements PapaStore {
         .limit(1)
         .for("share");
       if (!batch) return null;
-      const rawToken = generateShareToken();
-      // KMS is asked only after the brief is found, so a refused link costs no call.
-      const tokenEnvelope = await this.vault.encrypt(orgId, "share_link", rawToken);
       const expiresAt = new Date(Date.now() + input.expiresInHours * 3600_000);
       const [row] = await tx
         .insert(shareLinks)
@@ -5358,6 +5358,8 @@ export class PgPapaStore implements PapaStore {
       if (!row) return { ok: false as const, reason: "not_found" as const };
       if (row.status !== "active" || row.expiresAt.getTime() <= Date.now()) return { ok: false as const, reason: "inactive" as const };
       if (!row.tokenEnvelope) return { ok: false as const, reason: "not_kept" as const };
+      // Decrypted first, so a KMS failure records no successful copy.
+      const rawToken = await this.vault.decrypt(orgId, "share_link", row.tokenEnvelope);
       await tx.insert(auditEvents).values({
         orgId,
         action: "share.copy",
@@ -5366,10 +5368,9 @@ export class PgPapaStore implements PapaStore {
         outcome: "ok",
         metadata: { actorSub },
       });
-      return { ok: true as const, envelope: row.tokenEnvelope };
+      return { ok: true as const, rawToken };
     });
-    if (!found.ok) return found;
-    return { ok: true, rawToken: await this.vault.decrypt(orgId, "share_link", found.envelope) };
+    return found;
   }
 
   async getShareOrgId(rawToken: string): Promise<string | null> {

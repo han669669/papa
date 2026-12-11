@@ -539,6 +539,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       verifyToken: async (token) => {
         if (token === "owner-web") return { sub: "sub-owner", email: "owner@example.test", scope: "papa/org", clientId: "web-client-1" };
         if (token === "editor-web") return { sub: "sub-ed", email: "ed@example.test", scope: "papa/org", clientId: "web-client-1" };
+        if (token === "reviewer-web") return { sub: "sub-rev", email: "rev@example.test", scope: "papa/org", clientId: "web-client-1" };
         return null;
       },
     });
@@ -754,6 +755,25 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect((await copyOf("00000000-0000-4000-8000-000000000000")).status).toBe(404);
     expect((await copyOf("not-a-uuid")).status).toBe(400);
     expect((await copyOf(share.id, "nobody")).status).toBe(401);
+    // A client reviewer may not make links, so may not copy one.
+    await store.addMembershipForTest({ orgId: org.id, userSub: "sub-rev", email: "rev@example.test", role: "client_reviewer", status: "active" });
+    expect((await copyOf(share.id, "reviewer-web")).status).toBe(403);
+    // A link that has run out, and one made before links were kept, are refused with their own reason.
+    const kept = (store as unknown as { sharesList: Array<{ id: string; expiresAt: string; tokenEnvelope: unknown }> }).sharesList.find(
+      (s) => s.id === share.id,
+    )!;
+    const keptExpiry = kept.expiresAt;
+    kept.expiresAt = new Date(Date.now() - 1000).toISOString();
+    const expired = await copyOf(share.id);
+    expect(expired.status).toBe(409);
+    expect(((await expired.json()) as { error: string }).error).toBe("share_inactive");
+    kept.expiresAt = keptExpiry;
+    const keptEnvelope = kept.tokenEnvelope;
+    kept.tokenEnvelope = null;
+    const notKept = await copyOf(share.id);
+    expect(notKept.status).toBe(409);
+    expect(((await notKept.json()) as { error: string }).error).toBe("link_not_kept");
+    kept.tokenEnvelope = keptEnvelope;
 
     // Revoking share link immediately invalidates /r/:token
     const revokeShare = await app.request(`https://api.example.test/v1/orgs/${org.id}/shares/${share.id}/revoke`, {

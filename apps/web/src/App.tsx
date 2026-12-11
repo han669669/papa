@@ -2314,7 +2314,10 @@ export function App() {
         ? navigator.clipboard.write([
             new ClipboardItem({ "text/plain": url.then((u) => new Blob([u], { type: "text/plain" })) }),
           ])
-        : url.then((u) => navigator.clipboard?.writeText(u));
+        : url.then((u) => {
+            if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+            return navigator.clipboard.writeText(u);
+          });
     // A link that could not be had is said below; the clipboard's own refusal then adds nothing.
     copied.catch(() => {});
     try {
@@ -2325,6 +2328,14 @@ export function App() {
     } catch (err) {
       if (authSessionRef.current !== sid) return;
       const code = err instanceof ApiRequestError ? err.code : undefined;
+      if (code === "share_inactive" || code === "link_not_kept") {
+        // The server will refuse it again, so the Copy button goes.
+        setShares((prev) =>
+          prev.map((s) =>
+            s.id === share.id ? { ...s, copyable: false, reviewPath: "Can't be copied. Make a new link." } : s,
+          ),
+        );
+      }
       setAuthStatusNote(
         code === "share_inactive"
           ? "This link is switched off or has run out. Make a new link."
@@ -3753,7 +3764,11 @@ export function App() {
                               </Badge>
                             )}
                           </div>
-                          <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
+                          <p
+                            className={`mt-0.5 font-mono text-[11px] text-muted-foreground ${
+                              s.reviewPath.startsWith("http") ? "select-all break-all" : "truncate"
+                            }`}
+                          >
                             {s.reviewPath}
                           </p>
                         </div>
