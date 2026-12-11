@@ -123,6 +123,12 @@ interface CreativeItem {
   /** How many refinement rounds the ad has had, and whether the image before the round is kept. */
   refinementRound?: number;
   hasPrevious?: boolean;
+  /** False when the workspace says the draft has no image yet, for example a spare an AI did not render. */
+  hasImage?: boolean;
+  /** The key of the draft's current image, when the workspace gives it. A new image has a new key. */
+  mediaKey?: string | null;
+  /** The second draft of an idea: made only when the first one has a fault, or when someone asks for more. */
+  spare?: boolean;
   /** The ad's own revised scene and words. A field that is null uses the idea, then the brief. */
   refined?: { scene: string | null; headline: string | null; subline: string | null };
   /** The scene and words of the draft's idea, when its brief has ideas. */
@@ -215,6 +221,12 @@ function draftLabel(c: Pick<RefinedCreative, "draftNumber" | "ideaIndex">): stri
   return `Idea ${c.ideaIndex + 1}, draft ${((c.draftNumber - 1) % DRAFTS_PER_IDEA) + 1}`;
 }
 
+/** The last draft of an idea is its spare: an AI renders it only when the first draft has a fault. */
+function isSpareDraft(c: Pick<RefinedCreative, "draftNumber" | "ideaIndex">): boolean {
+  if (!c.draftNumber || c.ideaIndex === null || c.ideaIndex === undefined) return false;
+  return (c.draftNumber - 1) % DRAFTS_PER_IDEA === DRAFTS_PER_IDEA - 1;
+}
+
 /** What one draft costs on fal.ai, in US dollars. The pricing page gives the same figure. */
 const DRAFT_COST_USD = 0.02;
 const DRAFT_COUNT = { focused: 2, standard: 6, expanded: 10 } as const;
@@ -226,6 +238,8 @@ function refinedOf(c: RefinedCreative) {
     sourceRound: c.sourceRound,
     refinementRound: c.refinementRound,
     hasPrevious: Boolean(c.previousMediaKey),
+    ...(c.mediaKey !== undefined ? { hasImage: Boolean(c.mediaKey), mediaKey: c.mediaKey } : {}),
+    spare: isSpareDraft(c),
     refined: { scene: c.refinedScene, headline: c.refinedHeadline, subline: c.refinedSubline },
     idea: { scene: c.ideaScene ?? null, headline: c.ideaHeadline ?? null, subline: c.ideaSubline ?? null },
     variantLabel: draftLabel(c),
@@ -563,6 +577,25 @@ export function App() {
       window.removeEventListener(RECOVERY_CODES_REQUIRED_EVENT, onNoCodes);
     };
   }, []);
+  // The grid shows each image the workspace has, also one an AI made outside the app. One link per image is
+  // asked for here: a new image (a new key) is asked for again, and so is one whose link could not be had.
+  // A link that ran out is asked for again when its image fails (handleMediaError).
+  const gridMediaAskedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!liveConfig || !accessToken || !activeOrgId) {
+      gridMediaAskedRef.current.clear();
+      return;
+    }
+    for (const c of creatives) {
+      const asked = `${c.id}:${c.mediaKey ?? ""}`;
+      if (c.hasImage && !gridMediaAskedRef.current.has(asked)) {
+        gridMediaAskedRef.current.add(asked);
+        void loadMedia(c.id).then((ok) => {
+          if (!ok) gridMediaAskedRef.current.delete(asked);
+        });
+      }
+    }
+  }, [creatives, liveConfig, accessToken, activeOrgId]);
   const holdTokenRef = useRef<string | null>(null);
   holdTokenRef.current = accessToken;
   useEffect(() => {
@@ -1170,6 +1203,7 @@ export function App() {
     setShareViewOnly(false);
     setLightboxCreativeId(null);
     setMediaUrls({});
+    gridMediaAskedRef.current.clear();
     setAuthStatusNote(null);
     if (liveConfig) endCognitoSession(liveConfig);
   }
@@ -2064,13 +2098,14 @@ export function App() {
     await loadMedia(creativeId);
   }
 
-  async function loadMedia(creativeId: string) {
-    if (!liveConfig || !accessToken || !activeOrgId) return;
+  /** Asks for a link to the draft's image. True when one came. */
+  async function loadMedia(creativeId: string): Promise<boolean> {
+    if (!liveConfig || !accessToken || !activeOrgId) return false;
     const sid = authSessionRef.current;
     try {
       const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
       const res = await api.getCreativeMedia(activeOrgId, creativeId);
-      if (authSessionRef.current !== sid) return;
+      if (authSessionRef.current !== sid) return false;
       setBrokenMedia((prev) => {
         if (!prev[creativeId]) return prev;
         const next = { ...prev };
@@ -2082,14 +2117,16 @@ export function App() {
       pendingMediaKeysRef.current[creativeId] = { url: res.url, mediaKey: res.mediaKey };
       mediaIssuedAtRef.current[res.url] = Date.now();
       setMediaUrls((prev) => ({ ...prev, [creativeId]: res.url }));
+      return true;
     } catch {
-      if (authSessionRef.current !== sid) return;
+      if (authSessionRef.current !== sid) return false;
       setMediaUrls((prev) => {
         if (!(creativeId in prev)) return prev;
         const next = { ...prev };
         delete next[creativeId];
         return next;
       });
+      return false;
     }
   }
 
@@ -2285,8 +2322,7 @@ export function App() {
   const isNeedsDecision = (item: CreativeItem) =>
     item.approvalState === "pending" &&
     (!isLiveConnected ||
-      item.productionState === "review_ready" ||
-      item.productionState === "completed");
+      ((item.productionState === "review_ready" || item.productionState === "completed") && item.hasImage !== false));
 
   const filteredCreatives = brandCreatives.filter((item) => {
     if (studioFilter === "ready") return isNeedsDecision(item);
@@ -2769,9 +2805,14 @@ export function App() {
             ) : (
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                 {filteredCreatives.map((item) => {
-                  const previewUrl = !brokenMedia[item.id] ? mediaUrls[item.id] : undefined;
+                  // A draft the workspace says has no image shows none, even if an older link is still held.
+                  const previewUrl =
+                    !brokenMedia[item.id] && item.hasImage !== false ? mediaUrls[item.id] : undefined;
+                  const noImage = isLiveConnected && item.stage === "draft" && item.hasImage === false;
                   const statusInfo =
-                    item.stage === "final"
+                    noImage && item.qaStatus !== "fail"
+                      ? { label: item.spare ? "Spare" : "No image", color: "gray" as const }
+                      : item.stage === "final"
                       ? isEarlierFinal(item)
                         ? { label: "Earlier final", color: "amber" as const }
                         : { label: "Final ready", color: "green" as const }
@@ -2805,9 +2846,23 @@ export function App() {
                             <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-medium uppercase tracking-[0.08em]">
                               {TREATMENT_LABEL[item.treatment]} · {item.stage}
                             </span>
-                            <p className="text-[14px] font-medium">No image yet</p>
+                            <p className="text-[14px] font-medium">
+                              {item.hasImage
+                                ? brokenMedia[item.id]
+                                  ? "Image did not load"
+                                  : "Loading image"
+                                : item.spare
+                                  ? "Spare draft"
+                                  : "No image yet"}
+                            </p>
                             <p className="text-[12px] text-[#B5B2AA]">
-                              Open it to make the image.
+                              {item.hasImage
+                                ? brokenMedia[item.id]
+                                  ? "Open it to try again."
+                                  : "One moment."
+                                : item.spare
+                                  ? "Made only if draft 1 has a fault. Open it to make it now."
+                                  : "Open it to make the image."}
                             </p>
                           </div>
                         ) : (

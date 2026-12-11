@@ -16,6 +16,8 @@ export interface RefinedCreative {
   ideaScene?: string | null;
   ideaHeadline?: string | null;
   ideaSubline?: string | null;
+  /** The image's key. None: the draft has no image yet (a spare, or one not rendered). */
+  mediaKey?: string | null;
 }
 
 /** One point a person asked to change on one ad. */
