@@ -2366,10 +2366,11 @@ export class MemoryPapaStore implements PapaStore {
     const batch = this.batches.find((b) => b.orgId === orgId && b.id === input.batchId);
     if (!batch) return null;
     const rawToken = generateShareToken();
-    const tokenEnvelope = await this.vault.encrypt(orgId, "share_link", rawToken);
+    const id = randomUUID();
+    const tokenEnvelope = await this.vault.encrypt(orgId, `share_link:${id}`, rawToken);
     const now = new Date();
     const share: ShareLinkRecord = {
-      id: randomUUID(),
+      id,
       orgId,
       batchId: input.batchId,
       label: input.label,
@@ -2410,7 +2411,7 @@ export class MemoryPapaStore implements PapaStore {
     if (!share) return { ok: false, reason: "not_found" };
     if (share.status !== "active" || Date.parse(share.expiresAt) <= Date.now()) return { ok: false, reason: "inactive" };
     if (!share.tokenEnvelope) return { ok: false, reason: "not_kept" };
-    const rawToken = await this.vault.decrypt(orgId, "share_link", share.tokenEnvelope);
+    const rawToken = await this.vault.decrypt(orgId, `share_link:${share.id}`, share.tokenEnvelope);
     this.logAudit(orgId, "share.copy", "share_link", share.id, "ok", { actorSub });
     return { ok: true, rawToken };
   }
@@ -5266,7 +5267,8 @@ export class PgPapaStore implements PapaStore {
   ): Promise<{ share: ShareLinkRecord; rawToken: string } | null> {
     // KMS is asked before the brief row is locked, so the lock is not held during the call.
     const rawToken = generateShareToken();
-    const tokenEnvelope = await this.vault.encrypt(orgId, "share_link", rawToken);
+    const id = randomUUID();
+    const tokenEnvelope = await this.vault.encrypt(orgId, `share_link:${id}`, rawToken);
     return withTenantTx(this.db, orgId, async (tx) => {
       const [batch] = await tx
         .select({ id: creativeBatches.id })
@@ -5279,6 +5281,7 @@ export class PgPapaStore implements PapaStore {
       const [row] = await tx
         .insert(shareLinks)
         .values({
+          id,
           orgId,
           batchId: input.batchId,
           tokenHash: hashShareToken(rawToken),
@@ -5354,12 +5357,14 @@ export class PgPapaStore implements PapaStore {
         .select()
         .from(shareLinks)
         .where(and(eq(shareLinks.orgId, orgId), eq(shareLinks.id, shareId)))
-        .limit(1);
+        .limit(1)
+        // Held until the copy is logged, so a revoke at the same moment waits and the copy never hands out a revoked link.
+        .for("share");
       if (!row) return { ok: false as const, reason: "not_found" as const };
       if (row.status !== "active" || row.expiresAt.getTime() <= Date.now()) return { ok: false as const, reason: "inactive" as const };
       if (!row.tokenEnvelope) return { ok: false as const, reason: "not_kept" as const };
       // Decrypted first, so a KMS failure records no successful copy.
-      const rawToken = await this.vault.decrypt(orgId, "share_link", row.tokenEnvelope);
+      const rawToken = await this.vault.decrypt(orgId, `share_link:${row.id}`, row.tokenEnvelope);
       await tx.insert(auditEvents).values({
         orgId,
         action: "share.copy",

@@ -10,8 +10,11 @@ export interface EncryptedEnvelope {
   keyHint: string;
 }
 
-/** What a secret belongs to: a provider key, or a client review link (kept so it can be copied again). */
-export type VaultSubject = ProviderName | "share_link";
+/**
+ * What a secret belongs to: a provider key, or one client review link (kept so it can be copied again).
+ * A review link's subject names its own id, so its envelope opens for that link only.
+ */
+export type VaultSubject = ProviderName | `share_link:${string}`;
 
 export interface KmsEnvelopeVault {
   encrypt(orgId: string, provider: VaultSubject, rawKey: string): Promise<EncryptedEnvelope>;
@@ -45,7 +48,8 @@ function encryptWithDataKey(
     encryptedDataKeyB64: Buffer.from(encryptedDataKey).toString("base64"),
     ivB64: iv.toString("base64"),
     authTagB64: authTag.toString("base64"),
-    keyHint: maskKeyHint(rawKey),
+    // A review link needs no hint, and a hint would keep part of the token in plain text.
+    keyHint: provider.startsWith("share_link:") ? "" : maskKeyHint(rawKey),
   };
 }
 

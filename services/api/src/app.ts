@@ -1452,7 +1452,7 @@ export function createApp(config: AppConfig) {
     if (copy.reason === "inactive") {
       return c.json({ error: "share_inactive", message: "This link is switched off or has run out. Make a new link." }, 409);
     }
-    return c.json({ error: "link_not_kept", message: "This link was made before Papa. kept links to copy again. Make a new link." }, 409);
+    return c.json({ error: "link_not_kept", message: "This link was made before links could be copied again. Make a new link." }, 409);
   });
 
   // Public revocable client review endpoint — returns only client-safe fields (no prompts, secrets, or emails).
