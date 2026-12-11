@@ -1308,6 +1308,35 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(postCreatives[0]?.qaStatus).toBe("fail");
     expect(postCreatives[0]?.qaDefects.map((d) => d.code)).toContain("PRODUCT_LOCK_MISMATCH");
 
+    // A staged scene that code cannot measure gives a warning to check by eye, not a critical mismatch.
+    const sceneJob = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id)) as RenderJobRecord;
+    await processRenderMessage(
+      {
+        store,
+        falClient: {
+          async renderFourByFive() {
+            return { imageUrl: "https://cdn.example.test/draft.png", stage: "draft", width: 1024, height: 1280 };
+          },
+        },
+        async uploadMedia() {},
+        async readMedia() {
+          return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
+        },
+        async fetchImageBytes() {
+          return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
+        },
+        async invokePixels(payload) {
+          if (payload.action === "check_product_lock_s3") return { ok: true, passes_product_lock: false, measured: false };
+          return { ok: true, placeable: true };
+        },
+      },
+      { orgId: orgA.id, jobId: sceneJob.id, creativeId: createdBatch.draft.id },
+    );
+    const sceneDefects = (await store.listCreatives(orgA.id, createdBatch.batch.id))[0]?.qaDefects ?? [];
+    expect(sceneDefects.map((d) => d.code)).toContain("PRODUCT_LOCK_UNMEASURED");
+    expect(sceneDefects.map((d) => d.code)).not.toContain("PRODUCT_LOCK_MISMATCH");
+    expect(sceneDefects.find((d) => d.code === "PRODUCT_LOCK_UNMEASURED")?.severity).toBe("warning");
+
     // A read that throws after the claim must fail the job, not leave it "running".
     const brokenJob = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id)) as RenderJobRecord;
     const brokenStore = Object.create(store) as typeof store;

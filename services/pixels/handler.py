@@ -179,9 +179,16 @@ def verify_reference_image(path: str) -> dict[str, Any]:
 
 
 def _foreground_aspect_ratio(img: Image.Image) -> tuple[float, float]:
-    """Estimate foreground subject bounding-box aspect ratio (w/h) and tonal std.
+    """Estimate foreground subject bounding-box aspect ratio (w/h) and tonal std."""
+    ratio, std, _ = _foreground_box(img)
+    return ratio, std
+
+
+def _foreground_box(img: Image.Image) -> tuple[float, float, bool]:
+    """Foreground bounding-box aspect ratio (w/h), tonal std, and whether the box touches the frame.
 
     Downsamples large images to <=512px max side to bound memory, using alpha mask when transparent.
+    A box that touches the frame is not one product: a table edge, a wall line or a prop runs out of the picture.
     """
     thumb = img.copy()
     thumb.thumbnail((512, 512), Image.Resampling.BILINEAR)
@@ -197,10 +204,10 @@ def _foreground_aspect_ratio(img: Image.Image) -> tuple[float, float]:
         ys, xs = np.where(alpha >= 16.0)
         std = max(float(gray.std()), float(alpha.std()))
         if ys.size < 16 or xs.size < 16:
-            return 0.0, std
+            return 0.0, std, False
         bw = int(xs.max() - xs.min() + 1)
         bh = int(ys.max() - ys.min() + 1)
-        return bw / max(1, bh), std
+        return bw / max(1, bh), std, _touches_frame(xs, ys, alpha.shape)
 
     gray = 0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]
     std = float(gray.std())
@@ -210,10 +217,15 @@ def _foreground_aspect_ratio(img: Image.Image) -> tuple[float, float]:
     thresh = max(12.0, float(diff.mean() + 0.75 * diff.std()))
     ys, xs = np.where(diff >= thresh)
     if ys.size < 16 or xs.size < 16:
-        return 0.0, std
+        return 0.0, std, False
     bw = int(xs.max() - xs.min() + 1)
     bh = int(ys.max() - ys.min() + 1)
-    return bw / max(1, bh), std
+    return bw / max(1, bh), std, _touches_frame(xs, ys, gray.shape)
+
+
+def _touches_frame(xs: np.ndarray, ys: np.ndarray, shape: tuple[int, ...]) -> bool:
+    h, w = shape[0], shape[1]
+    return bool(xs.min() <= 0 or ys.min() <= 0 or xs.max() >= w - 1 or ys.max() >= h - 1)
 
 
 def check_product_lock_proportions(creative_path: str, reference_path: str) -> dict[str, Any]:
@@ -225,13 +237,17 @@ def check_product_lock_proportions(creative_path: str, reference_path: str) -> d
         # Use 90% central canvas so large full-frame product shots are not clipped
         mx, my = int(c_w * 0.05), int(c_h * 0.05)
         hero_crop = c_img.crop((mx, my, c_w - mx, c_h - my))
-        hero_ratio, hero_std = _foreground_aspect_ratio(hero_crop)
+        hero_ratio, hero_std, hero_touches = _foreground_box(hero_crop)
         ref_ratio, ref_std = _foreground_aspect_ratio(r_upright)
     ratio_delta = 1.0 if (hero_ratio <= 0.0 or ref_ratio <= 0.0) else abs(hero_ratio - ref_ratio) / max(ref_ratio, 1e-6)
     passes = hero_std >= 4.0 and ref_std >= 2.0 and hero_ratio > 0.0 and ref_ratio > 0.0 and ratio_delta <= 0.35
+    # A staged scene (a surface, a wall, props) has foreground out to the frame, so the box is the whole set and not the
+    # product. Then the shape is not measured here, and a person or the AI checks it against the product photo.
+    measured = not (hero_touches and not passes)
     return {
         "ok": True,
         "passes_product_lock": passes,
+        "measured": measured,
         "creative_size": [c_w, c_h],
         "reference_size": [ref_meta["width"], ref_meta["height"]],
         "hero_aspect_ratio": round(hero_ratio, 4),

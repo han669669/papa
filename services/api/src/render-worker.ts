@@ -202,7 +202,14 @@ export async function processRenderMessage(
         key: finishedKey,
         reference_key: productLockRef.mediaKey,
       });
-      if (lockCheck.passes_product_lock !== true) {
+      if (lockCheck.passes_product_lock !== true && lockCheck.measured === false) {
+        // A staged scene: the surface and the props run out of the picture, so code cannot tell the product from them.
+        defects.push({
+          code: "PRODUCT_LOCK_UNMEASURED",
+          severity: "warning",
+          message: `Papa could not measure the product's shape in this scene. Check it against "${productLockRef.label}" at full size.`,
+        });
+      } else if (lockCheck.passes_product_lock !== true) {
         defects.push({
           code: "PRODUCT_LOCK_MISMATCH",
           severity: "critical",

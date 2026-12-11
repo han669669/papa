@@ -201,6 +201,19 @@ class TestPixelsHandler(unittest.TestCase):
             Image.fromarray(rgba_arr, mode="RGBA").save(rgba_ref)
             rgba_lock = handler.check_product_lock_proportions(good_path, rgba_ref)
             self.assertTrue(rgba_lock["passes_product_lock"])
+            self.assertTrue(good_lock["measured"])
+            self.assertTrue(wrong_lock["measured"])
+
+            # A staged scene: the right bottle stands on a dark table that runs out of the frame. The box takes in the
+            # table, so the check cannot measure the bottle and says so, rather than failing it.
+            scene_path = os.path.join(td, "scene_4x5.png")
+            scene_arr = np.full((1280, 1024, 3), 245, dtype=np.uint8)
+            scene_arr[900:, :] = (120, 90, 60)
+            scene_arr[340:940, 362:662] = (40, 60, 100)
+            Image.fromarray(scene_arr).save(scene_path)
+            scene_lock = handler.check_product_lock_proportions(scene_path, ref_path)
+            self.assertFalse(scene_lock["passes_product_lock"])
+            self.assertFalse(scene_lock["measured"])
 
     def test_compose_places_exact_copy_and_logo(self) -> None:
         with tempfile.TemporaryDirectory() as td:
