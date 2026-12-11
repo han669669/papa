@@ -2412,6 +2412,8 @@ export class MemoryPapaStore implements PapaStore {
     if (share.status !== "active" || Date.parse(share.expiresAt) <= Date.now()) return { ok: false, reason: "inactive" };
     if (!share.tokenEnvelope) return { ok: false, reason: "not_kept" };
     const rawToken = await this.vault.decrypt(orgId, `share_link:${share.id}`, share.tokenEnvelope);
+    // Checked again after the decrypt, as the database holds the row: a revoke in between wins.
+    if (share.status !== "active" || Date.parse(share.expiresAt) <= Date.now()) return { ok: false, reason: "inactive" };
     this.logAudit(orgId, "share.copy", "share_link", share.id, "ok", { actorSub });
     return { ok: true, rawToken };
   }
