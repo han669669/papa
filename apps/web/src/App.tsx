@@ -278,9 +278,9 @@ const NEW_CAMPAIGN = "new";
 const marketLabel = (market: TargetMarket) => MARKET_OPTIONS.find(([value]) => value === market)?.[1] ?? market;
 
 const LOOK_OPTIONS: Array<[Look, string]> = [
+  ["real_surface", "Real surface"],
   ["warm_studio", "Warm studio"],
   ["colour_block", "Colour block"],
-  ["real_surface", "Real surface"],
   ["phone_photo", "Phone photo"],
   ["top_down", "Top down"],
 ];
@@ -432,7 +432,7 @@ export function App() {
   const mediaRefreshingRef = useRef<Set<string>>(new Set());
   const [showNewDraft, setShowNewDraft] = useState(false);
   const [batchPreset, setBatchPreset] = useState<"focused" | "standard" | "expanded">("standard");
-  const [batchLook, setBatchLook] = useState<Look>("warm_studio");
+  const [batchLook, setBatchLook] = useState<Look>("real_surface");
   const [batchScene, setBatchScene] = useState("");
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   // The points asked on the ads opened in this visit, and the "ask for changes" form of the open ad.

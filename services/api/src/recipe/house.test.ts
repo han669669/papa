@@ -39,7 +39,7 @@ describe("house recipe prompts", () => {
   });
 
   it("uses the default look when the batch has none", () => {
-    expect(draft({ look: null })).toBe(draft({ look: "warm_studio" }));
+    expect(draft({ look: null })).toBe(draft({ look: "real_surface" }));
   });
 
   it("builds a WILD draft with no words, free scale and the wild suffix", () => {
