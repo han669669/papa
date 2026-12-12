@@ -24,6 +24,8 @@ export interface RenderWorkerDeps {
   readMedia(key: string): Promise<{ bytes: Uint8Array; contentType: string }>;
   invokePixels(payload: Record<string, unknown>): Promise<Record<string, unknown>>;
   fetchImageBytes(url: string): Promise<{ bytes: Uint8Array; contentType: string }>;
+  /** The clock, in milliseconds. Tests set it. */
+  now?(): number;
 }
 
 async function defaultFetchImageBytes(url: string): Promise<{ bytes: Uint8Array; contentType: string }> {
@@ -53,6 +55,14 @@ async function productName(deps: RenderWorkerDeps, orgId: string, brandId: strin
   return found?.name.replace(/\s+/g, " ").trim() || "the product in the photo";
 }
 
+/** Renders of one ad, at most, when its real label cannot be found or still differs after the label lock. */
+const LABEL_ATTEMPTS = 2;
+/**
+ * The worker has 240 seconds. A second render starts only when the first try took less than this, so the second
+ * try, the finish, the words and the checks still fit. Otherwise the first try's defect stands and the ad fails.
+ */
+const SECOND_TRY_BEFORE_MS = 90_000;
+
 export async function processRenderMessage(
   deps: RenderWorkerDeps,
   msg: RenderQueueMessage,
@@ -64,6 +74,7 @@ export async function processRenderMessage(
   const rawKey = `obj/${randomUUID()}.png`;
   const finishedKey = `obj/${randomUUID()}.png`;
   const finalKey = `obj/${randomUUID()}.png`;
+  const labelKey = `obj/${randomUUID()}.png`;
   // Every step after the claim is inside this block. An error outside it would leave the job "running".
   try {
     const record = await deps.store.getCreativeWithBatch(msg.orgId, msg.creativeId);
@@ -150,16 +161,33 @@ export async function processRenderMessage(
         prompt = buildFinalPrompt({ treatment: record.creative.treatment, look: brief.look });
       }
     }
-    const rendered = await deps.falClient.renderFourByFive(falKey, {
-      prompt,
-      stage: record.creative.stage,
-      productImage: `data:${reference.contentType};base64,${Buffer.from(reference.bytes).toString("base64")}`,
-    });
-    const { bytes, contentType } = await deps.fetchImageBytes(rendered.imageUrl);
-    await deps.uploadMedia(rawKey, bytes, contentType);
-
-    await deps.invokePixels({ action: "verify_s3_4x5", key: rawKey });
-    await deps.invokePixels({ action: "photo_finish_s3", key: rawKey, output_key: finishedKey });
+    // The model redraws small print, so the real label goes back by code (tools/label_lock.py). A scene whose
+    // label cannot be found, or whose print or shape still differs after the lock, is made once more before anyone
+    // sees it (owner, 11-12-2026: "Hide it and make it again"); if it fails again, the ad shows as failed with the reason.
+    let bytes: Uint8Array = new Uint8Array();
+    let contentType = "image/png";
+    let label: Record<string, unknown> = {};
+    const clock = deps.now ?? Date.now;
+    const triesStarted = clock();
+    for (let attempt = 1; attempt <= LABEL_ATTEMPTS; attempt += 1) {
+      const rendered = await deps.falClient.renderFourByFive(falKey, {
+        prompt,
+        stage: record.creative.stage,
+        productImage: `data:${reference.contentType};base64,${Buffer.from(reference.bytes).toString("base64")}`,
+      });
+      ({ bytes, contentType } = await deps.fetchImageBytes(rendered.imageUrl));
+      await deps.uploadMedia(rawKey, bytes, contentType);
+      await deps.invokePixels({ action: "verify_s3_4x5", key: rawKey });
+      label = await deps.invokePixels({
+        action: "label_lock_s3",
+        key: rawKey,
+        reference_key: productLockRef.mediaKey,
+        output_key: labelKey,
+      });
+      if (label.label !== "not_found" && label.label !== "mismatch") break;
+      if (clock() - triesStarted > SECOND_TRY_BEFORE_MS) break;
+    }
+    await deps.invokePixels({ action: "photo_finish_s3", key: labelKey, output_key: finishedKey });
 
     // Copy and logo are placed by code. The model never draws them.
     // This product's logo first, then a brand-wide logo. Never another product's logo: the ad gets none
@@ -191,6 +219,30 @@ export async function processRenderMessage(
     if (isHeadline && composed.copy_exact !== true && !defects.some((d) => d.severity === "critical")) {
       defects.push({ code: "COPY_MISMATCH", severity: "critical", message: "The text on the ad does not match your words." });
     }
+    if (label.label === "not_found") {
+      defects.push({
+        code: "LABEL_NOT_VERIFIED",
+        severity: "critical",
+        message: `Papa could not find the real label of "${productLockRef.label}" in this scene, so its print is not verified. Make the image again.`,
+      });
+    }
+    if (label.label === "none") {
+      // Too little print on the product photo to find in a scene: a plain product, or a label too small to check.
+      defects.push({
+        code: "LABEL_UNCHECKED",
+        severity: "warning",
+        message: `The photo of "${productLockRef.label}" has too little print for Papa to check its label. If it has a label, check it at full size.`,
+      });
+    }
+    if (label.label === "mismatch") {
+      const printMatch = typeof label.print_match_after === "number" ? Math.round(label.print_match_after * 100) : null;
+      const shape = typeof label.shape_change === "number" ? Math.round(label.shape_change * 1000) / 10 : null;
+      defects.push({
+        code: "LABEL_MISMATCH",
+        severity: "critical",
+        message: `The label or shape of "${productLockRef.label}" still differs from its photo after Papa put the real print back (print match ${printMatch ?? "?"}%, shape ${shape ?? "?"}%). Make the image again.`,
+      });
+    }
     if (!logoRef) {
       defects.push({ code: "LOGO_MISSING", severity: "warning", message: "No verified logo is saved for this brand, so none was placed." });
     }
@@ -219,11 +271,12 @@ export async function processRenderMessage(
     }
 
     if (record.creative.stage === "draft") {
-      // The raw scene, before the finish, the words and the logo: the final starts from it.
-      await deps.uploadMedia(sceneKey(record.creative.id), bytes, contentType);
+      // The scene with the real label, before the finish, the words and the logo: the final starts from it.
+      const locked = await deps.readMedia(labelKey);
+      await deps.uploadMedia(sceneKey(record.creative.id), locked.bytes, locked.contentType);
     }
     if (deps.deleteMedia) {
-      await Promise.all([rawKey, finishedKey].map((key) => deps.deleteMedia!(key).catch(() => {})));
+      await Promise.all([rawKey, labelKey, finishedKey].map((key) => deps.deleteMedia!(key).catch(() => {})));
     }
     const { previousMediaKey: keptKey } = await deps.store.completeRenderJob(
       msg.orgId,
@@ -241,7 +294,7 @@ export async function processRenderMessage(
     }
   } catch (err) {
     if (deps.deleteMedia) {
-      await Promise.all([rawKey, finishedKey, finalKey].map((key) => deps.deleteMedia!(key).catch(() => {})));
+      await Promise.all([rawKey, labelKey, finishedKey, finalKey].map((key) => deps.deleteMedia!(key).catch(() => {})));
     }
     await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, "Creative render pipeline failed.");
     // A key that fal.ai refuses is the workspace's to put right. The job is marked failed above; the run does not
