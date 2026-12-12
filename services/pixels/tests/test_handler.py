@@ -124,6 +124,16 @@ class TestPixelsHandler(unittest.TestCase):
                 self.assertLess(int(placed[int(1280 * 0.15):int(1280 * 0.33)].min()), 60)  # the words, above the product
                 self.assertTrue((placed[int(1280 * 0.335):] == arr[int(1280 * 0.335):]).all())  # nothing set on or beside it
 
+            # Window shadows that read as an object at 25% of the height (Phase 4 v2, 12-12-2026): the only area left is
+            # 6% high, and the words came out small (here 50 px, 3.9% of the height; on the draft about 1%). Under MIN_HEAD the words do not fit: a critical, no words.
+            Image.new("RGB", (1024, 1280), (200, 210, 190)).save(src)
+            with mock.patch.object(handler, "object_top", lambda _p: 0.25):
+                with mock.patch.object(handler, "MIN_HEAD", 0.0):  # with no floor, the words were set, tiny
+                    self.assertTrue(handler.house_compose(src, dst, "Four weeks, for six dollars.", "US$6 for 30ml.", None)["copy_exact"])
+                tiny = handler.house_compose(src, dst, "Four weeks, for six dollars.", "US$6 for 30ml.", None)
+            self.assertFalse(tiny["copy_exact"])
+            self.assertEqual(tiny["defects"][-1]["severity"], "critical")
+
             # A pale dropper tip on a cream wall (Phase 4, 11-12-2026): too soft for the edge check, so the words once ran
             # down onto it. The object top is found, and the words end at least 4% of the height above it.
             arr = np.full((1280, 1024, 3), (238, 229, 216), dtype=np.uint8)

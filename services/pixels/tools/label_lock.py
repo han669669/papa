@@ -17,8 +17,15 @@ ink difference, scaled by the render's light. The print is the brand's real prin
 A packshot with little print (under MIN_PACK_FEATURES features) has no label to lock: the tool reports that and changes
 nothing. A packshot with print that cannot be found in the render (under MIN_INLIERS matched points, or a mapping that
 is not a plausible view of a flat label) is reported as not found: the caller marks the label unverified. After the
-lock, the result is scored over all of the packshot's print (MIN_PRINT_MATCH) and the label's width to height is
-compared with the packshot's (MAX_SHAPE_CHANGE); a result that fails either is reported as a mismatch.
+lock, the result is scored over all of the packshot's print (MIN_PRINT_MATCH), its worst tile is scored on its own
+(MIN_TILE_MATCH), and the label's width to height is compared with the packshot's (MAX_SHAPE_CHANGE); a result that
+fails any of them is reported as a mismatch.
+
+Why the tile score (owner's bar, 12-12-2026, Phase 4 v2): a wide band of print (The Ordinary's silver band) came out
+with a gap in its middle on every draft, and the score over the whole label still read 0.93 to 0.95. A wide band is
+as dark as its own surroundings, so local contrast found only its ends; it now counts as print where it is darker than
+the paper and has sharp top and bottom edges. Where the mapped label falls on the wall beside the product, that wall
+is left as it is (a white strip of label stuck out past the bottle).
 
   python3 tools/label_lock.py --in <render> --packshot <packshot> --out <picture>
 """
@@ -39,6 +46,7 @@ RATIO = 0.75  # Lowe's ratio test
 MATCH_SIDE = 1600  # features are found on copies at most this long, so a large photo stays inside the Lambda's memory and time
 MIN_PRINT_MATCH = 0.85  # after the lock, Phase 4 drafts scored 0.93 to 0.95; their redrawn print scored 0.42 to 0.73
 MAX_SHAPE_CHANGE = 0.05  # the label's width to height against the packshot's; Phase 4 drafts were within 2.7%
+MIN_TILE_MATCH = 0.85  # the worst tile of the print; fixed Phase 4 drafts 0.88 to 0.97, a band with a gap 0.72 to 0.88
 
 
 def flatten(path):
@@ -89,6 +97,9 @@ def label_area(points, pack, product):
     paper = (lo > np.percentile(lo[box.astype(bool)], 90) - 18) & product
     paper = cv2.morphologyEx(paper.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
     paper = cv2.morphologyEx(paper | box, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
+    # A band that runs to the label's edge is darker than the paper: bridge it from the paper above and below it.
+    tall = max(15, int((y1 - y0) / 10) | 1)
+    paper = cv2.morphologyEx(paper, cv2.MORPH_CLOSE, np.ones((tall, 1), np.uint8))
     _, comp = cv2.connectedComponents(paper)
     cy, cx = int((y0 + y1) / 2), int((x0 + x1) / 2)
     label = comp == comp[cy, cx]
@@ -142,6 +153,31 @@ def detail_match(a, b, mask):
     return float((da * db).sum() / np.sqrt((da * da).sum() * (db * db).sum() + 1e-6))
 
 
+def worst_tile(a, b, mask, sigma, cols=3, rows=8):
+    """The lowest match over a grid of tiles on the print, of detail up to the size of a band: one broken part (a band
+    with a gap, a doubled band) fails, though the average over the label passes."""
+    def bandpass(x):
+        lo = lum(x)
+        return cv2.GaussianBlur(lo, (0, 0), 1.0) - cv2.GaussianBlur(lo, (0, 0), sigma)
+    da, db = bandpass(a), bandpass(b)
+    ys, xs = np.nonzero(mask)
+    if len(xs) == 0:
+        return 0.0
+    energy = np.abs(db[mask]).mean()
+    worst = 1.0
+    for r in range(rows):
+        for c in range(cols):
+            t = np.zeros(mask.shape, bool)
+            t[ys.min() + (ys.max() - ys.min()) * r // rows:ys.min() + (ys.max() - ys.min()) * (r + 1) // rows,
+              xs.min() + (xs.max() - xs.min()) * c // cols:xs.min() + (xs.max() - xs.min()) * (c + 1) // cols] = True
+            t &= mask
+            if t.sum() < 200 or np.abs(db[t]).mean() < 0.5 * energy:
+                continue  # a plain tile: nothing to compare
+            x, y = da[t] - da[t].mean(), db[t] - db[t].mean()
+            worst = min(worst, float((x * y).sum() / np.sqrt((x * x).sum() * (y * y).sum() + 1e-6)))
+    return worst
+
+
 def lock_label(render, pack, product):
     """Returns (picture or None, report). The picture is None when nothing was changed."""
     area = print_area(pack, product)
@@ -180,7 +216,17 @@ def lock_label(render, pack, product):
     k = max(5, int(round(lw / 40)) | 1)
     rclean = label & ~cv2.dilate((halo & label).astype(np.uint8), np.ones((k, k), np.uint8)).astype(bool)
     lc = lum(placed)
-    pclean = (lc > 0.8 * masked_blur(lc, label, max(lw / 30, 3))) & label
+    paper = np.percentile(lc[label], 90)
+    # Wide print (a band) is as dark as its own surroundings, so local contrast finds only its ends. A band is darker
+    # than the paper and has sharp top and bottom edges; the packshot's soft shading at the label's sides has neither.
+    gy = np.abs(cv2.Sobel(cv2.GaussianBlur(lc, (0, 0), 1.0), cv2.CV_32F, 0, 1, ksize=3))
+    gx = np.abs(cv2.Sobel(cv2.GaussianBlur(lc, (0, 0), 1.0), cv2.CV_32F, 1, 0, ksize=3))
+    hedge = (gy > 40) & (gy > 2 * gx)
+    tall = max(3, int(round(lw / 12)) | 1)
+    nearh = cv2.dilate(hedge.astype(np.uint8), np.ones((tall, 3), np.uint8)).astype(bool)
+    wide = label & (lc < 0.95 * paper) & nearh
+    wide = cv2.morphologyEx(wide.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, max(3, int(lw / 8))), np.uint8)).astype(bool)
+    pclean = (lc > 0.8 * masked_blur(lc, label, max(lw / 30, 3))) & label & ~cv2.dilate(wide.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
     if rclean.sum() < 50 or pclean.sum() < 50:
         return None, {"label": "not_found", "features": len(k1), "inliers": inliers, "reason": "no plain label area"}
     sigma = max(lw / 14, 4)
@@ -188,12 +234,23 @@ def lock_label(render, pack, product):
     cp = np.dstack([masked_blur(placed[..., i], pclean, sigma) for i in range(3)])
     gain = (lum(cr) / np.maximum(lum(cp), 1))[..., None]
     sig = max(lw / 30, 3)
-    printed = ink_mask(placed, label, sig)
+    # The print: dark marks (local contrast) and the wide bands found above.
+    ink = ink_mask(placed, label, sig)
+    printed = ink | wide
     kk = max(3, int(round(lw / 10)) | 1)
     pmark = cv2.dilate(printed.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kk, kk)))
     pmark = cv2.GaussianBlur(pmark.astype(np.float32), (0, 0), max(lw / 120, 1))[..., None]
     new = np.clip(cr + (placed - cp) * gain * pmark, 0, 255)
-    wgt = cv2.GaussianBlur(cv2.erode(label.astype(np.float32), np.ones((3, 3), np.uint8)), (0, 0), 1.5)[..., None]
+    # Where the warped label falls off the product (on the wall beside it), the render is not label: leave it.
+    lr = lum(render)
+    # The model's own print inside the label goes (its band, its letters); near the label's edge a dark pixel may be the
+    # wall beside the product, so there only what matches the label counts.
+    ke = max(3, int(round(lw / 20)) | 1)
+    inner = cv2.erode(label.astype(np.uint8), np.ones((ke, ke), np.uint8)).astype(bool)
+    onlabel = label & ((np.abs(lr - lum(cr)) < 0.2 * lum(cr)) | cv2.dilate(ink.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+                       | (halo & inner))
+    onlabel = cv2.morphologyEx(onlabel.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)).astype(bool)
+    wgt = cv2.GaussianBlur(cv2.erode(onlabel.astype(np.float32), np.ones((3, 3), np.uint8)), (0, 0), 1.5)[..., None]
     # The render's own grain stays on the new label: the fine detail of the render's clean light is added back.
     # Only the clean light counts: the edges of the model's own print are no grain and must not stay.
     grain = (render - np.dstack([cv2.GaussianBlur(render[..., i], (0, 0), 1.2) for i in range(3)])) * rclean[..., None]
@@ -202,6 +259,7 @@ def lock_label(render, pack, product):
     # Print that the lock did not reach (a line past the label's paper) lowers the score after it.
     full = cv2.warpPerspective(print_area(pack, product).astype(np.float32), H, (w, h), flags=cv2.INTER_LINEAR) > 0.5
     before, after = detail_match(render, placed, full), detail_match(out, placed, full)
+    worst = worst_tile(out, placed, full & label, lw / 10)
     # The label's proportions against the packshot's: a squashed or stretched product shows as a changed width to height.
     ys, xs = np.nonzero(area)
     src_ratio = (xs.max() - xs.min()) / max(ys.max() - ys.min(), 1)
@@ -209,9 +267,10 @@ def lock_label(render, pack, product):
     qh = (np.linalg.norm(quad[3] - quad[0]) + np.linalg.norm(quad[2] - quad[1])) / 2
     shape_change = float(qw / max(qh, 1.0) / src_ratio - 1.0)
     # "mismatch": the lock ran, but the print still differs or the product is out of shape, so the draft must not pass.
-    status = "locked" if after >= MIN_PRINT_MATCH and abs(shape_change) <= MAX_SHAPE_CHANGE else "mismatch"
+    passed = after >= MIN_PRINT_MATCH and worst >= MIN_TILE_MATCH and abs(shape_change) <= MAX_SHAPE_CHANGE
+    status = "locked" if passed else "mismatch"
     return out, {"label": status, "features": len(k1), "inliers": inliers, "print_match_before": round(before, 3),
-                 "print_match_after": round(after, 3), "shape_change": round(shape_change, 4),
+                 "print_match_after": round(after, 3), "worst_tile": round(worst, 3), "shape_change": round(shape_change, 4),
                  "quad": [[round(float(x), 1), round(float(y), 1)] for x, y in quad]}
 
 
