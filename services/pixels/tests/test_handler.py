@@ -303,6 +303,8 @@ class TestPixelsHandler(unittest.TestCase):
             self.assertTrue(handler.lambda_handler({"action": "check_copy", "headline": "Six cartons. Ready to pour."})["placeable"])
             self.assertFalse(handler.lambda_handler({"action": "check_copy", "headline": "日本の朝"})["placeable"])
             self.assertFalse(handler.lambda_handler({"action": "check_copy", "headline": "W" * 120})["placeable"])
+            # A headline that needs more than 3 lines at the smallest size is refused before a scene is bought.
+            self.assertFalse(handler.lambda_handler({"action": "check_copy", "headline": "word " * 39 + "ends."})["placeable"])
             # A scene-only ad gets no text.
             res = handler.compose_ad(src, dst, None, None, None)
             self.assertNotIn("headline_lines", res)

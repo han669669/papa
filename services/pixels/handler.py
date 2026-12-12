@@ -301,7 +301,10 @@ def _balance(draw: ImageDraw.ImageDraw, words: list[str], font: ImageFont.FreeTy
     return best
 
 
-def _fit(draw: ImageDraw.ImageDraw, text: str, size: int, min_size: int, weight: int, max_width: int, max_lines: int):
+def _fit(draw: ImageDraw.ImageDraw, text: str, size: int, min_size: int, weight: int, max_width: int, max_lines: int,
+         strict: bool = False):
+    """Fonts down to min_size. A subline may run past max_lines at the smallest size; a strict fit (the headline) is
+    refused there, so the pre-check does not pass words that the house compose then cannot set."""
     while True:
         font = _font(size, weight)
         lines = _wrap(draw, text, font, max_width)
@@ -309,6 +312,8 @@ def _fit(draw: ImageDraw.ImageDraw, text: str, size: int, min_size: int, weight:
         if (len(lines) <= max_lines and widest <= max_width) or size <= min_size:
             if widest > max_width:
                 raise Refused("Copy contains a word that does not fit the ad width.")
+            if strict and len(lines) > max_lines:
+                raise Refused(f"Copy needs more than {max_lines} lines at the smallest size.")
             return font, lines
         size = max(min_size, int(size * 0.92))
 
@@ -576,7 +581,7 @@ def compose_ad(
     if headline:
         draw = ImageDraw.Draw(canvas)
         max_width = width - 2 * margin
-        h_font, h_lines = _fit(draw, headline.strip(), int(width * 0.088), max(int(width * 0.05), int(height * MIN_HEAD)), 600, max_width, 3)
+        h_font, h_lines = _fit(draw, headline.strip(), int(width * 0.088), max(int(width * 0.05), int(height * MIN_HEAD)), 600, max_width, 3, strict=True)
         s_font, s_lines = (None, [])
         if subline:
             s_font, s_lines = _fit(draw, subline.strip(), int(width * 0.038), int(width * 0.028), 400, max_width, 2)
