@@ -30,7 +30,7 @@ How to keep this file: when a claim or the product changes, change its row in th
 | 12 | "Your AI builds the brand, writes the brief, makes drafts, and sends the review link" | **Yes** | Claude Code ran product 1 end to end over MCP on a11-dev (11 and 12-12-2026). | None. |
 | 13 | "The workspace owner approves each one and can cut it off in one click. Every action an AI takes is logged." | **Not checked** in this pass | The approval screen and "AI connected" in Activity were seen by the owner (11-12-2026). The one-click cut-off was not tested in this pass. | Test in the claims-and-journey check. Claude Code. |
 | 14 | "No AI can see a key" | **Yes** | Keys use KMS envelope encryption and never enter MCP payloads (AGENTS.md §2). The Phase 4 work could not read the workspace fal key. | None. |
-| 15 | "A person reviews, always", at 3 points: the words, the drafts, each final | **Changes** | With no final render, the 3rd point (each final) is the same as picking the draft. | Reword to 2 points, or keep "approve each final" as the draft approval. Owner's choice; then Claude Code changes the site and `/llms.txt`. |
+| 15 | "A person reviews, always", at 3 points: the words, the drafts, each final | **Changes** | With no final render, the 3rd point (each final) is the same as picking the draft. | Reword to 2 points, the words and the drafts (owner, 12-12-2026), in the pull request that ships the switch. Claude Code. |
 
 ## The two largest gaps
 

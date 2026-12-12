@@ -125,7 +125,7 @@ Each phase is its own PR or set of PRs. Nothing deploys to `a11-prod` without th
 
 ### 8.1 Decisions
 
-- Image model: fal `google/nano-banana-3/edit` only, at 2K, 4:5, minimal thinking. GPT Image 2.5 is dropped. Assumption (Claude Code, not yet confirmed by the owner): this covers both engines, Image only (v1) and Image with headline (v2).
+- Image model: fal `google/nano-banana-3/edit` only, at 2K, 4:5, minimal thinking. GPT Image 2.5 is dropped in both engines, Image only (v1) and Image with headline (v2) (owner, 12-12-2026).
 - The picked draft is the final. No final render, no label lock and no paste.
 - fal.ai test cap for this work: US$10 in total (was US$6). About US$2.76 spent by 12-12-2026.
 - The bar: the Examples page (`apps/marketing/src/data/samples.ts`). The best GPT Image 2.5 high proof draft (water, draft 3) was judged "neither would pay for or proud of".
@@ -152,9 +152,9 @@ Sources: Google's prompting guide and developer guide for Nano Banana 3 (cloud.g
 | 1 | Render: the Nano Banana 3 provider in `services/api/src/providers/fal.ts`, cost from fal's `usage`; drop the final render and the label lock; the picked 2K draft is the final | Unit tests; one live render on a11-dev |
 | 2 | A label text field on the product; the prompt builder of §8.2 for both engines | Unit tests on built prompts |
 | 3 | Layout from measurement: find the product box, then choose a left or right column or a top band with clear space; refuse a draft with no room | Tests on the Phase 4 drafts |
-| 4 | Label check by reading the words (OCR) and comparing them with the label text; a word that differs is a critical defect | Must fail every garbled Phase 4 label and pass every correct one. Needs an OCR engine in the pixel service: owner decision (new dependency) |
+| 4 | Label check by reading the words (OCR) and comparing them with the label text; a word that differs is a critical defect | Must fail every garbled Phase 4 label and pass every correct one. Uses the Tesseract OCR engine in the pixel service (owner approved the new dependency, 12-12-2026) |
 | 5 | MCP rules: the a11-adgen flow (buyer research, idea burst, critic in a fresh context, art director, checks) with the §8.2 method | MCP tests; a full run on product 1 |
-| 6 | Site words: rows 9, 10 and 15 of `docs/promise-ledger.md` (row 10 is Devin's) | `npm run check` |
+| 6 | Site words: rows 9, 10 and 15 of `docs/promise-ledger.md` (row 10 is Devin's); row 15 becomes 2 review points, the words and the drafts | `npm run check` |
 
 Each step is its own pull request. The owner judges the first full run against the Examples page before product 2.
 
