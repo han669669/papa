@@ -68,13 +68,16 @@ export async function queueRender(
   creativeId: string,
 ): Promise<Result<{ job: RenderJobRecord }>> {
   const { store } = deps;
-  if (!(await store.getDecryptedByokKey(orgId, "fal"))) {
-    return fail(400, "byok_key_missing", "Configure a fal.ai BYOK API key first.");
-  }
   const target = await store.getCreativeWithBatch(orgId, creativeId);
   if (!target) return fail(404, "not_found");
-  if (!(await store.getProductLockReference(orgId, target.batch.productId))) {
-    return fail(409, "product_photo_missing", "Add and verify a product photo first.");
+  // A final copies its draft's image with no new render (owner, 12-12-2026), so it needs no fal key or photo.
+  if (target.creative.stage !== "final") {
+    if (!(await store.getDecryptedByokKey(orgId, "fal"))) {
+      return fail(400, "byok_key_missing", "Configure a fal.ai BYOK API key first.");
+    }
+    if (!(await store.getProductLockReference(orgId, target.batch.productId))) {
+      return fail(409, "product_photo_missing", "Add and verify a product photo first.");
+    }
   }
   let job: Awaited<ReturnType<typeof store.queueRenderJob>>;
   try {

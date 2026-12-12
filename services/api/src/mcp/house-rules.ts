@@ -171,7 +171,7 @@ const SECTIONS: readonly Section[] = [
       "Papa builds every render prompt from its house recipe: the product, the look, the light, the room for the words and the fixed rules. Your batch prompt gives only the scene (HEADLINE) or the concept (WILD), in one or two plain sentences. Never put the approved words in it: Papa removes them.",
       "Name the product's real state and surface, and the scale relations, in the scene. Short scenes beat long lists of rules.",
       "Pick the look per ad (batch_create look): warm_studio, colour_block, real_surface, phone_photo or top_down. A different look for each ad of a set.",
-      "A final starts from the approved draft's scene and keeps it. Papa's final prompt improves only the finish. A final that needs more than one repair is drafted again with a simpler scene.",
+      "A final is the approved draft's exact image and checks, copied with no new render or charge. A draft that needs a repair is drafted again, with a simpler scene when it needs more than one.",
     ],
   },
   {
@@ -188,7 +188,7 @@ const SECTIONS: readonly Section[] = [
       "Animals and figures are allowed, with real fur, eyes and face (the first-glance test). No human faces, and no model-drawn hands or fingers.",
       "Discards: a small product set into a stock photo, and a pile of effects in a model-made room (rain on a window, frost and steam together). One real light effect in a simple scene works.",
       "Water obeys physics: nothing stands on open water; a reflection is a true mirror of the product; no drop or ripple without a reason the viewer sees. A dark product needs a mid-tone backdrop.",
-      "A draft can be the finished picture. Make a final only when they ask, or when the draft has a fault only a new render can fix: the low draft was often better than the high final.",
+      "A draft is made at full size, so the picked draft is the finished picture. Make a final when they want the file to hand over: it is a copy of the draft.",
     ],
   },
 ];

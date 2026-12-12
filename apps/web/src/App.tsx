@@ -229,7 +229,7 @@ function isSpareDraft(c: Pick<RefinedCreative, "draftNumber" | "ideaIndex">): bo
   return (c.draftNumber - 1) % DRAFTS_PER_IDEA === DRAFTS_PER_IDEA - 1;
 }
 
-/** What one draft costs on fal.ai, in US dollars: Nano Banana 3 at 2K, measured 12-12-2026. A final costs nothing more. */
+/** What one draft costs on fal.ai, in US dollars: Nano Banana 3 at 2K (fal.ai answered US$0.066 to 0.071 on test images, 12-12-2026). A final costs nothing more. */
 const DRAFT_COST_USD = 0.07;
 const DRAFT_COUNT = { focused: 2, standard: 6, expanded: 10 } as const;
 
@@ -2518,7 +2518,7 @@ export function App() {
           }
         : readyForFinal[0]
           ? {
-              title: `${plural(readyForFinal.length, "approved draft is", "approved drafts are")} ready to make full size`,
+              title: `${plural(readyForFinal.length, "approved draft is", "approved drafts are")} ready to make final`,
               body: "A final is the approved draft, kept as the file you hand over.",
               action: "Make the final",
               go: () => void handleOpenLightbox(readyForFinal[0]!.id),

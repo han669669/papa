@@ -29,14 +29,24 @@ describe("fal.ai Nano Banana 3 adapter", () => {
     expect(out).toEqual({ imageUrl: "https://cdn.example.test/a.png", width: 1817, height: 2272, stage: "draft", costUsd: 0.0671 });
   });
 
+  it("reports the size fal gives, and the target size when fal gives none", async () => {
+    const answer = (images: unknown) =>
+      (async () => new Response(JSON.stringify({ images }), { status: 200 })) as unknown as typeof fetch;
+    const req = { prompt: "p", systemPrompt: "s", stage: "draft" as const, productImage: "data:image/png;base64,AA" };
+    const sized = await createFalClient(answer([{ url: "https://cdn.example.test/a.png", width: 1824, height: 2280 }])).renderFourByFive("k", req);
+    expect([sized.width, sized.height]).toEqual([1824, 2280]);
+    const unsized = await createFalClient(answer([{ url: "https://cdn.example.test/a.png", width: "big" }])).renderFourByFive("k", req);
+    expect([unsized.width, unsized.height]).toEqual([1817, 2272]);
+  });
+
   it("turns a refused key into FalKeyRefusedError and a missing image into an error", async () => {
     const refused = (async () => new Response("no", { status: 401 })) as unknown as typeof fetch;
     await expect(
-      createFalClient(refused).renderFourByFive("bad", { prompt: "p", stage: "draft", productImage: "data:image/png;base64,AA" }),
+      createFalClient(refused).renderFourByFive("bad", { prompt: "p", systemPrompt: "s", stage: "draft", productImage: "data:image/png;base64,AA" }),
     ).rejects.toBeInstanceOf(FalKeyRefusedError);
     const empty = (async () => new Response(JSON.stringify({ images: [] }), { status: 200 })) as unknown as typeof fetch;
     await expect(
-      createFalClient(empty).renderFourByFive("k", { prompt: "p", stage: "draft", productImage: "data:image/png;base64,AA" }),
+      createFalClient(empty).renderFourByFive("k", { prompt: "p", systemPrompt: "s", stage: "draft", productImage: "data:image/png;base64,AA" }),
     ).rejects.toThrow("valid HTTPS image URL");
   });
 });

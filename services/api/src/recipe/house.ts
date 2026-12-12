@@ -137,7 +137,7 @@ export function buildDraftPrompt(input: DraftInput): string {
 
 /**
  * The fixed house rule for every image, sent to the model as its system instruction (Nano Banana 3 prompting
- * guide, Google, 08-12-2026). The brief's own prompt then only describes the scene.
+ * guide, Google, 08-12-2026). The brief's own prompt still repeats the per-look and format rules, so keep the two in step.
  */
 export const RENDER_SYSTEM_PROMPT =
   "You make photographs for static 4:5 paid-social product ads. The product in every image is the real product from the reference photo: " +

@@ -3,7 +3,7 @@ import { OUTPUT_TARGETS, type CreativeStage } from "@papa/domain";
 export interface FalRenderRequest {
   prompt: string;
   /** The fixed house rule for every image, sent as the model's system instruction. */
-  systemPrompt?: string;
+  systemPrompt: string;
   stage: CreativeStage;
   /** The authoritative product photograph as a data URI. The model draws the scene around it. */
   productImage: string;
@@ -52,7 +52,7 @@ export function createFalClient(fetchImpl: typeof fetch = fetch): FalClient {
           },
           body: JSON.stringify({
             prompt: req.prompt,
-            ...(req.systemPrompt ? { system_prompt: req.systemPrompt } : {}),
+            system_prompt: req.systemPrompt,
             image_urls: [req.productImage],
             aspect_ratio: target.aspectRatio,
             resolution: "2K",
@@ -66,16 +66,21 @@ export function createFalClient(fetchImpl: typeof fetch = fetch): FalClient {
         if (!res.ok) {
           throw new Error(`fal.ai render failed with HTTP ${res.status}`);
         }
-        const data = (await res.json()) as { images?: Array<{ url?: string }>; usage?: { cost?: unknown } };
+        const data = (await res.json()) as {
+          images?: Array<{ url?: string; width?: unknown; height?: unknown }>;
+          usage?: { cost?: unknown };
+        };
         const imageUrl = data.images?.[0]?.url;
         if (!imageUrl || !imageUrl.startsWith("https://")) {
           throw new Error("fal.ai response did not contain a valid HTTPS image URL.");
         }
         const cost = data.usage?.cost;
+        // fal picks the pixel size from the aspect ratio and resolution; report the size it gives, when it says.
+        const size = (v: unknown, fallback: number) => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : fallback);
         return {
           imageUrl,
-          width: target.width,
-          height: target.height,
+          width: size(data.images?.[0]?.width, target.width),
+          height: size(data.images?.[0]?.height, target.height),
           stage: req.stage,
           ...(typeof cost === "number" && Number.isFinite(cost) ? { costUsd: cost } : {}),
         };

@@ -1,6 +1,7 @@
 import { LookSchema } from "@papa/domain";
 import { describe, expect, it } from "vitest";
 import { processRenderMessage, type RenderWorkerDeps } from "../render-worker.js";
+import { queueRender, type ProductionDeps } from "../services/production.js";
 import { createTestEnvelopeVault } from "../security/kms-vault.js";
 import { MemoryPapaStore, type CreatedBatch, type RenderJobRecord } from "../store/repository.js";
 import { buildDraftPrompt, LOOKS, RENDER_SUFFIX, RENDER_SUFFIX_WILD, RENDER_SYSTEM_PROMPT } from "./house.js";
@@ -117,7 +118,16 @@ describe("render worker with the house recipe", () => {
     await store.setCreativeApproval(org.id, "user-a", draftCreative.id, { approvalState: "approved", reviewedMediaKey: rendered.mediaKey! });
     const promoted = await store.promoteToFinal(org.id, "user-a", draftCreative.id);
     if (!promoted.ok) throw new Error(promoted.reason);
-    const job2 = (await store.queueRenderJob(org.id, "user-a", promoted.finalCreative.id)) as RenderJobRecord;
+    // A final needs no fal key and no product photo: it is a copy. Only a new render asks for them.
+    const bare = Object.assign(Object.create(store) as MemoryPapaStore, {
+      getDecryptedByokKey: async () => null,
+      getProductLockReference: async () => null,
+    });
+    const deps0 = { store: bare } as unknown as ProductionDeps;
+    expect((await queueRender(deps0, org.id, "user-a", draftCreative.id)).ok).toBe(false);
+    const queued = await queueRender(deps0, org.id, "user-a", promoted.finalCreative.id);
+    if (!queued.ok) throw new Error(queued.error);
+    const job2 = queued.job;
     await processRenderMessage(deps, { orgId: org.id, jobId: job2.id, creativeId: promoted.finalCreative.id });
 
     // The picked draft is the final: no second render, and the final keeps the draft's exact image.

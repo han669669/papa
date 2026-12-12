@@ -141,7 +141,7 @@ export async function processRenderMessage(
         return;
       }
     }
-    // House recipe: a draft starts from the verified product photo, which the model copies exactly.
+    // House recipe: a draft starts from the verified product photo, which the model is asked to copy exactly.
     const prompt = buildDraftPrompt({
       treatment: record.creative.treatment,
       look: brief.look,
@@ -192,7 +192,7 @@ export async function processRenderMessage(
     if (isHeadline && composed.copy_exact !== true && !defects.some((d) => d.severity === "critical")) {
       defects.push({ code: "COPY_MISMATCH", severity: "critical", message: "The text on the ad does not match your words." });
     }
-    // Until Papa reads the label's words by code, a person checks them (docs/plans/2026-12-05-engine-port.md §8.3, step 4).
+    // Until Papa reads the label's words by code, a person checks them (docs/plans/2026-12-05-engine-port.md, Nano Banana 3 port, step 4).
     defects.push({
       code: "LABEL_UNCHECKED",
       severity: "warning",

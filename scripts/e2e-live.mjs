@@ -2387,7 +2387,8 @@ try {
       const img = await fetch(media.json.url);
       const bytes = Buffer.from(await img.arrayBuffer());
       const [w, h] = [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
-      expect(img.ok && w * 5 === h * 4, `image ${img.status} ${w}x${h}`);
+      // 4:5 within one pixel: fal's 2K 4:5 size is 1817 x 2272, which is not exactly 4:5.
+      expect(img.ok && Math.abs(w * 5 - h * 4) <= 5, `image ${img.status} ${w}x${h}`);
       writeFileSync("e2e-live-draft.png", bytes);
       const codes = (draft.qaDefects ?? []).map((d) => d.code);
       expect(!codes.includes("COPY_MISMATCH"), "the copy on the ad is not the copy in the brief");
@@ -2440,6 +2441,8 @@ try {
       const bytes = Buffer.from(await (await fetch(media.json.url)).arrayBuffer());
       const [w, h] = [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
       expect(w === 1817 && h === 2272, `final is ${w}x${h}`);
+      // The same bytes as the approved draft: a second render of the same size would not pass.
+      expect(bytes.equals(readFileSync("e2e-live-draft.png")), "the final is not the approved draft's image");
       writeFileSync("e2e-live-final.png", bytes);
     });
 
