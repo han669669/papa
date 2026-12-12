@@ -598,6 +598,15 @@ export function App() {
       }
     }
   }, [creatives, liveConfig, accessToken, activeOrgId]);
+  // The open image gets a new link before its link runs out, so "Open image in new tab" keeps working.
+  useEffect(() => {
+    if (!lightboxCreativeId || !liveConfig || !accessToken || !activeOrgId) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void loadMedia(lightboxCreativeId);
+    }, 45_000);
+    return () => window.clearInterval(timer);
+    // loadMedia reads the same sign-in and workspace as this effect.
+  }, [lightboxCreativeId, liveConfig, accessToken, activeOrgId]);
   const holdTokenRef = useRef<string | null>(null);
   holdTokenRef.current = accessToken;
   useEffect(() => {
@@ -1148,6 +1157,15 @@ export function App() {
     const loaded = await loadPrevious(creativeId);
     mediaRefreshingRef.current.delete(`previous:${creativeId}`);
     if (!loaded) setShowPrevious(false);
+  }
+
+  // A link lasts 60 seconds. One a person may open in a new tab (owner, 11-12-2026) is renewed before then:
+  // the image under the pointer, and the open image while it stays open.
+  function renewIfOld(creativeId: string, url: string | undefined) {
+    const issuedAt = url ? mediaIssuedAtRef.current[url] : undefined;
+    if (issuedAt === undefined || Date.now() - issuedAt < 40_000 || mediaRefreshingRef.current.has(creativeId)) return;
+    mediaRefreshingRef.current.add(creativeId);
+    void loadMedia(creativeId).finally(() => mediaRefreshingRef.current.delete(creativeId));
   }
 
   function handleMediaError(creativeId: string, failedUrl: string) {
@@ -2905,6 +2923,8 @@ export function App() {
                             src={previewUrl}
                             alt={item.title}
                             onError={() => handleMediaError(item.id, previewUrl)}
+                            onPointerEnter={() => renewIfOld(item.id, previewUrl)}
+                            onContextMenu={() => renewIfOld(item.id, previewUrl)}
                             className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
                           />
                         ) : isLiveConnected ? (
@@ -4365,6 +4385,8 @@ export function App() {
                         }
                       }}
                       onError={() => handleMediaError(lightboxCreative.id, mediaUrls[lightboxCreative.id]!)}
+                      onPointerEnter={() => renewIfOld(lightboxCreative.id, mediaUrls[lightboxCreative.id])}
+                      onContextMenu={() => renewIfOld(lightboxCreative.id, mediaUrls[lightboxCreative.id])}
                     />
                   ) : isLiveConnected ? (
                     <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#0B0C0B] p-6 text-center text-[#F5F3EE]">
