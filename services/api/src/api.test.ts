@@ -11,7 +11,7 @@ import { withTenantTx, type PapaDb } from "./db/rls.js";
 import { handleMcpMessage } from "./mcp/server.js";
 import { processRenderMessage } from "./render-worker.js";
 import { FalKeyRefusedError } from "./providers/fal.js";
-import { stripCopy, sceneKey } from "./recipe/house.js";
+import { stripCopy } from "./recipe/house.js";
 import { buildSearchDocId, processSearchOutboxForOrg, sanitizeSearchDocument } from "./search-indexer.js";
 import { createTestEnvelopeVault, maskKeyHint } from "./security/kms-vault.js";
 import { renderInviteMail, type InviteMail, type MfaMail } from "./providers/mail.js";
@@ -38,8 +38,8 @@ function mcpAnswer<T>(body: unknown): { error?: { code: string; message: string 
 
 describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
   it("enforces separate production, QA, and approval gates before final promotion", () => {
-    expect(OUTPUT_TARGETS.draft).toEqual({ width: 1024, height: 1280, aspectRatio: "4:5" });
-    expect(OUTPUT_TARGETS.final).toEqual({ width: 1536, height: 1920, aspectRatio: "4:5" });
+    expect(OUTPUT_TARGETS.draft).toEqual({ width: 1817, height: 2272, aspectRatio: "4:5" });
+    expect(OUTPUT_TARGETS.final).toEqual({ width: 1817, height: 2272, aspectRatio: "4:5" });
 
     expect(
       canPromoteToFinal({ productionState: "review_ready", qaStatus: "pass", approvalState: "approved" }),
@@ -433,8 +433,8 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     });
     expect(batchRes.status).toBe(201);
     const { draft } = (await batchRes.json()) as { draft: { id: string; width: number; height: number } };
-    expect(draft.width).toBe(1024);
-    expect(draft.height).toBe(1280);
+    expect(draft.width).toBe(1817);
+    expect(draft.height).toBe(2272);
 
     // A draft with no image cannot become a final, whatever its states say.
     const imageless = await store.promoteToFinal(org.id, "owner-sub", draft.id);
@@ -466,7 +466,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     );
     expect(blockedPromote.status).toBe(409);
 
-    // Passing APCA QA (>=40) unblocks final promotion to 1536x1920
+    // Passing APCA QA (>=40) unblocks final promotion; the final keeps the draft's size
     const passQa = await app.request(`https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/qa`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
@@ -481,8 +481,8 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(okPromote.status).toBe(201);
     const promoted = (await okPromote.json()) as { creative: { stage: string; width: number; height: number } };
     expect(promoted.creative.stage).toBe("final");
-    expect(promoted.creative.width).toBe(1536);
-    expect(promoted.creative.height).toBe(1920);
+    expect(promoted.creative.width).toBe(1817);
+    expect(promoted.creative.height).toBe(2272);
 
     // Repeated promotion of the same draft must be blocked (no duplicate finals)
     const dupPromote = await app.request(
@@ -687,10 +687,9 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(composeInputs[0]?.headline).toBe("Freshly roasted.");
     expect(composeInputs[0]?.font_family).toBe("DM Sans");
     expect(falCalls).toBe(1);
-    // The image, and the raw scene that the final starts from.
-    expect(uploadedKeys).toHaveLength(2);
-    expect(uploadedKeys[1]).toBe(sceneKey(draft.id));
-    expect(pixelActions).toEqual(["check_copy", "verify_s3_4x5", "label_lock_s3", "photo_finish_s3", "compose_s3", "check_product_lock_s3"]);
+    // The raw render only: the pixel steps write the rest.
+    expect(uploadedKeys).toHaveLength(1);
+    expect(pixelActions).toEqual(["check_copy", "verify_s3_4x5", "photo_finish_s3", "compose_s3", "check_product_lock_s3"]);
     const updatedCreatives = await store.listCreatives(org.id, batch.id);
     expect(updatedCreatives[0]?.mediaKey).toMatch(/^obj\/[a-f0-9-]+\.png$/);
     expect(updatedCreatives[0]?.qaStatus).toBe("pass");
@@ -1380,11 +1379,12 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(sceneDefects.map((d) => d.code)).not.toContain("PRODUCT_LOCK_MISMATCH");
     expect(sceneDefects.find((d) => d.code === "PRODUCT_LOCK_UNMEASURED")?.severity).toBe("warning");
 
-    // A scene whose real label cannot be found is made once more; then the ad fails its check with the reason
-    // (owner, 11-12-2026). The finish runs on the scene with the real label, never on the raw render.
+    // The model draws the product and Papa never repairs it (owner, 12-12-2026): one render, no label lock, the
+    // finish reads the raw render, and until the label is read by code every draft says so in a warning.
     let labelRenders = 0;
     const finishedFrom: unknown[] = [];
-    const lockedTo: unknown[] = [];
+    const rawUploads: string[] = [];
+    const labelActions: string[] = [];
     const labelJob = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id)) as RenderJobRecord;
     await processRenderMessage(
       {
@@ -1392,10 +1392,12 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
         falClient: {
           async renderFourByFive() {
             labelRenders += 1;
-            return { imageUrl: "https://cdn.example.test/draft.png", stage: "draft", width: 1024, height: 1280 };
+            return { imageUrl: "https://cdn.example.test/draft.png", stage: "draft", width: 1817, height: 2272 };
           },
         },
-        async uploadMedia() {},
+        async uploadMedia(key) {
+          rawUploads.push(key);
+        },
         async readMedia() {
           return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
         },
@@ -1403,10 +1405,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
           return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
         },
         async invokePixels(payload) {
-          if (payload.action === "label_lock_s3") {
-            lockedTo.push(payload.output_key);
-            return { ok: true, label: "not_found", inliers: 4 };
-          }
+          labelActions.push(String(payload.action));
           if (payload.action === "photo_finish_s3") finishedFrom.push(payload.key);
           if (payload.action === "check_product_lock_s3") return { ok: true, passes_product_lock: true };
           return { ok: true, placeable: true };
@@ -1414,142 +1413,12 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       },
       { orgId: orgA.id, jobId: labelJob.id, creativeId: createdBatch.draft.id },
     );
-    expect(labelRenders).toBe(2);
+    expect(labelRenders).toBe(1);
+    expect(labelActions).not.toContain("label_lock_s3");
+    expect(finishedFrom).toEqual([rawUploads[0]]);
     const labelCreative = (await store.listCreatives(orgA.id, createdBatch.batch.id))[0];
-    expect(labelCreative?.qaStatus).toBe("fail");
-    expect(labelCreative?.qaDefects.find((d) => d.code === "LABEL_NOT_VERIFIED")?.severity).toBe("critical");
-    expect(finishedFrom).toHaveLength(1);
-    // The finish reads the picture the label lock wrote, never the raw render.
-    expect(finishedFrom[0]).toBe(lockedTo[lockedTo.length - 1]);
-
-    // A label that is found is locked at once: one render, no label defect.
-    labelRenders = 0;
-    const lockedJob = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id)) as RenderJobRecord;
-    await processRenderMessage(
-      {
-        store,
-        falClient: {
-          async renderFourByFive() {
-            labelRenders += 1;
-            return { imageUrl: "https://cdn.example.test/draft.png", stage: "draft", width: 1024, height: 1280 };
-          },
-        },
-        async uploadMedia() {},
-        async readMedia() {
-          return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
-        },
-        async fetchImageBytes() {
-          return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
-        },
-        async invokePixels(payload) {
-          if (payload.action === "label_lock_s3") return { ok: true, label: "locked", inliers: 120 };
-          if (payload.action === "check_product_lock_s3") return { ok: true, passes_product_lock: true };
-          return { ok: true, placeable: true };
-        },
-      },
-      { orgId: orgA.id, jobId: lockedJob.id, creativeId: createdBatch.draft.id },
-    );
-    expect(labelRenders).toBe(1);
-    expect((await store.listCreatives(orgA.id, createdBatch.batch.id))[0]?.qaDefects.map((d) => d.code)).not.toContain("LABEL_NOT_VERIFIED");
-
-    // A label that still differs after the lock is made once more, then fails with the scores in the reason.
-    labelRenders = 0;
-    const mismatchJob = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id)) as RenderJobRecord;
-    await processRenderMessage(
-      {
-        store,
-        falClient: {
-          async renderFourByFive() {
-            labelRenders += 1;
-            return { imageUrl: "https://cdn.example.test/draft.png", stage: "draft", width: 1024, height: 1280 };
-          },
-        },
-        async uploadMedia() {},
-        async readMedia() {
-          return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
-        },
-        async fetchImageBytes() {
-          return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
-        },
-        async invokePixels(payload) {
-          if (payload.action === "label_lock_s3") return { ok: true, label: "mismatch", print_match_after: 0.71, worst_tile: 0.62, shape_change: 0.012 };
-          if (payload.action === "check_product_lock_s3") return { ok: true, passes_product_lock: true };
-          return { ok: true, placeable: true };
-        },
-      },
-      { orgId: orgA.id, jobId: mismatchJob.id, creativeId: createdBatch.draft.id },
-    );
-    expect(labelRenders).toBe(2);
-    const mismatch = (await store.listCreatives(orgA.id, createdBatch.batch.id))[0];
-    expect(mismatch?.qaStatus).toBe("fail");
-    const mismatchDefect = mismatch?.qaDefects.find((d) => d.code === "LABEL_MISMATCH");
-    expect(mismatchDefect?.severity).toBe("critical");
-    expect(mismatchDefect?.message).toContain("print match 71%");
-    expect(mismatchDefect?.message).toContain("weakest part 62%");
-
-    // A first try that took too long gets no second render: the worker must finish inside its time.
-    labelRenders = 0;
-    let fakeNow = 0;
-    const slowJob = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id)) as RenderJobRecord;
-    await processRenderMessage(
-      {
-        store,
-        now: () => fakeNow,
-        falClient: {
-          async renderFourByFive() {
-            labelRenders += 1;
-            fakeNow += 100_000;
-            return { imageUrl: "https://cdn.example.test/draft.png", stage: "draft", width: 1024, height: 1280 };
-          },
-        },
-        async uploadMedia() {},
-        async readMedia() {
-          return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
-        },
-        async fetchImageBytes() {
-          return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
-        },
-        async invokePixels(payload) {
-          if (payload.action === "label_lock_s3") return { ok: true, label: "not_found", inliers: 4 };
-          if (payload.action === "check_product_lock_s3") return { ok: true, passes_product_lock: true };
-          return { ok: true, placeable: true };
-        },
-      },
-      { orgId: orgA.id, jobId: slowJob.id, creativeId: createdBatch.draft.id },
-    );
-    expect(labelRenders).toBe(1);
-    expect((await store.listCreatives(orgA.id, createdBatch.batch.id))[0]?.qaDefects.map((d) => d.code)).toContain("LABEL_NOT_VERIFIED");
-
-    // A product photo with too little print to find: one render, and a warning that its label was not checked.
-    labelRenders = 0;
-    const plainJob = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id)) as RenderJobRecord;
-    await processRenderMessage(
-      {
-        store,
-        falClient: {
-          async renderFourByFive() {
-            labelRenders += 1;
-            return { imageUrl: "https://cdn.example.test/draft.png", stage: "draft", width: 1024, height: 1280 };
-          },
-        },
-        async uploadMedia() {},
-        async readMedia() {
-          return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
-        },
-        async fetchImageBytes() {
-          return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
-        },
-        async invokePixels(payload) {
-          if (payload.action === "label_lock_s3") return { ok: true, label: "none", features: 12 };
-          if (payload.action === "check_product_lock_s3") return { ok: true, passes_product_lock: true };
-          return { ok: true, placeable: true };
-        },
-      },
-      { orgId: orgA.id, jobId: plainJob.id, creativeId: createdBatch.draft.id },
-    );
-    expect(labelRenders).toBe(1);
-    const plain = (await store.listCreatives(orgA.id, createdBatch.batch.id))[0];
-    expect(plain?.qaDefects.find((d) => d.code === "LABEL_UNCHECKED")?.severity).toBe("warning");
+    expect(labelCreative?.qaStatus).toBe("pass");
+    expect(labelCreative?.qaDefects.find((d) => d.code === "LABEL_UNCHECKED")?.severity).toBe("warning");
 
     // A read that throws after the claim must fail the job, not leave it "running".
     const brokenJob = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id)) as RenderJobRecord;

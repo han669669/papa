@@ -1,9 +1,10 @@
 import { LookSchema } from "@papa/domain";
 import { describe, expect, it } from "vitest";
 import { processRenderMessage, type RenderWorkerDeps } from "../render-worker.js";
+import { queueRender, type ProductionDeps } from "../services/production.js";
 import { createTestEnvelopeVault } from "../security/kms-vault.js";
 import { MemoryPapaStore, type CreatedBatch, type RenderJobRecord } from "../store/repository.js";
-import { buildDraftPrompt, buildFinalPrompt, LOOKS, RENDER_SUFFIX, RENDER_SUFFIX_WILD, sceneKey } from "./house.js";
+import { buildDraftPrompt, LOOKS, RENDER_SUFFIX, RENDER_SUFFIX_WILD, RENDER_SYSTEM_PROMPT } from "./house.js";
 
 const draft = (over: Partial<Parameters<typeof buildDraftPrompt>[0]> = {}) =>
   buildDraftPrompt({
@@ -52,22 +53,10 @@ describe("house recipe prompts", () => {
     expect(p.endsWith(RENDER_SUFFIX_WILD)).toBe(true);
     expect(p).not.toContain("keeps its real size");
   });
-
-  it("builds a final that keeps the draft and improves only the finish", () => {
-    const h = buildFinalPrompt({ treatment: "headline", look: "real_surface" });
-    expect(h.startsWith("Recreate image 1 as a high-quality final ad.")).toBe(true);
-    expect(h).toContain("the real grain of the surface");
-    expect(h).toContain("No glare, streak or reflection across any letter.");
-    expect(h).toContain("and the upper part of the picture");
-    expect(h.endsWith(RENDER_SUFFIX)).toBe(true);
-    const w = buildFinalPrompt({ treatment: "wild", look: null });
-    expect(w).toContain("Do not make the product, the food or the extras more perfect than in image 1.");
-    expect(w.endsWith(RENDER_SUFFIX_WILD)).toBe(true);
-  });
 });
 
 describe("render worker with the house recipe", () => {
-  it("keeps the draft scene and starts the final from it", async () => {
+  it("renders the draft from the product photo and makes the final from the draft's own image, with no new render", async () => {
     const store = new MemoryPapaStore(createTestEnvelopeVault());
     const org = await store.createOrg("user-a", "a@example.test", { name: "Tenant A", slug: "tenant-a" });
     const brand = await store.createBrand(org.id, "user-a", { name: "Oaty", slug: "oaty" });
@@ -92,13 +81,13 @@ describe("render worker with the house recipe", () => {
     })) as CreatedBatch;
 
     const media = new Map<string, Uint8Array>([[ref.mediaKey, new Uint8Array([1])]]);
-    const calls: Array<{ prompt: string; stage: string; image: string }> = [];
+    const calls: Array<{ prompt: string; stage: string; image: string; system?: string }> = [];
     const deps: RenderWorkerDeps = {
       store,
       falClient: {
         async renderFourByFive(_key, req) {
-          calls.push({ prompt: req.prompt, stage: req.stage, image: req.productImage });
-          return { imageUrl: "https://cdn.example.test/r.png", width: 1024, height: 1280, stage: req.stage };
+          calls.push({ prompt: req.prompt, stage: req.stage, image: req.productImage, system: req.systemPrompt });
+          return { imageUrl: "https://cdn.example.test/r.png", width: 1817, height: 2272, stage: req.stage };
         },
       },
       async fetchImageBytes() {
@@ -113,8 +102,8 @@ describe("render worker with the house recipe", () => {
         return { bytes, contentType: "image/png" };
       },
       async invokePixels(payload) {
-        // The label lock writes its picture: here, the scene unchanged.
-        if (payload.action === "label_lock_s3") media.set(String(payload.output_key), media.get(String(payload.key))!);
+        // The pixel steps write their output: here, the input unchanged.
+        if (payload.output_key) media.set(String(payload.output_key), media.get(String(payload.key))!);
         return { ok: true, placeable: true, passes_product_lock: true };
       },
     };
@@ -122,22 +111,31 @@ describe("render worker with the house recipe", () => {
     const job1 = (await store.queueRenderJob(org.id, "user-a", draftCreative.id)) as RenderJobRecord;
     await processRenderMessage(deps, { orgId: org.id, jobId: job1.id, creativeId: draftCreative.id });
     expect(calls[0]?.prompt).toContain("One bold flat colour backdrop");
-    // Image 1 of the draft is the product photo; the scene with the real label is kept as the scene.
+    // Image 1 of the draft is the product photo, and the house rule goes as the system instruction.
     expect(calls[0]?.image).toBe(`data:image/png;base64,${Buffer.from([1]).toString("base64")}`);
-    expect(media.get(sceneKey(draftCreative.id))).toEqual(new Uint8Array([2]));
-
+    expect(calls[0]?.system).toBe(RENDER_SYSTEM_PROMPT);
     const rendered = (await store.listCreatives(org.id, batch.id))[0]!;
     await store.setCreativeApproval(org.id, "user-a", draftCreative.id, { approvalState: "approved", reviewedMediaKey: rendered.mediaKey! });
     const promoted = await store.promoteToFinal(org.id, "user-a", draftCreative.id);
     if (!promoted.ok) throw new Error(promoted.reason);
-    const job2 = (await store.queueRenderJob(org.id, "user-a", promoted.finalCreative.id)) as RenderJobRecord;
+    // A final needs no fal key and no product photo: it is a copy. Only a new render asks for them.
+    const bare = Object.assign(Object.create(store) as MemoryPapaStore, {
+      getDecryptedByokKey: async () => null,
+      getProductLockReference: async () => null,
+    });
+    const deps0 = { store: bare } as unknown as ProductionDeps;
+    expect((await queueRender(deps0, org.id, "user-a", draftCreative.id)).ok).toBe(false);
+    const queued = await queueRender(deps0, org.id, "user-a", promoted.finalCreative.id);
+    if (!queued.ok) throw new Error(queued.error);
+    const job2 = queued.job;
     await processRenderMessage(deps, { orgId: org.id, jobId: job2.id, creativeId: promoted.finalCreative.id });
 
-    // Image 1 of the final is the approved draft's scene, with the final prompt.
-    expect(calls[1]?.stage).toBe("final");
-    expect(calls[1]?.image).toBe(`data:image/png;base64,${Buffer.from([2]).toString("base64")}`);
-    expect(calls[1]?.prompt).toBe(buildFinalPrompt({ treatment: "wild", look: "colour_block" }));
-    // A final does not replace the draft's scene.
-    expect(media.get(sceneKey(draftCreative.id))).toEqual(new Uint8Array([2]));
+    // The picked draft is the final: no second render, and the final keeps the draft's exact image.
+    expect(calls).toHaveLength(1);
+    const final = (await store.listCreatives(org.id, batch.id)).find((c) => c.id === promoted.finalCreative.id)!;
+    expect(final.mediaKey).toBeTruthy();
+    expect(final.mediaKey).not.toBe(rendered.mediaKey);
+    expect(media.get(final.mediaKey!)).toEqual(media.get(rendered.mediaKey!));
+    expect(final.qaDefects).toEqual(rendered.qaDefects);
   });
 });
