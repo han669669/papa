@@ -1486,6 +1486,39 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(mismatchDefect?.severity).toBe("critical");
     expect(mismatchDefect?.message).toContain("print match 71%");
 
+    // A first try that took too long gets no second render: the worker must finish inside its time.
+    labelRenders = 0;
+    let fakeNow = 0;
+    const slowJob = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id)) as RenderJobRecord;
+    await processRenderMessage(
+      {
+        store,
+        now: () => fakeNow,
+        falClient: {
+          async renderFourByFive() {
+            labelRenders += 1;
+            fakeNow += 100_000;
+            return { imageUrl: "https://cdn.example.test/draft.png", stage: "draft", width: 1024, height: 1280 };
+          },
+        },
+        async uploadMedia() {},
+        async readMedia() {
+          return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
+        },
+        async fetchImageBytes() {
+          return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
+        },
+        async invokePixels(payload) {
+          if (payload.action === "label_lock_s3") return { ok: true, label: "not_found", inliers: 4 };
+          if (payload.action === "check_product_lock_s3") return { ok: true, passes_product_lock: true };
+          return { ok: true, placeable: true };
+        },
+      },
+      { orgId: orgA.id, jobId: slowJob.id, creativeId: createdBatch.draft.id },
+    );
+    expect(labelRenders).toBe(1);
+    expect((await store.listCreatives(orgA.id, createdBatch.batch.id))[0]?.qaDefects.map((d) => d.code)).toContain("LABEL_NOT_VERIFIED");
+
     // A product photo with too little print to find: one render, and a warning that its label was not checked.
     labelRenders = 0;
     const plainJob = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id)) as RenderJobRecord;

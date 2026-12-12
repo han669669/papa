@@ -24,6 +24,8 @@ export interface RenderWorkerDeps {
   readMedia(key: string): Promise<{ bytes: Uint8Array; contentType: string }>;
   invokePixels(payload: Record<string, unknown>): Promise<Record<string, unknown>>;
   fetchImageBytes(url: string): Promise<{ bytes: Uint8Array; contentType: string }>;
+  /** The clock, in milliseconds. Tests set it. */
+  now?(): number;
 }
 
 async function defaultFetchImageBytes(url: string): Promise<{ bytes: Uint8Array; contentType: string }> {
@@ -55,6 +57,11 @@ async function productName(deps: RenderWorkerDeps, orgId: string, brandId: strin
 
 /** Renders of one ad, at most, when its real label cannot be found or still differs after the label lock. */
 const LABEL_ATTEMPTS = 2;
+/**
+ * The worker has 240 seconds. A second render starts only when the first try took less than this, so the second
+ * try, the finish, the words and the checks still fit. Otherwise the first try's defect stands and the ad fails.
+ */
+const SECOND_TRY_BEFORE_MS = 90_000;
 
 export async function processRenderMessage(
   deps: RenderWorkerDeps,
@@ -160,6 +167,8 @@ export async function processRenderMessage(
     let bytes: Uint8Array = new Uint8Array();
     let contentType = "image/png";
     let label: Record<string, unknown> = {};
+    const clock = deps.now ?? Date.now;
+    const triesStarted = clock();
     for (let attempt = 1; attempt <= LABEL_ATTEMPTS; attempt += 1) {
       const rendered = await deps.falClient.renderFourByFive(falKey, {
         prompt,
@@ -176,6 +185,7 @@ export async function processRenderMessage(
         output_key: labelKey,
       });
       if (label.label !== "not_found" && label.label !== "mismatch") break;
+      if (clock() - triesStarted > SECOND_TRY_BEFORE_MS) break;
     }
     await deps.invokePixels({ action: "photo_finish_s3", key: labelKey, output_key: finishedKey });
 

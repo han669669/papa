@@ -8,7 +8,7 @@ having to check product label and sizing accuracy by eye every single time." a11
 scripts/label_transfer.py, which an agent runs with a body colour and a point on the label. Papa runs with no person
 in the loop, and a white label on a white bottle on a white basin has no colour to find it by. So this tool finds the
 label by its print instead: the packshot's print features are matched in the render (SIFT), and a homography maps the
-packshot onto the render. A redrawn print still matches well enough to be found (99 to 121 matched points on each
+packshot onto the render. A redrawn print still matches well enough to be found (117 to 139 matched points on each
 Phase 4 draft), so the label is found even where its words are wrong.
 
 The new pixels follow label_transfer.py: each label pixel is the render's own clean label light plus the packshot's
@@ -34,11 +34,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from label_transfer import ink_mask, lum, masked_blur  # noqa: E402
 
 MIN_PACK_FEATURES = 60  # fewer print features on the packshot: no label worth locking (a plain jar, a food photo)
-MIN_INLIERS = 30  # the Phase 4 drafts had 99 to 121; a wrong product or a turned label has far fewer
+MIN_INLIERS = 30  # the Phase 4 drafts had 117 to 139; a wrong product or a turned label has far fewer
 RATIO = 0.75  # Lowe's ratio test
 MATCH_SIDE = 1600  # features are found on copies at most this long, so a large photo stays inside the Lambda's memory and time
-MIN_PRINT_MATCH = 0.85  # after the lock, Phase 4 drafts scored 0.93 to 0.95; their redrawn print scored 0.44 to 0.73
-MAX_SHAPE_CHANGE = 0.05  # the label's width to height against the packshot's; Phase 4 drafts were within 2.4%
+MIN_PRINT_MATCH = 0.85  # after the lock, Phase 4 drafts scored 0.93 to 0.95; their redrawn print scored 0.42 to 0.73
+MAX_SHAPE_CHANGE = 0.05  # the label's width to height against the packshot's; Phase 4 drafts were within 2.7%
 
 
 def flatten(path):
@@ -204,7 +204,7 @@ def lock_label(render, pack, product):
     before, after = detail_match(render, placed, full), detail_match(out, placed, full)
     # The label's proportions against the packshot's: a squashed or stretched product shows as a changed width to height.
     ys, xs = np.nonzero(area)
-    src_ratio = (xs.max() - xs.min() + 1) / (ys.max() - ys.min() + 1)
+    src_ratio = (xs.max() - xs.min()) / max(ys.max() - ys.min(), 1)
     qw = (np.linalg.norm(quad[1] - quad[0]) + np.linalg.norm(quad[2] - quad[3])) / 2
     qh = (np.linalg.norm(quad[3] - quad[0]) + np.linalg.norm(quad[2] - quad[1])) / 2
     shape_change = float(qw / max(qh, 1.0) / src_ratio - 1.0)
@@ -228,11 +228,11 @@ def main(argv=None):
     if out is None:
         if report["label"] == "not_found":
             sys.exit(f"the packshot's label was not found in the render: {report}")
+        Image.fromarray(np.clip(render + 0.5, 0, 255).astype(np.uint8)).save(a.out)
+        return
     if report["label"] == "mismatch":
         Image.fromarray(np.clip(out + 0.5, 0, 255).astype(np.uint8)).save(a.out)
         sys.exit(f"the label or the product's shape still differs from the packshot: {report}")
-        Image.fromarray(np.clip(render + 0.5, 0, 255).astype(np.uint8)).save(a.out)
-        return
     Image.fromarray(np.clip(out + 0.5, 0, 255).astype(np.uint8)).save(a.out)
 
 
