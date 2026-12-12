@@ -1,0 +1,38 @@
+# Promise ledger: what the site says, and what Papa. does
+
+Last check: 12-12-2026, by Claude Code. Source of each claim: the live site (heypapa.pro: home, How it works, Use with AI) and `apps/marketing/src/pages/llms.txt.ts`. Each row says whether Papa. does it today, the proof, and who fixes the gap.
+
+How to keep this file: when a claim or the product changes, change its row in the same pull request. A row turns "Yes" only with proof (a test, a live run, or a check at 4x). Billing and pricing rows belong to Devin.
+
+## Status words
+
+- **Yes**: Papa. does it today, with proof.
+- **Partly**: it works in some cases, or only part of the claim is true.
+- **No**: Papa. does not do it today.
+- **Changes**: an owner decision changes the product, so the site words must change with it.
+- **Not checked**: no proof either way yet.
+
+## The ledger
+
+| # | Claim on the site | Status | Proof or gap | Fix and owner |
+|---|---|---|---|---|
+| 1 | "Production-ready ads" and "40 sample ads ... made with the same steps" (home) | **No** | The samples were made by the a11-adgen pipeline. Papa.'s engine does not reach that bar yet: the owner rejected every Phase 4 draft (11 and 12-12-2026). | The full port of engine v2 on Nano Banana 3 (`docs/plans/2026-12-05-engine-port.md` §8). Claude Code. |
+| 2 | "Photo locked" and "Product matches the photo" (home, How it works) | **Partly** | The shape check runs (`services/pixels/tools/lock_measure.py`). The label is not checked by reading its words: the code score cannot tell a garbled label from a correct one (test of 12-12-2026, ranges overlap). Redrawn labels reached the owner on 11-12-2026. | A label check that reads the words and compares them with the packshot's words (§8, step 4). Until then a person checks each label at 4x. Claude Code. |
+| 3 | "A bent box or hard-to-read text is caught for you" | **Partly** | Hard-to-read words: yes, the contrast check refuses them (`headline.py`, Lc limit). Bent box: the shape check measures the outline only when the product does not touch the frame edge; otherwise it gives a warning, not a block. | Same as row 2, plus a box face check for boxed products (Twinings test). Claude Code. |
+| 4 | "Logo is the real logo" | **Yes** for Image with headline | Papa. places the uploaded logo in code (`services/pixels/handler.py`). The model is told to draw no logo. Not checked for Image only on the new model. | Recheck after the switch to Nano Banana 3. Claude Code. |
+| 5 | "Text matches your words" and "We never change them" | **Yes** | Papa. sets the approved words in code with the brand font (`headline.py`); the model draws no words. | None. |
+| 6 | "Describe the scene. Get 2, 6, or 10." | **Yes** | `DRAFT_COUNTS = [2, 6, 10]` in `packages/domain/src/index.ts`. | None. |
+| 7 | "A draft that fails never reaches your client" and "cannot become a final, and a client cannot approve it" | **Partly** | A critical defect blocks a final and client approval. But a check that cannot see a fault (row 2) lets the draft through. | Rows 2 and 3. Claude Code. |
+| 8 | "Your client approves or asks for changes on one link. No account needed." | **Yes** | The owner tested the link and its Copy button on a11-dev (12-12-2026, PR 164). | None. A client cannot reject; that is by design (owner, 12-12-2026). |
+| 9 | Drafts 1024 x 1280; "Papa. makes each approved draft at full size, 1536 x 1920" | **Changes** | Owner decision 12-12-2026: drafts are made at full quality with Nano Banana 3 at 2K (1817 x 2272), and the picked draft is the final. No separate final render. | Change the home step 5, How it works step 5 and `/llms.txt` in the pull request that ships the switch. Claude Code. |
+| 10 | "On fal.ai, an image costs about US$0.02 per draft and US$0.07 per full-size final" (Pricing, `/llms.txt`) | **Changes** | A Nano Banana 3 draft at 2K costs US$0.066 to 0.071 (measured 12-12-2026), and there is no final render. | Devin (billing and pricing). |
+| 11 | "Connect Claude, ChatGPT, Grok Bot, or Devin" | **Partly** | Claude web and desktop: proven by the owner (11-12-2026). ChatGPT, Grok Bot and Devin: not proven. | The "Proof inside the real AI apps" row in `docs/progress.md`. |
+| 12 | "Your AI builds the brand, writes the brief, makes drafts, and sends the review link" | **Yes** | Claude Code ran product 1 end to end over MCP on a11-dev (11 and 12-12-2026). | None. |
+| 13 | "The workspace owner approves each one and can cut it off in one click. Every action an AI takes is logged." | **Not checked** in this pass | The approval screen and "AI connected" in Activity were seen by the owner (11-12-2026). The one-click cut-off was not tested in this pass. | Test in the claims-and-journey check. Claude Code. |
+| 14 | "No AI can see a key" | **Yes** | Keys use KMS envelope encryption and never enter MCP payloads (AGENTS.md §2). The Phase 4 work could not read the workspace fal key. | None. |
+| 15 | "A person reviews, always", at 3 points: the words, the drafts, each final | **Changes** | With no final render, the 3rd point (each final) is the same as picking the draft. | Reword to 2 points, or keep "approve each final" as the draft approval. Owner's choice; then Claude Code changes the site and `/llms.txt`. |
+
+## The two largest gaps
+
+1. **Ad quality (row 1).** This is the product. The port of a11-adgen engine v2 to Nano Banana 3 closes it.
+2. **Label accuracy (rows 2, 3, 7).** Papa. sells "real labels". A label check that reads the words is needed before a draft reaches a person.

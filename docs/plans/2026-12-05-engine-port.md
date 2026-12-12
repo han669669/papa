@@ -1,6 +1,6 @@
 # Engine port: a11-adgen into Papa engine v1 and v2
 
-Status: Phases 1 to 3 merged and deployed to a11-dev: the picture tools (PR 56), the house recipe prompts and looks (PR 57), the a11-adgen finish and headline setting in the pixel steps (PR 60), the brand font (PR 61), and `rules_get` with the house rules, role briefs, flow steps and the `rulesVersion` gate (PR 62). Later owner PRs moved the flow to 2 drafts per scene and gated `creative_refine`. Phase 4 in work (11-12-2026): the owner's Claude runs test batches in his a11-dev workspace, two products, fal.ai cap US$6, a pause after product 1 (see `docs/progress.md`). The measure tools for an AI (lock, pack, cap) come later. Owner approved the plan on 05-12-2026. This file is the contract for the port.
+Status: Phases 1 to 3 merged and deployed to a11-dev: the picture tools (PR 56), the house recipe prompts and looks (PR 57), the a11-adgen finish and headline setting in the pixel steps (PR 60), the brand font (PR 61), and `rules_get` with the house rules, role briefs, flow steps and the `rulesVersion` gate (PR 62). Later owner PRs moved the flow to 2 drafts per scene and gated `creative_refine`. Phase 4 in work (11-12-2026): the owner's Claude runs test batches in his a11-dev workspace, two products, fal.ai cap US$6, a pause after product 1 (see `docs/progress.md`). The measure tools for an AI (lock, pack, cap) come later. Owner approved the plan on 05-12-2026. This file is the contract for the port. Update 12-12-2026: the owner rejected every Phase 4 draft and moved engine v2 to Nano Banana 3; §8 is the new plan, and the fal.ai test cap is US$10.
 
 ## 1. Goal and decisions
 
@@ -120,3 +120,47 @@ Each phase is its own PR or set of PRs. Nothing deploys to `a11-prod` without th
 - Google Fonts at render time: decided in Phase 2. The pixel function fetches the brand font by name from Google Fonts only (no VPC, so it has network) and keeps it in `/tmp` while warm. If the font cannot be loaded, the words are set in the house font with a `BRAND_FONT_NOT_USED` warning.
 - `headline.py` has no minimum text size by default: long copy still fits as small text. The copy length limits (creative-playbook §8) go into Phase 3; `--min-head` is the tool's own guard.
 - Papa is public, so the house rules are readable by anyone. a11-adgen is already public, so this adds no new exposure.
+
+## 8. Engine v2 on Nano Banana 3 (owner, 12-12-2026)
+
+### 8.1 Decisions
+
+- Image model: fal `google/nano-banana-3/edit` only, at 2K, 4:5, minimal thinking. GPT Image 2.5 is dropped. Assumption (Claude Code, not yet confirmed by the owner): this covers both engines, Image only (v1) and Image with headline (v2).
+- The picked draft is the final. No final render, no label lock and no paste.
+- fal.ai test cap for this work: US$10 in total (was US$6). About US$2.76 spent by 12-12-2026.
+- The bar: the Examples page (`apps/marketing/src/data/samples.ts`). The best GPT Image 2.5 high proof draft (water, draft 3) was judged "neither would pay for or proud of".
+
+### 8.2 How to prompt Nano Banana 3
+
+Sources: Google's prompting guide and developer guide for Nano Banana 3 (cloud.google.com, 08-12-2026), OmniaKey's 8 tested product prompts (02-11-2026), and Papa's own tests on 12-12-2026.
+
+1. **System prompt** (fal `system_prompt`) holds the fixed house rule: the product is copied exactly from the reference; no other text, logos or watermarks; a real camera photograph.
+2. **Image roles.** "Image 1 is the product photo. Copy only the product ... Do not copy image 1's background or its light." The reference is the packshot on white, about 1500 px wide.
+3. **Quote every label line** in reading order. Papa's test: with the lines quoted, 3 of 3 labels were exact, letter by letter, at 2K minimal. This needs a label text field on the product.
+4. **A narrative scene, not keywords:** subject, place, light, camera, composition, style.
+5. **Name every light source** ("the only light") and say where the shadow falls.
+6. **Composition in thirds**, and name the open area by what it is ("open sage paper for a headline"). Do not trust it: in the test the model followed it in 1 of 3 drafts. Papa measures the product after the render.
+7. **A photographer's brief:** lens, camera height, medium, texture, then a short avoid list. Otherwise positive words.
+8. **HEX colours** for backgrounds and props.
+9. **One image per call.** The 3 drafts of an idea differ in camera, scale, position and light (a11-adgen art director).
+10. **Never a masked patch on the product** (a test merged the model's cap into the real one).
+
+### 8.3 Steps
+
+| Step | Work | Check |
+|---|---|---|
+| 1 | Render: the Nano Banana 3 provider in `services/api/src/providers/fal.ts`, cost from fal's `usage`; drop the final render and the label lock; the picked 2K draft is the final | Unit tests; one live render on a11-dev |
+| 2 | A label text field on the product; the prompt builder of §8.2 for both engines | Unit tests on built prompts |
+| 3 | Layout from measurement: find the product box, then choose a left or right column or a top band with clear space; refuse a draft with no room | Tests on the Phase 4 drafts |
+| 4 | Label check by reading the words (OCR) and comparing them with the label text; a word that differs is a critical defect | Must fail every garbled Phase 4 label and pass every correct one. Needs an OCR engine in the pixel service: owner decision (new dependency) |
+| 5 | MCP rules: the a11-adgen flow (buyer research, idea burst, critic in a fresh context, art director, checks) with the §8.2 method | MCP tests; a full run on product 1 |
+| 6 | Site words: rows 9, 10 and 15 of `docs/promise-ledger.md` (row 10 is Devin's) | `npm run check` |
+
+Each step is its own pull request. The owner judges the first full run against the Examples page before product 2.
+
+### 8.4 Risks
+
+- Nano Banana 3 came out on 08-12-2026. Its price and behaviour may change; Papa reads the cost from each answer.
+- Each image carries a SynthID watermark and C2PA Content Credentials. Meta may show an "AI info" label on such ads. GPT Image 2.5 output also carries C2PA, so this is not new, but customers may ask.
+- The web app has no AI of its own, so it cannot run the idea burst or the critic. In the app, the quality depends on the customer's scene text; the full process runs from the customer's AI.
+
