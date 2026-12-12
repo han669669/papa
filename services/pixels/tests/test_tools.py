@@ -1897,6 +1897,34 @@ class LabelLock(Tmp):
         self.assertLess(rep["print_match_before"], rep["print_match_after"])
         self.assertLess(abs(rep["shape_change"]), label_lock.MAX_SHAPE_CHANGE)
 
+    def test_a_label_on_a_narrower_bottle_fails_the_fit(self):
+        # Phase 4 (12-12-2026): the real label went on a bottle the model drew narrower, so it ran past the bottle's
+        # side. The print scores passed; the fit check compares the product's sides with the packshot's.
+        def card(left, right, bottle=(150, 150, 150, 255)):
+            img = _label_card(self.LINES)
+            from PIL import ImageDraw
+            d = ImageDraw.Draw(img)
+            d.rectangle((0, 0, 599, 799), fill=(0, 0, 0, 0))
+            d.rectangle((left, 60, right, 760), fill=bottle)
+            d.rectangle((120, 200, 480, 680), fill=(250, 250, 250, 255))
+            fonts = os.path.join(os.path.dirname(HERE), "fonts")
+            from PIL import ImageFont
+            font = ImageFont.truetype(os.path.join(fonts, sorted(f for f in os.listdir(fonts) if f.endswith(".ttf"))[0]), 22)
+            y = 220
+            for line in self.LINES:
+                d.text((140, y), line, font=font, fill=(30, 30, 30, 255))
+                y += 34
+            return img
+
+        pk, product = label_lock.flatten(self.save("pack.png", np.asarray(card(80, 520))))
+        _, good = label_lock.lock_label(self.scene(card(80, 520)), pk, product)
+        self.assertEqual(good["fit"], "ok")
+        self.assertEqual(good["label"], "locked")
+        _, bad = label_lock.lock_label(self.scene(card(80, 482)), pk, product)  # the right side cut back to the label
+        self.assertEqual(bad["fit"], "off")
+        self.assertEqual(bad["label"], "mismatch")
+        self.assertLess(bad["fit_right"], -label_lock.MAX_FIT_OFFSET)
+
     def test_a_wide_band_comes_back_whole(self):
         # Phase 4 v2 (12-12-2026): The Ordinary's silver band came out with a gap in its middle, and the score over the
         # whole label still passed. A band is as dark as its own surroundings, so it is found by its sharp edges.

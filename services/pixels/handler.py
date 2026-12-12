@@ -409,7 +409,7 @@ def lock_label(src_path: str, ref_path: str, dst_path: str) -> dict[str, Any]:
     pack, product = label_lock_tool.flatten(ref_path)
     out, report = label_lock_tool.lock_label(render, pack, product)
     Image.fromarray(np.clip((render if out is None else out) + 0.5, 0, 255).astype(np.uint8)).save(dst_path, format="PNG")
-    return {"ok": True, **{k: v for k, v in report.items() if k in ("label", "inliers", "features", "print_match_before", "print_match_after", "worst_tile", "worst_tile_at", "shape_change", "reason")}}
+    return {"ok": True, **{k: v for k, v in report.items() if k in ("label", "inliers", "features", "print_match_before", "print_match_after", "worst_tile", "worst_tile_at", "shape_change", "fit", "fit_left", "fit_right", "reason")}}
 
 
 def _defect(code: str, severity: str, message: str) -> dict[str, str]:

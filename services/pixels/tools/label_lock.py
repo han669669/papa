@@ -48,6 +48,8 @@ RATIO = 0.75  # Lowe's ratio test
 MATCH_SIDE = 1600  # features are found on copies at most this long, so a large photo stays inside the Lambda's memory and time
 MIN_PRINT_MATCH = 0.85  # after the lock, Phase 4 drafts scored 0.93 to 0.95; their redrawn print scored 0.42 to 0.73
 MAX_SHAPE_CHANGE = 0.05  # the label's width to height against the packshot's; Phase 4 drafts were within 2.7%
+MAX_FIT_OFFSET = 0.06  # the product's side against where the packshot puts it, as a share of the label's width: the real packshot in 3 scenes 0.037 at most; the 9 Phase 4 drafts the owner rejected 0.076 to 0.113
+MIN_FIT_EDGE = 15.0  # a weaker side edge (a white bottle on a white wall) cannot be measured
 MIN_TILE_MATCH = 0.85  # a coarse guard on the worst tile: fixed Phase 4 scenes 0.906 to 0.973; old locks with a gap 0.729 to 0.926
 
 
@@ -183,6 +185,53 @@ def worst_tile(a, b, mask, sigma, cols=3, rows=8):
     return (0.0, None) if worst is None else (worst, where)
 
 
+def label_fit(render, pack, product, area, H):
+    """Does the product in the scene sit round the real label as it does in the packshot? Phase 4 (12-12-2026): the
+    real label went on a bottle the model drew narrower, so it ran to (or past) the bottle's side, and the model's own
+    label showed beside it; every print score passed. For rows across the label, the packshot's side of the product is
+    mapped into the scene and the scene's strongest side edge near it is found. A cut-out often holds the product's
+    cast shadow on one side, so the nearer side of the packshot stands for both (a front-on label sits in the middle).
+    Returns {"fit": "ok" | "off" | "unmeasured", "fit_left": offset, "fit_right": offset} (offsets as a share of the
+    label's width; negative is inward)."""
+    h, w = render.shape[:2]
+    g = cv2.GaussianBlur(lum(render).astype(np.float32), (0, 0), 1.2)
+    gx = np.abs(cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3))
+    ys = np.nonzero(area.any(1))[0]
+    found = {"L": [], "R": []}
+    for yp in np.linspace(ys[0] + 0.2 * (ys[-1] - ys[0]), ys[0] + 0.8 * (ys[-1] - ys[0]), 40).astype(int):
+        lab, body = np.nonzero(area[yp])[0], np.nonzero(product[yp])[0]
+        if len(lab) < 2 or len(body) < 2:
+            continue
+        axis = (lab[0] + lab[-1]) / 2
+        half = min(axis - body[0], body[-1] - axis)
+        pts = cv2.perspectiveTransform(np.float32([[axis - half, yp], [axis + half, yp], [lab[0], yp], [lab[-1], yp]]).reshape(-1, 1, 2), H).reshape(-1, 2)
+        lw = float(np.linalg.norm(pts[3] - pts[2]))
+        win = max(int(0.15 * lw), 3)
+        # Only outside the label: its print and its paper's own edge are no side of the product.
+        for side, (ex, ey), edge in (("L", pts[0], pts[2][0] - 2), ("R", pts[1], pts[3][0] + 2)):
+            y, x = int(round(ey)), int(round(ex))
+            a, b = max(x - win, 0), min(x + win, w - 1)
+            a, b = (a, min(b, int(edge))) if side == "L" else (max(a, int(edge) + 1), b)
+            if not 0 <= y < h or b - a < 3:
+                continue
+            seg = gx[y, a:b]
+            i = int(np.argmax(seg))
+            found[side].append(((a + i - x) / max(lw, 1.0), float(seg[i])))
+    res, fit = {}, "ok"
+    for side, key in (("L", "fit_left"), ("R", "fit_right")):
+        if len(found[side]) < 10:
+            res[key], fit = None, ("unmeasured" if fit == "ok" else fit)
+            continue
+        off = float(np.median([o for o, _ in found[side]]))
+        edge = float(np.median([e for _, e in found[side]]))
+        res[key] = round(off, 3)
+        if edge < MIN_FIT_EDGE:
+            fit = "unmeasured" if fit == "ok" else fit
+        elif abs(off) > MAX_FIT_OFFSET:
+            fit = "off"
+    return {"fit": fit, **res}
+
+
 def lock_label(render, pack, product):
     """Returns (picture or None, report). The picture is None when nothing was changed."""
     area = print_area(pack, product)
@@ -272,9 +321,10 @@ def lock_label(render, pack, product):
     qh = (np.linalg.norm(quad[3] - quad[0]) + np.linalg.norm(quad[2] - quad[1])) / 2
     shape_change = float(qw / max(qh, 1.0) / src_ratio - 1.0)
     # "mismatch": the lock ran, but the print still differs or the product is out of shape, so the draft must not pass.
-    passed = after >= MIN_PRINT_MATCH and worst >= MIN_TILE_MATCH and abs(shape_change) <= MAX_SHAPE_CHANGE
+    fit = label_fit(out, pack, product, area, H)
+    passed = after >= MIN_PRINT_MATCH and worst >= MIN_TILE_MATCH and abs(shape_change) <= MAX_SHAPE_CHANGE and fit["fit"] != "off"
     status = "locked" if passed else "mismatch"
-    return out, {"label": status, "features": len(k1), "inliers": inliers, "print_match_before": round(before, 3),
+    return out, {"label": status, **fit, "features": len(k1), "inliers": inliers, "print_match_before": round(before, 3),
                  "print_match_after": round(after, 3), "worst_tile": round(worst, 3), "worst_tile_at": worst_at, "shape_change": round(shape_change, 4),
                  "quad": [[round(float(x), 1), round(float(y), 1)] for x, y in quad]}
 
