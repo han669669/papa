@@ -1075,6 +1075,7 @@ export function App() {
       // Until the new image is drawn, there is none to decide on.
       delete shownMediaKeysRef.current[c.id];
       delete pendingMediaKeysRef.current[c.id];
+      keepLocal(`current:${c.id}`, "");
       setMediaUrls((prev) => {
         const next = { ...prev };
         delete next[c.id];
@@ -2138,6 +2139,9 @@ export function App() {
     closeAsk();
     if (!liveConfig || !accessToken || !activeOrgId) return;
     void loadChangeRequests(creativeId);
+    // The contact sheet may already hold a local copy: it never runs out, so use it.
+    const local = localImagesRef.current[`current:${creativeId}`];
+    if (local && mediaUrls[creativeId] === local && !brokenMedia[creativeId]) return;
     await loadMedia(creativeId);
   }
 
