@@ -13,7 +13,7 @@ Owner decisions (05-12-2026):
 | Source | `han669669/a11-adgen` only. Do not read `a11-wild` for this work. |
 | Thinking | Split. Papa runs no language model. Fixed steps go into the pixel service and the web app. The full instructions go to the customer's own AI through the Papa MCP server. |
 | Taste | The owner's taste is Papa's fixed house bar for every workspace. Per-workspace learning is on the backlog, not in this port. |
-| Test spend | Up to US$6 of fal renders for Phase 4 (owner, 11-12-2026; first US$10). Report each batch. |
+| Test spend | Up to US$10 of fal renders in total for the port (owner, 12-12-2026; was US$6 for Phase 4 from 11-12-2026). Report each batch. |
 | 1000-winning-ads | Not used. No licence; third-party ads; a different bar. |
 
 ## 2. Success criteria
@@ -34,6 +34,8 @@ Owner decisions (05-12-2026):
 | **X: excluded** | Client data, owner-only steps, a11-adgen infrastructure. |
 
 ## 4. The map
+
+Superseded in part on 12-12-2026 (§8): there is no final render and no paste or repair of the product, so the high-final path and the label, print and patch tools in §4.1 (`label_transfer.py`, `box_print.py`, `print_patch.py`, `patch_merge.py`, `detail_merge.py`, and the product-lock layouts of `product_lock.py`) are not to be built into the render path. The measures (`lock_measure.py`, `pack_check.py`, `cap_check.py`) stay as candidate checks.
 
 ### 4.1 Python scripts (a11-adgen `scripts/`)
 
@@ -109,7 +111,7 @@ Owner decisions (05-12-2026):
 | 1 | Port the scripts into `services/pixels` as modules with handler actions, plus their tests | Tests pass; same output as a11-adgen |
 | 2 | House recipe in `services/api`: templates, looks, placement, gates; brand kit fields that the scripts need | Unit tests on built prompts; gates block a final with a failed check |
 | 3 | `rules_get`, role texts and flow steps in the MCP server; `rulesVersion` gate | MCP tests; an external AI run |
-| 4 | Test batches on a11-dev, within US$6 | Owner's judgement |
+| 4 | Test batches on a11-dev, within the test cap (US$10 since 12-12-2026) | Owner's judgement |
 
 Each phase is its own PR or set of PRs. Nothing deploys to `a11-prod` without the owner's approval.
 
@@ -142,17 +144,17 @@ Sources: Google's prompting guide and developer guide for Nano Banana 3 (cloud.g
 6. **Composition in thirds**, and name the open area by what it is ("open sage paper for a headline"). Do not trust it: in the test the model followed it in 1 of 3 drafts. Papa measures the product after the render.
 7. **A photographer's brief:** lens, camera height, medium, texture, then a short avoid list. Otherwise positive words.
 8. **HEX colours** for backgrounds and props.
-9. **One image per call.** The 3 drafts of an idea differ in camera, scale, position and light (a11-adgen art director).
+9. **One image per call.** Papa's contract stays: 3 scenes per picked idea, 2 drafts per scene (the second is the spare). The 3 scenes differ in camera, scale, position and light (a11-adgen art director).
 10. **Never a masked patch on the product** (a test merged the model's cap into the real one).
 
 ### 8.3 Steps
 
 | Step | Work | Check |
 |---|---|---|
-| 1 | Render: the Nano Banana 3 provider in `services/api/src/providers/fal.ts`, cost from fal's `usage`; drop the final render and the label lock; the picked 2K draft is the final | Unit tests; one live render on a11-dev |
+| 1 | Render: the Nano Banana 3 provider in `services/api/src/providers/fal.ts`, cost from fal's `usage`; drop the label lock; the picked 2K draft is the final: `creative_promote_final` stays, and its `creative_render` copies the draft's image and checks with no fal call and no charge | Unit tests; one live render on a11-dev |
 | 2 | A label text field on the product; the prompt builder of §8.2 for both engines | Unit tests on built prompts |
 | 3 | Layout from measurement: find the product box, then choose a left or right column or a top band with clear space; refuse a draft with no room | Tests on the Phase 4 drafts |
-| 4 | Label check by reading the words (OCR) and comparing them with the label text; a word that differs is a critical defect | Must fail every garbled Phase 4 label and pass every correct one. Uses the Tesseract OCR engine in the pixel service (owner approved the new dependency, 12-12-2026) |
+| 4 | Label check by reading the words (OCR) and comparing them with the label text; a word that differs is a critical defect | Must fail every garbled Phase 4 label and pass every correct one. Uses the Tesseract OCR engine (owner approved the new dependency, 12-12-2026): add the engine and its English and French language data to the pixel image, with a test that the Lambda can run it |
 | 5 | MCP rules: the a11-adgen flow (buyer research, idea burst, critic in a fresh context, art director, checks) with the §8.2 method | MCP tests; a full run on product 1 |
 | 6 | Site words: rows 9, 10 and 15 of `docs/promise-ledger.md` (row 10 is Devin's); row 15 becomes 2 review points, the words and the drafts | `npm run check` |
 
