@@ -132,6 +132,7 @@ class TestPixelsHandler(unittest.TestCase):
                     self.assertTrue(handler.house_compose(src, dst, "Four weeks, for six dollars.", "US$6 for 30ml.", None)["copy_exact"])
                 tiny = handler.house_compose(src, dst, "Four weeks, for six dollars.", "US$6 for 30ml.", None)
             self.assertFalse(tiny["copy_exact"])
+            self.assertEqual(tiny["defects"][-1]["code"], "COPY_DOES_NOT_FIT")
             self.assertEqual(tiny["defects"][-1]["severity"], "critical")
 
             # A pale dropper tip on a cream wall (Phase 4, 11-12-2026): too soft for the edge check, so the words once ran

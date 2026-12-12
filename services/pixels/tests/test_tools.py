@@ -1928,8 +1928,13 @@ class LabelLock(Tmp):
         self.assertLess(np.abs(out - truth).mean(2)[gap].mean(), 0.35 * np.abs(render - truth).mean(2)[gap].mean())
         # The tile score sees the gap that the average over the label missed, and passes the band once it is whole.
         card = np.abs(truth - self.scene(Image.new("RGBA", pack.size, (0, 0, 0, 0)))).mean(2) > 3
-        self.assertLess(label_lock.worst_tile(render, truth, card, 30), label_lock.MIN_TILE_MATCH)
-        self.assertGreaterEqual(label_lock.worst_tile(out, truth, card, 30), label_lock.MIN_TILE_MATCH)
+        xs = np.nonzero(card)[1]
+        sigma = (xs.max() - xs.min()) / 10  # as lock_label: a tenth of the label's width in the scene
+        self.assertLess(label_lock.worst_tile(render, truth, card, sigma)[0], label_lock.MIN_TILE_MATCH)
+        self.assertGreaterEqual(label_lock.worst_tile(out, truth, card, sigma)[0], label_lock.MIN_TILE_MATCH)
+        self.assertEqual(len(rep["worst_tile_at"]), 2)
+        # With no tile of print to compare, the score fails.
+        self.assertEqual(label_lock.worst_tile(out, truth, np.zeros_like(card), sigma), (0.0, None))
 
     def test_a_stretched_product_is_a_mismatch(self):
         pack = _label_card(self.LINES)

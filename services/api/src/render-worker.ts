@@ -237,7 +237,7 @@ export async function processRenderMessage(
     if (label.label === "mismatch") {
       const printMatch = typeof label.print_match_after === "number" ? Math.round(label.print_match_after * 100) : null;
       const shape = typeof label.shape_change === "number" ? Math.round(label.shape_change * 1000) / 10 : null;
-      const tile = typeof label.worst_tile === "number" ? Math.round(label.worst_tile * 100) : null;
+      const tile = typeof label.worst_tile === "number" ? Math.floor(label.worst_tile * 100) : null;
       defects.push({
         code: "LABEL_MISMATCH",
         severity: "critical",

@@ -25,7 +25,9 @@ Why the tile score (owner's bar, 12-12-2026, Phase 4 v2): a wide band of print (
 with a gap in its middle on every draft, and the score over the whole label still read 0.93 to 0.95. A wide band is
 as dark as its own surroundings, so local contrast found only its ends; it now counts as print where it is darker than
 the paper and has sharp top and bottom edges. Where the mapped label falls on the wall beside the product, that wall
-is left as it is (a white strip of label stuck out past the bottle).
+is left as it is (a white strip of label stuck out past the bottle). The worst-tile score is a coarse guard, not a
+gap detector: on 5 real scenes, old locks with a gap scored 0.729 to 0.926 and the fixed locks 0.906 to 0.973, so the
+ranges overlap. It catches a gross break (0.729); the band fix itself is the print mask above, checked by eye at 4x.
 
   python3 tools/label_lock.py --in <render> --packshot <packshot> --out <picture>
 """
@@ -46,7 +48,7 @@ RATIO = 0.75  # Lowe's ratio test
 MATCH_SIDE = 1600  # features are found on copies at most this long, so a large photo stays inside the Lambda's memory and time
 MIN_PRINT_MATCH = 0.85  # after the lock, Phase 4 drafts scored 0.93 to 0.95; their redrawn print scored 0.42 to 0.73
 MAX_SHAPE_CHANGE = 0.05  # the label's width to height against the packshot's; Phase 4 drafts were within 2.7%
-MIN_TILE_MATCH = 0.85  # the worst tile of the print; fixed Phase 4 drafts 0.88 to 0.97, a band with a gap 0.72 to 0.88
+MIN_TILE_MATCH = 0.85  # a coarse guard on the worst tile: fixed Phase 4 scenes 0.906 to 0.973; old locks with a gap 0.729 to 0.926
 
 
 def flatten(path):
@@ -154,17 +156,18 @@ def detail_match(a, b, mask):
 
 
 def worst_tile(a, b, mask, sigma, cols=3, rows=8):
-    """The lowest match over a grid of tiles on the print, of detail up to the size of a band: one broken part (a band
-    with a gap, a doubled band) fails, though the average over the label passes."""
+    """(score, [row, column]): the lowest match over a grid of tiles on the print, of detail up to the size of a band:
+    one broken part (a band with a gap, a doubled band) fails, though the average over the label passes. With no tile
+    of print to compare, the score is 0 and the position None."""
     def bandpass(x):
         lo = lum(x)
         return cv2.GaussianBlur(lo, (0, 0), 1.0) - cv2.GaussianBlur(lo, (0, 0), sigma)
     da, db = bandpass(a), bandpass(b)
     ys, xs = np.nonzero(mask)
     if len(xs) == 0:
-        return 0.0
+        return 0.0, None
     energy = np.abs(db[mask]).mean()
-    worst = 1.0
+    worst, where = None, None  # no tile with print to compare fails: a score of 0
     for r in range(rows):
         for c in range(cols):
             t = np.zeros(mask.shape, bool)
@@ -174,8 +177,10 @@ def worst_tile(a, b, mask, sigma, cols=3, rows=8):
             if t.sum() < 200 or np.abs(db[t]).mean() < 0.5 * energy:
                 continue  # a plain tile: nothing to compare
             x, y = da[t] - da[t].mean(), db[t] - db[t].mean()
-            worst = min(worst, float((x * y).sum() / np.sqrt((x * x).sum() * (y * y).sum() + 1e-6)))
-    return worst
+            score = float((x * y).sum() / np.sqrt((x * x).sum() * (y * y).sum() + 1e-6))
+            if worst is None or score < worst:
+                worst, where = score, [r, c]
+    return (0.0, None) if worst is None else (worst, where)
 
 
 def lock_label(render, pack, product):
@@ -259,7 +264,7 @@ def lock_label(render, pack, product):
     # Print that the lock did not reach (a line past the label's paper) lowers the score after it.
     full = cv2.warpPerspective(print_area(pack, product).astype(np.float32), H, (w, h), flags=cv2.INTER_LINEAR) > 0.5
     before, after = detail_match(render, placed, full), detail_match(out, placed, full)
-    worst = worst_tile(out, placed, full & label, lw / 10)
+    worst, worst_at = worst_tile(out, placed, full & label, lw / 10)
     # The label's proportions against the packshot's: a squashed or stretched product shows as a changed width to height.
     ys, xs = np.nonzero(area)
     src_ratio = (xs.max() - xs.min()) / max(ys.max() - ys.min(), 1)
@@ -270,7 +275,7 @@ def lock_label(render, pack, product):
     passed = after >= MIN_PRINT_MATCH and worst >= MIN_TILE_MATCH and abs(shape_change) <= MAX_SHAPE_CHANGE
     status = "locked" if passed else "mismatch"
     return out, {"label": status, "features": len(k1), "inliers": inliers, "print_match_before": round(before, 3),
-                 "print_match_after": round(after, 3), "worst_tile": round(worst, 3), "shape_change": round(shape_change, 4),
+                 "print_match_after": round(after, 3), "worst_tile": round(worst, 3), "worst_tile_at": worst_at, "shape_change": round(shape_change, 4),
                  "quad": [[round(float(x), 1), round(float(y), 1)] for x, y in quad]}
 
 
