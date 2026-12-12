@@ -263,7 +263,7 @@ const MCP_TOOLS = [
         look: {
           type: "string",
           enum: ["warm_studio", "colour_block", "real_surface", "phone_photo", "top_down"],
-          description: "Backdrop, light and camera. Default warm_studio. Use a different look for each ad of a set.",
+          description: "Backdrop, light and camera. Default real_surface. Use a different look for each ad of a set.",
         },
         verifiedFactIds: { type: "array", items: { type: "string" } },
         campaignId: { type: "string", description: "Optional. An active campaign for the same brand and product, from campaign_list or campaign_create." },

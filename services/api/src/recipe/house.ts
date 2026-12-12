@@ -44,7 +44,7 @@ export const LOOKS: Record<Look, LookSpec> = {
   },
 };
 
-export const DEFAULT_LOOK: Look = "warm_studio";
+export const DEFAULT_LOOK: Look = "real_surface"; // a real place, not a seamless set (owner, 12-12-2026)
 
 const lookOf = (look: Look | null | undefined): LookSpec => LOOKS[look ?? DEFAULT_LOOK] ?? LOOKS[DEFAULT_LOOK];
 

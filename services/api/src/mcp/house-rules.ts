@@ -156,11 +156,13 @@ const SECTIONS: readonly Section[] = [
     rules: [
       "Calm: one hero, 5 elements or fewer, each one earning its place. No filler prop (a spare bowl, spoon, plate or glass of water; loose pills beside a supplement jar). One filler prop turns a good ad into a reject.",
       "Props match the brand's level. No cheap or stock props.",
-      "The stage is a brand-colour family first (a seamless wall and floor with one hard shadow, two colour blocks, a coloured still life). A real room only when the concept needs a place. Busy real rooms read as AI.",
+      "The stage is a real place where the product lives (a bathroom shelf, a vanity, a kitchen counter, a gym bag), with real surfaces and the light a real photo has. No plain coloured seamless set (owner, 12-12-2026: the Phase 4 drafts on plain walls read as AI). Calm, not busy: a real place, few things.",
       "A side cup or glass is dry and empty by default. A real serving only as D6 allows it.",
       "Hands only when the idea needs them, never beside food. Papa's HEADLINE prompts allow no hands.",
-      "The scenes of one idea differ in how the device is staged (camera, crop, scale, look), not only in the backdrop colour. The 3 ads of a set use 3 different looks.",
+      "Fewer, stronger (owner, 12-12-2026): 1 scene per pick, thought through before it is rendered, not 3 average ones. The 3 ads of a set use 3 different looks.",
       "A model-drawn prop reads as AI: use few props. Check each prop's small parts at full size (nose pads, hinges, screws): the model doubles them.",
+      "Only props a person really keeps next to the product in its real use. Never an invented object that stands for an idea (owner, 12-12-2026: a blank booklet of blotting papers).",
+      "Start from what this workspace's people picked before: the place, the light and the camera of their approved finals. With none yet, follow these rules.",
     ],
   },
   {
@@ -170,7 +172,7 @@ const SECTIONS: readonly Section[] = [
     rules: [
       "Papa builds every render prompt from its house recipe: the product, the look, the light, the room for the words and the fixed rules. Your batch prompt gives only the scene (HEADLINE) or the concept (WILD), in one or two plain sentences. Never put the approved words in it: Papa removes them.",
       "Name the product's real state and surface, and the scale relations, in the scene. Short scenes beat long lists of rules.",
-      "Pick the look per ad (batch_create look): warm_studio, colour_block, real_surface, phone_photo or top_down. A different look for each ad of a set.",
+      "Pick the look per ad (batch_create look): real_surface, phone_photo or top_down for a HEADLINE ad (warm_studio and colour_block are seamless sets, ST3). A different look for each ad of a set.",
       "A final starts from the approved draft's scene and keeps it. Papa's final prompt improves only the finish. A final that needs more than one repair is drafted again with a simpler scene.",
     ],
   },
@@ -206,7 +208,7 @@ export const ROLE_BRIEFS: Record<Exclude<RuleRole, "main">, string> = {
   critic:
     "## Role: critic\nYou judge. You do not write ideas or render. Work in a fresh context with only the brand and the ideas (or the batch ids): ignore any view that comes with them. Pick with the option B test (CO1), then in order: the concept (creative, or generic?), local truth and no race, ethnicity or religion, every element earns its place, the logo, the funnel fit. Kill an idea that needs a defect to work. Judge the headline and the subline as hard as the picture. HEADLINE: pick 1 tof, 1 mof and 1 bof, and name 2 spares per stage for the copy review. WILD: pick the 3 strongest concepts that differ from one another; variety never beats quality. If fewer than 3 pass, do not lower the bar: send the writer back with what is missing. For drafts: look at each at full size (creative_media_url) and record every defect with creative_record_qa. Write one reason per draft that names what you see. Never tell the main session which draft you prefer. Be short and concrete; never soften a reject.",
   "art-director":
-    "## Role: art director\nYou turn each picked idea into its scenes. For each idea write 3 scenes that differ in camera, crop, scale and look (ST6), each in one or two plain sentences: the device, the product's place and size, its surface, the scale relations, and the light's direction. Leave the top band and the words band plain. Name the look. Check each draft at full size against the product photo, the render checklist and the rules (PR3, LI1, LI2), and record the defects with creative_record_qa.",
+    "## Role: art director\nYou turn each picked idea into its scenes. For each idea write 1 scene (ST6), in one or two plain sentences, in a real place (ST3): the device, the product's place and size, its surface, the scale relations, and the light's direction. Leave the top band and the words band plain. Name the look. Check each draft at full size against the product photo, the render checklist and the rules (PR3, LI1, LI2), and record the defects with creative_record_qa.",
 };
 
 function render(sections: readonly Section[]): string {
@@ -221,7 +223,7 @@ export const FLOW = `## Flow: HEADLINE (engine v2), a set of 3 ads
 3. The writer: facts and research, then the idea burst (at least 8 per stage).
 4. The critic, in a fresh context: 1 tof, 1 mof, 1 bof, and 2 spares per stage.
 5. COPY REVIEW: stop. Show the person who approves the headline and subline of each pick and the spares, as text only. Wait for their approval of the exact words.
-6. The art director: 3 scenes per pick, each with a different look. For each pick, one batch_create (treatment headline, prompt: the idea in one line, the approved words exactly, verifiedFactIds, rulesVersion, and ideas: the 3 scenes, each with its look). Papa makes 2 drafts per scene and no image yet. creative_render (rulesVersion) on draft 1 of each scene; draft 2 is the spare.
+6. The art director: 1 scene per pick, a different look for each pick. For each pick, one batch_create (treatment headline, prompt: the idea in one line, the approved words exactly, verifiedFactIds, rulesVersion, and ideas: the 1 scene with its look). Papa makes 2 drafts per scene and no image yet. creative_render (rulesVersion) on draft 1; draft 2 is the spare.
 7. A draft has an image only after its creative_render: read creatives_list until each draft you rendered has a mediaKey or is failed. Look at each of these with creative_media_url at full size. The critic records the defects of each with creative_record_qa (rulesVersion). For a draft with a D item, render the spare of its scene once, then wait for it, look at it and record its defects in the same way; then it stays as it is, named. When the person asks for more to choose from, render the spares.
 8. STOP. Show the drafts that have an image: one group per idea, numbered left to right, no rank, each D item named. They pick 1 draft per idea. Save each pick with creative_set_approval (approved, the reviewed mediaKey, their exact words in note). Reject the others with their words when they give them.
 9. creative_promote_final on each picked draft, then creative_render on the final (rulesVersion). Check each final at full size against its draft (shape, print, light) and record its defects. Show the finals. Save each verdict with creative_set_approval and their exact words.
