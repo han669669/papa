@@ -112,7 +112,9 @@ describe("render worker with the house recipe", () => {
         if (!bytes) throw new Error("missing");
         return { bytes, contentType: "image/png" };
       },
-      async invokePixels() {
+      async invokePixels(payload) {
+        // The label lock writes its picture: here, the scene unchanged.
+        if (payload.action === "label_lock_s3") media.set(String(payload.output_key), media.get(String(payload.key))!);
         return { ok: true, placeable: true, passes_product_lock: true };
       },
     };
@@ -120,7 +122,7 @@ describe("render worker with the house recipe", () => {
     const job1 = (await store.queueRenderJob(org.id, "user-a", draftCreative.id)) as RenderJobRecord;
     await processRenderMessage(deps, { orgId: org.id, jobId: job1.id, creativeId: draftCreative.id });
     expect(calls[0]?.prompt).toContain("One bold flat colour backdrop");
-    // Image 1 of the draft is the product photo; the raw render is kept as the scene.
+    // Image 1 of the draft is the product photo; the scene with the real label is kept as the scene.
     expect(calls[0]?.image).toBe(`data:image/png;base64,${Buffer.from([1]).toString("base64")}`);
     expect(media.get(sceneKey(draftCreative.id))).toEqual(new Uint8Array([2]));
 

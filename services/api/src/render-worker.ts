@@ -53,7 +53,7 @@ async function productName(deps: RenderWorkerDeps, orgId: string, brandId: strin
   return found?.name.replace(/\s+/g, " ").trim() || "the product in the photo";
 }
 
-/** Renders of one ad, at most, when its real label cannot be found in the scene. */
+/** Renders of one ad, at most, when its real label cannot be found or still differs after the label lock. */
 const LABEL_ATTEMPTS = 2;
 
 export async function processRenderMessage(
@@ -155,8 +155,8 @@ export async function processRenderMessage(
       }
     }
     // The model redraws small print, so the real label goes back by code (tools/label_lock.py). A scene whose
-    // label cannot be found is made once more before anyone sees it (owner, 11-12-2026: "Hide it and make it
-    // again"); if the label is still not found, the ad shows as failed with the reason.
+    // label cannot be found, or whose print or shape still differs after the lock, is made once more before anyone
+    // sees it (owner, 11-12-2026: "Hide it and make it again"); if it fails again, the ad shows as failed with the reason.
     let bytes: Uint8Array = new Uint8Array();
     let contentType = "image/png";
     let label: Record<string, unknown> = {};
@@ -175,7 +175,7 @@ export async function processRenderMessage(
         reference_key: productLockRef.mediaKey,
         output_key: labelKey,
       });
-      if (label.label !== "not_found") break;
+      if (label.label !== "not_found" && label.label !== "mismatch") break;
     }
     await deps.invokePixels({ action: "photo_finish_s3", key: labelKey, output_key: finishedKey });
 
@@ -216,6 +216,23 @@ export async function processRenderMessage(
         message: `Papa could not find the real label of "${productLockRef.label}" in this scene, so its print is not verified. Make the image again.`,
       });
     }
+    if (label.label === "none") {
+      // Too little print on the product photo to find in a scene: a plain product, or a label too small to check.
+      defects.push({
+        code: "LABEL_UNCHECKED",
+        severity: "warning",
+        message: `The photo of "${productLockRef.label}" has too little print for Papa to check its label. If it has a label, check it at full size.`,
+      });
+    }
+    if (label.label === "mismatch") {
+      const printMatch = typeof label.print_match_after === "number" ? Math.round(label.print_match_after * 100) : null;
+      const shape = typeof label.shape_change === "number" ? Math.round(label.shape_change * 1000) / 10 : null;
+      defects.push({
+        code: "LABEL_MISMATCH",
+        severity: "critical",
+        message: `The label or shape of "${productLockRef.label}" still differs from its photo after Papa put the real print back (print match ${printMatch ?? "?"}%, shape ${shape ?? "?"}%). Make the image again.`,
+      });
+    }
     if (!logoRef) {
       defects.push({ code: "LOGO_MISSING", severity: "warning", message: "No verified logo is saved for this brand, so none was placed." });
     }
@@ -244,8 +261,9 @@ export async function processRenderMessage(
     }
 
     if (record.creative.stage === "draft") {
-      // The raw scene, before the finish, the words and the logo: the final starts from it.
-      await deps.uploadMedia(sceneKey(record.creative.id), bytes, contentType);
+      // The scene with the real label, before the finish, the words and the logo: the final starts from it.
+      const locked = await deps.readMedia(labelKey);
+      await deps.uploadMedia(sceneKey(record.creative.id), locked.bytes, locked.contentType);
     }
     if (deps.deleteMedia) {
       await Promise.all([rawKey, labelKey, finishedKey].map((key) => deps.deleteMedia!(key).catch(() => {})));

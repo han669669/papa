@@ -1841,9 +1841,6 @@ class ToneMatch(Tmp):
         self.assertIn("no pixel of hue", msg)
 
 
-if __name__ == "__main__":
-    sys.exit(unittest.main())
-
 
 label_lock = load("label_lock")
 
@@ -1895,6 +1892,19 @@ class LabelLock(Tmp):
 
         self.assertGreater(corr(out, truth), corr(render, truth))
         self.assertGreater(corr(out, truth), 0.9)
+        # The check after the lock scores the new print as the real one, and the model's print lower.
+        self.assertGreaterEqual(rep["print_match_after"], label_lock.MIN_PRINT_MATCH)
+        self.assertLess(rep["print_match_before"], rep["print_match_after"])
+        self.assertLess(abs(rep["shape_change"]), label_lock.MAX_SHAPE_CHANGE)
+
+    def test_a_stretched_product_is_a_mismatch(self):
+        pack = _label_card(self.LINES)
+        pk, product = label_lock.flatten(self.save("pack.png", np.asarray(pack)))
+        wide = pack.resize((int(pack.width * 1.15), pack.height), Image.LANCZOS)
+        out, rep = label_lock.lock_label(self.scene(wide, angle=0.0, scale=0.8), pk, product)
+        self.assertIsNotNone(out)
+        self.assertEqual(rep["label"], "mismatch")
+        self.assertGreater(rep["shape_change"], label_lock.MAX_SHAPE_CHANGE)
 
     def test_a_scene_without_the_label_is_not_found(self):
         pack = _label_card(self.LINES)
@@ -1910,3 +1920,7 @@ class LabelLock(Tmp):
         out, rep = label_lock.lock_label(self.scene(pack), pk, product)
         self.assertIsNone(out)
         self.assertEqual(rep["label"], "none")
+
+
+if __name__ == "__main__":
+    sys.exit(unittest.main())

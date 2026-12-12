@@ -393,13 +393,14 @@ def _logo_png(logo_path: str, dst: str, width: int, height: int) -> float:
 
 def lock_label(src_path: str, ref_path: str, dst_path: str) -> dict[str, Any]:
     """Puts the packshot's real label print on the product in the scene (tools/label_lock.py). Always writes dst_path:
-    the scene with the real print, or the scene unchanged. label is "locked", "none" (a product with no label print)
-    or "not_found" (the label could not be found, so its print is not verified)."""
+    the scene with the real print, or the scene unchanged. label is "locked", "none" (a product with no label print),
+    "not_found" (the label could not be found, so its print is not verified) or "mismatch" (after the lock, the print
+    or the label's shape still differs from the packshot)."""
     render, _ = label_lock_tool.flatten(src_path)
     pack, product = label_lock_tool.flatten(ref_path)
     out, report = label_lock_tool.lock_label(render, pack, product)
     Image.fromarray(np.clip((render if out is None else out) + 0.5, 0, 255).astype(np.uint8)).save(dst_path, format="PNG")
-    return {"ok": True, **{k: v for k, v in report.items() if k in ("label", "inliers", "features", "print_match_before", "reason")}}
+    return {"ok": True, **{k: v for k, v in report.items() if k in ("label", "inliers", "features", "print_match_before", "print_match_after", "shape_change", "reason")}}
 
 
 def _defect(code: str, severity: str, message: str) -> dict[str, str]:
@@ -743,6 +744,7 @@ def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any
                 ref_path = os.path.join(td, "ref.img")
                 _safe_s3_download(s3, bucket, ref_key, ref_path)
                 dst = os.path.join(td, "dst.png")
+                verify_four_by_five(src)
                 res = lock_label(src, ref_path, dst)
                 s3.upload_file(dst, bucket, out_key, ExtraArgs={"ContentType": "image/png"})
                 return {**res, "key": key, "output_key": out_key}

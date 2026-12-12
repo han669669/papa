@@ -16,7 +16,9 @@ ink difference, scaled by the render's light. The print is the brand's real prin
 
 A packshot with little print (under MIN_PACK_FEATURES features) has no label to lock: the tool reports that and changes
 nothing. A packshot with print that cannot be found in the render (under MIN_INLIERS matched points, or a mapping that
-is not a plausible view of a flat label) is reported as not found: the caller marks the label unverified.
+is not a plausible view of a flat label) is reported as not found: the caller marks the label unverified. After the
+lock, the result is scored over all of the packshot's print (MIN_PRINT_MATCH) and the label's width to height is
+compared with the packshot's (MAX_SHAPE_CHANGE); a result that fails either is reported as a mismatch.
 
   python3 tools/label_lock.py --in <render> --packshot <packshot> --out <picture>
 """
@@ -26,7 +28,7 @@ import sys
 
 import cv2
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from label_transfer import ink_mask, lum, masked_blur  # noqa: E402
@@ -34,12 +36,15 @@ from label_transfer import ink_mask, lum, masked_blur  # noqa: E402
 MIN_PACK_FEATURES = 60  # fewer print features on the packshot: no label worth locking (a plain jar, a food photo)
 MIN_INLIERS = 30  # the Phase 4 drafts had 99 to 121; a wrong product or a turned label has far fewer
 RATIO = 0.75  # Lowe's ratio test
+MATCH_SIDE = 1600  # features are found on copies at most this long, so a large photo stays inside the Lambda's memory and time
+MIN_PRINT_MATCH = 0.85  # after the lock, Phase 4 drafts scored 0.93 to 0.95; their redrawn print scored 0.44 to 0.73
+MAX_SHAPE_CHANGE = 0.05  # the label's width to height against the packshot's; Phase 4 drafts were within 2.4%
 
 
 def flatten(path):
     """The picture as RGB float32, a transparent background made white (a packshot cutout)."""
     with Image.open(path) as img:
-        img = img.convert("RGBA")
+        img = ImageOps.exif_transpose(img).convert("RGBA")
         rgba = np.asarray(img, dtype=np.float32)
     a = rgba[..., 3:4] / 255.0
     return rgba[..., :3] * a + 255.0 * (1.0 - a), rgba[..., 3] > 8
@@ -117,15 +122,37 @@ def plausible(H, area_mask, shape):
     return True, q
 
 
+def _small(img, scale, interp=cv2.INTER_AREA):
+    if scale >= 1.0:
+        return img
+    return cv2.resize(img, (max(1, round(img.shape[1] * scale)), max(1, round(img.shape[0] * scale))), interpolation=interp)
+
+
+def _gray(rgb):
+    """A grey copy at most MATCH_SIDE long, and its scale (points found on it are divided by the scale)."""
+    scale = min(1.0, MATCH_SIDE / max(rgb.shape[:2]))
+    g = cv2.cvtColor(np.clip(rgb, 0, 255).astype(np.uint8), cv2.COLOR_RGB2GRAY)
+    return _small(g, scale), scale
+
+
+def detail_match(a, b, mask):
+    """How alike the fine detail of two pictures is inside mask: 1 is the same print, about 0.4 to 0.7 is redrawn print."""
+    da = (lum(a) - cv2.GaussianBlur(lum(a), (0, 0), 2.0)) * mask
+    db = (lum(b) - cv2.GaussianBlur(lum(b), (0, 0), 2.0)) * mask
+    return float((da * db).sum() / np.sqrt((da * da).sum() * (db * db).sum() + 1e-6))
+
+
 def lock_label(render, pack, product):
     """Returns (picture or None, report). The picture is None when nothing was changed."""
     area = print_area(pack, product)
     sift = cv2.SIFT_create()
-    pg = cv2.cvtColor(np.clip(pack, 0, 255).astype(np.uint8), cv2.COLOR_RGB2GRAY)
-    k1, d1 = sift.detectAndCompute(pg, area.astype(np.uint8) if area is not None else None)
-    if area is None or d1 is None or len(k1) < MIN_PACK_FEATURES:
+    if area is None:
+        return None, {"label": "none", "features": 0}
+    pg, s1 = _gray(pack)
+    k1, d1 = sift.detectAndCompute(pg, _small(area.astype(np.uint8), s1, cv2.INTER_NEAREST))
+    if d1 is None or len(k1) < MIN_PACK_FEATURES:
         return None, {"label": "none", "features": 0 if d1 is None else len(k1)}
-    rg = cv2.cvtColor(np.clip(render, 0, 255).astype(np.uint8), cv2.COLOR_RGB2GRAY)
+    rg, s2 = _gray(render)
     k2, d2 = sift.detectAndCompute(rg, None)
     if d2 is None or len(k2) < 2:
         return None, {"label": "not_found", "features": len(k1), "inliers": 0}
@@ -133,8 +160,8 @@ def lock_label(render, pack, product):
     good = [m for m, n in (p for p in pairs if len(p) == 2) if m.distance < RATIO * n.distance]
     if len(good) < MIN_INLIERS:
         return None, {"label": "not_found", "features": len(k1), "inliers": len(good)}
-    src = np.float32([k1[m.queryIdx].pt for m in good])
-    dst = np.float32([k2[m.trainIdx].pt for m in good])
+    src = np.float32([k1[m.queryIdx].pt for m in good]) / s1
+    dst = np.float32([k2[m.trainIdx].pt for m in good]) / s2
     H, inl = cv2.findHomography(src, dst, cv2.RANSAC, 4.0)
     inliers = int(inl.sum()) if inl is not None else 0
     if H is None or inliers < MIN_INLIERS:
@@ -168,13 +195,23 @@ def lock_label(render, pack, product):
     new = np.clip(cr + (placed - cp) * gain * pmark, 0, 255)
     wgt = cv2.GaussianBlur(cv2.erode(label.astype(np.float32), np.ones((3, 3), np.uint8)), (0, 0), 1.5)[..., None]
     # The render's own grain stays on the new label: the fine detail of the render's clean light is added back.
-    grain = render - np.dstack([cv2.GaussianBlur(render[..., i], (0, 0), 1.2) for i in range(3)])
+    # Only the clean light counts: the edges of the model's own print are no grain and must not stay.
+    grain = (render - np.dstack([cv2.GaussianBlur(render[..., i], (0, 0), 1.2) for i in range(3)])) * rclean[..., None]
     out = render * (1 - wgt) + np.clip(new + grain * (1 - pmark), 0, 255) * wgt
-    # How far the model's print was from the real print: the ink of the two, compared in the label.
-    a = ink_mask(render, label, sig).astype(np.float32)
-    b = printed.astype(np.float32)
-    before = float((a * b).sum() / np.sqrt((a * a).sum() * (b * b).sum() + 1e-6))
-    return out, {"label": "locked", "features": len(k1), "inliers": inliers, "print_match_before": round(before, 3),
+    # How far the model's print was from the real print, and how close it is after the lock, over all of the print.
+    # Print that the lock did not reach (a line past the label's paper) lowers the score after it.
+    full = cv2.warpPerspective(print_area(pack, product).astype(np.float32), H, (w, h), flags=cv2.INTER_LINEAR) > 0.5
+    before, after = detail_match(render, placed, full), detail_match(out, placed, full)
+    # The label's proportions against the packshot's: a squashed or stretched product shows as a changed width to height.
+    ys, xs = np.nonzero(area)
+    src_ratio = (xs.max() - xs.min() + 1) / (ys.max() - ys.min() + 1)
+    qw = (np.linalg.norm(quad[1] - quad[0]) + np.linalg.norm(quad[2] - quad[3])) / 2
+    qh = (np.linalg.norm(quad[3] - quad[0]) + np.linalg.norm(quad[2] - quad[1])) / 2
+    shape_change = float(qw / max(qh, 1.0) / src_ratio - 1.0)
+    # "mismatch": the lock ran, but the print still differs or the product is out of shape, so the draft must not pass.
+    status = "locked" if after >= MIN_PRINT_MATCH and abs(shape_change) <= MAX_SHAPE_CHANGE else "mismatch"
+    return out, {"label": status, "features": len(k1), "inliers": inliers, "print_match_before": round(before, 3),
+                 "print_match_after": round(after, 3), "shape_change": round(shape_change, 4),
                  "quad": [[round(float(x), 1), round(float(y), 1)] for x, y in quad]}
 
 
@@ -191,6 +228,9 @@ def main(argv=None):
     if out is None:
         if report["label"] == "not_found":
             sys.exit(f"the packshot's label was not found in the render: {report}")
+    if report["label"] == "mismatch":
+        Image.fromarray(np.clip(out + 0.5, 0, 255).astype(np.uint8)).save(a.out)
+        sys.exit(f"the label or the product's shape still differs from the packshot: {report}")
         Image.fromarray(np.clip(render + 0.5, 0, 255).astype(np.uint8)).save(a.out)
         return
     Image.fromarray(np.clip(out + 0.5, 0, 255).astype(np.uint8)).save(a.out)
