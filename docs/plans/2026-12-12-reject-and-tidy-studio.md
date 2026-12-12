@@ -12,6 +12,8 @@ Status: planned, 12-12-2026. Owner: Claude Code. Asked by the owner after the Ph
 
 His words: "everything has to be doable via mcp connected to client's own ai agents too." Each pull request below changes the app and the MCP tools together, and its tests prove both. Nothing in this plan is app-only.
 
+Two kinds of "client", kept apart: Papa.'s customer (the team, signed in) may reject in the app and through its own AI, because MCP signs in as a team member and keeps that person's role. The customer's own client, on a review link, never rejects: the link has no Reject button and no MCP access. A Viewer's AI cannot reject either.
+
 | In the app | Through MCP |
 |---|---|
 | Reject, with optional reason chips | `creative_set_approval` with `rejected` and `rejectKinds` (the same chips) and an optional note |
