@@ -160,7 +160,7 @@ Each step is its own pull request. The owner judges the first full run against t
 
 ### 8.4 Risks
 
-- Nano Banana 3 came out on 08-12-2026. Its price and behaviour may change; Papa reads the cost from each answer.
-- Each image carries a SynthID watermark and C2PA Content Credentials. Meta may show an "AI info" label on such ads. GPT Image 2.5 output also carries C2PA, so this is not new, but customers may ask.
-- The web app has no AI of its own, so it cannot run the idea burst or the critic. In the app, the quality depends on the customer's scene text; the full process runs from the customer's AI.
+- Nano Banana 3 came out on 08-12-2026. Its price and behaviour may change; Papa reads the cost from each answer. The owner accepts this (12-12-2026).
+- Each image carries a SynthID watermark and C2PA Content Credentials. Meta may show an "AI info" label on such ads. GPT Image 2.5 output also carries C2PA, so this is not new, but customers may ask. The owner accepts this (12-12-2026).
+- The web app has no AI of its own, so it cannot run the idea burst or the critic. In the app, the quality depends on the customer's scene text; the full process runs from the customer's AI. This is by design (owner, 12-12-2026).
 
