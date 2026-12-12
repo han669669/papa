@@ -258,6 +258,21 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(gated.error?.message ?? "").not.toMatch(/rulesVersion/);
     expect((await callTool("rules_get", { role: "boss" })).error?.message).toMatch(/role must be one of/);
 
+    // The label's printed lines: given at product_create or later with product_update, and kept as given.
+    const made = (await callTool("product_create", { brandId: brand.id, name: "Cold Brew", slug: "cold-brew", labelText: "Kopi Lab\nCold Brew" })).data as { product: { id: string; labelText: string } };
+    expect(made.product.labelText).toBe("Kopi Lab\nCold Brew");
+    const relabelled = (await callTool("product_update", { productId: made.product.id, labelText: "Kopi Lab\nCold Brew 250 ml" })).data as { product: { labelText: string } };
+    expect(relabelled.product.labelText).toBe("Kopi Lab\nCold Brew 250 ml");
+    expect((await callTool("product_update", { productId: made.product.id, labelText: "x\n".repeat(31) })).error?.message).toMatch(/30 lines/);
+    expect((await callTool("product_update", { productId: brand.id, labelText: null })).error?.message).toMatch(/Product not found/);
+    const restLabel = await app.request(`https://api.example.test/v1/orgs/${org.id}/products/${made.product.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", authorization: "Bearer owner-token" },
+      body: JSON.stringify({ labelText: null }),
+    });
+    expect(restLabel.status).toBe(200);
+    expect(((await restLabel.json()) as { product: { labelText: string | null } }).product.labelText).toBeNull();
+
     const mcpByok = await app.request("https://api.example.test/mcp", {
       method: "POST",
       headers: { "content-type": "application/json", authorization: "Bearer owner-token", "x-papa-org-id": org.id },
@@ -659,7 +674,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
           expect(req.productImage.startsWith("data:image/png;base64,")).toBe(true);
           expect(req.prompt).not.toContain("Freshly roasted.");
           // The house recipe: the product name, the brief's scene and the fixed rules.
-          expect(req.prompt).toContain("Image 1 is the exact product: Espresso");
+          expect(req.prompt).toContain("Image 1 is the product photo: Espresso");
           expect(req.prompt).toContain("warm stoneware espresso cup on linen table");
           expect(req.prompt).toContain("No words, letters or numbers anywhere in the picture");
           return { imageUrl: "https://cdn.example.test/draft.png", width: 1024, height: 1280, stage: req.stage };

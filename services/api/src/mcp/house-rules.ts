@@ -217,7 +217,7 @@ function render(sections: readonly Section[]): string {
 /** The batch flow as steps, with Papa's tools. HEADLINE is engine v2; WILD is engine v1. */
 export const FLOW = `## Flow: HEADLINE (engine v2), a set of 3 ads
 1. rules_get (this text). brands_list, products_list, visual_references_list: the product needs a verified product photo, and the brand a verified logo. When either is missing, ask the person for the file, upload it (visual_reference_create, one PUT of the file to uploadUrl, visual_reference_verify), and go on only when it is verified. Never make, redraw or alter a product photo or a logo yourself.
-2. The brand font: read the brand's site and set its Google Fonts name with brand_update, unless brands_list shows it.
+2. The brand font: read the brand's site and set its Google Fonts name with brand_update, unless brands_list shows it. The label: unless products_list shows labelText, read every line printed on the front label from the product photo and the product page, and save them in reading order, exactly as printed, with product_update. Papa quotes them to the image model.
 3. The writer: facts and research, then the idea burst (at least 8 per stage).
 4. The critic, in a fresh context: 1 tof, 1 mof, 1 bof, and 2 spares per stage.
 5. COPY REVIEW: stop. Show the person who approves the headline and subline of each pick and the spares, as text only. Wait for their approval of the exact words.
@@ -228,7 +228,7 @@ export const FLOW = `## Flow: HEADLINE (engine v2), a set of 3 ads
 10. When they approve, export_create for the batches, or share_link_create for a client review.
 
 ## Flow: WILD (engine v1), 3 concepts
-1. As HEADLINE steps 1 and 2 (no font needed: there are no words).
+1. As HEADLINE steps 1 and 2 (no font needed: there are no words; the label lines are needed).
 2. The writer: 6 to 10 concepts (WI).
 3. The critic, in a fresh context: the 3 strongest. No copy review.
 4. One batch_create (treatment wild, prompt: the set in one line, rulesVersion, and ideas: the 3 concepts, each with its look). Papa makes 2 drafts per concept and no image yet. creative_render (rulesVersion) on draft 1 of each concept; draft 2 is the spare. For a failed draft, render the spare once.

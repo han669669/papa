@@ -8,6 +8,7 @@ import {
   UpdateCampaignInputSchema,
   CreateBrandInputSchema,
   UpdateBrandInputSchema,
+  UpdateProductInputSchema,
   CreateExportInputSchema,
   CreateProductInputSchema,
   CreateShareLinkInputSchema,
@@ -99,6 +100,9 @@ export interface McpContext {
   production?: ProductionDeps;
 }
 
+const LABEL_TEXT_HELP =
+  "Every line printed on the front label, in reading order, one line each, exactly as printed (spelling, case, accents, symbols such as % and +). Read it from the product photo and the product page. Papa quotes these lines in the render prompt so the model copies the print exactly.";
+
 const MCP_TOOLS = [
   {
     name: "workspace_ping",
@@ -165,8 +169,19 @@ const MCP_TOOLS = [
         slug: { type: "string" },
         productUrl: { type: "string" },
         summary: { type: "string" },
+        labelText: { type: "string", description: LABEL_TEXT_HELP },
       },
       required: ["brandId", "name", "slug"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "product_update",
+    description: `Set the words printed on the product's front label. ${LABEL_TEXT_HELP} null clears them.`,
+    inputSchema: {
+      type: "object",
+      properties: { productId: { type: "string" }, labelText: { type: ["string", "null"] } },
+      required: ["productId", "labelText"],
       additionalProperties: false,
     },
   },
@@ -768,6 +783,16 @@ export async function handleMcpMessage(
       if (!parsed.success) return toolError(id, "invalid_arguments", issueText(parsed.error.issues[0]));
       const product = await ctx.store.createProduct(ctx.orgId, ctx.actorSub, parsed.data);
       if (!product) return toolError(id, "invalid_arguments", "Brand not found in active organisation.");
+      return textResult(id, { product });
+    }
+    if (name === "product_update") {
+      if (isReadOnly) return toolError(id, "forbidden", "Agent grant is read-only.");
+      const productId = typeof args.productId === "string" ? args.productId : "";
+      if (!UUID_RE.test(productId)) return toolError(id, "invalid_arguments", "productId must be a valid UUID.");
+      const parsed = UpdateProductInputSchema.safeParse({ labelText: args.labelText });
+      if (!parsed.success) return toolError(id, "invalid_arguments", issueText(parsed.error.issues[0]));
+      const product = await ctx.store.updateProduct(ctx.orgId, ctx.actorSub, productId, parsed.data);
+      if (!product) return toolError(id, "invalid_arguments", "Product not found.");
       return textResult(id, { product });
     }
     if (name === "brand_facts_list") {
