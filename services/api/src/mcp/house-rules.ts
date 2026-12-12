@@ -171,7 +171,7 @@ const SECTIONS: readonly Section[] = [
       "Papa builds every render prompt from its house recipe: the product, the look, the light, the room for the words and the fixed rules. Your batch prompt gives only the scene (HEADLINE) or the concept (WILD), in one or two plain sentences. Never put the approved words in it: Papa removes them.",
       "Name the product's real state and surface, and the scale relations, in the scene. Short scenes beat long lists of rules.",
       "Pick the look per ad (batch_create look): warm_studio, colour_block, real_surface, phone_photo or top_down. A different look for each ad of a set.",
-      "A final is the approved draft's exact image and checks, copied with no new render or charge. A draft that needs a repair is drafted again, with a simpler scene when it needs more than one.",
+      "A final is the approved draft's exact image and checks, copied with no new render or charge. A draft with a D item gets the spare of its scene once (flow step 7); when the spare fails too, both stay as they are, named, and the next round uses a simpler scene.",
     ],
   },
   {
