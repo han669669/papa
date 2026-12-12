@@ -321,6 +321,21 @@ class TestPixelsHandler(unittest.TestCase):
         )
         self.assertEqual(bad["error"], "refused")
 
+    def test_lock_label_always_writes_the_scene(self) -> None:
+        # A product photo with no print: nothing to lock, the scene is written unchanged and reported as "none".
+        with tempfile.TemporaryDirectory() as td:
+            src, ref, dst = (os.path.join(td, n) for n in ("src.png", "ref.png", "dst.png"))
+            Image.new("RGB", (400, 500), (210, 200, 190)).save(src)
+            plain = Image.new("RGBA", (200, 300), (0, 0, 0, 0))
+            plain.paste((230, 230, 230, 255), (40, 20, 160, 280))
+            plain.save(ref)
+            res = handler.lock_label(src, ref, dst)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["label"], "none")
+            with Image.open(dst) as out, Image.open(src) as orig:
+                self.assertEqual(out.size, orig.size)
+                self.assertEqual(out.convert("RGB").tobytes(), orig.convert("RGB").tobytes())
+
     def test_safe_s3_download_rejects_oversized(self) -> None:
         class FakeS3:
             def head_object(self, **_kwargs):

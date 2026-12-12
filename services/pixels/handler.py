@@ -339,6 +339,7 @@ if TOOLS_DIR not in sys.path:
     sys.path.insert(0, TOOLS_DIR)
 import headline as headline_tool  # noqa: E402
 import photo_finish as photo_finish_tool  # noqa: E402
+import label_lock as label_lock_tool  # noqa: E402
 
 # House layout (creative-playbook 7.6): the logo centred at the top, the words in the plain band under it, in the
 # display style the owner approved (capitals, heavy weight, tight leading, a bold subline).
@@ -388,6 +389,18 @@ def _logo_png(logo_path: str, dst: str, width: int, height: int) -> float:
     logo.save(dst, format="PNG")
     by_height = LOGO_MAX_HEIGHT * height * logo.width / max(1, logo.height) / width
     return round(min(LOGO_MAX_WIDTH, by_height), 4)
+
+
+def lock_label(src_path: str, ref_path: str, dst_path: str) -> dict[str, Any]:
+    """Puts the packshot's real label print on the product in the scene (tools/label_lock.py). Always writes dst_path:
+    the scene with the real print, or the scene unchanged. label is "locked", "none" (a product with no label print),
+    "not_found" (the label could not be found, so its print is not verified) or "mismatch" (after the lock, the print
+    or the label's shape still differs from the packshot)."""
+    render, _ = label_lock_tool.flatten(src_path)
+    pack, product = label_lock_tool.flatten(ref_path)
+    out, report = label_lock_tool.lock_label(render, pack, product)
+    Image.fromarray(np.clip((render if out is None else out) + 0.5, 0, 255).astype(np.uint8)).save(dst_path, format="PNG")
+    return {"ok": True, **{k: v for k, v in report.items() if k in ("label", "inliers", "features", "print_match_before", "print_match_after", "shape_change", "reason")}}
 
 
 def _defect(code: str, severity: str, message: str) -> dict[str, str]:
@@ -689,6 +702,7 @@ def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any
         "verify_reference_s3",
         "check_product_lock_s3",
         "compose_s3",
+        "label_lock_s3",
     ):
         import boto3
 
@@ -722,6 +736,18 @@ def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any
                 _safe_s3_download(s3, bucket, ref_key, ref_path)
                 res = check_product_lock_proportions(src, ref_path)
                 return {**res, "key": key, "reference_key": ref_key}
+
+            if action == "label_lock_s3":
+                ref_key, out_key = event.get("reference_key"), event.get("output_key")
+                if not is_opaque_key(ref_key) or not is_opaque_key(out_key):
+                    raise Refused("Invalid opaque reference_key or output_key.")
+                ref_path = os.path.join(td, "ref.img")
+                _safe_s3_download(s3, bucket, ref_key, ref_path)
+                dst = os.path.join(td, "dst.png")
+                verify_four_by_five(src)
+                res = lock_label(src, ref_path, dst)
+                s3.upload_file(dst, bucket, out_key, ExtraArgs={"ContentType": "image/png"})
+                return {**res, "key": key, "output_key": out_key}
 
             if action == "check_headline_contrast":
                 raw_rgb = event.get("text_rgb")
