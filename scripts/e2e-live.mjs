@@ -2430,8 +2430,8 @@ try {
       expect(exp.status === 409, `export with no final image -> ${exp.status}`);
     });
 
-    await afterDraft("make: the final renders at 1536 x 1920", async () => {
-      // The final starts from the draft's scene, so a clean draft is what makes it pass. One render, no retry.
+    await afterDraft("make: the final keeps the draft's image at 1817 x 2272", async () => {
+      // The picked draft is the final (owner, 12-12-2026): the final copies the draft's image and checks, with no new render.
       const final = await renderOnce(finalId);
       expect(final.mediaKey, `no final image; state ${final.productionState}`);
       expect(final.qaStatus !== "fail", `the final failed Papa's own checks: ${JSON.stringify(final.qaDefects ?? null).slice(0, 400)}`);
@@ -2439,7 +2439,7 @@ try {
       expect(media.json.expiresInSeconds === 60, `a browser's image link lasts ${media.json.expiresInSeconds} seconds`);
       const bytes = Buffer.from(await (await fetch(media.json.url)).arrayBuffer());
       const [w, h] = [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
-      expect(w === 1536 && h === 1920, `final is ${w}x${h}`);
+      expect(w === 1817 && h === 2272, `final is ${w}x${h}`);
       writeFileSync("e2e-live-final.png", bytes);
     });
 
@@ -2648,7 +2648,7 @@ try {
       const media = await tool("creative_media_url", { creativeId: other.id });
       expect(media.data?.mediaKey === made.mediaKey, "the link names another image");
       const bytes = Buffer.from(await (await fetch(media.data.url)).arrayBuffer());
-      expect(bytes.readUInt32BE(16) === 1024 && bytes.readUInt32BE(20) === 1280, "the draft is not 1024 x 1280");
+      expect(bytes.readUInt32BE(16) === 1817 && bytes.readUInt32BE(20) === 2272, "the draft is not 1817 x 2272");
     });
 
     await step("mcp: a full client uploads a logo, and a file that is not an image is rejected", async () => {

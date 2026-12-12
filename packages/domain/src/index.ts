@@ -39,9 +39,13 @@ export type QaStatus = z.infer<typeof QaStatusSchema>;
 export const ProviderNameSchema = z.enum(["parallel", "fal"]);
 export type ProviderName = z.infer<typeof ProviderNameSchema>;
 
+/**
+ * Nano Banana 3 at 2K, 4:5 (owner, 12-12-2026). A draft is made at full quality, and the picked draft is the final:
+ * the final keeps the draft's image, so both have the same size.
+ */
 export const OUTPUT_TARGETS = {
-  draft: { width: 1024, height: 1280, aspectRatio: "4:5" },
-  final: { width: 1536, height: 1920, aspectRatio: "4:5" },
+  draft: { width: 1817, height: 2272, aspectRatio: "4:5" },
+  final: { width: 1817, height: 2272, aspectRatio: "4:5" },
 } as const;
 
 export const SlugSchema = z

@@ -9,8 +9,6 @@ interface LookSpec {
   native: boolean;
   /** Backdrop, light and camera in one sentence (§7.2). */
   scene: string;
-  /** The natural texture the final keeps (§7.1 prompt 2). */
-  texture: string;
 }
 
 export const LOOKS: Record<Look, LookSpec> = {
@@ -18,29 +16,24 @@ export const LOOKS: Record<Look, LookSpec> = {
     native: false,
     scene:
       "A seamless warm cream sweep, soft window light from the left with soft window shadows, the camera at eye level, the product a little right of centre",
-    texture: "fine grain on a studio sweep",
   },
   colour_block: {
     native: false,
     scene:
       "One bold flat colour backdrop that suits the pack, hard direct light with one crisp shadow, the camera slightly above, the product centred low",
-    texture: "fine grain on a flat colour backdrop",
   },
   real_surface: {
     native: false,
     scene:
       "A real material from the buyer's day, such as a stone counter or a wooden desk, morning daylight, a three-quarter view from above",
-    texture: "the real grain of the surface",
   },
   phone_photo: {
     native: true,
     scene: "An ordinary real place, mixed indoor light, the camera at handheld phone height and slightly tilted",
-    texture: "slight phone grain",
   },
   top_down: {
     native: false,
     scene: "One plain surface, even soft light, the camera straight down",
-    texture: "fine grain on a plain surface",
   },
 };
 
@@ -142,22 +135,12 @@ export function buildDraftPrompt(input: DraftInput): string {
   ].join("\n\n");
 }
 
-/** §7.1 prompt 2. Image 1 is the chosen draft's scene (before words and logo). The final keeps it and improves only the finish. */
-export function buildFinalPrompt(input: { treatment: Treatment; look: Look | null | undefined }): string {
-  const look = lookOf(input.look);
-  const wild = input.treatment === "wild";
-  return [
-    "Recreate image 1 as a high-quality final ad. Keep everything in image 1 the same: composition, camera, light, every object, the product, its label and the product's own print exactly. " +
-      `Do not add any word, letter or number. Keep the top band${wild ? "" : " and the upper part of the picture"} plain and even, with nothing in it: the words and the logo are set in code after this render.`,
-    "Keep the light, the shadows and the backdrop exactly as in image 1. " +
-      `Improve only the finish: crisp clean letter edges on the product's print, real material reflections and the natural texture of this look (${look.texture}). ` +
-      "No glare, streak or reflection across any letter." +
-      // WI7: a wild final is a light touch. A "more perfect" final read as AI.
-      (wild ? " Do not make the product, the food or the extras more perfect than in image 1." : ""),
-    "A real photograph, calm and minimal, no glossy AI look.",
-    wild ? RENDER_SUFFIX_WILD : RENDER_SUFFIX,
-  ].join("\n\n");
-}
-
-/** Where the chosen draft's scene is kept, so its final can start from it. One object per creative, replaced on each render. */
-export const sceneKey = (creativeId: string) => `obj/${creativeId}.png`;
+/**
+ * The fixed house rule for every image, sent to the model as its system instruction (Nano Banana 3 prompting
+ * guide, Google, 08-12-2026). The brief's own prompt then only describes the scene.
+ */
+export const RENDER_SYSTEM_PROMPT =
+  "You make photographs for static 4:5 paid-social product ads. The product in every image is the real product from the reference photo: " +
+  "copy its shape, proportions, materials, colours and every printed word exactly, and never invent, move or respell any text on it. " +
+  "Add no other text, letters, numbers, logos or watermarks anywhere in the picture. " +
+  "The picture must look like a real camera photograph, never a 3D render or an illustration.";

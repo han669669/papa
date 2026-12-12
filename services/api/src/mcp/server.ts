@@ -249,7 +249,7 @@ const MCP_TOOLS = [
   {
     name: "batch_create",
     description:
-      "Create a brief and its 1024x1280 4:5 drafts: 2 for each of 1, 3 or 5 ideas (2, 6 or 10 drafts). With no ideas, draftCount 2, 6 or 10 drafts from the prompt (2 when you send none). No image is made yet and nothing is charged: call creative_render for each draft you want, about US$0.02 each on the workspace's fal.ai key. treatment wild is image only; treatment headline places the exact headline and subline by code.",
+      "Create a brief and its 1817x2272 4:5 drafts: 2 for each of 1, 3 or 5 ideas (2, 6 or 10 drafts). With no ideas, draftCount 2, 6 or 10 drafts from the prompt (2 when you send none). No image is made yet and nothing is charged: call creative_render for each draft you want, about US$0.07 each on the workspace's fal.ai key. treatment wild is image only; treatment headline places the exact headline and subline by code.",
     inputSchema: {
       type: "object",
       properties: {
@@ -368,7 +368,7 @@ const MCP_TOOLS = [
   },
   {
     name: "creative_promote_final",
-    description: "Promote an approved, QA-passing 4:5 draft creative to a 1536x1920 final creative. Each draft has its own final (sourceDraftId, sourceRound). One final per approved image of a draft: after creative_refine and a new approval, promote again for a new final; the earlier final stays but is no longer shown on review links or put in export packs: only the newest final of a draft is, once it is rendered and approved. An image that has a final cannot be rendered again (final_made); change it with creative_refine.",
+    description: "Promote an approved, QA-passing 4:5 draft creative to a final creative. The final keeps the draft's exact image and checks: its creative_render makes no new image and costs nothing. Each draft has its own final (sourceDraftId, sourceRound). One final per approved image of a draft: after creative_refine and a new approval, promote again for a new final; the earlier final stays but is no longer shown on review links or put in export packs: only the newest final of a draft is, once it is rendered and approved. An image that has a final cannot be rendered again (final_made); change it with creative_refine.",
     inputSchema: {
       type: "object",
       properties: { creativeId: { type: "string" } },
