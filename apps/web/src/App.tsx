@@ -425,6 +425,9 @@ export function App() {
   const pendingMediaKeysRef = useRef<Record<string, { url: string; mediaKey: string }>>({});
   // When each image link was handed out. A link lasts 60 seconds; one that fails after that is asked for again.
   const mediaIssuedAtRef = useRef<Record<string, number>>({});
+  // Each image is kept in the page as a local copy (a blob: link), so "Open image in new tab" works for as long as
+  // the page is open (owner, 11-12-2026); a link from the server lasts 60 seconds. Keyed by "current:" or "previous:".
+  const localImagesRef = useRef<Record<string, string>>({});
   // Images that are getting a new link now. The contact sheet and the open ad can report one failure twice.
   const mediaRefreshingRef = useRef<Set<string>>(new Set());
   const [showNewDraft, setShowNewDraft] = useState(false);
@@ -1072,6 +1075,7 @@ export function App() {
       // Until the new image is drawn, there is none to decide on.
       delete shownMediaKeysRef.current[c.id];
       delete pendingMediaKeysRef.current[c.id];
+      keepLocal(`current:${c.id}`, "");
       setMediaUrls((prev) => {
         const next = { ...prev };
         delete next[c.id];
@@ -1126,13 +1130,43 @@ export function App() {
     try {
       const res = await new PapaApiClient(liveConfig.apiUrl, accessToken).getCreativeMedia(activeOrgId, creativeId, "previous");
       if (authSessionRef.current !== sid) return false;
-      mediaIssuedAtRef.current[res.url] = Date.now();
-      setPreviousUrls((prev) => ({ ...prev, [creativeId]: res.url }));
+      const shown = await localCopy(res.url);
+      if (authSessionRef.current !== sid) {
+        if (shown.startsWith("blob:")) URL.revokeObjectURL(shown);
+        return false;
+      }
+      keepLocal(`previous:${creativeId}`, shown);
+      mediaIssuedAtRef.current[shown] = Date.now();
+      setPreviousUrls((prev) => ({ ...prev, [creativeId]: shown }));
       return true;
     } catch {
       if (authSessionRef.current === sid) setAuthStatusNote("Couldn't load the earlier image. Try again.");
       return false;
     }
+  }
+
+  /** A local copy of the image behind a server link, or the server link itself when the copy cannot be made. */
+  async function localCopy(url: string): Promise<string> {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) return url;
+      return URL.createObjectURL(await res.blob());
+    } catch {
+      return url;
+    }
+  }
+
+  /** Keeps url as the image of slot, and frees the local copy it replaces. */
+  function keepLocal(slot: string, url: string) {
+    const old = localImagesRef.current[slot];
+    if (old && old !== url) URL.revokeObjectURL(old);
+    if (url.startsWith("blob:")) localImagesRef.current[slot] = url;
+    else delete localImagesRef.current[slot];
+  }
+
+  function dropLocalImages() {
+    for (const url of Object.values(localImagesRef.current)) URL.revokeObjectURL(url);
+    localImagesRef.current = {};
   }
 
   /** True when the link that failed had run out, so a new one is worth asking for. */
@@ -1211,6 +1245,7 @@ export function App() {
     setShareViewOnly(false);
     setLightboxCreativeId(null);
     setMediaUrls({});
+    dropLocalImages();
     gridMediaAskedRef.current.clear();
     setAuthStatusNote(null);
     if (liveConfig) endCognitoSession(liveConfig);
@@ -2104,6 +2139,9 @@ export function App() {
     closeAsk();
     if (!liveConfig || !accessToken || !activeOrgId) return;
     void loadChangeRequests(creativeId);
+    // The contact sheet may already hold a local copy: it never runs out, so use it.
+    const local = localImagesRef.current[`current:${creativeId}`];
+    if (local && mediaUrls[creativeId] === local && !brokenMedia[creativeId]) return;
     await loadMedia(creativeId);
   }
 
@@ -2115,6 +2153,12 @@ export function App() {
       const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
       const res = await api.getCreativeMedia(activeOrgId, creativeId);
       if (authSessionRef.current !== sid) return false;
+      const shown = await localCopy(res.url);
+      if (authSessionRef.current !== sid) {
+        if (shown.startsWith("blob:")) URL.revokeObjectURL(shown);
+        return false;
+      }
+      keepLocal(`current:${creativeId}`, shown);
       setBrokenMedia((prev) => {
         if (!prev[creativeId]) return prev;
         const next = { ...prev };
@@ -2123,9 +2167,9 @@ export function App() {
       });
       // The key counts as seen only when the browser has drawn this image (see onLoad).
       delete shownMediaKeysRef.current[creativeId];
-      pendingMediaKeysRef.current[creativeId] = { url: res.url, mediaKey: res.mediaKey };
-      mediaIssuedAtRef.current[res.url] = Date.now();
-      setMediaUrls((prev) => ({ ...prev, [creativeId]: res.url }));
+      pendingMediaKeysRef.current[creativeId] = { url: shown, mediaKey: res.mediaKey };
+      mediaIssuedAtRef.current[shown] = Date.now();
+      setMediaUrls((prev) => ({ ...prev, [creativeId]: shown }));
       return true;
     } catch {
       if (authSessionRef.current !== sid) return false;
