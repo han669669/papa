@@ -291,7 +291,7 @@ const MCP_TOOLS = [
   },
   {
     name: "creatives_list",
-    description: "List draft and final 4:5 creatives with separate production, QA, and approval states.",
+    description: "List draft and final 4:5 creatives with separate production, QA, and approval states. approvalState rejected means a person turned the draft down; approvalNote holds their reason when they gave one. Do not offer a rejected draft again.",
     inputSchema: {
       type: "object",
       properties: { batchId: { type: "string" } },

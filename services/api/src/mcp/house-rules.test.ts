@@ -27,6 +27,14 @@ describe("house rules", () => {
     expect(all).toContain("## Flow: WILD");
   });
 
+  it("tells every role that a rejected draft is a person's no, with its reason, and is not offered again", () => {
+    for (const role of RULE_ROLES) {
+      const { rules } = houseRules(role);
+      expect(rules).toContain("A draft whose approvalState is rejected was turned down by a person");
+      expect(rules).toContain("A client on a review link never sees a rejected draft.");
+    }
+  });
+
   it("names only tools the Papa MCP server has", () => {
     const named = new Set(all.match(/\b[a-z]+_[a-z_]+\b/g));
     const tools = ["rules_get", "brands_list", "brand_update", "products_list", "brand_facts_list", "brand_fact_add", "batch_create", "creatives_list", "creative_record_qa", "creative_set_approval", "creative_promote_final", "creative_render", "creative_refine", "creative_media_url", "export_create", "research_search", "share_link_create", "visual_references_list", "visual_reference_create", "visual_reference_verify"];

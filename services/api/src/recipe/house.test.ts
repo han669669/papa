@@ -141,3 +141,28 @@ describe("render worker with the house recipe", () => {
     expect(media.get(sceneKey(draftCreative.id))).toEqual(new Uint8Array([2]));
   });
 });
+
+describe("client review link", () => {
+  it("never shows a client a draft the team rejected", async () => {
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const org = await store.createOrg("user-a", "a@example.test", { name: "Tenant A", slug: "tenant-a" });
+    const brand = await store.createBrand(org.id, "user-a", { name: "Oaty", slug: "oaty" });
+    const product = (await store.createProduct(org.id, "user-a", { brandId: brand.id, name: "Oat bar", slug: "oat-bar", summary: "" }))!;
+    const { batch } = (await store.createBatch(org.id, "user-a", {
+      brandId: brand.id,
+      productId: product.id,
+      treatment: "wild",
+      title: "Giant bar",
+      prompt: "A giant oat bar",
+      look: "colour_block",
+      verifiedFactIds: [],
+      draftCount: 2,
+    })) as CreatedBatch;
+    const [kept, turnedDown] = await store.listCreatives(org.id, batch.id);
+    const rejected = await store.setCreativeApproval(org.id, "user-a", turnedDown!.id, { approvalState: "rejected", note: "Looks AI-made." });
+    expect(rejected).toBeTruthy();
+    const link = (await store.createShareLink(org.id, "user-a", { batchId: batch.id, label: "Client", canApprove: true, expiresInHours: 72 }))!;
+    const view = (await store.getPublicShareView(link.rawToken))!;
+    expect(view.creatives.map((c) => c.id)).toEqual([kept!.id]);
+  });
+});

@@ -438,6 +438,11 @@ type FinalSource = { stage: string; sourceDraftId: string | null; sourceRound: n
  * The list without the earlier finals of a draft: where a draft has several finals, only the one of its
  * newest round stays. Drafts, and a final with no known draft, stay.
  */
+/** What a client on a review link sees: never a draft the team rejected, and only the newest final of each draft. */
+export function forClientReview<T extends FinalSource & { approvalState: string }>(list: T[]): T[] {
+  return withoutEarlierFinals(list).filter((c) => c.approvalState !== "rejected");
+}
+
 export function withoutEarlierFinals<T extends FinalSource>(list: T[]): T[] {
   return list.filter(
     (c) =>
@@ -2434,8 +2439,8 @@ export class MemoryPapaStore implements PapaStore {
     if (!share) return null;
     const batch = this.batches.find((b) => b.orgId === share.orgId && b.id === share.batchId);
     if (!batch) return null;
-    // A client sees the newest final of each draft, not the ones before it.
-    const items = withoutEarlierFinals(this.creativesList.filter((c) => c.orgId === share.orgId && c.batchId === batch.id))
+    // A client sees the newest final of each draft, not the ones before it, and no draft the team rejected.
+    const items = forClientReview(this.creativesList.filter((c) => c.orgId === share.orgId && c.batchId === batch.id))
       .map((c) => ({
         id: c.id,
         stage: c.stage,
@@ -5428,8 +5433,8 @@ export class PgPapaStore implements PapaStore {
           headline: batch.headline,
           subline: batch.subline,
         },
-        // A client sees the newest final of each draft, not the ones before it.
-        creatives: withoutEarlierFinals(items).map((c) => ({
+        // A client sees the newest final of each draft, not the ones before it, and no draft the team rejected.
+        creatives: forClientReview(items).map((c) => ({
           id: c.id,
           stage: c.stage as CreativeStage,
           treatment: c.treatment as Treatment,

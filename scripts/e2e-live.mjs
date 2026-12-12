@@ -1938,6 +1938,23 @@ try {
   // Asks the API function for the daily removal, as the schedule does. Set by the step that proves the schedule.
   let removal;
 
+  // No image is needed: a decision is saved on a draft that has none yet.
+  await step("review: a draft the team rejected, with its reason, is left off the client link", async () => {
+    const brief = await post("/batches", { brandId, productId, campaignId, treatment: "wild", title: "E2E rejected draft", prompt: "A dark glass bottle of cold brew coffee on wet black stone." });
+    expect(brief.status === 201, `brief -> ${brief.status}`);
+    const [turnedDown, ...others] = brief.json.drafts;
+    expect(others.length > 0, `the brief has ${brief.json.drafts.length} drafts`);
+    const no = await post(`/creatives/${turnedDown.id}/approval`, { approvalState: "rejected", note: "E2E: looks AI-made." });
+    expect(no.status === 200 && no.json.creative?.approvalState === "rejected", `reject -> ${no.status}`);
+    const listed = (await get(`/creatives?batchId=${brief.json.batch.id}`)).json.creatives.find((c) => c.id === turnedDown.id);
+    expect(listed?.approvalState === "rejected" && listed.approvalNote === "E2E: looks AI-made.", "the list does not say rejected with its reason");
+    const share = await post("/shares", { batchId: brief.json.batch.id, label: "E2E rejected draft", canApprove: false });
+    expect(share.status === 201, `share -> ${share.status}`);
+    const seen = JSON.parse(await (await fetch(`${API}${share.json.reviewPath}`)).text()).creatives.map((c) => c.id);
+    expect(!seen.includes(turnedDown.id) && others.every((d) => seen.includes(d.id)), `the client link shows ${seen.length} ads, the rejected one ${seen.includes(turnedDown.id) ? "among them" : "not"}`);
+    expect((await post(`/shares/${share.json.share.id}/revoke`)).status === 200, "the link did not switch off");
+  });
+
   await step("delete: a deleted workspace closes for the web, an AI app and a review link, an Owner restores it, and one closed for 31 days is removed for good; its plan ends with the paid month, carries on after a restore, and ends at once on the removal", async () => {
     const brief = await post("/batches", { brandId, productId, campaignId, treatment: "wild", title: "E2E deleted workspace", prompt: "A bottle on wet black stone" });
     expect(brief.status === 201, `brief -> ${brief.status}`);
