@@ -8,6 +8,22 @@ Status: planned, 12-12-2026. Owner: Claude Code. Asked by the owner after the Ph
 - A reason is optional: Reject is one tap. Reason chips show after it and can be skipped. Undo shows for a few seconds.
 - The Studio opens on what waits for a person. Rejected drafts, failed checks and empty spare slots go behind their own filters, never in the main list. A brief where every draft is decided folds up as "Done".
 
+## Rule: every step works from the customer's own AI (owner, 12-12-2026)
+
+His words: "everything has to be doable via mcp connected to client's own ai agents too." Each pull request below changes the app and the MCP tools together, and its tests prove both. Nothing in this plan is app-only.
+
+| In the app | Through MCP |
+|---|---|
+| Reject, with optional reason chips | `creative_set_approval` with `rejected` and `rejectKinds` (the same chips) and an optional note |
+| Undo, and "Move back to review" | `creative_set_approval` with `pending` on a rejected draft |
+| See why a draft was rejected | `creatives_list` returns the state, the chips, the note and who decided |
+| The Studio filters (To review, Approved, Finals, Rejected, Failed check, All) | `creatives_list` takes `filter` with the same values, and `review` (default for an AI: only what waits for a person) |
+| A brief folded as "Done" | `batches_list` returns the counts per state, so an AI can say "Done: 2 approved, 4 rejected" |
+| The "New" mark | `creatives_list` takes `since` (a time), so an AI shows only what is new since its last look |
+| The refusals (a draft with a final, a draft still being made, a Viewer) | The same refusals, with the same plain reason |
+
+The house rules (`rules_get`) tell an AI to show a person each draft and to save that person's own decision; an AI never rejects or approves on its own judgement.
+
 ## Facts today (read from the code on `main`, 12-12-2026)
 
 | Fact | Where |
