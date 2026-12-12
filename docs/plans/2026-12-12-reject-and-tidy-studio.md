@@ -1,6 +1,6 @@
 # Reject a draft, and a tidy Studio
 
-Status: planned, 12-12-2026. Owner: Claude Code. Asked by the owner after the Phase 4 review: "should there be a straight reject button or a way to reject a draft? our workspace feels pretty cluttered".
+Status: planned, 12-12-2026. Author: Claude Code. Asked by the owner after the Phase 4 review: "should there be a straight reject button or a way to reject a draft? our workspace feels pretty cluttered".
 
 ## Owner decisions (12-12-2026)
 
@@ -44,7 +44,7 @@ The house rules (`rules_get`) tell an AI to show a person each draft and to save
 - Card badge "Rejected" (grey), the panel says "Rejected", with the note if there is one.
 - The client page, share links and exports leave a rejected draft out.
 - The AI tools say `rejected` plainly in `creatives_list`, and the house rules say: do not make a rejected idea again without a new reason; read its note.
-- Proof: unit tests on the badge and the share and export filters; the live test rejects a draft and checks the share page.
+- Proof: unit tests on the badge and the share and export filters; MCP tests that `creatives_list` returns `rejected` with its note and that `rules_get` holds the new rule; the live test rejects a draft through MCP and checks the share page.
 
 ### PR B: the Reject button
 
@@ -70,7 +70,7 @@ The house rules (`rules_get`) tell an AI to show a person each draft and to save
 | Reject a draft that is still being made | Not offered until the image is there. |
 | A remake of a rejected draft | The new image starts as "To review"; the old reason stays in its history. |
 | All drafts of an idea are rejected | The folded row offers "Make a new draft", which runs the normal render and its checks. |
-| Two people decide at once | The server already refuses a decision on an image the person did not see (`reviewedMediaKey`); the same holds for Reject. |
+| Two people decide at once | Today the server refuses only an approval of an image the person did not see (`reviewedMediaKey`). PR B adds the same guard, in the same transaction, to Reject and to Move back to review, in the app and through MCP. |
 | Viewer role | Sees Rejected, cannot reject or undo. |
 | Client link | Never shows a rejected draft, and has no Reject button. |
 | Export and share | Approved finals only, as today; a rejected draft can never get in. |
