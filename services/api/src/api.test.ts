@@ -1472,7 +1472,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
           return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
         },
         async invokePixels(payload) {
-          if (payload.action === "label_lock_s3") return { ok: true, label: "mismatch", print_match_after: 0.71, shape_change: 0.012 };
+          if (payload.action === "label_lock_s3") return { ok: true, label: "mismatch", print_match_after: 0.71, worst_tile: 0.62, shape_change: 0.012 };
           if (payload.action === "check_product_lock_s3") return { ok: true, passes_product_lock: true };
           return { ok: true, placeable: true };
         },
@@ -1485,6 +1485,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const mismatchDefect = mismatch?.qaDefects.find((d) => d.code === "LABEL_MISMATCH");
     expect(mismatchDefect?.severity).toBe("critical");
     expect(mismatchDefect?.message).toContain("print match 71%");
+    expect(mismatchDefect?.message).toContain("weakest part 62%");
 
     // A first try that took too long gets no second render: the worker must finish inside its time.
     labelRenders = 0;

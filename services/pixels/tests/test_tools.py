@@ -1897,6 +1897,45 @@ class LabelLock(Tmp):
         self.assertLess(rep["print_match_before"], rep["print_match_after"])
         self.assertLess(abs(rep["shape_change"]), label_lock.MAX_SHAPE_CHANGE)
 
+    def test_a_wide_band_comes_back_whole(self):
+        # Phase 4 v2 (12-12-2026): The Ordinary's silver band came out with a gap in its middle, and the score over the
+        # whole label still passed. A band is as dark as its own surroundings, so it is found by its sharp edges.
+        def banded(gap):
+            card = _label_card(self.LINES)
+            from PIL import ImageDraw, ImageFont
+            fonts = os.path.join(os.path.dirname(HERE), "fonts")
+            font = ImageFont.truetype(os.path.join(fonts, sorted(f for f in os.listdir(fonts) if f.endswith(".ttf"))[0]), 22)
+            ImageDraw.Draw(card).text((140, 610), "Batch 4417 Lot 22", font=font, fill=(30, 30, 30, 255))  # print below the band
+            px = card.load()
+            for x in range(120, 481):
+                if gap and 200 <= x <= 400:
+                    continue
+                shade = int(190 + 25 * (1 - abs(x - 300) / 180))  # a silver gradient: lighter in the middle
+                for y in range(580, 596):
+                    px[x, y] = (shade, shade, shade, 255)
+            return card
+
+        pack = banded(gap=False)
+        pk, product = label_lock.flatten(self.save("pack.png", np.asarray(pack)))
+        render = self.scene(banded(gap=True))
+        out, rep = label_lock.lock_label(render, pk, product)
+        self.assertEqual(rep["label"], "locked")
+        self.assertGreaterEqual(rep["worst_tile"], label_lock.MIN_TILE_MATCH)
+        truth = self.scene(pack)
+        gap = np.abs(truth - render).mean(2) > 15  # where the render's band was missing
+        self.assertGreater(gap.sum(), 500)
+        # The band is back: the new label is far nearer the true band there than the render was.
+        self.assertLess(np.abs(out - truth).mean(2)[gap].mean(), 0.35 * np.abs(render - truth).mean(2)[gap].mean())
+        # The tile score sees the gap that the average over the label missed, and passes the band once it is whole.
+        card = np.abs(truth - self.scene(Image.new("RGBA", pack.size, (0, 0, 0, 0)))).mean(2) > 3
+        xs = np.nonzero(card)[1]
+        sigma = (xs.max() - xs.min()) / 10  # as lock_label: a tenth of the label's width in the scene
+        self.assertLess(label_lock.worst_tile(render, truth, card, sigma)[0], label_lock.MIN_TILE_MATCH)
+        self.assertGreaterEqual(label_lock.worst_tile(out, truth, card, sigma)[0], label_lock.MIN_TILE_MATCH)
+        self.assertEqual(len(rep["worst_tile_at"]), 2)
+        # With no tile of print to compare, the score fails.
+        self.assertEqual(label_lock.worst_tile(out, truth, np.zeros_like(card), sigma), (0.0, None))
+
     def test_a_stretched_product_is_a_mismatch(self):
         pack = _label_card(self.LINES)
         pk, product = label_lock.flatten(self.save("pack.png", np.asarray(pack)))

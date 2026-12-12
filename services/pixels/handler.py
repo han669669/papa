@@ -301,7 +301,10 @@ def _balance(draw: ImageDraw.ImageDraw, words: list[str], font: ImageFont.FreeTy
     return best
 
 
-def _fit(draw: ImageDraw.ImageDraw, text: str, size: int, min_size: int, weight: int, max_width: int, max_lines: int):
+def _fit(draw: ImageDraw.ImageDraw, text: str, size: int, min_size: int, weight: int, max_width: int, max_lines: int,
+         strict: bool = False):
+    """Fonts down to min_size. A subline may run past max_lines at the smallest size; a strict fit (the headline) is
+    refused there, so the pre-check does not pass words that the house compose then cannot set."""
     while True:
         font = _font(size, weight)
         lines = _wrap(draw, text, font, max_width)
@@ -309,6 +312,8 @@ def _fit(draw: ImageDraw.ImageDraw, text: str, size: int, min_size: int, weight:
         if (len(lines) <= max_lines and widest <= max_width) or size <= min_size:
             if widest > max_width:
                 raise Refused("Copy contains a word that does not fit the ad width.")
+            if strict and len(lines) > max_lines:
+                raise Refused(f"Copy needs more than {max_lines} lines at the smallest size.")
             return font, lines
         size = max(min_size, int(size * 0.92))
 
@@ -348,6 +353,10 @@ HOUSE_AREA = "0.07,0.15,0.93,0.42"
 # shorter band that ends above it, before they are refused.
 HOUSE_AREAS = (HOUSE_AREA, "0.07,0.15,0.93,0.33")
 LOGO_TOP = 0.045
+# The smallest headline, x the picture height (owner's bar, 12-12-2026, Phase 4 v2): window shadows on a wall read as an
+# object near the top, the words area shrank, and the headline came out about 1% high, unreadable on a phone. The house
+# headline is 6% to 9% high; under 5% the words do not fit, and a person makes the scene again.
+MIN_HEAD = 0.05
 LOGO_MAX_WIDTH = 0.25
 LOGO_MAX_HEIGHT = 0.07
 INKS = ("191B19", "FBFAF7")
@@ -400,7 +409,7 @@ def lock_label(src_path: str, ref_path: str, dst_path: str) -> dict[str, Any]:
     pack, product = label_lock_tool.flatten(ref_path)
     out, report = label_lock_tool.lock_label(render, pack, product)
     Image.fromarray(np.clip((render if out is None else out) + 0.5, 0, 255).astype(np.uint8)).save(dst_path, format="PNG")
-    return {"ok": True, **{k: v for k, v in report.items() if k in ("label", "inliers", "features", "print_match_before", "print_match_after", "shape_change", "reason")}}
+    return {"ok": True, **{k: v for k, v in report.items() if k in ("label", "inliers", "features", "print_match_before", "print_match_after", "worst_tile", "worst_tile_at", "shape_change", "reason")}}
 
 
 def _defect(code: str, severity: str, message: str) -> dict[str, str]:
@@ -494,7 +503,7 @@ def house_compose(
             result["defects"].append(font_note)
         base = ["--in", src_path, "--out", dst_path, "--font", head_font, "--sub-font", sub_font,
                 "--cache", os.path.join(td, "fonts"), "--headline", headline, "--wght", "800", "--sub-wght", "600",
-                "--case", "upper", "--leading", "1.0", "--align", "center"]
+                "--case", "upper", "--leading", "1.0", "--align", "center", "--min-head", str(MIN_HEAD)]
         if subline:
             base += ["--subline", subline]
         areas = list(HOUSE_AREAS)
@@ -518,9 +527,10 @@ def house_compose(
         # No placement passed: show the scene with no words, and block the final.
         with Image.open(src_path, formats=FORMATS) as scene:
             scene.convert("RGB").save(dst_path, format="PNG")
-        words = next((r for r in reasons if "logo" not in r), reasons[0])
+        # A headline under MIN_HEAD in the last area is the real reason, not the product top in the first area.
+        words = next((r for r in reasons if "min-head" in r), next((r for r in reasons if "logo" not in r), reasons[0]))
         code = ("COPY_LOW_CONTRAST" if "hard to read" in words else "COPY_ON_EDGE" if "edge runs" in words
-                else "COPY_DOES_NOT_FIT" if "do not fit" in words else "COPY_ON_PRODUCT" if "product top" in words
+                else "COPY_DOES_NOT_FIT" if "do not fit" in words or "min-head" in words else "COPY_ON_PRODUCT" if "product top" in words
                 else "COPY_NOT_PLACED")
         result.update({"copy_exact": False})
         result["defects"].append(_defect(code, "critical", f"The headline could not be set: {words}"))
@@ -571,7 +581,7 @@ def compose_ad(
     if headline:
         draw = ImageDraw.Draw(canvas)
         max_width = width - 2 * margin
-        h_font, h_lines = _fit(draw, headline.strip(), int(width * 0.088), int(width * 0.05), 600, max_width, 3)
+        h_font, h_lines = _fit(draw, headline.strip(), int(width * 0.088), max(int(width * 0.05), int(height * MIN_HEAD)), 600, max_width, 3, strict=True)
         s_font, s_lines = (None, [])
         if subline:
             s_font, s_lines = _fit(draw, subline.strip(), int(width * 0.038), int(width * 0.028), 400, max_width, 2)
