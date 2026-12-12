@@ -229,8 +229,8 @@ function isSpareDraft(c: Pick<RefinedCreative, "draftNumber" | "ideaIndex">): bo
   return (c.draftNumber - 1) % DRAFTS_PER_IDEA === DRAFTS_PER_IDEA - 1;
 }
 
-/** What one draft costs on fal.ai, in US dollars. The pricing page gives the same figure. */
-const DRAFT_COST_USD = 0.02;
+/** What one draft costs on fal.ai, in US dollars: Nano Banana 3 at 2K (fal.ai answered US$0.066 to 0.071 on test images, 12-12-2026). A final costs nothing more. */
+const DRAFT_COST_USD = 0.07;
 const DRAFT_COUNT = { focused: 2, standard: 6, expanded: 10 } as const;
 
 /** The refinement fields of an ad as the workspace holds them. */
@@ -2518,8 +2518,8 @@ export function App() {
           }
         : readyForFinal[0]
           ? {
-              title: `${plural(readyForFinal.length, "approved draft is", "approved drafts are")} ready to make full size`,
-              body: "A final is the 1536 × 1920 file you hand over.",
+              title: `${plural(readyForFinal.length, "approved draft is", "approved drafts are")} ready to make final`,
+              body: "A final is the approved draft, kept as the file you hand over.",
               action: "Make the final",
               go: () => void handleOpenLightbox(readyForFinal[0]!.id),
             }
@@ -2919,15 +2919,16 @@ export function App() {
                   const previewUrl =
                     !brokenMedia[item.id] && item.hasImage !== false ? mediaUrls[item.id] : undefined;
                   const noImage = isLiveConnected && item.stage === "draft" && item.hasImage === false;
+                  // A person's no comes first: a rejected draft says so, with or without an image.
                   const statusInfo =
-                    noImage && item.qaStatus !== "fail"
+                    item.stage === "draft" && item.approvalState === "rejected"
+                      ? { label: "Rejected", color: "gray" as const }
+                      : noImage && item.qaStatus !== "fail"
                       ? { label: item.spare ? "Spare" : "No image", color: "gray" as const }
                       : item.stage === "final"
                       ? isEarlierFinal(item)
                         ? { label: "Earlier final", color: "amber" as const }
                         : { label: "Final ready", color: "green" as const }
-                      : item.approvalState === "rejected"
-                        ? { label: "Rejected", color: "gray" as const }
                       : item.qaStatus === "fail"
                         ? { label: "Failed check", color: "red" as const }
                         : item.approvalState === "approved"
@@ -4736,7 +4737,7 @@ export function App() {
                             </p>
                           )}
                           <Button variant="primary" size="default" className="w-full" disabled={!canFinal} onClick={() => void handlePromoteFinal(c)}>
-                            Make final (1536 × 1920)
+                            Make final
                           </Button>
                           <Button variant="ghost" size="default" className="w-full" onClick={() => setAskingFor(c.id)}>
                             Ask for changes instead

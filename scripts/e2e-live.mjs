@@ -1950,9 +1950,13 @@ try {
     expect(listed?.approvalState === "rejected" && listed.approvalNote === "E2E: looks AI-made.", "the list does not say rejected with its reason");
     const share = await post("/shares", { batchId: brief.json.batch.id, label: "E2E rejected draft", canApprove: false });
     expect(share.status === 201, `share -> ${share.status}`);
-    const seen = JSON.parse(await (await fetch(`${API}${share.json.reviewPath}`)).text()).creatives.map((c) => c.id);
-    expect(!seen.includes(turnedDown.id) && others.every((d) => seen.includes(d.id)), `the client link shows ${seen.length} ads, the rejected one ${seen.includes(turnedDown.id) ? "among them" : "not"}`);
-    expect((await post(`/shares/${share.json.share.id}/revoke`)).status === 200, "the link did not switch off");
+    try {
+      const seen = JSON.parse(await (await fetch(`${API}${share.json.reviewPath}`)).text()).creatives.map((c) => c.id);
+      expect(!seen.includes(turnedDown.id) && others.every((d) => seen.includes(d.id)), `the client link shows ${seen.length} ads, the rejected one ${seen.includes(turnedDown.id) ? "among them" : "not"}`);
+    } finally {
+      // The link is switched off even when a check above fails, so no test link stays open.
+      expect((await post(`/shares/${share.json.share.id}/revoke`)).status === 200, "the link did not switch off");
+    }
   });
 
   await step("delete: a deleted workspace closes for the web, an AI app and a review link, an Owner restores it, and one closed for 31 days is removed for good; its plan ends with the paid month, carries on after a restore, and ends at once on the removal", async () => {
@@ -2404,7 +2408,8 @@ try {
       const img = await fetch(media.json.url);
       const bytes = Buffer.from(await img.arrayBuffer());
       const [w, h] = [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
-      expect(img.ok && w * 5 === h * 4, `image ${img.status} ${w}x${h}`);
+      // 4:5 within one pixel: fal's 2K 4:5 size is 1817 x 2272, which is not exactly 4:5.
+      expect(img.ok && Math.abs(w * 5 - h * 4) <= 5, `image ${img.status} ${w}x${h}`);
       writeFileSync("e2e-live-draft.png", bytes);
       const codes = (draft.qaDefects ?? []).map((d) => d.code);
       expect(!codes.includes("COPY_MISMATCH"), "the copy on the ad is not the copy in the brief");
@@ -2447,8 +2452,8 @@ try {
       expect(exp.status === 409, `export with no final image -> ${exp.status}`);
     });
 
-    await afterDraft("make: the final renders at 1536 x 1920", async () => {
-      // The final starts from the draft's scene, so a clean draft is what makes it pass. One render, no retry.
+    await afterDraft("make: the final keeps the draft's image at 1817 x 2272", async () => {
+      // The picked draft is the final (owner, 12-12-2026): the final copies the draft's image and checks, with no new render.
       const final = await renderOnce(finalId);
       expect(final.mediaKey, `no final image; state ${final.productionState}`);
       expect(final.qaStatus !== "fail", `the final failed Papa's own checks: ${JSON.stringify(final.qaDefects ?? null).slice(0, 400)}`);
@@ -2456,7 +2461,9 @@ try {
       expect(media.json.expiresInSeconds === 60, `a browser's image link lasts ${media.json.expiresInSeconds} seconds`);
       const bytes = Buffer.from(await (await fetch(media.json.url)).arrayBuffer());
       const [w, h] = [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
-      expect(w === 1536 && h === 1920, `final is ${w}x${h}`);
+      expect(w === 1817 && h === 2272, `final is ${w}x${h}`);
+      // The same bytes as the approved draft: a second render of the same size would not pass.
+      expect(bytes.equals(readFileSync("e2e-live-draft.png")), "the final is not the approved draft's image");
       writeFileSync("e2e-live-final.png", bytes);
     });
 
@@ -2665,7 +2672,7 @@ try {
       const media = await tool("creative_media_url", { creativeId: other.id });
       expect(media.data?.mediaKey === made.mediaKey, "the link names another image");
       const bytes = Buffer.from(await (await fetch(media.data.url)).arrayBuffer());
-      expect(bytes.readUInt32BE(16) === 1024 && bytes.readUInt32BE(20) === 1280, "the draft is not 1024 x 1280");
+      expect(bytes.readUInt32BE(16) === 1817 && bytes.readUInt32BE(20) === 2272, "the draft is not 1817 x 2272");
     });
 
     await step("mcp: a full client uploads a logo, and a file that is not an image is rejected", async () => {

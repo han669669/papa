@@ -434,15 +434,15 @@ export interface CreativeRecord {
 
 type FinalSource = { stage: string; sourceDraftId: string | null; sourceRound: number | null };
 
-/**
- * The list without the earlier finals of a draft: where a draft has several finals, only the one of its
- * newest round stays. Drafts, and a final with no known draft, stay.
- */
 /** What a client on a review link sees: never a draft the team rejected, and only the newest final of each draft. */
 export function forClientReview<T extends FinalSource & { approvalState: string }>(list: T[]): T[] {
   return withoutEarlierFinals(list).filter((c) => c.approvalState !== "rejected");
 }
 
+/**
+ * The list without the earlier finals of a draft: where a draft has several finals, only the one of its
+ * newest round stays. Drafts, and a final with no known draft, stay.
+ */
 export function withoutEarlierFinals<T extends FinalSource>(list: T[]): T[] {
   return list.filter(
     (c) =>
@@ -2493,7 +2493,8 @@ export class MemoryPapaStore implements PapaStore {
     const creative = this.creativesList.find(
       (c) => c.orgId === share.orgId && c.batchId === share.batchId && c.id === creativeId,
     );
-    if (!creative || !creative.mediaKey || creative.qaStatus !== "pass") return null;
+    // A draft the team rejected is not on the link, so a client cannot decide on it either.
+    if (!creative || !creative.mediaKey || creative.qaStatus !== "pass" || creative.approvalState === "rejected") return null;
     if (creative.mediaKey !== input.reviewedMediaKey) return "stale";
     if (renderIsRunning(creative.productionState, creative.updatedAt)) return "stale";
     creative.approvalState = input.approvalState;
@@ -5481,6 +5482,8 @@ export class PgPapaStore implements PapaStore {
         eq(creatives.id, creativeId),
         eq(creatives.qaStatus, "pass"),
         sql`${creatives.mediaKey} IS NOT NULL`,
+        // A draft the team rejected is not on the link, so a client cannot decide on it either.
+        sql`${creatives.approvalState} <> 'rejected'`,
       );
       const [updated] = await tx
         .update(creatives)
