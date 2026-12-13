@@ -2994,6 +2994,8 @@ try {
         throw err;
       }
     };
+    // Production has sign-up closed until launch, so no account never confirmed can be made there.
+    if (STACK.includes("Prod")) return;
     // The sign-up form's own call, with no rights: the account waits for a code that is never typed.
     const fresh = simulated("e2e-unconfirmed");
     aws("cognito-idp", "sign-up", "--client-id", outputs.WebClientId, "--username", fresh, "--password", `E2e-${randomBytes(12).toString("base64url")}9aA`);

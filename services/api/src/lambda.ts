@@ -307,7 +307,7 @@ export const handler: typeof http = async (event, context) => {
     const only = (event as { only?: unknown }).only;
     if (only !== undefined && (typeof only !== "string" || only.length === 0 || only.length > 320)) throw new Error("The account to remove is not a name.");
     const count = await removeUnconfirmedAccounts({ accounts: createCognitoUnconfirmedAccounts({ region, userPoolId }), only });
-    console.log(`unconfirmed_accounts removed ${count.removed} failed ${count.failed} left ${count.left}`);
+    console.log(`unconfirmed_accounts removed ${count.removed} failed ${count.failed} left ${count.left}${count.more ? " and more" : ""}`);
     // A fault reaches the function's alarm. The next day tries again.
     if (count.failed) throw new Error(`${count.failed} account(s) never confirmed could not be removed.`);
     return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;

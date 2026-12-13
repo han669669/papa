@@ -3,7 +3,7 @@
 Read this after `AGENTS.md`. It is the one place that says where Papa. stands: every agent and every person who joins reads it first. Dates are day-month-year.
 
 Last update: 13-12-2026.
-Last update: 13-12-2026.
+
 ## How to keep this file
 
 - Update it in the same pull request as your change. A change with no line here is not finished.
@@ -393,7 +393,7 @@ Buying media. Publishing to ad accounts. Claims invented by Papa. A generic imag
 - Sign-up (billing step 10a, 13-12-2026). In review, not live.
   - Production is closed: `signUpOpen: false` on `PapaProdStack` in `infra/bin/app.ts` turns off Cognito's own sign-up (`selfSignUpEnabled`), so the sign-in page offers no new account and the sign-up call is refused. a11-dev stays open. A person invited to a workspace on production cannot make an account either; until launch the owner makes each production account with `aws cognito-idp admin-create-user`. Set it to true in the pull request that opens paid plans, with `PAID_PLANS_OPEN`. Not verified: no production stack exists yet, so this is proved only by reading the synthesised template (`AllowAdminCreateUserOnly` is true for production and false for a11-dev).
   - Once a day (`UnconfirmedAccountsSchedule`, both stages) the API function gets `{ "removeUnconfirmed": true }` and deletes each Cognito account that is still `UNCONFIRMED` 7 days after it was made (`services/api/src/auth/unconfirmed.ts`). It reads the state again just before each delete, goes on after a delete that fails, stops after 18 seconds and takes the rest the next day. An account with no date is kept. Such an account never signed in, so it has no workspace and no rows in the database.
-  - It logs counts only, never a name or an address: `unconfirmed_accounts removed 2 failed 0 left 0`. A delete that failed makes the run end with a fault, which reaches the function's alarm.
+  - It logs counts only, never a name or an address: `unconfirmed_accounts removed 2 failed 0 left 0`, with "and more" at the end when the time ran out before every page was read (`left` counts only the page it stopped on). A delete that failed makes the run end with a fault, which reaches the function's alarm.
   - By hand, for one account: `{ "removeUnconfirmed": true, "only": "<address>" }` removes it at once if it is unconfirmed, whatever its age; a confirmed account is never removed. The live test uses this.
   - Not built: the bot check on the sign-up form (step 10b).
 - The emails about a plan by date (billing step 9b, 11-12-2026). Merged and deployed to a11-dev (PR #155); the live test after it passed 62 of 62 without images on 11-12-2026 and read both emails in the real mailbox.

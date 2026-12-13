@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { isUnconfirmedRemovalEvent, removeUnconfirmedAccounts, UNCONFIRMED_KEEP_MS, type UnconfirmedAccounts } from "./unconfirmed.js";
 
 const NOW = Date.parse("2026-12-11T00:00:00Z");
@@ -41,7 +41,7 @@ describe("the removal of accounts never confirmed", () => {
       { username: "no-date" },
       { username: "edge", days: 7 },
     ]);
-    expect(await removeUnconfirmedAccounts({ accounts: p.accounts, now: () => NOW })).toEqual({ removed: 2, failed: 0, left: 0 });
+    expect(await removeUnconfirmedAccounts({ accounts: p.accounts, now: () => NOW })).toEqual({ removed: 2, failed: 0, left: 0, more: false });
     expect(p.removed.sort()).toEqual(["edge", "old"]);
     expect(UNCONFIRMED_KEEP_MS).toBe(7 * DAY);
   });
@@ -62,14 +62,21 @@ describe("the removal of accounts never confirmed", () => {
         return page;
       },
     };
-    expect(await removeUnconfirmedAccounts({ accounts, now: () => NOW })).toEqual({ removed: 0, failed: 0, left: 0 });
+    expect(await removeUnconfirmedAccounts({ accounts, now: () => NOW })).toEqual({ removed: 0, failed: 0, left: 0, more: false });
     expect(p.removed).toEqual([]);
   });
 
   it("goes on after an account it could not remove, and counts it", async () => {
     const p = pool([{ username: "stuck", days: 9 }, { username: "fine", days: 9 }]);
     p.failing.add("stuck");
-    expect(await removeUnconfirmedAccounts({ accounts: p.accounts, now: () => NOW })).toEqual({ removed: 1, failed: 1, left: 0 });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await removeUnconfirmedAccounts({ accounts: p.accounts, now: () => NOW })).toEqual({ removed: 1, failed: 1, left: 0, more: false });
+      // The account's name is an email address: the log has the fault's name only.
+      expect(logged.mock.calls).toEqual([["unconfirmed_account_failed Error"]]);
+    } finally {
+      logged.mockRestore();
+    }
     expect(p.removed).toEqual(["fine"]);
   });
 
@@ -77,7 +84,15 @@ describe("the removal of accounts never confirmed", () => {
     const p = pool([{ username: "a", days: 9 }, { username: "b", days: 9 }], 5);
     let clock = NOW;
     const count = await removeUnconfirmedAccounts({ accounts: p.accounts, budgetMs: 25, now: () => (clock += 10) });
-    expect(count).toEqual({ removed: 1, failed: 0, left: 1 });
+    expect(count).toEqual({ removed: 1, failed: 0, left: 1, more: false });
+  });
+
+  it("reads no further page once the time is up, even when a page has nothing due", async () => {
+    const p = pool([{ username: "a", days: 1 }, { username: "b", days: 1 }, { username: "c", days: 9 }], 2);
+    let clock = NOW;
+    const count = await removeUnconfirmedAccounts({ accounts: p.accounts, budgetMs: 15, now: () => (clock += 10) });
+    expect(count).toEqual({ removed: 0, failed: 0, left: 0, more: true });
+    expect(p.removed).toEqual([]);
   });
 
   it("removes one named account at once, only when it is not confirmed", async () => {

@@ -32,10 +32,11 @@ export async function removeUnconfirmedAccounts(deps: {
   only?: string;
   now?: () => number;
   budgetMs?: number;
-}): Promise<{ removed: number; failed: number; left: number }> {
+}): Promise<{ removed: number; failed: number; left: number; more: boolean }> {
   const now = deps.now ?? Date.now;
   const until = now() + (deps.budgetMs ?? UNCONFIRMED_BUDGET_MS);
-  const count = { removed: 0, failed: 0, left: 0 };
+  // `left` counts the accounts due on the page where the time ran out; `more` says that pages after it were not read.
+  const count = { removed: 0, failed: 0, left: 0, more: false };
   const remove = async (username: string) => {
     try {
       if (!(await deps.accounts.stillUnconfirmed(username))) return;
@@ -58,13 +59,18 @@ export async function removeUnconfirmedAccounts(deps: {
     const due = page.accounts.filter((account) => account.createdAt && account.createdAt.getTime() <= before);
     for (const [index, account] of due.entries()) {
       if (now() >= until) {
-        // What is left of this page; the pages after it are not counted.
-        count.left += due.length - index;
+        count.left = due.length - index;
+        count.more = Boolean(page.next);
         return count;
       }
       await remove(account.username);
     }
     next = page.next;
+    // A page with nothing due costs time too: no further page is read once the time is up.
+    if (next && now() >= until) {
+      count.more = true;
+      return count;
+    }
   } while (next);
   return count;
 }
