@@ -55,6 +55,16 @@ async function productText(deps: RenderWorkerDeps, orgId: string, brandId: strin
 
 /** Renders made for one draft at most: the first, and one more when Papa reads wrong words on its label. */
 const LABEL_ATTEMPTS = 2;
+/**
+ * A render at fal.ai can take up to 150 s and the worker has 240 s in all. A second render for a wrong label starts
+ * only when the first one finished within this time, so the finish, the words and the checks still fit.
+ */
+export const SECOND_RENDER_BEFORE_MS = 90_000;
+
+/** Whether a wrong label may be rendered once more, measured from the first render's start. */
+export function mayRenderAgain(startedAt: number, now: number): boolean {
+  return now - startedAt <= SECOND_RENDER_BEFORE_MS;
+}
 
 /** Words of the label read result, cut to the normalised letters Papa compares (tools/label_read.py). */
 function wordPairs(value: unknown): string {
@@ -70,11 +80,16 @@ function wordPairs(value: unknown): string {
  * Wrong words after the second render are critical. A label Papa could not read in full, or could not check,
  * is a warning: a person checks it at full size.
  */
-export function labelDefects(labelText: string | null, label: Record<string, unknown> | null, photoLabel: string): QaDefect[] {
-  return labelVerdict(labelText, label, photoLabel).map((d) => ({ ...d, message: d.message.slice(0, 300) }));
+export function labelDefects(
+  labelText: string | null,
+  label: Record<string, unknown> | null,
+  photoLabel: string,
+  renders: number = LABEL_ATTEMPTS,
+): QaDefect[] {
+  return labelVerdict(labelText, label, photoLabel, renders).map((d) => ({ ...d, message: d.message.slice(0, 300) }));
 }
 
-function labelVerdict(labelText: string | null, label: Record<string, unknown> | null, photoLabel: string): QaDefect[] {
+function labelVerdict(labelText: string | null, label: Record<string, unknown> | null, photoLabel: string, renders: number): QaDefect[] {
   const byEye = `Check every word on "${photoLabel}" against its photo at full size.`;
   if (!labelText) {
     return [{ code: "LABEL_UNCHECKED", severity: "warning", message: `No label words are saved on this product, so Papa could not read the label. ${byEye}` }];
@@ -93,7 +108,7 @@ function labelVerdict(labelText: string | null, label: Record<string, unknown> |
         {
           code: "LABEL_TEXT_MISMATCH",
           severity: "critical",
-          message: `The label has wrong words after ${LABEL_ATTEMPTS} renders${pairs ? `: Papa read ${pairs}` : ""}.`,
+          message: `The label has wrong words after ${renders === 1 ? "1 render (no time for a second)" : `${renders} renders`}${pairs ? `: Papa read ${pairs}` : ""}.`,
         },
       ];
     }
@@ -212,7 +227,10 @@ export async function processRenderMessage(
     // The model draws the product from the photo; Papa never pastes or repairs it (owner, 12-12-2026). Papa reads the
     // label's words by code. A label with wrong words is made once more, then fails (owner: "Hide it and make it again").
     let label: Record<string, unknown> | null = null;
+    let renders = 0;
+    const rendersStarted = Date.now();
     for (let attempt = 1; attempt <= LABEL_ATTEMPTS; attempt += 1) {
+      renders = attempt;
       const rendered = await deps.falClient.renderFourByFive(falKey, {
         prompt,
         systemPrompt: RENDER_SYSTEM_PROMPT,
@@ -226,6 +244,7 @@ export async function processRenderMessage(
       if (!product.labelText) break;
       label = await deps.invokePixels({ action: "read_label_s3", key: finishedKey, label_text: product.labelText });
       if (label.verdict !== "mismatch") break;
+      if (!mayRenderAgain(rendersStarted, Date.now())) break;
     }
 
     // Copy and logo are placed by code. The model never draws them.
@@ -258,7 +277,7 @@ export async function processRenderMessage(
     if (isHeadline && composed.copy_exact !== true && !defects.some((d) => d.severity === "critical")) {
       defects.push({ code: "COPY_MISMATCH", severity: "critical", message: "The text on the ad does not match your words." });
     }
-    defects.push(...labelDefects(product.labelText, label, productLockRef.label));
+    defects.push(...labelDefects(product.labelText, label, productLockRef.label, renders));
     if (!logoRef) {
       defects.push({ code: "LOGO_MISSING", severity: "warning", message: "No verified logo is saved for this brand, so none was placed." });
     }

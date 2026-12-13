@@ -69,6 +69,27 @@ class WordRules(unittest.TestCase):
     def test_nothing_read_is_not_found(self):
         self.assertEqual(label_read.score({"hello", "world"}, LABEL)["verdict"], "not_found")
 
+    def test_french_ligatures_become_plain_letters(self):
+        self.assertEqual(label_read.norm("cœur"), "coeur")
+        self.assertEqual(label_read.norm("Æther"), "aether")
+        self.assertIn("coeur", label_read.label_words("Crème au cœur fondant"))
+
+    def test_a_failed_tesseract_read_raises_not_an_empty_scene(self):
+        failed = subprocess.CompletedProcess(["tesseract"], 1, stdout="", stderr="boom")
+        original = label_read.subprocess.run
+        label_read.subprocess.run = lambda *a, **k: failed
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    label_read._ocr(Image.new("L", (40, 40), 255), 11, td, label_read.time.monotonic() + 10)
+        finally:
+            label_read.subprocess.run = original
+
+    def test_no_time_left_raises_a_timeout(self):
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                label_read._ocr(Image.new("L", (40, 40), 255), 11, td, label_read.time.monotonic())
+
     def test_too_few_words_cannot_be_checked(self):
         self.assertEqual(label_read.read_label("/no/such/file.png", "Oat\nbar")["verdict"], "too_few")
 

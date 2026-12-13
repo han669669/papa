@@ -1,11 +1,12 @@
 FROM public.ecr.aws/lambda/python:3.13
 
 # Tesseract reads the label's words back (tools/label_read.py). It comes from Amazon Linux's SPAL repository, with its
-# English and French language data. The build fails when the engine or a language is missing.
+# English and French language data. The engine is pinned to 5.5.1, the version the check was measured on; the build
+# fails on another version, or when a language is missing.
 RUN dnf install -y spal-release \
- && dnf install -y tesseract tesseract-langpack-eng tesseract-langpack-fra \
+ && dnf install -y tesseract-5.5.1 tesseract-langpack-eng tesseract-langpack-fra \
  && dnf clean all \
- && tesseract --version \
+ && tesseract --version 2>&1 | grep -q "^tesseract 5\.5\.1" \
  && tesseract --list-langs | grep -qx eng \
  && tesseract --list-langs | grep -qx fra
 

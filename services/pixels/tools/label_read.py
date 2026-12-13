@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 import unicodedata
 
 from PIL import Image, ImageOps
@@ -32,11 +33,16 @@ MAX_LINES = 30
 # Pairs of characters that Tesseract confuses on small print. Folded before two words are compared.
 FOLD = str.maketrans({"e": "c", "0": "o"})
 TESSERACT_TIMEOUT_S = 20
+# One time limit for all reads of one draft, well inside the pixel Lambda's limit. A slow read gives up and the
+# draft is marked LABEL_UNCHECKED instead of timing out the render.
+OCR_BUDGET_S = 30
+# Letters that NFKD does not split into plain ones: French ligatures and the German sharp s.
+LIGATURES = str.maketrans({"œ": "oe", "Œ": "OE", "æ": "ae", "Æ": "AE", "ß": "ss"})
 
 
 def norm(word: str) -> str:
     """Lower case, no accents, letters, digits and % only."""
-    plain = unicodedata.normalize("NFKD", word).encode("ascii", "ignore").decode().lower()
+    plain = unicodedata.normalize("NFKD", word.translate(LIGATURES)).encode("ascii", "ignore").decode().lower()
     return re.sub(r"[^a-z0-9%]", "", plain)
 
 
@@ -115,6 +121,8 @@ def score(read_words: set[str], label_text: str) -> dict:
         else:
             missing.append(w)
     share = len(found) / len(wanted_list)
+    # A difference at the end of a word alone is a weak sign (a cut last letter). It counts towards a mismatch only
+    # with other signs: with fewer than 60% of the words read, or with 3 or more differences in all.
     if not found and not respelled and not at_end:
         verdict = "not_found"
     elif len(respelled) >= 2 or ((respelled or at_end) and share < LOW_SHARE) or len(respelled) + len(at_end) >= 3:
@@ -133,19 +141,26 @@ def score(read_words: set[str], label_text: str) -> dict:
     }
 
 
-def _ocr(image: Image.Image, psm: int, td: str) -> list[tuple[str, int, int, int, int]]:
-    """Words with their boxes: (word, left, top, width, height)."""
+def _ocr(image: Image.Image, psm: int, td: str, deadline: float) -> list[tuple[str, int, int, int, int]]:
+    """Words with their boxes: (word, left, top, width, height). A failed or late read raises SubprocessError."""
+    left = deadline - time.monotonic()
+    if left < 1:
+        raise subprocess.TimeoutExpired("tesseract", OCR_BUDGET_S)
     path = os.path.join(td, f"ocr-{psm}-{image.width}.png")
     image.save(path)
     env = {**os.environ, "OMP_THREAD_LIMIT": "1"}
-    out = subprocess.run(
+    done = subprocess.run(
         ["tesseract", path, "-", "-l", "eng+fra", "--psm", str(psm), "tsv"],
         capture_output=True,
         text=True,
-        timeout=TESSERACT_TIMEOUT_S,
+        timeout=min(TESSERACT_TIMEOUT_S, left),
         env=env,
         check=False,
-    ).stdout
+    )
+    # A failed read is not an empty scene: the caller marks the draft unchecked, never "label not found".
+    if done.returncode != 0:
+        raise subprocess.CalledProcessError(done.returncode, "tesseract")
+    out = done.stdout
     rows = []
     for line in out.splitlines()[1:]:
         parts = line.split("\t")
@@ -160,8 +175,9 @@ def read_words(path: str, label_text: str) -> set[str]:
     """Reads the scene once to find the label, then reads that part again, larger, in two layouts."""
     wanted = set(label_words(label_text))
     image = ImageOps.exif_transpose(Image.open(path)).convert("L")
+    deadline = time.monotonic() + OCR_BUDGET_S
     with tempfile.TemporaryDirectory() as td:
-        rows = _ocr(image, 11, td)
+        rows = _ocr(image, 11, td, deadline)
         words = {r[0] for r in rows}
         anchors = [r for r in rows if r[0] in wanted]
         if anchors:
@@ -175,7 +191,7 @@ def read_words(path: str, label_text: str) -> set[str]:
             scale = max(1, min(4, 1400 // max(crop.width, 1)))
             crop = ImageOps.autocontrast(crop.resize((crop.width * scale, crop.height * scale), Image.LANCZOS))
             for psm in (6, 11):
-                words |= {r[0] for r in _ocr(crop, psm, td)}
+                words |= {r[0] for r in _ocr(crop, psm, td, deadline)}
     return words
 
 
