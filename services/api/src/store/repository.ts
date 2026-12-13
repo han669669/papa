@@ -437,14 +437,20 @@ export interface CreativeRecord {
 
 type FinalSource = { stage: string; sourceDraftId: string | null; sourceRound: number | null };
 
-/**
- * The list without the earlier finals of a draft: where a draft has several finals, only the one of its
- * newest round stays. Drafts, and a final with no known draft, stay.
- */
+/** What a client on a review link sees: never a draft the team rejected, and only the newest final of each draft. */
+export function forClientReview<T extends FinalSource & { approvalState: string }>(list: T[]): T[] {
+  return withoutEarlierFinals(list).filter((c) => c.approvalState !== "rejected");
+}
+
 /** How many printed lines a label text holds. The audit keeps the count, not the customer's words. */
 export function labelLineCount(text: string | null): number {
   return text ? text.split(/\r?\n/).filter((l) => l.trim()).length : 0;
 }
+
+/**
+ * The list without the earlier finals of a draft: where a draft has several finals, only the one of its
+ * newest round stays. Drafts, and a final with no known draft, stay.
+ */
 
 export function withoutEarlierFinals<T extends FinalSource>(list: T[]): T[] {
   return list.filter(
@@ -1701,7 +1707,7 @@ export class MemoryPapaStore implements PapaStore {
     };
     this.products.push(rec);
     this.enqueueOutbox(orgId, "product", rec.id, "upsert", productSearchPayload(rec));
-    this.logAudit(orgId, "product.create", "product", rec.id, "ok", { actorSub, brandId: input.brandId });
+    this.logAudit(orgId, "product.create", "product", rec.id, "ok", { actorSub, brandId: input.brandId, labelLines: labelLineCount(rec.labelText) });
     return rec;
   }
 
@@ -2453,8 +2459,8 @@ export class MemoryPapaStore implements PapaStore {
     if (!share) return null;
     const batch = this.batches.find((b) => b.orgId === share.orgId && b.id === share.batchId);
     if (!batch) return null;
-    // A client sees the newest final of each draft, not the ones before it.
-    const items = withoutEarlierFinals(this.creativesList.filter((c) => c.orgId === share.orgId && c.batchId === batch.id))
+    // A client sees the newest final of each draft, not the ones before it, and no draft the team rejected.
+    const items = forClientReview(this.creativesList.filter((c) => c.orgId === share.orgId && c.batchId === batch.id))
       .map((c) => ({
         id: c.id,
         stage: c.stage,
@@ -2507,7 +2513,8 @@ export class MemoryPapaStore implements PapaStore {
     const creative = this.creativesList.find(
       (c) => c.orgId === share.orgId && c.batchId === share.batchId && c.id === creativeId,
     );
-    if (!creative || !creative.mediaKey || creative.qaStatus !== "pass") return null;
+    // A draft the team rejected is not on the link, so a client cannot decide on it either.
+    if (!creative || !creative.mediaKey || creative.qaStatus !== "pass" || creative.approvalState === "rejected") return null;
     if (creative.mediaKey !== input.reviewedMediaKey) return "stale";
     if (renderIsRunning(creative.productionState, creative.updatedAt)) return "stale";
     creative.approvalState = input.approvalState;
@@ -3902,7 +3909,7 @@ export class PgPapaStore implements PapaStore {
         targetType: "product",
         targetId: row!.id,
         outcome: "ok",
-        metadata: { actorSub, brandId: input.brandId },
+        metadata: { actorSub, brandId: input.brandId, labelLines: labelLineCount(row!.labelText) },
       });
       return { ...row!, createdAt: row!.createdAt.toISOString() };
     });
@@ -5469,8 +5476,8 @@ export class PgPapaStore implements PapaStore {
           headline: batch.headline,
           subline: batch.subline,
         },
-        // A client sees the newest final of each draft, not the ones before it.
-        creatives: withoutEarlierFinals(items).map((c) => ({
+        // A client sees the newest final of each draft, not the ones before it, and no draft the team rejected.
+        creatives: forClientReview(items).map((c) => ({
           id: c.id,
           stage: c.stage as CreativeStage,
           treatment: c.treatment as Treatment,
@@ -5517,6 +5524,8 @@ export class PgPapaStore implements PapaStore {
         eq(creatives.id, creativeId),
         eq(creatives.qaStatus, "pass"),
         sql`${creatives.mediaKey} IS NOT NULL`,
+        // A draft the team rejected is not on the link, so a client cannot decide on it either.
+        sql`${creatives.approvalState} <> 'rejected'`,
       );
       const [updated] = await tx
         .update(creatives)

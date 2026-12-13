@@ -101,15 +101,15 @@ export function stripCopy(text: string, copy: (string | null | undefined)[]): st
 const sentence = (text: string) => (text === "" || /[.!?]$/.test(text) ? text : `${text}.`);
 
 /**
- * The label's printed lines, quoted in reading order (Papa's test, 12-12-2026: with the lines quoted, 3 of 3 labels
- * were exact at 2K). Customer text: each line is cut to plain text and quoted, so it can only name print.
+ * The label's printed lines, in reading order (Papa's test, 12-12-2026: with the lines quoted, 3 of 3 labels were
+ * exact at 2K). Each line keeps every printed character; the schema caps the whole text at 1500 characters.
  */
 export function labelLines(labelText: string | null | undefined): string[] {
   if (!labelText) return [];
   return labelText
     .normalize("NFC")
     .split(/\r?\n/)
-    .map((l) => l.replace(/["\u201C\u201D]/g, "'").replace(/\s+/g, " ").trim().slice(0, 120))
+    .map((l) => l.replace(/\s+/g, " ").trim())
     .filter(Boolean)
     .slice(0, 30);
 }
@@ -117,8 +117,9 @@ export function labelLines(labelText: string | null | undefined): string[] {
 function labelSentence(labelText: string | null | undefined): string {
   const lines = labelLines(labelText);
   if (!lines.length) return "";
+  // Customer text: each line is a JSON string, so a printed quote mark stays exact and cannot end the quote.
   return (
-    ` The front label reads, line by line in reading order: ${lines.map((l) => `"${l}"`).join(", ")}.` +
+    ` The front label reads, line by line in reading order: ${lines.map((l) => JSON.stringify(l)).join(", ")}.` +
     " Copy every line exactly as written, letter by letter; never add, drop, move or respell a word."
   );
 }

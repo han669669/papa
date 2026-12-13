@@ -19,10 +19,10 @@ const draft = (over: Partial<Parameters<typeof buildDraftPrompt>[0]> = {}) =>
 describe("house recipe prompts", () => {
   it("quotes each label line in reading order, as data, so the model copies the print", () => {
     const p = draft({ scene: "The bar on a desk", labelText: 'Oaty\n  Oat bar "crunchy"  \n\n120 g e' });
-    expect(p).toContain(`The front label reads, line by line in reading order: "Oaty", "Oat bar 'crunchy'", "120 g e".`);
+    expect(p).toContain(`The front label reads, line by line in reading order: "Oaty", "Oat bar \\"crunchy\\"", "120 g e".`);
     expect(p).toContain("never add, drop, move or respell a word.");
     expect(labelLines("a\n".repeat(40)).length).toBe(30);
-    expect(labelLines("x".repeat(200))[0]!.length).toBe(120);
+    expect(labelLines("x".repeat(200))[0]!.length).toBe(200);
     expect(labelLines(null)).toEqual([]);
   });
 
@@ -150,5 +150,57 @@ describe("render worker with the house recipe", () => {
     expect(final.mediaKey).not.toBe(rendered.mediaKey);
     expect(media.get(final.mediaKey!)).toEqual(media.get(rendered.mediaKey!));
     expect(final.qaDefects).toEqual(rendered.qaDefects);
+  });
+});
+
+describe("client review link", () => {
+  it("never shows a client a draft the team rejected", async () => {
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const org = await store.createOrg("user-a", "a@example.test", { name: "Tenant A", slug: "tenant-a" });
+    const brand = await store.createBrand(org.id, "user-a", { name: "Oaty", slug: "oaty" });
+    const product = (await store.createProduct(org.id, "user-a", { brandId: brand.id, name: "Oat bar", slug: "oat-bar", summary: "" }))!;
+    const { batch } = (await store.createBatch(org.id, "user-a", {
+      brandId: brand.id,
+      productId: product.id,
+      treatment: "wild",
+      title: "Giant bar",
+      prompt: "A giant oat bar",
+      look: "colour_block",
+      verifiedFactIds: [],
+      draftCount: 2,
+    })) as CreatedBatch;
+    const [kept, turnedDown] = await store.listCreatives(org.id, batch.id);
+    const rejected = await store.setCreativeApproval(org.id, "user-a", turnedDown!.id, { approvalState: "rejected", note: "Looks AI-made." });
+    expect(rejected).toBeTruthy();
+    const link = (await store.createShareLink(org.id, "user-a", { batchId: batch.id, label: "Client", canApprove: true, expiresInHours: 72 }))!;
+    const view = (await store.getPublicShareView(link.rawToken))!;
+    expect(view.creatives.map((c) => c.id)).toEqual([kept!.id]);
+  });
+
+  it("refuses a client's decision on a draft the team rejected", async () => {
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const org = await store.createOrg("user-a", "a@example.test", { name: "Tenant A", slug: "tenant-a" });
+    const brand = await store.createBrand(org.id, "user-a", { name: "Oaty", slug: "oaty" });
+    const product = (await store.createProduct(org.id, "user-a", { brandId: brand.id, name: "Oat bar", slug: "oat-bar", summary: "" }))!;
+    const { batch } = (await store.createBatch(org.id, "user-a", {
+      brandId: brand.id,
+      productId: product.id,
+      treatment: "wild",
+      title: "Giant bar",
+      prompt: "A giant oat bar",
+      look: "colour_block",
+      verifiedFactIds: [],
+      draftCount: 1,
+    })) as CreatedBatch;
+    const [draft] = await store.listCreatives(org.id, batch.id);
+    // The draft has a checked image, so only the rejection can stop the client's decision.
+    const held = (store as unknown as { creativesList: { id: string; mediaKey: string | null; qaStatus: string }[] }).creativesList.find((c) => c.id === draft!.id)!;
+    held.mediaKey = "media/draft.png";
+    held.qaStatus = "pass";
+    await store.setCreativeApproval(org.id, "user-a", draft!.id, { approvalState: "rejected", note: "Looks AI-made." });
+    const link = (await store.createShareLink(org.id, "user-a", { batchId: batch.id, label: "Client", canApprove: true, expiresInHours: 72 }))!;
+    const answer = await store.setCreativeApprovalByShare(link.rawToken, draft!.id, { approvalState: "approved", reviewedMediaKey: "media/draft.png" });
+    expect(answer).toBeNull();
+    expect((await store.listCreatives(org.id, batch.id))[0]!.approvalState).toBe("rejected");
   });
 });
