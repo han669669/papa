@@ -77,6 +77,11 @@ export interface PapaStackProps extends StackProps {
   domain?: PapaDomainProps;
   /** The verified Amazon SES domain and the address that invite emails come from. Omit to send no mail. */
   mail?: { domain: string; fromAddress: string };
+  /**
+   * False closes sign-up: only the operator makes an account, and an invite cannot be taken by a new person.
+   * Production is closed until launch.
+   */
+  signUpOpen?: boolean;
 }
 
 export interface PapaDomainProps {
@@ -319,7 +324,7 @@ export class PapaStack extends Stack {
     // 5. Cognito Essentials User Pool (OAuth 2.1 PKCE + ready for CIMD policies).
     const userPool = new cognito.UserPool(this, "UserPool", {
       featurePlan: cognito.FeaturePlan.ESSENTIALS,
-      selfSignUpEnabled: true,
+      selfSignUpEnabled: props.signUpOpen ?? true,
       signInAliases: { email: true },
       signInCaseSensitive: false,
       passwordPolicy: {
@@ -571,6 +576,9 @@ function handler(event) {
           // The "This was not me" link: end every sign-in and ask for a new password.
           "cognito-idp:AdminUserGlobalSignOut",
           "cognito-idp:AdminResetUserPassword",
+          // The daily removal of accounts whose email address was never confirmed.
+          "cognito-idp:ListUsers",
+          "cognito-idp:AdminDeleteUser",
         ],
         resources: [userPool.userPoolArn],
       }),
@@ -995,6 +1003,11 @@ function handler(event) {
         targets: [new eventTargets.LambdaFunction(apiFunction, { event: events.RuleTargetInput.fromObject({ planMail: true }) })],
       });
     }
+    // Once a day: an account whose email address was never confirmed in 7 days is removed.
+    new events.Rule(this, "UnconfirmedAccountsSchedule", {
+      schedule: events.Schedule.rate(Duration.days(1)),
+      targets: [new eventTargets.LambdaFunction(apiFunction, { event: events.RuleTargetInput.fromObject({ removeUnconfirmed: true }) })],
+    });
     // Once a day: the 90 days a read-only workspace is kept, with emails to its Owner on day 60 and day 83.
     // With no mail set the function stops with a fault, which reaches its alarm, and deletes nothing.
     new events.Rule(this, "ReadOnlyKeepSchedule", {

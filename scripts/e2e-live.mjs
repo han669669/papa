@@ -2968,6 +2968,52 @@ try {
   });
 } finally {
   await browser.close();
+  await step("sign-up: an account never confirmed is kept by the daily run while it is new, is removed when the run is asked for it by name, and a confirmed account is not", async () => {
+    const fn = outputs.ApiFunctionName;
+    const fnArn = aws("lambda", "get-function-configuration", "--function-name", fn).FunctionArn;
+    const asks = (aws("events", "list-rule-names-by-target", "--target-arn", fnArn).RuleNames ?? []).filter((name) => {
+      const rule = aws("events", "describe-rule", "--name", name);
+      const input = aws("events", "list-targets-by-rule", "--rule", name).Targets?.find((target) => target.Arn === fnArn)?.Input;
+      return rule.State === "ENABLED" && rule.ScheduleExpression === "rate(1 day)" && Boolean(input) && JSON.parse(input).removeUnconfirmed === true;
+    });
+    expect(asks.length === 1, `${asks.length} daily rule(s) ask the function to remove the accounts never confirmed`);
+    const run = (payload) => {
+      const file = path.join(tmpdir(), `papa-e2e-unconfirmed-${process.pid}.json`);
+      try {
+        const res = aws("lambda", "invoke", "--function-name", fn, "--cli-binary-format", "raw-in-base64-out", "--payload", JSON.stringify(payload), file);
+        expect(!res.FunctionError, `the removal of accounts never confirmed failed: ${res.FunctionError}`);
+      } finally {
+        rmSync(file, { force: true });
+      }
+    };
+    const statusOf = (name) => {
+      try {
+        return aws("cognito-idp", "admin-get-user", "--user-pool-id", POOL, "--username", name).UserStatus;
+      } catch (err) {
+        if (String(err.stderr ?? err.message).includes("UserNotFoundException")) return "gone";
+        throw err;
+      }
+    };
+    // Production has sign-up closed until launch, so no account never confirmed can be made there.
+    if (STACK.includes("Prod")) return;
+    // The sign-up form's own call, with no rights: the account waits for a code that is never typed.
+    const fresh = simulated("e2e-unconfirmed");
+    aws("cognito-idp", "sign-up", "--client-id", outputs.WebClientId, "--username", fresh, "--password", `E2e-${randomBytes(12).toString("base64url")}9aA`);
+    try {
+      expect(statusOf(fresh) === "UNCONFIRMED", `a new sign-up reads ${statusOf(fresh)}`);
+      run({ removeUnconfirmed: true });
+      expect(statusOf(fresh) === "UNCONFIRMED", `the daily run left an account of today ${statusOf(fresh)}`);
+      // A confirmed account is not removed, even when it is named.
+      const before = statusOf(email);
+      run({ removeUnconfirmed: true, only: email });
+      expect(before !== "gone" && before !== "UNCONFIRMED" && statusOf(email) === before, `the test's own account read ${before}, then ${statusOf(email)}`);
+      run({ removeUnconfirmed: true, only: fresh });
+      expect(statusOf(fresh) === "gone", `named, the account never confirmed reads ${statusOf(fresh)}`);
+    } finally {
+      if (statusOf(fresh) !== "gone") aws("cognito-idp", "admin-delete-user", "--user-pool-id", POOL, "--username", fresh);
+    }
+  });
+
   await step("cleanup: test workspace, outside client and user removed", async () => {
     const problems = [];
     if (orgId && webToken) {
