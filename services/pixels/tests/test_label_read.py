@@ -73,6 +73,7 @@ class WordRules(unittest.TestCase):
         self.assertEqual(label_read.norm("cœur"), "coeur")
         self.assertEqual(label_read.norm("Æther"), "aether")
         self.assertIn("coeur", label_read.label_words("Crème au cœur fondant"))
+        self.assertEqual(label_read.norm("STRAẞE"), label_read.norm("STRAßE"))
 
     def test_a_failed_tesseract_read_raises_not_an_empty_scene(self):
         failed = subprocess.CompletedProcess(["tesseract"], 1, stdout="", stderr="boom")

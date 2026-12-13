@@ -37,7 +37,7 @@ TESSERACT_TIMEOUT_S = 20
 # draft is marked LABEL_UNCHECKED instead of timing out the render.
 OCR_BUDGET_S = 30
 # Letters that NFKD does not split into plain ones: French ligatures and the German sharp s.
-LIGATURES = str.maketrans({"œ": "oe", "Œ": "OE", "æ": "ae", "Æ": "AE", "ß": "ss"})
+LIGATURES = str.maketrans({"œ": "oe", "Œ": "OE", "æ": "ae", "Æ": "AE", "ß": "ss", "ẞ": "SS"})
 
 
 def norm(word: str) -> str:

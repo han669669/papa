@@ -177,6 +177,32 @@ describe("client review link", () => {
     expect(view.creatives.map((c) => c.id)).toEqual([kept!.id]);
   });
 
+  it("never shows a client a draft that failed a check", async () => {
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const org = await store.createOrg("user-a", "a@example.test", { name: "Tenant A", slug: "tenant-a" });
+    const brand = await store.createBrand(org.id, "user-a", { name: "Oaty", slug: "oaty" });
+    const product = (await store.createProduct(org.id, "user-a", { brandId: brand.id, name: "Oat bar", slug: "oat-bar", summary: "" }))!;
+    const { batch } = (await store.createBatch(org.id, "user-a", {
+      brandId: brand.id,
+      productId: product.id,
+      treatment: "wild",
+      title: "Giant bar",
+      prompt: "A giant oat bar",
+      look: "colour_block",
+      verifiedFactIds: [],
+      draftCount: 2,
+    })) as CreatedBatch;
+    const [good, wrongLabel] = await store.listCreatives(org.id, batch.id);
+    const held = (store as unknown as { creativesList: { id: string; mediaKey: string | null; qaStatus: string }[] }).creativesList;
+    for (const c of held) c.mediaKey = `media/${c.id}.png`;
+    held.find((c) => c.id === good!.id)!.qaStatus = "pass";
+    // A wrong label word is a critical defect, so the check fails.
+    held.find((c) => c.id === wrongLabel!.id)!.qaStatus = "fail";
+    const link = (await store.createShareLink(org.id, "user-a", { batchId: batch.id, label: "Client", canApprove: true, expiresInHours: 72 }))!;
+    const view = (await store.getPublicShareView(link.rawToken))!;
+    expect(view.creatives.map((c) => c.id)).toEqual([good!.id]);
+  });
+
   it("refuses a client's decision on a draft the team rejected", async () => {
     const store = new MemoryPapaStore(createTestEnvelopeVault());
     const org = await store.createOrg("user-a", "a@example.test", { name: "Tenant A", slug: "tenant-a" });
