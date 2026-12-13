@@ -116,7 +116,7 @@ export interface McpContext {
 }
 
 const LABEL_TEXT_HELP =
-  "Every line printed on the front label, in reading order, one line each, exactly as printed (spelling, case, accents, symbols such as % and +). Read it from the product photo and the product page. Papa quotes these lines in the render prompt so the model copies the print exactly.";
+  "Every line printed on the front label, in reading order, one line each, exactly as printed (spelling, case, accents, symbols such as % and +). Read it from the product photo and the product page. Papa quotes these lines in the render prompt so the model copies the print exactly, then reads the label on each draft and compares its words with them.";
 
 const MCP_TOOLS = [
   {
