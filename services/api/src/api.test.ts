@@ -345,22 +345,35 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
   });
 
   it("writes the app to Postgres audit metadata for all events from one call only", async () => {
-    const values = vi.fn();
-    const tx = { execute: vi.fn(), insert: () => ({ values }), delete: () => ({ where: vi.fn() }) };
-    const db = { transaction: (run: (transaction: typeof tx) => Promise<void>) => run(tx) } as unknown as PapaDb;
-    const store = new PgPapaStore(db, createTestEnvelopeVault());
     const orgId = randomUUID();
     const exportId = randomUUID();
+    const values = vi.fn();
+    const result = { id: exportId, orgId, scope: "batch_pack", status: "failed", createdAt: new Date(), completedAt: new Date() };
+    const completed = { ...result, id: randomUUID(), status: "completed", scope: "org_snapshot", artifactKey: "obj/private.json" };
+    const returning = vi.fn().mockResolvedValueOnce([result]).mockResolvedValueOnce([]).mockResolvedValueOnce([completed]);
+    const tx = {
+      execute: vi.fn(),
+      insert: () => ({ values }),
+      update: () => ({ set: () => ({ where: () => ({ returning }) }) }),
+    };
+    const db = { transaction: (run: (transaction: typeof tx) => Promise<void>) => run(tx) } as unknown as PapaDb;
+    const store = new PgPapaStore(db, createTestEnvelopeVault());
+    const asked = { actorSub: "owner", via: "ai_app" as const };
     await withMcpActor("owner", "Claude", async () => {
-      await store.recordExportDownload(orgId, exportId, "owner", "ai_app");
-      // The failure event has no actor of its own. It still belongs to this request.
-      await store.deleteExport(orgId, exportId);
+      await store.finishExport(orgId, exportId, asked, "failed");
+      // A second attempt to finish the same request finds no pending row.
+      expect(await store.finishExport(orgId, exportId, asked, "ok")).toBeNull();
+      const made = await store.finishExport(orgId, completed.id, asked, "ok");
+      expect(made).toMatchObject({ id: completed.id, status: "completed" });
+      expect(made).not.toHaveProperty("artifactKey");
+      await store.recordExportDownload(orgId, completed.id, asked, "failed");
     });
-    await store.recordExportDownload(orgId, exportId, "owner", "workspace");
-    expect(values.mock.calls.map(([row]) => row.metadata)).toEqual([
-      { actorSub: "owner", via: "ai_app", aiAppName: "Claude" },
-      { actorSub: "owner", aiAppName: "Claude" },
-      { actorSub: "owner", via: "workspace" },
+    await store.recordExportDownload(orgId, completed.id, { actorSub: "owner", via: "workspace" }, "ok");
+    expect(values.mock.calls.map(([row]) => [row.action, row.outcome, row.metadata])).toEqual([
+      ["export.create", "failed", { ...asked, scope: "batch_pack", aiAppName: "Claude" }],
+      ["export.create", "ok", { ...asked, scope: "org_snapshot", aiAppName: "Claude" }],
+      ["export.download", "failed", { ...asked, aiAppName: "Claude" }],
+      ["export.download", "ok", { actorSub: "owner", via: "workspace" }],
     ]);
   });
 
@@ -559,6 +572,186 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(noApcaQa.status).toBe(200);
     const noApcaBody = (await noApcaQa.json()) as { creative: { qaStatus: string } };
     expect(noApcaBody.creative.qaStatus).toBe("fail");
+  });
+
+  describe("export Activity", () => {
+    const workspace = { actorSub: "owner", via: "workspace" };
+    const connected = { actorSub: "owner", via: "ai_app", aiAppName: "Claude Code" };
+
+    async function exportsSetup() {
+      const clientIdUrl = "https://claude.ai/oauth/claude-code-client-metadata";
+      const store = new MemoryPapaStore(createTestEnvelopeVault());
+      const { id: orgId } = await store.createOrg("owner", "owner@example.test", { name: "Fizz", slug: "fizz" });
+      await store.createAgentGrant(orgId, "owner", { clientIdUrl, scopeMode: "owner_equivalent" });
+      const storage = {
+        writeArtifact: vi.fn(async (_key: string, _body: Uint8Array) => {}),
+        presignDownload: vi.fn(async (_key: string, seconds?: number) => `https://example.test/file?life=${seconds}`),
+        deleteMediaKeys: vi.fn(async (_keys: string[]) => {}),
+      };
+      const pack = vi.fn(async (_payload: Record<string, unknown>) => ({ ok: true }));
+      const app = createApp({
+        stage: "test",
+        region: "ap-southeast-2",
+        store,
+        exportStorage: storage,
+        invokePixels: pack,
+        webClientId: "web",
+        verifyToken: async (token) => ({ sub: "owner", scope: "papa/org", clientId: token === "ai" ? clientIdUrl : "web" }),
+      });
+      const web = (path = "", body?: object) => app.request(`https://api.example.test/v1/orgs/${orgId}/exports${path}`, {
+        method: body ? "POST" : "GET",
+        headers: { authorization: "Bearer web", "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const tool = async (name: string, args: object) => {
+        const reply = await app.request("https://api.example.test/mcp", {
+          method: "POST",
+          headers: { authorization: "Bearer ai", "content-type": "application/json", "x-papa-org-id": orgId },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+        });
+        return mcpAnswer<{ export: { id: string }; downloadUrl: string }>(await reply.json());
+      };
+      const events = async () => (await store.listAuditEvents(orgId))
+        .filter((event) => event.targetType === "export_request")
+        .map(({ action, outcome, targetId, metadata }) => ({ action, outcome, targetId, metadata }));
+      return { orgId, store, storage, pack, web, tool, events };
+    }
+
+    it("keeps a snapshot private until signing, then records its first link once and each fresh link separately", async () => {
+      const { orgId, store, storage, events, tool, web } = await exportsSetup();
+      const begin = vi.spyOn(store, "beginExport");
+      let duringSigning;
+      storage.presignDownload.mockImplementationOnce(async () => {
+        const pending = await begin.mock.results[0]!.value;
+        duringSigning = [await events(), await store.listExports(orgId), await store.getExport(orgId, pending.id)];
+        return "https://example.test/link";
+      });
+      const result = await tool("export_create", { scope: "org_snapshot", actorSub: "other", aiAppName: "other" });
+      expect(storage.writeArtifact).toHaveBeenCalledOnce();
+      expect(duringSigning).toEqual([[], [], null]);
+      expect(result.data?.export).toMatchObject({ status: "completed", completedAt: expect.any(String) });
+      const targetId = result.data!.export.id;
+      const made = { action: "export.create", targetId, outcome: "ok", metadata: { ...connected, scope: "org_snapshot" } };
+      expect(await events()).toEqual([made]);
+      expect(JSON.stringify([result, await tool("exports_list", {}), await (await web()).json()])).not.toMatch(/artifactKey|obj\//);
+
+      const download = { action: "export.download", targetId };
+      expect((await tool("export_download_url", { exportId: targetId })).data?.downloadUrl).toContain("life=300");
+      storage.presignDownload.mockRejectedValueOnce(new Error("obj/private"));
+      const failed = await web(`/${targetId}/download`);
+      expect(failed.status).toBe(502);
+      expect(await failed.text()).not.toContain("obj/private");
+      storage.presignDownload.mockRejectedValueOnce(new Error("obj/private"));
+      expect((await tool("export_download_url", { exportId: targetId })).error?.code).toBe("unavailable");
+      expect((await web(`/${targetId}/download`)).status).toBe(200);
+      expect(storage.deleteMediaKeys).not.toHaveBeenCalled();
+      expect(await events()).toEqual([
+        { ...download, outcome: "ok", metadata: workspace },
+        { ...download, outcome: "failed", metadata: connected },
+        { ...download, outcome: "failed", metadata: workspace },
+        { ...download, outcome: "ok", metadata: connected },
+        made,
+      ]);
+    });
+
+    it("withholds a signed link when Activity cannot record the request", async () => {
+      const { store, events, web } = await exportsSetup();
+      const response = await web("", { scope: "org_snapshot" });
+      const made = await response.json() as { export: { id: string } };
+      const before = await events();
+      vi.spyOn(store, "recordExportDownload").mockRejectedValueOnce(new Error("database unavailable"));
+      const download = await web(`/${made.export.id}/download`);
+      expect(download.status).toBe(503);
+      expect(await download.json()).toEqual({ error: "export_audit_failed", message: "The link request could not be recorded. Try again." });
+      expect(await events()).toEqual(before);
+    });
+
+    it("does not delete a committed export or double count it if the database reply is lost", async () => {
+      const { store, storage, orgId, events, web } = await exportsSetup();
+      const finish = store.finishExport.bind(store);
+      vi.spyOn(store, "finishExport").mockImplementationOnce(async (...args) => {
+        await finish(...args);
+        throw new Error("connection lost");
+      });
+      expect((await web("", { scope: "org_snapshot" })).status).toBe(502);
+      const [saved] = await store.listExports(orgId);
+      expect(saved?.status).toBe("completed");
+      expect(storage.deleteMediaKeys).not.toHaveBeenCalled();
+      expect(await events()).toEqual([{
+        action: "export.create", targetId: saved!.id, outcome: "ok", metadata: { ...workspace, scope: "org_snapshot" },
+      }]);
+    });
+
+    it.each(["manifest", "upload", "signing", "commit"])("records one failed web snapshot after a %s fault", async (stage) => {
+      const { orgId, store, storage, events, web } = await exportsSetup();
+      const fault = new Error("obj/private");
+      if (stage === "manifest") vi.spyOn(store, "buildExportBundle").mockRejectedValueOnce(fault);
+      if (stage === "upload") storage.writeArtifact.mockRejectedValueOnce(fault);
+      if (stage === "signing") storage.presignDownload.mockRejectedValueOnce(fault);
+      if (stage === "commit") vi.spyOn(store, "finishExport").mockRejectedValueOnce(fault);
+      const result = await web("", { scope: "org_snapshot" });
+      expect(result.status).toBe(502);
+      expect(await result.text()).not.toContain("obj/private");
+      const logged = await events();
+      expect(logged).toEqual([{
+        action: "export.create", targetId: expect.any(String), outcome: "failed", metadata: { ...workspace, scope: "org_snapshot" },
+      }]);
+      expect(await store.listExports(orgId)).toEqual([]);
+      expect((await web(`/${logged[0]!.targetId}/download`)).status).toBe(404);
+      expect(await store.collectOrgMediaKeys(orgId)).toEqual([]);
+      if (stage !== "manifest") expect(storage.deleteMediaKeys).toHaveBeenCalledWith([storage.writeArtifact.mock.calls[0]![0]]);
+      expect(await events()).toEqual(logged);
+    });
+
+    it("hides a failed MCP upload even when storage cannot delete the file", async () => {
+      const { orgId, store, storage, events, tool } = await exportsSetup();
+      storage.writeArtifact.mockRejectedValueOnce(new Error("obj/private"));
+      storage.deleteMediaKeys.mockRejectedValueOnce(new Error("obj/private"));
+      const result = await tool("export_create", { scope: "org_snapshot" });
+      expect(result.error?.code).toBe("unavailable");
+      expect(JSON.stringify(result)).not.toContain("obj/private");
+      const logged = await events();
+      expect(logged).toEqual([{
+        action: "export.create", targetId: expect.any(String), outcome: "failed", metadata: { ...connected, scope: "org_snapshot" },
+      }]);
+      expect(await store.getExport(orgId, logged[0]!.targetId)).toBeNull();
+      expect(await store.listExports(orgId)).toEqual([]);
+      expect(await store.collectOrgMediaKeys(orgId)).toEqual([storage.writeArtifact.mock.calls[0]![0]]);
+    });
+
+    it("removes a refused ZIP, then records a successful ZIP with a private manifest", async () => {
+      const { orgId, store, storage, pack, events, tool, web } = await exportsSetup();
+      const brand = await store.createBrand(orgId, "owner", { name: "Fizz", slug: "fizz" });
+      const product = await store.createProduct(orgId, "owner", { brandId: brand.id, name: "Cola", slug: "cola", summary: "" });
+      const { batch, draft } = await store.createBatch(orgId, "owner", {
+        brandId: brand.id, productId: product!.id, treatment: "wild", title: "Cola", prompt: "A cold can of cola", verifiedFactIds: [],
+      }) as CreatedBatch;
+      const approve = async (id: string) => {
+        const key = `obj/${id}.png`;
+        const job = await store.queueRenderJob(orgId, "owner", id) as RenderJobRecord;
+        await store.claimRenderJob(orgId, job.id);
+        await store.completeRenderJob(orgId, job.id, id, key, [], "pass");
+        await store.setCreativeApproval(orgId, "owner", id, { approvalState: "approved", reviewedMediaKey: key });
+      };
+      await approve(draft.id);
+      const final = await store.promoteToFinal(orgId, "owner", draft.id);
+      if (!final.ok) throw new Error(final.reason);
+      await approve(final.finalCreative.id);
+      const input = { scope: "batch_pack", batchId: batch.id };
+      pack.mockResolvedValueOnce({ ok: false });
+      expect((await tool("export_create", input)).error?.code).toBe("unavailable");
+      expect(storage.deleteMediaKeys).toHaveBeenCalledWith([pack.mock.calls[0]![0].output_key]);
+      expect(await store.listExports(orgId)).toEqual([]);
+      const result = await web("", input);
+      expect(result.status).toBe(201);
+      const made = await result.json() as { export: { id: string }; downloadUrl: string };
+      expect(made.downloadUrl).toContain("life=60");
+      expect(pack.mock.calls[1]![0].manifest).not.toMatch(/mediaKey|obj\//i);
+      expect(await events()).toEqual([
+        { action: "export.create", targetId: made.export.id, outcome: "ok", metadata: { ...workspace, scope: "batch_pack" } },
+        { action: "export.create", targetId: expect.any(String), outcome: "failed", metadata: { ...connected, scope: "batch_pack" } },
+      ]);
+    });
   });
 
   it("runs Phase 4 async render pipeline, revocable client review links, exports, org deletion, and migration invariants", async () => {
@@ -864,12 +1057,6 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(((await earlyPack.json()) as { error: string }).error).toBe("no_finals_ready");
     expect(await store.listExports(org.id)).toHaveLength(0);
 
-    // An export whose ZIP was never written leaves no record to download.
-    const orphan = await store.createExport(org.id, "owner-sub", { scope: "batch_pack", batchId: batch.id });
-    expect(await store.listExports(org.id)).toHaveLength(1);
-    await store.deleteExport(org.id, orphan!.id);
-    expect(await store.listExports(org.id)).toHaveLength(0);
-
     const okExport = await app.request(`https://api.example.test/v1/orgs/${org.id}/exports`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
@@ -877,11 +1064,14 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     });
     expect(okExport.status).toBe(201);
     const exportBody = (await okExport.json()) as {
-      export: { id: string; artifactKey: string };
+      export: { id: string };
       downloadUrl: string;
     };
-    expect(exportBody.downloadUrl).toContain(exportBody.export.artifactKey);
-    const writtenJson = writtenArtifacts.get(exportBody.export.artifactKey) ?? "";
+    expect(exportBody.export).not.toHaveProperty("artifactKey");
+    const artifactKey = (await store.getExport(org.id, exportBody.export.id))!.artifactKey!;
+    expect(exportBody.downloadUrl).toContain(artifactKey);
+    const writtenJson = writtenArtifacts.get(artifactKey) ?? "";
+    expect(writtenJson).not.toMatch(/mediaKey|obj\//i);
     expect(writtenJson).toContain("Morning Crema");
     expect(writtenJson).not.toContain("fal_live_secret");
 
@@ -991,7 +1181,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     } finally {
       vi.useRealTimers();
     }
-    expect(deletedMedia).toContain(exportBody.export.artifactKey);
+    expect(deletedMedia).toContain(artifactKey);
     expect(deletedMedia).toContain(updatedCreatives[0]?.mediaKey);
     expect(await listed()).toEqual({ orgs: [], closed: [] });
     expect((await asOwner("POST", `${one}/restore`)).status).toBe(403);

@@ -1572,7 +1572,7 @@ export function createApp(config: AppConfig) {
     if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
     const parsed = CreateExportInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
-    const result = await createExport(production!, member.orgId, user.sub, parsed.data, BROWSER_LINK_SECONDS);
+    const result = await createExport(production!, member.orgId, { actorSub: user.sub, via: "workspace" }, parsed.data, BROWSER_LINK_SECONDS);
     if (!result.ok) return c.json(failure(result), result.status);
     c.header("Cache-Control", "no-store");
     return c.json({ export: result.export, downloadUrl: result.downloadUrl }, 201);

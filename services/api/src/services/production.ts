@@ -10,7 +10,8 @@ import {
   briefOf,
   refinedWords,
   type CreativeRecord,
-  type ExportRequestRecord,
+  type ExportRequester,
+  type ExportSummary,
   type PapaStore,
   type RefineRefusal,
   type RenderJobRecord,
@@ -364,17 +365,22 @@ export async function verifyReference(
   return { ok: true, reference };
 }
 
+// Object keys are for the storage and pixel services. Keep them out of both customer manifests.
+const privateMediaFields = new Set(["mediaKey", "previousMediaKey", "sourceMediaKey"]);
+
 export async function createExport(
   deps: ProductionDeps,
   orgId: string,
-  actorSub: string,
+  asked: ExportRequester,
   input: CreateExportInput,
   linkSeconds: number,
-): Promise<Result<{ export: ExportRequestRecord; downloadUrl: string | null }>> {
+): Promise<Result<{ export: ExportSummary; downloadUrl: string }>> {
   const { store, exportStorage } = deps;
+  if (!exportStorage) return fail(503, "export_storage_not_configured");
   // A pack holds finished images. Refuse before a record is made when there are none.
   let packItems: { key: string; name: string }[] = [];
-  if (input.scope === "batch_pack" && input.batchId && exportStorage) {
+  if (input.scope === "batch_pack") {
+    if (!input.batchId) return fail(404, "batch_not_found");
     if (!deps.invokePixels) return fail(503, "pixel_service_not_configured");
     const creatives = await store.listCreatives(orgId, input.batchId);
     // Of each draft, only the newest final can go into a pack, and only when it passed its checks and a person
@@ -386,27 +392,45 @@ export async function createExport(
     if (creatives.length === 0) return fail(404, "batch_not_found");
     if (packItems.length === 0) return fail(409, "no_finals_ready", "Approve at least one final image first.");
   }
-  const exp = await store.createExport(orgId, actorSub, input);
-  if (!exp) return fail(404, "batch_not_found");
-  let downloadUrl: string | null = null;
-  if (exportStorage && exp.artifactKey) {
-    const bundle = await store.buildExportBundle(orgId, input.scope, exp.batchId);
-    const manifest = JSON.stringify(bundle, null, 2);
+  const pending = await store.beginExport(orgId, input);
+  if (!pending) return fail(404, "batch_not_found");
+  const key = pending.artifactKey;
+  try {
+    if (!key) throw new Error("Missing export destination.");
+    const bundle = await store.buildExportBundle(orgId, input.scope, pending.batchId);
+    const manifest = JSON.stringify(bundle, (field, value) => privateMediaFields.has(field) ? undefined : value, 2);
     if (input.scope === "batch_pack") {
-      const packed = await deps
-        .invokePixels!({ action: "pack_s3", items: packItems, manifest, output_key: exp.artifactKey })
-        .catch(() => ({ ok: false }));
-      if (packed.ok !== true) {
-        // No ZIP exists, so the history must not offer one.
-        await store.deleteExport(orgId, exp.id);
-        return fail(502, "pack_failed", "The pack could not be built. Try again.");
-      }
+      const packed = await deps.invokePixels!({ action: "pack_s3", items: packItems, manifest, output_key: key });
+      if (packed.ok !== true) throw new Error("Pack failed.");
     } else {
-      await exportStorage.writeArtifact(exp.artifactKey, new TextEncoder().encode(manifest), "application/json");
+      await exportStorage.writeArtifact(key, new TextEncoder().encode(manifest), "application/json");
     }
-    downloadUrl = await exportStorage.presignDownload(exp.artifactKey, linkSeconds);
+    const downloadUrl = await exportStorage.presignDownload(key, linkSeconds);
+    if (!downloadUrl) throw new Error("Missing download link.");
+    const completed = await store.finishExport(orgId, pending.id, asked, "ok");
+    if (completed) return { ok: true, export: completed, downloadUrl };
+  } catch {
+    // An upload or commit can fail after reaching its destination. Never log storage errors or signed links.
   }
-  return { ok: true, export: exp, downloadUrl };
+
+  // Only the caller that changed pending to failed may discard the file. A lost commit response
+  // must not turn an already completed export into a broken link or give it a second outcome.
+  const failed = await store.finishExport(orgId, pending.id, asked, "failed").catch(() => {
+    console.error("export_audit_failed");
+    return null;
+  });
+  if (failed) {
+    try {
+      if (key) await exportStorage.deleteMediaKeys([key]);
+      await store.deleteFailedExport(orgId, pending.id);
+    } catch {
+      // Keep the hidden record for the workspace's file sweep if storage is unavailable.
+      console.error("export_cleanup_failed");
+    }
+  }
+  return input.scope === "batch_pack"
+    ? fail(502, "pack_failed", "The pack could not be built. Try again.")
+    : fail(502, "export_failed", "The export could not be made. Try again.");
 }
 
 export async function exportDownload(
@@ -414,19 +438,26 @@ export async function exportDownload(
   orgId: string,
   exportId: string,
   linkSeconds: number,
-  asked: { actorSub: string; via: "workspace" | "ai_app" },
+  asked: ExportRequester,
 ): Promise<Result<{ downloadUrl: string; expiresInSeconds: number }>> {
   const exp = await deps.store.getExport(orgId, exportId);
-  if (!exp || !exp.artifactKey) return fail(404, "export_not_found");
+  if (!exp) return fail(404, "export_not_found");
+  let downloadUrl: string | undefined;
+  if (exp.artifactKey && deps.exportStorage) {
+    downloadUrl = await deps.exportStorage.presignDownload(exp.artifactKey, linkSeconds).catch(() => undefined);
+  }
+  // Never send a link without its Activity entry. A lost commit response is ambiguous, so do not
+  // write a second, possibly contradictory outcome if recording the request throws.
+  try {
+    await deps.store.recordExportDownload(orgId, exportId, asked, downloadUrl ? "ok" : "failed");
+  } catch {
+    console.error("export_audit_failed");
+    return fail(503, "export_audit_failed", "The link request could not be recorded. Try again.");
+  }
+  if (!exp.artifactKey) return fail(404, "export_not_found");
   if (!deps.exportStorage) return fail(503, "export_storage_not_configured");
-  const downloadUrl = await deps.exportStorage.presignDownload(exp.artifactKey, linkSeconds);
-  // Activity first: a link that is not on record is not handed out.
-  await deps.store.recordExportDownload(orgId, exportId, asked.actorSub, asked.via);
-  return {
-    ok: true,
-    downloadUrl,
-    expiresInSeconds: linkSeconds,
-  };
+  if (!downloadUrl) return fail(502, "download_failed", "The download link could not be made. Try again.");
+  return { ok: true, downloadUrl, expiresInSeconds: linkSeconds };
 }
 
 /** Web research with the workspace's own Parallel key. The key never leaves the server. */

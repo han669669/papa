@@ -52,6 +52,11 @@ async function setup(options: { lock?: boolean; sells?: boolean } = {}) {
     webClientId: "web",
     billing: options.sells === false ? undefined : { stripe },
     billingLock: options.lock ?? true,
+    exportStorage: {
+      writeArtifact: async () => {},
+      presignDownload: async () => "https://example.test/file",
+      deleteMediaKeys: async () => {},
+    },
   });
   const call = (method: string, path: string, who: string | null = "owner", body: unknown = {}) =>
     app.request(`https://api.example.test${path.replaceAll(":orgId", org.id)}`, {
@@ -101,6 +106,9 @@ describe("read-only for a workspace whose plan ended", () => {
     await t.setPlan("unpaid");
     const read = (await (await t.call("GET", "/v1/orgs/:orgId/billing")).json()) as { readOnly: boolean; locked: boolean };
     expect([read.readOnly, read.locked]).toEqual([true, false]);
+    const exported = await t.call("POST", "/v1/orgs/:orgId/exports", "owner", { scope: "org_snapshot" });
+    expect(exported.status).toBe(201);
+    expect(await exported.json()).toMatchObject({ downloadUrl: "https://example.test/file" });
     for (const path of ["/brands", "/products", "/batches", "/creatives", "/exports", "/shares"]) expect([path, (await t.call("GET", `/v1/orgs/:orgId${path}`)).status]).toEqual([path, 200]);
     expect((await t.call("DELETE", `/v1/orgs/:orgId/creatives/${t.drafts[0]!.id}`)).status).toBe(200);
     expect((await t.call("DELETE", `/v1/orgs/:orgId/brands/${t.brand.id}`)).status).toBe(200);

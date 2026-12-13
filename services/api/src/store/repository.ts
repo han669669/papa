@@ -625,6 +625,9 @@ export interface PublicShareView {
   }>;
 }
 
+export type ExportRequester = { actorSub: string; via: "workspace" | "ai_app" };
+export type ExportOutcome = "ok" | "failed";
+
 export interface ExportRequestRecord {
   id: string;
   orgId: string;
@@ -634,6 +637,26 @@ export interface ExportRequestRecord {
   artifactKey: string | null;
   createdAt: string;
   completedAt: string | null;
+}
+
+export type ExportSummary = Omit<ExportRequestRecord, "artifactKey">;
+
+function exportSummary(row: ExportRequestRecord): ExportSummary {
+  const { id, orgId, scope, batchId, status, createdAt, completedAt } = row;
+  return { id, orgId, scope, batchId, status, createdAt, completedAt };
+}
+
+function exportRecord(row: typeof exportRequests.$inferSelect): ExportRequestRecord {
+  return {
+    id: row.id,
+    orgId: row.orgId,
+    scope: row.scope,
+    batchId: row.batchId,
+    status: row.status,
+    artifactKey: row.artifactKey,
+    createdAt: row.createdAt.toISOString(),
+    completedAt: row.completedAt?.toISOString() ?? null,
+  };
 }
 
 export interface VisualReferenceRecord {
@@ -1193,11 +1216,13 @@ export interface PapaStore {
     options?: { refuseEndedPlan?: boolean },
   ): Promise<CreativeRecord | "stale" | "view_only" | null>;
 
-  listExports(orgId: string): Promise<ExportRequestRecord[]>;
+  listExports(orgId: string): Promise<ExportSummary[]>;
   getExport(orgId: string, exportId: string): Promise<ExportRequestRecord | null>;
-  createExport(orgId: string, actorSub: string, input: CreateExportInput): Promise<ExportRequestRecord | null>;
-  /** Removes the record of an export whose artifact was never written. */
-  deleteExport(orgId: string, exportId: string): Promise<void>;
+  /** Reserve a private key. Only a completed export can be listed or downloaded. */
+  beginExport(orgId: string, input: CreateExportInput): Promise<ExportRequestRecord | null>;
+  /** Only the pending request can make this transition, together with its one Activity entry. */
+  finishExport(orgId: string, exportId: string, asked: ExportRequester, outcome: ExportOutcome): Promise<ExportSummary | null>;
+  deleteFailedExport(orgId: string, exportId: string): Promise<void>;
   buildExportBundle(
     orgId: string,
     scope: "org_snapshot" | "batch_pack",
@@ -1348,8 +1373,8 @@ export interface PapaStore {
   /** Writes "Signed in" to Activity of each workspace the person is in. */
   recordSignIn(userSub: string): Promise<void>;
   recordResearchRequest(orgId: string, actorSub: string): Promise<void>;
-  /** Writes "Export downloaded" to Activity: a download link for this export was handed out. */
-  recordExportDownload(orgId: string, exportId: string, actorSub: string, via: "workspace" | "ai_app"): Promise<void>;
+  /** Record the result of a request for a fresh link. The first link belongs to export.create. */
+  recordExportDownload(orgId: string, exportId: string, asked: ExportRequester, outcome: ExportOutcome): Promise<void>;
   /** Removes Activity entries older than 12 months, in every workspace. Answers how many went. */
   pruneAuditEvents(): Promise<number>;
 
@@ -2615,12 +2640,12 @@ export class MemoryPapaStore implements PapaStore {
     return creative;
   }
 
-  async listExports(orgId: string): Promise<ExportRequestRecord[]> {
-    return this.exportsList.filter((e) => e.orgId === orgId);
+  async listExports(orgId: string): Promise<ExportSummary[]> {
+    return this.exportsList.filter((e) => e.orgId === orgId && e.status === "completed").map(exportSummary);
   }
 
   async getExport(orgId: string, exportId: string): Promise<ExportRequestRecord | null> {
-    return this.exportsList.find((e) => e.orgId === orgId && e.id === exportId) ?? null;
+    return this.exportsList.find((e) => e.orgId === orgId && e.id === exportId && e.status === "completed") ?? null;
   }
 
   async buildExportBundle(
@@ -2662,7 +2687,7 @@ export class MemoryPapaStore implements PapaStore {
     return [...keys];
   }
 
-  async createExport(orgId: string, actorSub: string, input: CreateExportInput): Promise<ExportRequestRecord | null> {
+  async beginExport(orgId: string, input: CreateExportInput): Promise<ExportRequestRecord | null> {
     let scopedBatchId: string | null = null;
     if (input.scope === "batch_pack") {
       if (!input.batchId) return null;
@@ -2676,19 +2701,40 @@ export class MemoryPapaStore implements PapaStore {
       orgId,
       scope: input.scope,
       batchId: scopedBatchId,
-      status: "completed",
+      status: "pending",
       artifactKey: `obj/${randomUUID()}.${input.scope === "batch_pack" ? "zip" : "json"}`,
       createdAt: now,
-      completedAt: now,
+      completedAt: null,
     };
     this.exportsList.unshift(rec);
-    this.logAudit(orgId, "export.create", "export_request", rec.id, "ok", { actorSub, scope: input.scope });
     return rec;
   }
 
-  async deleteExport(orgId: string, exportId: string): Promise<void> {
-    this.exportsList = this.exportsList.filter((e) => !(e.orgId === orgId && e.id === exportId));
-    this.logAudit(orgId, "export.create", "export_request", exportId, "failed", {});
+  async finishExport(orgId: string, exportId: string, asked: ExportRequester, outcome: ExportOutcome): Promise<ExportSummary | null> {
+    // A brief can move to Deleted while its ZIP is being built. Only failure cleanup may touch it there.
+    const row = this.exportsList.find((e) => e.orgId === orgId && e.id === exportId)
+      ?? (outcome === "failed" ? this.binnedExport(orgId, exportId) : undefined);
+    if (!row || row.status !== "pending") return null;
+    row.status = outcome === "ok" ? "completed" : "failed";
+    row.completedAt = new Date().toISOString();
+    this.logAudit(orgId, "export.create", "export_request", exportId, outcome, { ...asked, scope: row.scope });
+    return exportSummary(row);
+  }
+
+  private binnedExport(orgId: string, exportId: string) {
+    for (const bin of this.bins.values()) {
+      if (bin.orgId !== orgId) continue;
+      const row = bin.rows.exports.find((e) => e.id === exportId);
+      if (row) return row;
+    }
+  }
+
+  async deleteFailedExport(orgId: string, exportId: string): Promise<void> {
+    const keep = (e: ExportRequestRecord) => e.orgId !== orgId || e.id !== exportId || e.status !== "failed";
+    this.exportsList = this.exportsList.filter(keep);
+    for (const bin of this.bins.values()) {
+      if (bin.orgId === orgId) bin.rows.exports = bin.rows.exports.filter(keep);
+    }
   }
 
   async deleteOrg(
@@ -3278,8 +3324,8 @@ export class MemoryPapaStore implements PapaStore {
     this.logAudit(orgId, "research.request", "provider", "parallel", "ok", { actorSub });
   }
 
-  async recordExportDownload(orgId: string, exportId: string, actorSub: string, via: "workspace" | "ai_app"): Promise<void> {
-    this.logAudit(orgId, "export.download", "export_request", exportId, "ok", { actorSub, via });
+  async recordExportDownload(orgId: string, exportId: string, asked: ExportRequester, outcome: ExportOutcome): Promise<void> {
+    this.logAudit(orgId, "export.download", "export_request", exportId, outcome, asked);
   }
 
   async pruneAuditEvents(): Promise<number> {
@@ -5698,44 +5744,25 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async listExports(orgId: string): Promise<ExportRequestRecord[]> {
+  async listExports(orgId: string): Promise<ExportSummary[]> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const rows = await tx
         .select()
         .from(exportRequests)
-        .where(eq(exportRequests.orgId, orgId))
+        .where(and(eq(exportRequests.orgId, orgId), eq(exportRequests.status, "completed")))
         .orderBy(desc(exportRequests.createdAt));
-      return rows.map((r) => ({
-        id: r.id,
-        orgId: r.orgId,
-        scope: r.scope,
-        batchId: r.batchId,
-        status: r.status,
-        artifactKey: r.artifactKey,
-        createdAt: r.createdAt.toISOString(),
-        completedAt: r.completedAt ? r.completedAt.toISOString() : null,
-      }));
+      return rows.map((row) => exportSummary(exportRecord(row)));
     });
   }
 
   async getExport(orgId: string, exportId: string): Promise<ExportRequestRecord | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
-      const [r] = await tx
+      const [row] = await tx
         .select()
         .from(exportRequests)
-        .where(and(eq(exportRequests.orgId, orgId), eq(exportRequests.id, exportId)))
+        .where(and(eq(exportRequests.orgId, orgId), eq(exportRequests.id, exportId), eq(exportRequests.status, "completed")))
         .limit(1);
-      if (!r) return null;
-      return {
-        id: r.id,
-        orgId: r.orgId,
-        scope: r.scope,
-        batchId: r.batchId,
-        status: r.status,
-        artifactKey: r.artifactKey,
-        createdAt: r.createdAt.toISOString(),
-        completedAt: r.completedAt ? r.completedAt.toISOString() : null,
-      };
+      return row ? exportRecord(row) : null;
     });
   }
 
@@ -5836,7 +5863,7 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async createExport(orgId: string, actorSub: string, input: CreateExportInput): Promise<ExportRequestRecord | null> {
+  async beginExport(orgId: string, input: CreateExportInput): Promise<ExportRequestRecord | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
       let scopedBatchId: string | null = null;
       if (input.scope === "batch_pack") {
@@ -5850,51 +5877,49 @@ export class PgPapaStore implements PapaStore {
         if (!batch) return null;
         scopedBatchId = batch.id;
       }
-      const now = new Date();
       const [row] = await tx
         .insert(exportRequests)
         .values({
           orgId,
           scope: input.scope,
           batchId: scopedBatchId,
-          status: "completed",
+          status: "pending",
           artifactKey: `obj/${randomUUID()}.${input.scope === "batch_pack" ? "zip" : "json"}`,
-          completedAt: now,
         })
         .returning();
       if (!row) throw new Error("Failed to insert export request.");
-      await insertAudit(tx, {
-        orgId,
-        action: "export.create",
-        targetType: "export_request",
-        targetId: row.id,
-        outcome: "ok",
-        metadata: { actorSub, scope: input.scope },
-      });
-      return {
-        id: row.id,
-        orgId: row.orgId,
-        scope: row.scope,
-        batchId: row.batchId,
-        status: row.status,
-        artifactKey: row.artifactKey,
-        createdAt: row.createdAt.toISOString(),
-        completedAt: row.completedAt ? row.completedAt.toISOString() : null,
-      };
+      return exportRecord(row);
     });
   }
 
-  async deleteExport(orgId: string, exportId: string): Promise<void> {
-    await withTenantTx(this.db, orgId, async (tx) => {
-      await tx.delete(exportRequests).where(and(eq(exportRequests.orgId, orgId), eq(exportRequests.id, exportId)));
+  async finishExport(orgId: string, exportId: string, asked: ExportRequester, outcome: ExportOutcome): Promise<ExportSummary | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      // A brief deleted during upload cannot publish its ZIP. Its pending file still needs cleanup.
+      if (outcome === "failed") await tx.execute(sql`SELECT set_config('app.show_binned', 'on', true)`);
+      const [row] = await tx
+        .update(exportRequests)
+        .set({ status: outcome === "ok" ? "completed" : "failed", completedAt: new Date() })
+        .where(and(eq(exportRequests.orgId, orgId), eq(exportRequests.id, exportId), eq(exportRequests.status, "pending")))
+        .returning();
+      if (!row) return null;
       await insertAudit(tx, {
         orgId,
         action: "export.create",
         targetType: "export_request",
         targetId: exportId,
-        outcome: "failed",
-        metadata: {},
+        outcome,
+        metadata: { ...asked, scope: row.scope },
       });
+      return exportSummary(exportRecord(row));
+    });
+  }
+
+  async deleteFailedExport(orgId: string, exportId: string): Promise<void> {
+    await withTenantTx(this.db, orgId, async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.show_binned', 'on', true)`);
+      await tx.delete(exportRequests).where(
+        and(eq(exportRequests.orgId, orgId), eq(exportRequests.id, exportId), eq(exportRequests.status, "failed")),
+      );
     });
   }
 
@@ -6851,9 +6876,9 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async recordExportDownload(orgId: string, exportId: string, actorSub: string, via: "workspace" | "ai_app"): Promise<void> {
+  async recordExportDownload(orgId: string, exportId: string, asked: ExportRequester, outcome: ExportOutcome): Promise<void> {
     await withTenantTx(this.db, orgId, async (tx) => {
-      await insertAudit(tx, { orgId, action: "export.download", targetType: "export_request", targetId: exportId, outcome: "ok", metadata: { actorSub, via } });
+      await insertAudit(tx, { orgId, action: "export.download", targetType: "export_request", targetId: exportId, outcome, metadata: asked });
     });
   }
 
