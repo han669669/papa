@@ -466,6 +466,81 @@ export function deriveQaStatus(defects: QaDefect[]): QaStatus {
   return defects.some((d) => d.severity === "critical") ? "fail" : "pass";
 }
 
+/** The Studio's views, in the app and in creatives_list (Reject plan, PR C). "ready" is what waits for a person. */
+export const STUDIO_FILTERS = ["ready", "approved", "finals", "rejected", "failed", "all"] as const;
+export const StudioFilterSchema = z.enum(STUDIO_FILTERS);
+export type StudioFilter = z.infer<typeof StudioFilterSchema>;
+
+export interface StudioItem {
+  stage: CreativeStage;
+  productionState: ProductionState;
+  qaStatus: QaStatus;
+  approvalState: ApprovalState;
+  /** Whether the ad has an image to look at. */
+  hasImage: boolean;
+}
+
+/**
+ * Whether a person still has to decide on this ad: an image that is made, passed its checks and has no decision.
+ * A rejected draft, a failed check and a spare with no image never wait for a person.
+ */
+export function waitsForDecision(item: StudioItem): boolean {
+  return (
+    item.approvalState === "pending" &&
+    item.hasImage &&
+    item.qaStatus === "pass" &&
+    (item.productionState === "review_ready" || item.productionState === "completed")
+  );
+}
+
+/** Whether an ad shows in a Studio view. The same rule in the app and through MCP. */
+export function inStudioFilter(item: StudioItem, filter: StudioFilter): boolean {
+  switch (filter) {
+    case "ready":
+      return waitsForDecision(item);
+    case "approved":
+      return item.approvalState === "approved";
+    case "finals":
+      return item.stage === "final";
+    case "rejected":
+      return item.approvalState === "rejected";
+    case "failed":
+      return item.qaStatus === "fail" && item.approvalState !== "rejected";
+    case "all":
+      return true;
+  }
+}
+
+/** The counts of one brief by state, so a brief whose drafts are all decided can say "Done: 2 approved, 4 rejected". */
+export interface BriefCounts {
+  drafts: number;
+  withImage: number;
+  toReview: number;
+  approved: number;
+  rejected: number;
+  changesRequested: number;
+  failed: number;
+  finals: number;
+  /** Every draft with an image has a decision, so a failed or still-rendering draft keeps its brief open until a person decides it. */
+  done: boolean;
+}
+
+export function briefCounts(items: readonly StudioItem[]): BriefCounts {
+  const drafts = items.filter((i) => i.stage === "draft");
+  const withImage = drafts.filter((i) => i.hasImage);
+  return {
+    drafts: drafts.length,
+    withImage: withImage.length,
+    toReview: drafts.filter(waitsForDecision).length,
+    approved: drafts.filter((i) => i.approvalState === "approved").length,
+    rejected: drafts.filter((i) => i.approvalState === "rejected").length,
+    changesRequested: drafts.filter((i) => i.approvalState === "changes_requested").length,
+    failed: drafts.filter((i) => inStudioFilter(i, "failed")).length,
+    finals: items.filter((i) => i.stage === "final").length,
+    done: drafts.filter((i) => i.hasImage).every((i) => i.approvalState !== "pending") && drafts.some((i) => i.approvalState !== "pending"),
+  };
+}
+
 /**
  * Final promotion requires passing QA and explicit approval in addition to production readiness.
  * Critical QA defects always block final eligibility.
