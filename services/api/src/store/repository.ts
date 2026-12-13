@@ -1344,7 +1344,7 @@ export interface PapaStore {
   /** Removes one deleted item for good, only if its 30 days are over. */
   removeExpiredDeletedItem(orgId: string, deletedId: string): Promise<boolean>;
 
-  listAuditEvents(orgId: string, limit?: number): Promise<AuditEventRecord[]>;
+  listAuditEvents(orgId: string, limit?: number, beforeId?: string): Promise<AuditEventRecord[]>;
   /** Writes "Signed in" to Activity of each workspace the person is in. */
   recordSignIn(userSub: string): Promise<void>;
   recordResearchRequest(orgId: string, actorSub: string): Promise<void>;
@@ -3263,8 +3263,11 @@ export class MemoryPapaStore implements PapaStore {
     }
   }
 
-  async listAuditEvents(orgId: string, limit = 50): Promise<AuditEventRecord[]> {
-    return this.audits.filter((a) => a.orgId === orgId).slice(0, limit);
+  async listAuditEvents(orgId: string, limit = 50, beforeId?: string): Promise<AuditEventRecord[]> {
+    const events = this.audits.filter((a) => a.orgId === orgId);
+    const start = beforeId ? events.findIndex((event) => event.id === beforeId) + 1 : 0;
+    if (beforeId && !start) return [];
+    return events.slice(start, start + limit);
   }
 
   async recordSignIn(userSub: string): Promise<void> {
@@ -6817,13 +6820,19 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async listAuditEvents(orgId: string, limit = 50): Promise<AuditEventRecord[]> {
+  async listAuditEvents(orgId: string, limit = 50, beforeId?: string): Promise<AuditEventRecord[]> {
     return withTenantTx(this.db, orgId, async (tx) => {
+      // Compare in Postgres to keep microseconds. Events in one transaction share a timestamp.
+      const older = beforeId
+        ? sql`(${auditEvents.createdAt}, ${auditEvents.id}) < (
+            SELECT created_at, id FROM audit_events WHERE org_id = ${orgId}::uuid AND id = ${beforeId}::uuid
+          )`
+        : undefined;
       const rows = await tx
         .select()
         .from(auditEvents)
-        .where(eq(auditEvents.orgId, orgId))
-        .orderBy(desc(auditEvents.createdAt))
+        .where(and(eq(auditEvents.orgId, orgId), older))
+        .orderBy(desc(auditEvents.createdAt), desc(auditEvents.id))
         .limit(limit);
       return rows.map((r) => ({ ...r, createdAt: r.createdAt.toISOString() }));
     });

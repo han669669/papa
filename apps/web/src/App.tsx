@@ -40,7 +40,7 @@ import {
   Trash2,
   WifiOff,
 } from "lucide-react";
-import { activityItem, activityActor, type AuditItem } from "@/lib/activity";
+import { activityItem, activityActor, localActivityItem, type AuditItem } from "@/lib/activity";
 import { Dropdown } from "@/components/Dropdown";
 import { CopyReview, IdeaCopy, type IdeaWords } from "@/components/IdeaCopy";
 import { Badge } from "@/components/ui/badge";
@@ -1069,10 +1069,8 @@ export function App() {
   }
 
   function pushAudit(action: string, target: string) {
-    setAudits((prev) => [
-      { id: `a-${Date.now()}`, action, target, actorSub: members.find((m) => m.isYou)?.userSub, at: new Date().toLocaleTimeString() },
-      ...prev,
-    ]);
+    const entry = localActivityItem(action, target);
+    setAudits((prev) => [entry, ...prev]);
   }
 
   function closeAsk() {
@@ -2389,33 +2387,45 @@ export function App() {
 
   const [showAllActivity, setShowAllActivity] = useState(false);
   const [activityFailed, setActivityFailed] = useState(false);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [nextBefore, setNextBefore] = useState<string>();
+  const activityRequest = useRef(0);
+
+  const loadActivity = useCallback(async (before?: string) => {
+    if (!signedInManager || !liveConfig || !accessToken || !activeOrgId) return;
+    const request = ++activityRequest.current;
+    setActivityFailed(false);
+    setActivityLoading(true);
+    try {
+      const page = await new PapaApiClient(liveConfig.apiUrl, accessToken).listAuditEvents(activeOrgId, before);
+      if (request !== activityRequest.current) return;
+      const entries = page.events.map(activityItem);
+      setAudits((current) => before ? [...current, ...entries] : entries);
+      setNextBefore(page.nextBefore);
+    } catch {
+      if (request === activityRequest.current) setActivityFailed(true);
+    } finally {
+      if (request === activityRequest.current) setActivityLoading(false);
+    }
+  }, [signedInManager, liveConfig, accessToken, activeOrgId]);
 
   // A connected app can change the workspace while Studio is open.
   useEffect(() => {
-    if (tab !== "settings" || firstLoad || !signedInManager || !liveConfig || !accessToken || !activeOrgId) return;
-    let stale = false;
+    if (tab !== "settings" || firstLoad || !signedInManager) return;
     setShowAllActivity(false);
-    setActivityFailed(false);
-    new PapaApiClient(liveConfig.apiUrl, accessToken).listAuditEvents(activeOrgId).then(
-      ({ events }) => {
-        if (!stale) setAudits(events.map(activityItem));
-      },
-      () => {
-        if (!stale) setActivityFailed(true);
-      },
-    );
+    setNextBefore(undefined);
+    void loadActivity();
     return () => {
-      stale = true;
+      activityRequest.current += 1;
     };
-  }, [tab, firstLoad, signedInManager, liveConfig, accessToken, activeOrgId]);
+  }, [tab, firstLoad, signedInManager, loadActivity]);
 
   function renderActivity(inSettings: boolean) {
     const visible = inSettings && showAllActivity ? audits : audits.slice(0, 5);
     return (
       <section className="min-w-0 space-y-3 rounded-[20px] bg-secondary p-5">
         <h2 className="text-[17px] font-medium tracking-[-0.01em]">{inSettings ? "Activity" : "Recent activity"}</h2>
-        {inSettings && activityFailed && <p role="status" className="text-[13px]">Could not refresh Activity. Open Settings again to retry.</p>}
-        {!visible.length && !activityFailed && <p className="text-[13px] text-muted-foreground">No activity yet.</p>}
+        {!visible.length && !activityLoading && !activityFailed && <p className="text-[13px] text-muted-foreground">No activity yet.</p>}
         {visible.length > 0 && (
           <ul className="divide-y divide-border rounded-2xl bg-card text-[12px]">
             {visible.map((ev) => {
@@ -2438,10 +2448,21 @@ export function App() {
             })}
           </ul>
         )}
-        {inSettings && audits.length > 5 && (
-          <Button variant="secondary" className="min-h-11" aria-expanded={showAllActivity} onClick={() => setShowAllActivity(!showAllActivity)}>
-            {showAllActivity ? "Show less" : `Show last ${audits.length}`}
-          </Button>
+        {inSettings && activityLoading && <p role="status" className="text-[13px]">Loading activity...</p>}
+        {inSettings && activityFailed && <p role="status" className="text-[13px]">Could not load activity.</p>}
+        {inSettings && (audits.length > 5 || activityFailed) && (
+          <div className="flex flex-wrap gap-2">
+            {audits.length > 5 && (
+              <Button variant="secondary" className="min-h-11" aria-expanded={showAllActivity} onClick={() => setShowAllActivity(!showAllActivity)}>
+                {showAllActivity ? "Show less" : `Show last ${audits.length}`}
+              </Button>
+            )}
+            {(activityFailed || (showAllActivity && nextBefore)) && (
+              <Button variant="secondary" className="min-h-11" disabled={activityLoading} onClick={() => void loadActivity(nextBefore)}>
+                {activityFailed ? "Try again" : "Show older"}
+              </Button>
+            )}
+          </div>
         )}
       </section>
     );

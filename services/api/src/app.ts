@@ -1066,7 +1066,12 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
-    return c.json({ events: await store!.listAuditEvents(member.orgId) });
+    const before = c.req.query("before");
+    if (before !== undefined && !UUID_RE.test(before)) return c.json({ error: "invalid_request" }, 400);
+    const pageSize = 50;
+    const rows = await store!.listAuditEvents(member.orgId, pageSize + 1, before?.toLowerCase());
+    const events = rows.slice(0, pageSize);
+    return c.json({ events, nextBefore: rows.length > pageSize ? events.at(-1)?.id : undefined });
   });
 
   // --- Phase 3: Creative Production, QA, Approval & BYOK Research ---

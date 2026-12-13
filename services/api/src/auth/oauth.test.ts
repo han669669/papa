@@ -463,6 +463,28 @@ describe("the sign-in layer for AI apps", () => {
     expect((await call()).status).toBe(403);
   });
 
+  it("pages through older Activity without repeats when a new event arrives", async () => {
+    const { store, app } = setup();
+    const org = await store.createOrg("user-owner", "owner@example.test", { name: "Acme", slug: "acme" });
+    const other = await store.createOrg("user-owner", "owner@example.test", { name: "Other", slug: "other" });
+    const [foreign] = await store.listAuditEvents(other.id);
+    for (let i = 0; i < 52; i++) await store.recordResearchRequest(org.id, "user-owner");
+    const all = await store.listAuditEvents(org.id, 100);
+    const load = (query = "") => app.request(`${API}/v1/orgs/${org.id}/audit${query}`, {
+      headers: { authorization: "Bearer web-token" },
+    });
+    type Page = { events: Array<{ id: string }>; nextBefore?: string };
+    const first = await (await load()).json() as Page;
+    expect(first.events).toHaveLength(50);
+    expect(first.nextBefore).toBe(all[49]!.id);
+    await store.recordResearchRequest(org.id, "user-owner");
+    const second = await (await load(`?before=${first.nextBefore}`)).json() as Page;
+    expect(second.nextBefore).toBeUndefined();
+    expect([...first.events, ...second.events]).toEqual(all);
+    expect(await (await load(`?before=${foreign!.id}`)).json()).toEqual({ events: [] });
+    expect((await load("?before=invalid")).status).toBe(400);
+  });
+
   it("keeps the verified app and person on concurrent writes, including after disconnect", async () => {
     const { store, app } = setup();
     const org = await store.createOrg("user-owner", "owner@example.test", { name: "Acme", slug: "acme" });

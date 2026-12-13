@@ -813,8 +813,9 @@ export class PapaApiClient {
     );
   }
 
-  listAuditEvents(orgId: string) {
-    return this.request<{ events: AuditEvent[] }>(`/v1/orgs/${orgId}/audit`);
+  listAuditEvents(orgId: string, before?: string) {
+    const query = before ? `?before=${encodeURIComponent(before)}` : "";
+    return this.request<{ events: AuditEvent[]; nextBefore?: string }>(`/v1/orgs/${orgId}/audit${query}`);
   }
 
   listVisualReferences(orgId: string, brandId: string) {

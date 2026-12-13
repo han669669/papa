@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { activityActor, activityItem } from "./activity.js";
+import { describe, expect, it, vi } from "vitest";
+import { activityActor, activityItem, localActivityItem } from "./activity.js";
 
 const event = { id: "event", action: "brand.create", targetType: "brand", targetId: "brand", createdAt: "2026-12-14T00:00:00Z" };
 const members = [
@@ -8,6 +8,17 @@ const members = [
 ];
 
 describe("Activity attribution", () => {
+  it("shows You while people load and keeps the same time on refresh", () => {
+    vi.useFakeTimers({ now: new Date(event.createdAt) });
+    try {
+      const local = localActivityItem("brand.create", "Acme");
+      expect(activityActor(local, [])).toBe("You");
+      expect(local.at).toBe(activityItem(event).at);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows the person and app together, even if the person has since left", () => {
     const item = activityItem({ ...event, metadata: { actorSub: "member", aiAppName: "Claude" } });
     expect(activityActor(item, members)).toBe("member@example.test via Claude");
