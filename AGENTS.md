@@ -65,3 +65,15 @@ Keep it current without being asked. Update it in the same pull request as your 
 - **Motion:** honour `prefers-reduced-motion`.
 - **Button text:** Text inside a button, pill, tag or badge is centred only by the shared rule: put the words in their own `<span class="centred-label">` inside a flex box that centres its items (for example `.btn` on the marketing site). A label of digits only also gets `centred-figure`. In the app, `Button` and `Badge` already do this. Never put `.centred-label` on the flex box itself, and never centre label text by hand with `text-box`, `leading-*` or padding tweaks. The whole-pixel script in `apps/marketing/src/layouts/BaseLayout.astro` stays (owner, 05-12-2026). It moves boxes with a relative `top` offset, never `translate`: a translated button lost its bottom edge on hover.
 - **Design and copy options:** When you offer the owner options, at least one must rethink what the element does (a new idea), not only restyle or reword it.
+
+## 7. Picking up with no memory of the work
+
+The owner asked (13-12-2026) that any agent can go on from the files alone. Do this before you change anything.
+
+1. Read `docs/progress.md`: "The road to production, and after" for the map, then "Hand-over", "In work" and "Needs the owner".
+2. The code is the truth, not the file. Check a claim against `main` before you rely on it: `git log --oneline -20`, the open pull requests, and the last "Deploy a11-dev" run.
+3. Finish what is in flight before you start something new: an open pull request (CI and cubic), a merge with no live test yet, a live test that failed.
+4. AWS. Do every AWS task yourself with the AWS CLI; the owner does not use the console (owner, 13-12-2026). This gives no leave to deploy: section 3 rule 3 and point 7 below still hold. A sign-in lasts some hours. When `aws sts get-caller-identity` fails, run `aws login --remote`, send the owner the link, and he pastes the code back. Check the sign-in before a live test, never during one.
+5. The live test needs its keys (the fal.ai test key, the mail test key, the Stripe sandbox key). A run without them leaves steps out and is not a full run; say the count you saw, for example "64 of 64 without images".
+6. Tell the owner only what needs him: a decision, a click, a fixed monthly cost, or a fault on production. Put it in the first line of your message and under "Needs the owner". Do the rest and record it.
+7. Never without the owner's yes, each time: a production deploy, opening sign-up or paid plans on production (`signUpOpen`, `PAID_PLANS_OPEN`), an image bought outside the live test rule, a change to the About page, a new fixed monthly cost.

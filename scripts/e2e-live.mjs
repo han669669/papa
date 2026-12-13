@@ -2945,13 +2945,16 @@ try {
 } finally {
   await browser.close();
   await step("sign-up: the sign-up page asks for a puzzle first, and the sign-in page does not", async () => {
-    const page = (path) => fetch(`${COGNITO}${path}?${new URLSearchParams({ client_id: outputs.WebClientId, response_type: "code", scope: "openid", redirect_uri: `${outputs.WebUrl}/auth/callback` })}`, { redirect: "manual" });
-    // The firewall answers 405 with its own header before the sign-in service sees the request.
-    const signUp = await page("/signup");
+    const page = (path, headers = {}) => fetch(`${COGNITO}${path}?${new URLSearchParams({ client_id: outputs.WebClientId, response_type: "code", scope: "openid", redirect_uri: `${outputs.WebUrl}/auth/callback` })}`, { redirect: "manual", headers });
+    // A browser asks for HTML: the firewall answers 405 with its own header and the puzzle page, before the sign-in service sees the request.
+    const signUp = await page("/signup", { accept: "text/html" });
     expect(signUp.status === 405 && signUp.headers.get("x-amzn-waf-action") === "captcha", `the sign-up page -> ${signUp.status} ${signUp.headers.get("x-amzn-waf-action") ?? "no puzzle"}`);
-    const signIn = await page("/login");
+    // A request that does not ask for HTML gets no puzzle page, and no form either (seen on a11-dev: 204, no body).
+    const bare = await page("/signup");
+    expect(bare.status !== 200 && !bare.headers.get("x-amzn-waf-action") && !(await bare.text()).includes("<form"), `the sign-up page, asked for without HTML -> ${bare.status}`);
+    const signIn = await page("/login", { accept: "text/html" });
     expect(signIn.status === 200 && !signIn.headers.get("x-amzn-waf-action"), `the sign-in page -> ${signIn.status} ${signIn.headers.get("x-amzn-waf-action") ?? ""}`);
-    return { signUp: signUp.status, signIn: signIn.status };
+    return { signUp: signUp.status, bare: bare.status, signIn: signIn.status };
   });
 
   await step("sign-up: an account never confirmed is kept by the daily run while it is new, is removed when the run is asked for it by name, and a confirmed account is not", async () => {
