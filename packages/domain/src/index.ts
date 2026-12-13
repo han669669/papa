@@ -71,7 +71,30 @@ export const FontFamilySchema = z
 export const AccentColourSchema = z.string().trim().regex(/^#[0-9a-fA-F]{6}$/, "Use a hex colour such as #AF3100.");
 export const ACCENT_COLOUR_MISSING = "Save an accent colour in Brands or leave the accent word empty.";
 
+// Compare whole words across punctuation, line breaks and the headline tool's | separator.
+function phraseWords(value: string): string {
+  return value.normalize("NFKC").toUpperCase().replace(/\p{Cf}/gu, "").replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
+}
+
+export const ExcludedPhrasesSchema = z.array(
+  z.string().trim().min(1).max(200).refine((value) => !/[\r\n\0]/.test(value) && !!phraseWords(value)),
+).max(50);
+
+export const COPY_EXCLUDED = "The headline or subline uses wording this brand excludes. Check the list in Brands.";
+
+export function copyIsExcluded(phrases: readonly string[], headline?: string | null, subline?: string | null): boolean {
+  if (!phrases.length) return false;
+  const words = " " + phraseWords([headline, subline].join(" ")) + " ";
+  return phrases.some((phrase) => words.includes(" " + phraseWords(phrase) + " "));
+}
+
+const brandAdRules = {
+  noLogo: z.boolean().optional(),
+  excludedPhrases: ExcludedPhrasesSchema.optional(),
+};
+
 export const CreateBrandInputSchema = z.object({
+  ...brandAdRules,
   name: z.string().trim().min(2).max(120),
   slug: SlugSchema,
   fontFamily: FontFamilySchema.optional(),
@@ -79,12 +102,13 @@ export const CreateBrandInputSchema = z.object({
 });
 export type CreateBrandInput = z.infer<typeof CreateBrandInputSchema>;
 
-/** An omitted field stays as it is. null clears it. */
+/** Omit a field to keep it. Clear a font or colour with null, or the list with []. */
 export const UpdateBrandInputSchema = z.object({
+  ...brandAdRules,
   fontFamily: FontFamilySchema.nullish(),
   accentColour: AccentColourSchema.nullish(),
-}).refine((v) => v.fontFamily !== undefined || v.accentColour !== undefined, {
-  message: "Give a font or an accent colour to change.",
+}).refine((v) => Object.values(v).some((value) => value !== undefined), {
+  message: "Give at least one brand setting to change.",
 });
 export type UpdateBrandInput = z.infer<typeof UpdateBrandInputSchema>;
 
@@ -320,6 +344,17 @@ export const CreateBatchInputSchema = z
     }
   });
 export type CreateBatchInput = z.infer<typeof CreateBatchInputSchema>;
+
+/** Check the words that will actually appear, including any defaults an idea inherits. */
+export function briefCopyIsExcluded(
+  phrases: readonly string[],
+  input: Pick<CreateBatchInput, "treatment" | "headline" | "subline" | "ideas">,
+): boolean {
+  if (input.treatment !== "headline") return false;
+  return (input.ideas ?? [undefined]).some((idea) =>
+    copyIsExcluded(phrases, idea?.headline ?? input.headline, idea?.subline ?? input.subline),
+  );
+}
 
 /** One draft a brief makes: its number in the brief from 1, and its idea when the brief has ideas. */
 export type PlannedDraft = { draftNumber: number; ideaIndex: number | null; idea: BriefIdea | null };

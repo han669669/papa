@@ -2,6 +2,10 @@ import { useEffect, useRef, useState, type FormEvent, useCallback } from "react"
 import {
   APPROVAL_REFUSALS,
   ACCENT_COLOUR_MISSING,
+  COPY_EXCLUDED,
+  briefCopyIsExcluded,
+  copyIsExcluded,
+  type UpdateBrandInput,
   AccentColourSchema,
   copyForReview,
   matchingAccentWord,
@@ -42,6 +46,7 @@ import {
 } from "lucide-react";
 import { activityItem, activityActor, localActivityItem, type AuditItem } from "@/lib/activity";
 import { Dropdown } from "@/components/Dropdown";
+import { BrandAdRules } from "@/components/BrandAdRules";
 import { CopyReview, IdeaCopy, type IdeaWords } from "@/components/IdeaCopy";
 import { Badge } from "@/components/ui/badge";
 import { Banner, BannerDescription, BannerTitle } from "@/components/ui/banner";
@@ -174,6 +179,8 @@ interface BrandItem {
   /** A Google Fonts family for the words on the ads. None: the house font. */
   fontFamily?: string | null;
   accentColour?: string | null;
+  noLogo?: boolean;
+  excludedPhrases?: string[];
 }
 
 interface ProductItem {
@@ -296,6 +303,7 @@ function renderBlockerNote(err: unknown): string {
   if (code === "brief_limit") return BRIEF_LIMIT_NOTE;
   if (code === "final_made") return "This image has a final. To change it, change the draft; that makes a new image.";
   if (code === "earlier_final") return "The draft of this final has changed. Make a new final from the draft.";
+  if (code === "copy_excluded") return COPY_EXCLUDED;
   if (code === "copy_not_placeable") return "The headline has a character or a word that cannot be placed. Change it.";
   if (code === "product_photo_missing") return "Add and verify a product photo in Brands, then tap Make image.";
   if (code === "byok_key_missing") return "Add a fal.ai key in Settings, then tap Make image.";
@@ -500,6 +508,19 @@ export function App() {
   // The scene and words of each brief, and the refinement form of the open ad.
   const [briefs, setBriefs] = useState<Record<string, Brief>>({});
   const [refiningFor, setRefiningFor] = useState<string | null>(null);
+  // Keep a refusal beside the action in long, scrollable forms.
+  const [copyBlocked, setCopyBlocked] = useState(false);
+  const copyWarningRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    setCopyBlocked(false);
+  }, [showNewDraft, batchTreatment, refiningFor, lightboxCreativeId]);
+  useEffect(() => {
+    // Leave room below the message for the submit button it pushed down.
+    if (copyBlocked) copyWarningRef.current?.scrollIntoView({ block: "center" });
+  }, [copyBlocked]);
+  const copyWarning = copyBlocked && (
+    <p ref={copyWarningRef} role="alert" className="text-sm text-destructive">{COPY_EXCLUDED}</p>
+  );
   const [refineScene, setRefineScene] = useState("");
   const [refineHeadline, setRefineHeadline] = useState("");
   const [refineSubline, setRefineSubline] = useState("");
@@ -1140,6 +1161,11 @@ export function App() {
     // One round at a time: a second tap must not ask for a second image.
     if (refineInFlight.current || !refineReady(c)) return;
     const changes = refineChanges(c);
+    const phrases = brands.find((brand) => brand.id === c.brandId)?.excludedPhrases ?? [];
+    if (c.treatment === "headline" && copyIsExcluded(phrases, refineHeadline, refineSubline)) {
+      setCopyBlocked(true);
+      return;
+    }
     const live = liveConfig && accessToken && activeOrgId ? new PapaApiClient(liveConfig.apiUrl, accessToken) : null;
     const orgId = activeOrgId;
     const sid = authSessionRef.current;
@@ -1198,7 +1224,8 @@ export function App() {
         setAuthStatusNote("The round is saved, but the image did not start. Tap Make image.");
         return;
       }
-      setAuthStatusNote(renderBlockerNote(err));
+      if (err instanceof ApiRequestError && err.code === "copy_excluded") setCopyBlocked(true);
+      else setAuthStatusNote(renderBlockerNote(err));
     } finally {
       refineInFlight.current = false;
       setRefineBusy(false);
@@ -1373,6 +1400,10 @@ export function App() {
         accentWord: words?.accentWord?.trim() || undefined,
       };
     }) : undefined;
+    if (briefCopyIsExcluded(selectedBrand?.excludedPhrases ?? [], { treatment: batchTreatment, headline: title, ideas })) {
+      setCopyBlocked(true);
+      return;
+    }
     if (ideas?.some((idea) => idea.accentWord && !selectedBrand?.accentColour)) {
       setAuthStatusNote(ACCENT_COLOUR_MISSING);
       return;
@@ -1505,8 +1536,10 @@ export function App() {
           setAuthStatusNote("That campaign is archived. Pick another campaign, or none.");
           return;
         }
-        setAuthStatusNote(err instanceof ApiRequestError && err.code === "accent_colour_missing"
-          ? ACCENT_COLOUR_MISSING : "Couldn't save the brief. Try again.");
+        const code = err instanceof ApiRequestError ? err.code : undefined;
+        if (code === "copy_excluded") setCopyBlocked(true);
+        else if (code === "accent_colour_missing") setAuthStatusNote(ACCENT_COLOUR_MISSING);
+        else setAuthStatusNote("Couldn't save the brief. Try again.");
         return;
       }
     }
@@ -1868,6 +1901,15 @@ export function App() {
     }
     setBrands((prev) => prev.map((b) => (b.id === targetBrandId ? { ...b, fontFamily } : b)));
     setAuthStatusNote(fontFamily ? `Font saved: ${fontFamily}.` : "Font cleared. Ads use the house font.");
+  }
+
+  async function saveBrandRules(brandId: string, change: Pick<UpdateBrandInput, "noLogo" | "excludedPhrases">) {
+    const sid = authSessionRef.current;
+    if (liveConfig && accessToken && activeOrgId) {
+      await new PapaApiClient(liveConfig.apiUrl, accessToken).updateBrand(activeOrgId, brandId, change);
+      if (authSessionRef.current !== sid) return;
+    }
+    setBrands((prev) => prev.map((brand) => brand.id === brandId ? { ...brand, ...change } : brand));
   }
 
   async function handleSaveColour(e: FormEvent) {
@@ -3415,7 +3457,7 @@ export function App() {
                   </div>
                 )}
 
-                <form onSubmit={(e) => void handleCreateCreative(e)} className="mt-4 min-w-0 space-y-4">
+                <form onSubmit={(e) => void handleCreateCreative(e)} onChange={() => setCopyBlocked(false)} className="mt-4 min-w-0 space-y-4">
                   <div className="space-y-1.5">
                     <Label htmlFor="batch-title">
                       {batchTreatment === "headline" ? "Headline for idea 1" : "Brief name"}
@@ -3486,7 +3528,7 @@ export function App() {
                     <>
                       <p className="text-[12px] text-muted-foreground" data-testid="draft-cost">
                         {DRAFT_COUNT[batchPreset]} drafts cost about US${(DRAFT_COUNT[batchPreset] * DRAFT_COST_USD).toFixed(2)} on
-                        your fal.ai key. Finals are made one by one, when you ask.
+                        your fal.ai key. The draft you approve is the final file.
                       </p>
                       <div className="space-y-1.5">
                         <Label htmlFor="batch-scene">Scene (optional)</Label>
@@ -3575,6 +3617,7 @@ export function App() {
                     />
                   ))}
 
+                  {copyWarning}
                   <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
                     <Button
                       type="button"
@@ -3925,7 +3968,7 @@ export function App() {
                           <div className="min-w-0">
                             <h2 className="text-[17px] font-medium tracking-[-0.01em]">Photos</h2>
                             <p className="text-[12px] text-muted-foreground">
-                              Photos of the real product, and your logo. Every ad starts from them.
+                              {selectedBrand.noLogo ? "This brand skips saved logos on new drafts." : "Add a product photo and a logo if you have one."}
                             </p>
                           </div>
                           <Badge variant="solid" size="compact" color="blue" className="shrink-0">
@@ -4026,6 +4069,8 @@ export function App() {
                           </div>
                         </form>
                       </div>
+
+                      <BrandAdRules key={selectedBrand.id} brand={selectedBrand} onSave={(change) => saveBrandRules(selectedBrand.id, change)} />
 
                       <div className="mt-4 min-w-0 rounded-[20px] bg-secondary p-5 space-y-4">
                         <div className="min-w-0">
@@ -5024,6 +5069,7 @@ export function App() {
                       return (
                         <form
                           className="space-y-2.5"
+                          onChange={() => setCopyBlocked(false)}
                           onSubmit={(event) => {
                             event.preventDefault();
                             void handleRefine(c);
@@ -5074,6 +5120,7 @@ export function App() {
                             </fieldset>
                           )}
                           <p className="text-[12px] text-muted-foreground">One round per draft. The image now is kept to compare.</p>
+                          {copyWarning}
                           <div className="grid grid-cols-2 gap-2">
                             <Button type="button" variant="secondary" size="default" onClick={() => setRefiningFor(null)}>
                               Back

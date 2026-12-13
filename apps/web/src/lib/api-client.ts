@@ -548,13 +548,13 @@ export class PapaApiClient {
   }
 
   listBrands(orgId: string) {
-    return this.request<{ brands: Array<{ id: string; name: string; slug: string; fontFamily?: string | null; accentColour?: string | null; pausedAt?: string | null }> }>(
+    return this.request<{ brands: Array<{ id: string; name: string; slug: string; fontFamily?: string | null; accentColour?: string | null; noLogo?: boolean; excludedPhrases?: string[]; pausedAt?: string | null }> }>(
       `/v1/orgs/${orgId}/brands`,
     );
   }
 
   updateBrand(orgId: string, brandId: string, input: UpdateBrandInput) {
-    return this.request<{ brand: { id: string; name: string; slug: string; fontFamily: string | null; accentColour: string | null } }>(
+    return this.request<{ brand: { id: string; name: string; slug: string; fontFamily: string | null; accentColour: string | null; noLogo: boolean; excludedPhrases: string[] } }>(
       `/v1/orgs/${orgId}/brands/${brandId}`,
       { method: "PATCH", body: JSON.stringify(input) },
     );

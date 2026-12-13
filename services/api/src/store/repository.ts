@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { and, asc, desc, eq, gt, ilike, inArray, isNull, isNotNull, gte, lt, or, sql } from "drizzle-orm";
 import {
+  briefCopyIsExcluded,
   canEditWorkspaceEntities,
   canPromoteToFinal,
   CreateInviteInputSchema,
@@ -317,6 +318,8 @@ export interface BrandRecord {
   /** A Google Fonts family for the words on the ads; null uses the house font. */
   fontFamily: string | null;
   accentColour: string | null;
+  noLogo: boolean;
+  excludedPhrases: string[];
   status: string;
   createdAt: string;
   /** Set while the brand is paused: kept whole, nothing new is made in it, and it does not count against the plan. */
@@ -417,8 +420,13 @@ export interface CreativeBatchRecord {
   createdAt: string;
 }
 
-/** What createBatch answers when the brief is made. */
-/** `drafts` holds every draft in order; `draft` is the first, for callers from before a brief made several. */
+interface CreativeWithBatch {
+  creative: CreativeRecord;
+  batch: CreativeBatchRecord;
+  brand: Pick<BrandRecord, "fontFamily" | "noLogo" | "excludedPhrases">;
+}
+
+/** `drafts` holds every draft in order. `draft` is the first, for callers from before a brief made several. */
 export type CreatedBatch = { batch: CreativeBatchRecord; draft: CreativeRecord; drafts: CreativeRecord[] };
 
 export interface CampaignRecord {
@@ -730,6 +738,8 @@ function brandOut(row: typeof brands.$inferSelect): BrandRecord {
     slug: row.slug,
     fontFamily: row.fontFamily,
     accentColour: row.accentColour,
+    noLogo: row.noLogo,
+    excludedPhrases: row.excludedPhrases,
     status: row.status,
     createdAt: row.createdAt.toISOString(),
     pausedAt: row.pausedAt ? row.pausedAt.toISOString() : null,
@@ -1134,7 +1144,7 @@ export interface PapaStore {
     orgId: string,
     actorSub: string,
     input: CreateBatchInput,
-  ): Promise<CreatedBatch | null | "campaign_not_found" | "accent_colour_missing">;
+  ): Promise<CreatedBatch | null | "campaign_not_found" | "accent_colour_missing" | "copy_excluded">;
   listCreatives(orgId: string, batchId?: string): Promise<CreativeRecord[]>;
   recordQaResult(
     orgId: string,
@@ -1167,7 +1177,7 @@ export interface PapaStore {
   getCreativeWithBatch(
     orgId: string,
     creativeId: string,
-  ): Promise<{ creative: CreativeRecord; batch: CreativeBatchRecord } | null>;
+  ): Promise<CreativeWithBatch | null>;
   /**
    * "final_made": a draft whose image has a final keeps that image; it is changed by a refinement round.
    * "earlier_final": a final whose draft no longer shows the image it was made from.
@@ -1782,6 +1792,8 @@ export class MemoryPapaStore implements PapaStore {
       slug: input.slug,
       fontFamily: input.fontFamily ?? null,
       accentColour: input.accentColour ?? null,
+      noLogo: input.noLogo ?? false,
+      excludedPhrases: input.excludedPhrases ?? [],
       status: "active",
       createdAt: new Date().toISOString(),
       pausedAt: null,
@@ -1797,6 +1809,8 @@ export class MemoryPapaStore implements PapaStore {
     if (!rec) return null;
     if (input.fontFamily !== undefined) rec.fontFamily = input.fontFamily;
     if (input.accentColour !== undefined) rec.accentColour = input.accentColour;
+    if (input.noLogo !== undefined) rec.noLogo = input.noLogo;
+    if (input.excludedPhrases !== undefined) rec.excludedPhrases = input.excludedPhrases;
     this.logAudit(orgId, "brand.update", "brand", rec.id, "ok", { actorSub, fontFamily: rec.fontFamily, accentColour: rec.accentColour });
     return rec;
   }
@@ -1996,12 +2010,15 @@ export class MemoryPapaStore implements PapaStore {
     orgId: string,
     actorSub: string,
     input: CreateBatchInput,
-  ): Promise<CreatedBatch | null | "campaign_not_found" | "accent_colour_missing"> {
+  ): Promise<CreatedBatch | null | "campaign_not_found" | "accent_colour_missing" | "copy_excluded"> {
     const product = this.products.find(
       (p) => p.orgId === orgId && p.id === input.productId && p.brandId === input.brandId,
     );
     if (!product) return null;
-    const accentColour = this.brands.find((b) => b.orgId === orgId && b.id === input.brandId)?.accentColour ?? null;
+    const brand = this.brands.find((b) => b.orgId === orgId && b.id === input.brandId);
+    if (!brand) return null;
+    if (briefCopyIsExcluded(brand.excludedPhrases, input)) return "copy_excluded";
+    const { accentColour } = brand;
     if (!accentColour && input.ideas?.some((idea) => idea.accentWord)) return "accent_colour_missing";
     if (
       input.campaignId &&
@@ -2264,12 +2281,13 @@ export class MemoryPapaStore implements PapaStore {
   async getCreativeWithBatch(
     orgId: string,
     creativeId: string,
-  ): Promise<{ creative: CreativeRecord; batch: CreativeBatchRecord } | null> {
+  ): Promise<CreativeWithBatch | null> {
     const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
     if (!creative) return null;
     const batch = this.batches.find((b) => b.orgId === orgId && b.id === creative.batchId);
     if (!batch) return null;
-    return { creative, batch };
+    const brand = this.brands.find((b) => b.orgId === orgId && b.id === batch.brandId);
+    return brand ? { creative, batch, brand } : null;
   }
 
   async queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | RenderRefusal | null> {
@@ -3989,7 +4007,10 @@ export class PgPapaStore implements PapaStore {
       if (room.limit !== null && room.used >= room.limit) throw new BrandLimitError(room.limit);
       const [row] = await tx
         .insert(brands)
-        .values({ orgId, name: input.name, slug: input.slug, fontFamily: input.fontFamily ?? null, accentColour: input.accentColour ?? null })
+        .values({
+          orgId, name: input.name, slug: input.slug, fontFamily: input.fontFamily ?? null,
+          accentColour: input.accentColour ?? null, noLogo: input.noLogo, excludedPhrases: input.excludedPhrases,
+        })
         .returning();
       await tx.insert(searchOutbox).values({
         orgId,
@@ -4015,6 +4036,8 @@ export class PgPapaStore implements PapaStore {
       const patch: UpdateBrandInput = {};
       if (input.fontFamily !== undefined) patch.fontFamily = input.fontFamily;
       if (input.accentColour !== undefined) patch.accentColour = input.accentColour;
+      if (input.noLogo !== undefined) patch.noLogo = input.noLogo;
+      if (input.excludedPhrases !== undefined) patch.excludedPhrases = input.excludedPhrases;
       const [row] = await tx
         .update(brands)
         .set(patch)
@@ -4486,10 +4509,10 @@ export class PgPapaStore implements PapaStore {
     orgId: string,
     actorSub: string,
     input: CreateBatchInput,
-  ): Promise<CreatedBatch | null | "campaign_not_found" | "accent_colour_missing"> {
+  ): Promise<CreatedBatch | null | "campaign_not_found" | "accent_colour_missing" | "copy_excluded"> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const prod = await tx
-        .select({ accentColour: brands.accentColour })
+        .select({ accentColour: brands.accentColour, excludedPhrases: brands.excludedPhrases })
         .from(brandProducts)
         .innerJoin(brands, and(eq(brands.id, brandProducts.brandId), eq(brands.orgId, brandProducts.orgId)))
         .where(
@@ -4502,6 +4525,7 @@ export class PgPapaStore implements PapaStore {
         .limit(1)
         .for("share");
       if (!prod[0]) return null;
+      if (briefCopyIsExcluded(prod[0].excludedPhrases, input)) return "copy_excluded";
       const { accentColour } = prod[0];
       if (!accentColour && input.ideas?.some((idea) => idea.accentWord)) return "accent_colour_missing";
 
@@ -4947,7 +4971,7 @@ export class PgPapaStore implements PapaStore {
   async getCreativeWithBatch(
     orgId: string,
     creativeId: string,
-  ): Promise<{ creative: CreativeRecord; batch: CreativeBatchRecord } | null> {
+  ): Promise<CreativeWithBatch | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const [c] = await tx
         .select()
@@ -4955,13 +4979,19 @@ export class PgPapaStore implements PapaStore {
         .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)))
         .limit(1);
       if (!c) return null;
-      const [b] = await tx
-        .select()
+      const [row] = await tx
+        .select({
+          batch: creativeBatches,
+          brand: { fontFamily: brands.fontFamily, noLogo: brands.noLogo, excludedPhrases: brands.excludedPhrases },
+        })
         .from(creativeBatches)
+        .innerJoin(brands, and(eq(brands.id, creativeBatches.brandId), eq(brands.orgId, creativeBatches.orgId)))
         .where(and(eq(creativeBatches.orgId, orgId), eq(creativeBatches.id, c.batchId)))
         .limit(1);
-      if (!b) return null;
+      if (!row) return null;
+      const { batch: b, brand } = row;
       return {
+        brand,
         creative: {
           ...c,
           stage: c.stage as CreativeStage,

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
-import { ACCENT_COLOUR_MISSING, copyForReview, deriveQaStatus, matchingAccentWord, QaDefectSchema, type QaDefect } from "@papa/domain";
+import { ACCENT_COLOUR_MISSING, COPY_EXCLUDED, copyForReview, copyIsExcluded, deriveQaStatus, matchingAccentWord, QaDefectSchema, type QaDefect } from "@papa/domain";
 import { createDataApiDb } from "./db/rls.js";
 import { createFalClient, FalContentRefusedError, FalKeyRefusedError, type FalClient } from "./providers/fal.js";
 import { buildDraftPrompt, RENDER_SYSTEM_PROMPT } from "./recipe/house.js";
@@ -201,6 +201,11 @@ export async function processRenderMessage(
     // A refinement can remove the accented word. Never colour a replacement by position.
     const accent = ideaAccentWord && matchingAccentWord(words.headline, ideaAccentWord);
     if (isHeadline) {
+      // The brand can change while this job waits in the queue.
+      if (copyIsExcluded(record.brand.excludedPhrases, words.headline, words.subline)) {
+        await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, COPY_EXCLUDED);
+        return;
+      }
       if (accent && !ideaAccentColour) {
         await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, ACCENT_COLOUR_MISSING);
         return;
@@ -256,17 +261,15 @@ export async function processRenderMessage(
     }
 
     // Copy and logo are placed by code. The model never draws them.
-    // This product's logo first, then a brand-wide logo. Never another product's logo: the ad gets none
-    // and a LOGO_MISSING warning instead.
-    const logos = (await deps.store.listVisualReferences(msg.orgId, record.batch.brandId)).filter(
+    // The explicit brand choice overrides saved logos without deleting them.
+    const { noLogo } = record.brand;
+    const logos = noLogo ? [] : (await deps.store.listVisualReferences(msg.orgId, record.batch.brandId)).filter(
       (ref) => ref.kind === "logo" && ref.status === "verified" && ref.mediaKey,
     );
     const logoRef =
       logos.find((ref) => ref.productId === record.batch.productId) ??
       logos.find((ref) => !ref.productId);
-    const fontFamily = isHeadline
-      ? ((await deps.store.listBrands(msg.orgId)).find((b) => b.id === record.batch.brandId)?.fontFamily ?? null)
-      : null;
+    const fontFamily = isHeadline ? record.brand.fontFamily : null;
     const composed = await deps.invokePixels({
       action: "compose_s3",
       key: finishedKey,
@@ -290,7 +293,7 @@ export async function processRenderMessage(
       defects.push({ code: "COPY_MISMATCH", severity: "critical", message: "The text on the ad does not match your words." });
     }
     defects.push(...labelDefects(product.labelText, label, productLockRef.label, renders));
-    if (!logoRef) {
+    if (!noLogo && !logoRef) {
       defects.push({ code: "LOGO_MISSING", severity: "warning", message: "No verified logo is saved for this brand, so none was placed." });
     }
 

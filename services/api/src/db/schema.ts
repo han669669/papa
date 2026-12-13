@@ -54,6 +54,8 @@ export const brands = pgTable("brands", {
   slug: text("slug").notNull(),
   fontFamily: text("font_family"),
   accentColour: text("accent_colour"),
+  noLogo: boolean("no_logo").notNull().default(false),
+  excludedPhrases: jsonb("excluded_phrases").$type<string[]>().notNull().default([]),
   status: text("status").notNull().default("active"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   // Set while the row is deleted and kept for 30 days: see 0017_item_recovery.sql.
