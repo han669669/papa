@@ -1105,6 +1105,47 @@ function handler(event) {
         executeBefore: [apiFunction, renderWorker, searchIndexer, passwordResetFunction],
         timeout: Duration.minutes(3),
       });
+
+      // The free "house" plan (scripts/house-plan.mjs). Only the owner of the database may write that table, and
+      // the owner signs in with IAM only, from inside AWS. The script calls this function, so it runs from any
+      // computer with AWS access to the stack. No other function, route or schedule may invoke it.
+      const housePlanFunction = new lambdaNode.NodejsFunction(this, "HousePlanFunction", {
+        entry: path.join(REPO_ROOT, "services/api/src/house-plan.ts"),
+        depsLockFilePath: path.join(REPO_ROOT, "package-lock.json"),
+        runtime: lambda.Runtime.NODEJS_26_X,
+        architecture: lambda.Architecture.ARM_64,
+        memorySize: 256,
+        timeout: Duration.minutes(2),
+        logGroup: new logs.LogGroup(this, "HousePlanLogGroup", { retention: logRetention, removalPolicy }),
+        environment: {
+          DB_HOST: devDb.endpoint,
+          DB_NAME: "papa",
+          DB_OWNER_USER: "postgres",
+          NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
+        },
+        bundling: {
+          format: lambdaNode.OutputFormat.ESM,
+          target: "node22",
+          mainFields: ["module", "main"],
+          sourceMap: true,
+          externalModules: ["pg-native"],
+          banner: "import { createRequire } from 'module'; const require = createRequire(import.meta.url);",
+        },
+      });
+      housePlanFunction.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ["rds-db:connect"],
+          resources: [
+            this.formatArn({
+              service: "rds-db",
+              resource: "dbuser",
+              resourceName: `${devDb.resourceId}/postgres`,
+              arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+            }),
+          ],
+        }),
+      );
+      new CfnOutput(this, "HousePlanFunctionName", { value: housePlanFunction.functionName });
     }
 
     // CloudFormation puts no stack tag on a distribution. The deploy role may clear only caches with this tag.

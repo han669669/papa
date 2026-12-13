@@ -32,6 +32,7 @@ After a deploy, run the live test: `PAPA_E2E_STACK=PapaDevStack npm run test:e2e
 
 - **a11-dev: automatic.** Put a new file in `services/api/src/db/migrations/` (next number, `NNNN_name.sql`, additive, with its own `BEGIN` and `COMMIT`). The deploy from `main` runs the migration function (`MigrateFunction`, a CDK trigger) before it updates the app functions. It signs in as the owner `postgres` with an IAM token and applies each file that the table `schema_migrations` does not list, in name order, once. A failed file fails the deploy, and CloudFormation rolls the stack back. Read the function's log for the file names it applied.
 - **Why a function:** the a11-dev cluster uses Aurora express configuration. It accepts IAM sign-in only, so the owner cannot sign in through the Data API (`PAM authentication failed for user "postgres"`), and the app user `papa_app` cannot change tables. This container cannot reach the cluster directly either.
+- **The free plan from Papa.:** `scripts/house-plan.mjs` has the same limit, so it calls `HousePlanFunction`, which signs in as the owner the same way (`services/api/src/db/owner.ts`). a11-dev only.
 - **Baseline:** files up to `0005_share_view_only.sql` were applied by hand before the function existed. Its first run records them without running them.
 - **Production: manual.** Apply a new file as the database owner before the code that needs it merges, with the owner's approval. Each file is additive and safe to run again.
 
