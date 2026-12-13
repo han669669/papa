@@ -25,7 +25,7 @@ export interface FalClient {
 /**
  * The image model's content check refused the request (HTTP 422, content_policy_violation). fal names only the body,
  * so it may be the prompt's words or the product photo; on a11-dev it was words ("a dropper bottle on a block of ice"
- * and the old room line, 13-12-2026). A refused request is not charged.
+ * and the old room line, 13-12-2026). fal may still bill a refusal if GPU work had started.
  */
 export class FalContentRefusedError extends Error {
   constructor() {
