@@ -3977,9 +3977,9 @@ export function App() {
                         </p>
                         <form onSubmit={(e) => void handleSaveColour(e)} className="flex min-w-0 items-center gap-2">
                           <Input id="brand-colour" className="min-w-0 flex-1 max-sm:min-h-11" value={colourDraft}
-                            onChange={(e) => setColourDraft(e.target.value)} placeholder="#AF3100" pattern="#[0-9a-fA-F]{6}" />
+                            onChange={(e) => setColourDraft(e.target.value)} placeholder="#AF3100" />
                           {AccentColourSchema.safeParse(colourDraft).success && (
-                            <span className="size-5 shrink-0 rounded-full border" style={{ backgroundColor: colourDraft }} />
+                            <span className="size-5 shrink-0 rounded-full border" style={{ backgroundColor: colourDraft.trim() }} />
                           )}
                           <Button type="submit" variant="secondary" size="default" className="shrink-0 max-sm:min-h-11">Save</Button>
                         </form>

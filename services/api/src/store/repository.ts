@@ -3914,9 +3914,12 @@ export class PgPapaStore implements PapaStore {
 
   async updateBrand(orgId: string, actorSub: string, brandId: string, input: UpdateBrandInput): Promise<BrandRecord | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
+      const patch: UpdateBrandInput = {};
+      if (input.fontFamily !== undefined) patch.fontFamily = input.fontFamily;
+      if (input.accentColour !== undefined) patch.accentColour = input.accentColour;
       const [row] = await tx
         .update(brands)
-        .set({ fontFamily: input.fontFamily, accentColour: input.accentColour })
+        .set(patch)
         .where(and(eq(brands.orgId, orgId), eq(brands.id, brandId)))
         .returning();
       if (!row) return null;

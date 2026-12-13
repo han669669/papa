@@ -578,7 +578,11 @@ def house_compose(
             base.append(f"--subline={subline}")
         if accent_word and accent_colour:
             # Pass the spelling that will be drawn, including punctuation. A leading dash is part of the word.
-            matches = [word for word in placed_head.replace("|", " ").split() if word.upper() == accent_word.upper()]
+            target = unicodedata.normalize("NFC", accent_word).upper()
+            matches = [
+                word for word in placed_head.replace("|", " ").split()
+                if unicodedata.normalize("NFC", word).upper() == target
+            ]
             if not matches:
                 raise Refused("Choose a word in the headline, including its punctuation.")
             base += [f"--accent={matches[0]}", "--accent-color", accent_colour]

@@ -79,6 +79,11 @@ class TestPixelsHandler(unittest.TestCase):
                     self.assertEqual(args[args.index("--sub-case") + 1], sub)
                     with Image.open(dst) as out:
                         self.assertTrue(np.any(np.all(np.asarray(out.convert("RGB")) == (144, 32, 16), axis=2)))
+            for word, accent in [("Café", "Cafe\u0301"), ("Cafe\u0301", "Café")]:
+                with self.subTest(word=word), mock.patch.object(handler, "_run_tool", wraps=handler._run_tool) as run:
+                    result = handler.house_compose(src, dst, f"{word} time", accent_word=accent, accent_colour="#902010")
+                    self.assertTrue(result["copy_exact"])
+                    self.assertIn(f"--accent={word.upper()}", run.call_args.args[1])
             for invalid in ({"accent_word": "Lunch,"}, {"accent_word": "Lunch,", "accent_colour": "red"},
                             {"headline_case": "lower"}, {"subline_case": "asis"},
                             {"accent_word": "Lunch", "accent_colour": "#902010"},
