@@ -1599,7 +1599,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const refusedAudit = (await store.listAuditEvents(orgA.id, 500)).find(
       (e) => e.action === "creative.render_failed" && (e.metadata as { jobId?: string }).jobId === moderatedJob.id,
     );
-    expect((refusedAudit?.metadata as { reason?: string }).reason).toContain("content check refused this brief's words");
+    expect((refusedAudit?.metadata as { reason?: string }).reason).toContain("content check refused this render");
 
     // Deletion propagates to S3 and search_outbox delete
     const delRefRes = await app.request(

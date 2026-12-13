@@ -74,9 +74,11 @@ describe("render prompts and Nano Banana 3's content check", () => {
     for (const treatment of ["headline", "wild"] as const) {
       const p = draft(treatment === "wild" ? { treatment, copy: [] } : { treatment });
       for (const text of [p, RENDER_SYSTEM_PROMPT]) {
-        expect(text).not.toMatch(/added later|watermark|for a logo|for words/i);
+        // "logos" in the system prompt's ban was refused too (13-12-2026); neither it nor any hint that a logo or words come afterwards may return.
+        expect(text).not.toMatch(/\blater\b|afterwards|added after|watermark|for (a|the) logo|for (the )?words|logo (is|goes|comes|will)/i);
       }
     }
+    expect(RENDER_SYSTEM_PROMPT).not.toMatch(/\blogos?\b/i);
   });
 });
 

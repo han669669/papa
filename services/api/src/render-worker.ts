@@ -328,7 +328,7 @@ export async function processRenderMessage(
     }
     const reason =
       err instanceof FalContentRefusedError
-        ? "The image model's content check refused this brief's words. Nothing was charged. Reword the scene, then make the image again."
+        ? "The image model's content check refused this render, most often for a word in the scene. Reword the scene, then make the image again. If every scene is refused, check the product photo."
         : "Creative render pipeline failed.";
     await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, reason);
     // A key that fal.ai refuses is the workspace's to put right. The job is marked failed above; the run does not
