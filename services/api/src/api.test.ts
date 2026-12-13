@@ -272,6 +272,11 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     });
     expect(restLabel.status).toBe(200);
     expect(((await restLabel.json()) as { product: { labelText: string | null } }).product.labelText).toBeNull();
+    // The audit keeps how many lines a label has, never the customer's words.
+    const labelAudit = (await store.listAuditEvents(org.id)).filter((e) => e.action === "product.create" || e.action === "product.update");
+    expect(labelAudit.map((e) => e.metadata.labelLines)).toEqual(expect.arrayContaining([2, 0]));
+    expect(JSON.stringify(labelAudit)).not.toContain("Cold Brew 250 ml");
+    expect(JSON.stringify(labelAudit)).not.toContain("Kopi Lab");
 
     const mcpByok = await app.request("https://api.example.test/mcp", {
       method: "POST",
