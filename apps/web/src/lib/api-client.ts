@@ -631,6 +631,7 @@ export class PapaApiClient {
         approvalState: ApprovalState;
         approvalNote?: string | null;
         rejectKinds?: string[];
+        createdAt?: string;
       } & RefinedCreative>;
     }>(`/v1/orgs/${orgId}/creatives`);
   }

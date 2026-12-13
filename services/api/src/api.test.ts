@@ -3508,3 +3508,49 @@ describe("reject a draft in the app", () => {
     expect(await late.json()).toEqual({ error: "has_final", message: "This draft has a final. Ask for changes on the final, or delete it first." });
   });
 });
+
+describe("the Studio's views through MCP", () => {
+  it("filters creatives_list like the app, keeps only new ones with since, and counts each brief", async () => {
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const org = await store.createOrg("user-a", "a@example.test", { name: "Tenant A", slug: "tenant-a" });
+    const brand = await store.createBrand(org.id, "user-a", { name: "Oaty", slug: "oaty" });
+    const product = (await store.createProduct(org.id, "user-a", { brandId: brand.id, name: "Oat bar", slug: "oat-bar", summary: "" }))!;
+    const { batch } = (await store.createBatch(org.id, "user-a", {
+      brandId: brand.id,
+      productId: product.id,
+      treatment: "wild",
+      title: "Round 1",
+      prompt: "A giant oat bar",
+      look: "colour_block",
+      verifiedFactIds: [],
+      draftCount: 6,
+    })) as CreatedBatch;
+    const list = (store as unknown as { creativesList: CreativeRecord[] }).creativesList.filter((c) => c.batchId === batch.id);
+    const [waiting, rejected, failed, spare] = list;
+    for (const c of [waiting!, rejected!, failed!]) {
+      c.mediaKey = `media/${c.id}.png`;
+      c.qaStatus = "pass";
+    }
+    rejected!.approvalState = "rejected";
+    failed!.qaStatus = "fail";
+    const tool = async (name: string, args: Record<string, unknown>) => {
+      const ctx = { orgId: org.id, actorSub: "agent-1", grantId: "grant-1", scopeMode: "read_only", store, production: { store } as unknown as ProductionDeps };
+      const res = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, ctx);
+      return mcpAnswer<{ creatives: CreativeRecord[]; batches: Array<{ id: string; counts: Record<string, unknown> }> }>(res.body);
+    };
+    const ids = async (args: Record<string, unknown>) => (await tool("creatives_list", { batchId: batch.id, ...args })).data!.creatives.map((c) => c.id);
+    expect(await ids({ filter: "ready" })).toEqual([waiting!.id]);
+    expect(await ids({ filter: "rejected" })).toEqual([rejected!.id]);
+    expect(await ids({ filter: "failed" })).toEqual([failed!.id]);
+    expect((await ids({})).length).toBe(6);
+    expect(await ids({ filter: "ready" })).not.toContain(spare!.id);
+    expect((await tool("creatives_list", { filter: "new" })).error?.code).toBe("invalid_arguments");
+    expect((await tool("creatives_list", { since: "yesterday-ish" })).error?.code).toBe("invalid_arguments");
+    expect(await ids({ since: new Date(Date.now() + 60_000).toISOString() })).toEqual([]);
+    expect((await ids({ since: "2000-01-01T00:00:00Z" })).length).toBe(6);
+    const counts = async () => (await tool("batches_list", {})).data!.batches.find((b) => b.id === batch.id)!.counts;
+    expect(await counts()).toMatchObject({ drafts: 6, withImage: 3, toReview: 1, approved: 0, rejected: 1, failed: 1, finals: 0, done: false });
+    waiting!.approvalState = "approved";
+    expect(await counts()).toMatchObject({ toReview: 0, approved: 1, rejected: 1, done: true });
+  });
+});
