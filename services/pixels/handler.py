@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import io
 import itertools
+import math
 import os
 import re
 import sys
@@ -464,6 +465,63 @@ def object_top(path: str) -> float | None:
     return None
 
 
+# Layout from measurement (docs/plans/2026-12-05-engine-port.md, Nano Banana 3 port, step 3). The scene is cut into
+# STRIPS columns, and each one's free height is measured. A side column holds the words where the band above the
+# product is too short (Phase 4: product tops at 25% to 34% of the height left no band for a 5% headline).
+STRIPS = 40
+COLUMN_MIN_WIDTH = 0.25  # the words' width, x the picture width, after the gap to the product
+COLUMN_MAX_WIDTH = 0.50  # wider than this is the band's job
+COLUMN_MIN_HEIGHT = 0.25  # x the height, under the logo
+COLUMN_BOTTOM = 0.60
+COLUMN_GAP = 0.05  # between the words and the product, x the width (0.03 let a headline touch a dropper cap)
+WORDS_TOP = 0.15
+MARGIN = 0.07
+
+
+def free_tops(path: str) -> list[float]:
+    """The top of the first object in each of STRIPS columns, x the height (1.0: nothing found). Same signal as
+    object_top: fine detail, an object starting on a plain row; a strip counts a row when 15% of it shows detail."""
+    with Image.open(path, formats=FORMATS) as img:
+        gray = img.convert("L")
+        if gray.height != 1280:
+            gray = gray.resize((round(gray.width * 1280 / gray.height), 1280))
+    fine = np.asarray(gray.filter(ImageFilter.GaussianBlur(2)), dtype=np.float32)
+    wide = np.asarray(gray.filter(ImageFilter.GaussianBlur(20)), dtype=np.float32)
+    detail = np.abs(fine - wide) > 10
+    w = detail.shape[1]
+    tops: list[float] = []
+    for i in range(STRIPS):
+        a, b = int(w * i / STRIPS), int(w * (i + 1) / STRIPS)
+        rows = detail[:, a:b].sum(axis=1) >= max(2, int((b - a) * 0.15))
+        starts = np.flatnonzero(~rows[:-21] & np.array([rows[y:y + 20].all() for y in range(1, 1280 - 20)]))
+        tops.append(round(float(starts[0] + 1) / 1280, 4) if starts.size else 1.0)
+    return tops
+
+
+def _free_over(tops: list[float], x0: float, x1: float) -> float:
+    return min(tops[int(x0 * STRIPS):max(int(x0 * STRIPS) + 1, math.ceil(x1 * STRIPS))])
+
+
+def side_columns(tops: list[float]) -> list[tuple[str, float, float, float, float]]:
+    """The left and right columns beside the product: (name, x0, x1, y1, free top), the wider first. Each is the
+    widest that keeps COLUMN_MIN_HEIGHT of plain scene under the logo, and stays COLUMN_GAP from the product."""
+    found = []
+    for side in ("left", "right"):
+        best = None
+        for k in range(math.ceil((MARGIN + COLUMN_MIN_WIDTH + COLUMN_GAP) * STRIPS), STRIPS):
+            x0, x1 = (MARGIN, k / STRIPS) if side == "left" else (1 - k / STRIPS, 1 - MARGIN)
+            if not COLUMN_MIN_WIDTH <= x1 - x0 - COLUMN_GAP <= COLUMN_MAX_WIDTH:
+                continue
+            free = _free_over(tops, x0, x1)
+            if free - 0.04 - WORDS_TOP >= COLUMN_MIN_HEIGHT:
+                best = (x0, x1, free)
+        if best:
+            x0, x1, free = best
+            x0, x1 = (x0, x1 - COLUMN_GAP) if side == "left" else (x0 + COLUMN_GAP, x1)
+            found.append((f"{side} column", round(x0, 4), round(x1, 4), round(min(COLUMN_BOTTOM, free - 0.04), 4), float(free)))
+    return sorted(found, key=lambda c: c[1] - c[2])
+
+
 def house_compose(
     src_path: str,
     dst_path: str,
@@ -490,21 +548,31 @@ def house_compose(
             result["defects"].append(font_note)
         base = ["--in", src_path, "--out", dst_path, "--font", head_font, "--sub-font", sub_font,
                 "--cache", os.path.join(td, "fonts"), "--headline", headline, "--wght", "800", "--sub-wght", "600",
-                "--case", "upper", "--leading", "1.0", "--align", "center", "--min-head", str(MIN_HEAD)]
+                "--case", "upper", "--leading", "1.0", "--min-head", str(MIN_HEAD)]
         if subline:
             base += ["--subline", subline]
-        areas = list(HOUSE_AREAS)
+        # The house band first: the words centred under the logo, above the highest object.
+        band = ["--align", "center"]
         top = object_top(src_path)
         if top is not None:
-            base += ["--product-top", str(top)]  # the words end at least 4% of the height above the highest object
-            if top - 0.04 > 0.15:  # and, last, an area that ends just there; headline.py decides if the words fit
-                areas.append(f"0.07,0.15,0.93,{top - 0.04:.4f}")
+            band += ["--product-top", str(top)]  # the words end at least 4% of the height above the highest object
+        areas = [("band", area, band) for area in HOUSE_AREAS]
+        if top is not None and top - 0.04 > 0.15:  # and an area that ends just there; headline.py decides if the words fit
+            areas.append(("band", f"0.07,0.15,0.93,{top - 0.04:.4f}", band))
+        # Then a column beside the product, measured strip by strip: the words left-aligned under the logo, up to
+        # MAX_COLUMN_LINES headline lines (the Examples page sets a narrow column in 4).
+        for name, x0, x1, y1, free in side_columns(free_tops(src_path)):
+            column = ["--align", "left", "--max-lines", str(headline_tool.MAX_COLUMN_LINES), "--product-top", str(free), "--logo-x", str(x0)]
+            areas.append((name, f"{x0},{WORDS_TOP},{x1},{y1}", column))
         reasons: list[str] = []
         for with_logo in ([True, False] if logo_args else [False]):
-            for area, ink in ((area, ink) for area in areas for ink in INKS):
-                ok, report = _run_tool(headline_tool.main, base + ["--area", area, "--color", ink] + (logo_args if with_logo else []))
+            for (name, area, extra), ink in itertools.product(areas, INKS):
+                logo = logo_args if with_logo else []
+                if not with_logo:  # --logo-x only places a logo
+                    extra = [v for i, v in enumerate(extra) if v != "--logo-x" and (i == 0 or extra[i - 1] != "--logo-x")]
+                ok, report = _run_tool(headline_tool.main, base + extra + ["--area", area, "--color", ink] + logo)
                 if ok:
-                    result.update({"copy_exact": True, "ink": ink, "logo_placed": with_logo, "report": report.strip()[-300:]})
+                    result.update({"copy_exact": True, "ink": ink, "logo_placed": with_logo, "layout": name, "report": report.strip()[-300:]})
                     if logo_args and not with_logo:
                         result["defects"].append(_defect("LOGO_NOT_PLACED", "warning", f"The logo could not sit above the words: {reasons[0]}"))
                     return result
@@ -520,7 +588,8 @@ def house_compose(
                 else "COPY_DOES_NOT_FIT" if "do not fit" in words or "min-head" in words else "COPY_ON_PRODUCT" if "product top" in words
                 else "COPY_NOT_PLACED")
         result.update({"copy_exact": False})
-        result["defects"].append(_defect(code, "critical", f"The headline could not be set: {words}"))
+        room = " No band above the product and no column beside it had room: make the scene with the product lower or to one side." if code in ("COPY_DOES_NOT_FIT", "COPY_ON_PRODUCT") else ""
+        result["defects"].append(_defect(code, "critical", f"The headline could not be set:{room} {words}"))
         return result
 
     if logo_args:

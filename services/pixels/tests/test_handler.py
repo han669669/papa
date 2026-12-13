@@ -102,17 +102,42 @@ class TestPixelsHandler(unittest.TestCase):
             arr[int(1280 * 0.36):1100, 430:594] = (40, 28, 20)
             Image.fromarray(arr).save(src)
             # The house area alone refuses it: by its edge when no object top is known, by the object top when it is.
-            with mock.patch.object(handler, "HOUSE_AREAS", (handler.HOUSE_AREA,)), mock.patch.object(handler, "object_top", lambda _p: None):
+            with mock.patch.object(handler, "HOUSE_AREAS", (handler.HOUSE_AREA,)), mock.patch.object(handler, "object_top", lambda _p: None), \
+                    mock.patch.object(handler, "side_columns", lambda _t: []):
                 alone = handler.house_compose(src, dst, "Steeped 18 hours.", "Poured over ice.", logo)
             self.assertEqual([d["code"] for d in alone["defects"]], ["BRAND_FONT_MISSING", "COPY_ON_EDGE"])
-            # A product that reaches 18% of the height leaves no room above it: no words, and a critical that says why.
+            # A centred product that reaches 18% of the height leaves no room above it, and its sides are too narrow for
+            # a 5% headline: no words, and a critical that says why and what to change.
             high = arr.copy()
             high[int(1280 * 0.18):int(1280 * 0.36), 430:594] = (40, 28, 20)
             Image.fromarray(high).save(src)
             refused = handler.house_compose(src, dst, "Steeped 18 hours.", "Poured over ice.", logo)
             self.assertFalse(refused["copy_exact"])
-            self.assertEqual(refused["defects"][-1]["code"], "COPY_ON_PRODUCT")
+            self.assertIn(refused["defects"][-1]["code"], ("COPY_ON_PRODUCT", "COPY_DOES_NOT_FIT"))
             self.assertEqual(refused["defects"][-1]["severity"], "critical")
+            self.assertIn("make the scene with the product lower or to one side", refused["defects"][-1]["message"])
+
+            # The same high product to one side (Phase 4: product tops at 25% to 34% left no band): the words go in the
+            # measured column beside it, left-aligned under the logo, and nothing is set on or over the product.
+            side = np.full((1280, 1024, 3), (240, 236, 228), dtype=np.uint8)
+            side[int(1280 * 0.22):1100, 640:840] = (40, 28, 20)
+            Image.fromarray(side).save(src)
+            tops = handler.free_tops(src)
+            # The wide blur spreads an edge by about a strip and 3% of the height: the safe side.
+            self.assertEqual(tops[:22], [1.0] * 22)  # plain left of x = 0.55
+            self.assertTrue(all(0.18 <= t <= 0.23 for t in tops[25:33]))  # the product's top, at 22%
+            columns = handler.side_columns(tops)
+            self.assertEqual([c[0] for c in columns], ["left column"])
+            self.assertLessEqual(columns[0][2], 640 / 1024 - handler.COLUMN_GAP + 0.001)
+            res = handler.house_compose(src, dst, "Four weeks, for six dollars.", "US$6 for 30ml.", logo)
+            self.assertTrue(res["copy_exact"])
+            self.assertEqual(res["layout"], "left column")
+            self.assertTrue(res["logo_placed"])
+            with Image.open(dst) as out:
+                placed = np.asarray(out.convert("RGB"))
+                self.assertLess(int(placed[int(1280 * 0.15):int(1280 * 0.5), 72:560].min()), 60)  # the words, at the left
+                self.assertTrue((placed[:, 590:] == side[:, 590:]).all())  # nothing beside or on the product
+                self.assertTrue(np.allclose(placed[int(1280 * 0.08), 80], (200, 30, 30), atol=4))  # the logo heads the column
             Image.fromarray(arr).save(src)
             res = handler.house_compose(src, dst, "Steeped 18 hours.", "Poured over ice.", logo)
             self.assertTrue(res["copy_exact"])
@@ -127,7 +152,7 @@ class TestPixelsHandler(unittest.TestCase):
             # Window shadows that read as an object at 25% of the height (Phase 4 v2, 12-12-2026): the only area left is
             # 6% high, and the words came out small (here 50 px, 3.9% of the height; on the draft about 1%). Under MIN_HEAD the words do not fit: a critical, no words.
             Image.new("RGB", (1024, 1280), (200, 210, 190)).save(src)
-            with mock.patch.object(handler, "object_top", lambda _p: 0.25):
+            with mock.patch.object(handler, "object_top", lambda _p: 0.25), mock.patch.object(handler, "free_tops", lambda _p: [0.25] * handler.STRIPS):
                 with mock.patch.object(handler, "MIN_HEAD", 0.0):  # with no floor, the words were set, tiny
                     self.assertTrue(handler.house_compose(src, dst, "Four weeks, for six dollars.", "US$6 for 30ml.", None)["copy_exact"])
                 tiny = handler.house_compose(src, dst, "Four weeks, for six dollars.", "US$6 for 30ml.", None)

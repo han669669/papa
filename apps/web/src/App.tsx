@@ -660,6 +660,8 @@ export function App() {
   const [fontDraft, setFontDraft] = useState("");
   const [labelProductId, setLabelProductId] = useState("");
   const [labelDraft, setLabelDraft] = useState("");
+  // One label save at a time: an earlier answer must not overwrite a newer save or newer typing.
+  const [labelSaving, setLabelSaving] = useState(false);
   const [refKind, setRefKind] = useState<"product_lock" | "packaging" | "logo">("product_lock");
   const [refProductId, setRefProductId] = useState("");
   const [refFile, setRefFile] = useState<File | null>(null);
@@ -1692,8 +1694,10 @@ export function App() {
       return;
     }
     const labelText = lines.length ? lines.join("\n") : null;
+    if (labelSaving) return;
     if (liveConfig && accessToken && activeOrgId) {
       const sid = authSessionRef.current;
+      setLabelSaving(true);
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         await api.updateProductLabel(activeOrgId, labelProduct.id, labelText);
@@ -1701,6 +1705,8 @@ export function App() {
       } catch {
         if (authSessionRef.current === sid) setAuthStatusNote("The label words were not saved. Try again.");
         return;
+      } finally {
+        setLabelSaving(false);
       }
     }
     setProducts((prev) => prev.map((p) => (p.id === labelProduct.id ? { ...p, labelText: labelText ?? undefined } : p)));
@@ -3734,13 +3740,14 @@ export function App() {
                               rows={4}
                               value={labelDraft}
                               onChange={(e) => setLabelDraft(e.target.value)}
+                              readOnly={labelSaving}
                               maxLength={1500}
                               aria-label={`Label words for ${labelProduct.name}`}
                               placeholder={"Oaty\nOat bar\nNo added sugar"}
                             />
                             <div className="flex justify-end">
-                              <Button type="submit" variant="secondary" size="default">
-                                Save
+                              <Button type="submit" variant="secondary" size="default" disabled={labelSaving}>
+                                {labelSaving ? "Saving" : "Save"}
                               </Button>
                             </div>
                           </form>
