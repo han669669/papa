@@ -279,12 +279,20 @@ function refinedOf(c: RefinedCreative) {
 
 type Brief = { prompt: string; headline: string | null; subline: string | null };
 
-function draftCopy(c: RefinedCreative & { stage: string; treatment: Treatment; batchId: string }, batch?: Brief & { title: string }) {
-  if (c.stage !== "draft" || c.treatment !== "headline") return { title: batch?.title ?? c.batchId };
+function creativeCopy(
+  c: RefinedCreative & Pick<CreativeItem, "stage" | "treatment"> & { batchId: string },
+  batch?: Brief & { title: string },
+  drafts?: Map<string, RefinedCreative>,
+) {
+  // A later round on the draft must never label an earlier final with the new words.
+  const source = c.stage === "draft" ? c : c.sourceDraftId && drafts?.get(c.sourceDraftId);
+  if (c.treatment !== "headline" || !source || (c.stage === "final" && source.refinementRound !== c.sourceRound)) {
+    return { title: batch?.title ?? c.batchId };
+  }
   const words = copyForReview({
-    headline: c.refinedHeadline ?? c.ideaHeadline ?? batch?.headline,
-    subline: c.refinedSubline ?? c.ideaSubline ?? batch?.subline,
-  }, c.ideaHeadlineCase, c.ideaSublineCase);
+    headline: source.refinedHeadline ?? source.ideaHeadline ?? batch?.headline,
+    subline: source.refinedSubline ?? source.ideaSubline ?? batch?.subline,
+  }, source.ideaHeadlineCase, source.ideaSublineCase);
   return { title: words.headline || batch?.title || c.batchId, subtitle: words.subline };
 }
 
@@ -957,12 +965,13 @@ export function App() {
         }
         if (batchRes.status === "fulfilled" && creativeRes.status === "fulfilled") {
           const byBatch = new Map(batchRes.value.batches.map((b) => [b.id, b]));
+          const byId = new Map(creativeRes.value.creatives.map((c) => [c.id, c]));
           setCreatives(
             creativeRes.value.creatives.map((c) => ({
               id: c.id,
               batchId: c.batchId,
               brandId: byBatch.get(c.batchId)?.brandId,
-              ...draftCopy(c, byBatch.get(c.batchId)),
+              ...creativeCopy(c, byBatch.get(c.batchId), byId),
               treatment: c.treatment,
               stage: c.stage,
               width: c.width,
@@ -1149,11 +1158,21 @@ export function App() {
     const sid = authSessionRef.current;
     // The round is on the ad: the form closes, and the earlier image and its decision no longer count.
     const settle = (fields: Partial<CreativeItem>) => {
-      const words = copyForReview(changes, c.idea?.headlineCase, c.idea?.sublineCase);
-      if (changes.headline !== undefined) fields.title = words.headline;
-      if (changes.subline !== undefined) fields.subtitle = words.subline;
+      // The round is saved even if the image could not be queued.
+      const refined = fields.refined ?? {
+        scene: changes.scene ?? c.refined?.scene ?? null,
+        headline: changes.headline ?? c.refined?.headline ?? null,
+        subline: changes.subline ?? c.refined?.subline ?? null,
+      };
+      const words = copyForReview(refined, c.idea?.headlineCase, c.idea?.sublineCase);
+      const updated = {
+        ...fields,
+        refined,
+        ...(refined.headline !== null ? { title: words.headline } : {}),
+        ...(refined.subline !== null ? { subtitle: words.subline } : {}),
+      };
       setCreatives((prev) =>
-        prev.map((item) => (item.id === c.id ? { ...item, ...fields, approvalState: "pending", approvalNote: null } : item)),
+        prev.map((item) => (item.id === c.id ? { ...item, ...updated, approvalState: "pending", approvalNote: null } : item)),
       );
       setChangeRequests((prev) => prev.map((r) => (refinePoints.includes(r.id) ? { ...r, status: "done" } : r)));
       setRefiningFor(null);
@@ -1180,11 +1199,6 @@ export function App() {
         settle({
           refinementRound: (c.refinementRound ?? 0) + 1,
           hasPrevious: false,
-          refined: {
-            scene: changes.scene ?? c.refined?.scene ?? null,
-            headline: changes.headline ?? c.refined?.headline ?? null,
-            subline: changes.subline ?? c.refined?.subline ?? null,
-          },
         });
       }
       setAuthStatusNote(null);
@@ -1476,7 +1490,7 @@ export function App() {
             id: d.id,
             batchId: d.batchId,
             brandId: targetProduct.brandId,
-            ...draftCopy(d, res.batch),
+            ...creativeCopy(d, res.batch),
             treatment: d.treatment,
             stage: d.stage,
             width: d.width,
@@ -1579,12 +1593,13 @@ export function App() {
       ]);
       if (authSessionRef.current !== sid) return;
       const byBatch = new Map(batchRes.batches.map((b) => [b.id, b]));
+      const byId = new Map(creativeRes.creatives.map((c) => [c.id, c]));
       setCreatives(
         creativeRes.creatives.map((c) => ({
           id: c.id,
           batchId: c.batchId,
           brandId: byBatch.get(c.batchId)?.brandId,
-          ...draftCopy(c, byBatch.get(c.batchId)),
+          ...creativeCopy(c, byBatch.get(c.batchId), byId),
           treatment: c.treatment,
           stage: c.stage,
           width: c.width,
