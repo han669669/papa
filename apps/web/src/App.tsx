@@ -2919,8 +2919,11 @@ export function App() {
                   const previewUrl =
                     !brokenMedia[item.id] && item.hasImage !== false ? mediaUrls[item.id] : undefined;
                   const noImage = isLiveConnected && item.stage === "draft" && item.hasImage === false;
+                  // A person's no comes first: a rejected draft says so, with or without an image.
                   const statusInfo =
-                    noImage && item.qaStatus !== "fail"
+                    item.stage === "draft" && item.approvalState === "rejected"
+                      ? { label: "Rejected", color: "gray" as const }
+                      : noImage && item.qaStatus !== "fail"
                       ? { label: item.spare ? "Spare" : "No image", color: "gray" as const }
                       : item.stage === "final"
                       ? isEarlierFinal(item)
@@ -4465,7 +4468,7 @@ export function App() {
                       ["Image", imageLabel, c.productionState === "review_ready" || c.productionState === "completed" ? true : c.productionState === "failed" ? false : null],
                       ["Checks", c.qaStatus === "pass" ? "Passed" : c.qaStatus === "fail" ? "Failed" : "Not run yet", c.qaStatus === "pass" ? true : c.qaStatus === "fail" ? false : null],
                       ["Text is easy to read", c.apcaLc ? `${c.apcaLc >= 40 ? "Yes" : "No"} (contrast ${Math.round(c.apcaLc)})` : "Not measured", c.apcaLc ? c.apcaLc >= 40 : null],
-                      ["Decision", c.approvalState === "approved" ? "Approved" : c.approvalState === "changes_requested" ? "Changes asked" : "Waiting for you", c.approvalState === "approved" ? true : c.approvalState === "changes_requested" ? false : null],
+                      ["Decision", c.approvalState === "approved" ? "Approved" : c.approvalState === "changes_requested" ? "Changes asked" : c.approvalState === "rejected" ? "Rejected" : "Waiting for you", c.approvalState === "approved" ? true : c.approvalState === "changes_requested" || c.approvalState === "rejected" ? false : null],
                     ];
                     const asked = changeRequests.filter((r) => r.creativeId === c.id && r.status !== "dismissed");
                     return (
@@ -4480,7 +4483,7 @@ export function App() {
                             </span>
                           </li>
                         ))}
-                        {c.approvalState === "changes_requested" && c.approvalNote && !asked.some((r) => r.note === c.approvalNote) && (
+                        {((c.approvalState === "changes_requested" && !asked.some((r) => r.note === c.approvalNote)) || c.approvalState === "rejected") && c.approvalNote && (
                           <li dir="auto" className="whitespace-pre-wrap break-words px-3.5 py-2.5 text-muted-foreground">
                             {c.approvalNote}
                           </li>

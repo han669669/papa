@@ -434,6 +434,11 @@ export interface CreativeRecord {
 
 type FinalSource = { stage: string; sourceDraftId: string | null; sourceRound: number | null };
 
+/** What a client on a review link sees: never a draft the team rejected, and only the newest final of each draft. */
+export function forClientReview<T extends FinalSource & { approvalState: string }>(list: T[]): T[] {
+  return withoutEarlierFinals(list).filter((c) => c.approvalState !== "rejected");
+}
+
 /**
  * The list without the earlier finals of a draft: where a draft has several finals, only the one of its
  * newest round stays. Drafts, and a final with no known draft, stay.
@@ -2434,8 +2439,8 @@ export class MemoryPapaStore implements PapaStore {
     if (!share) return null;
     const batch = this.batches.find((b) => b.orgId === share.orgId && b.id === share.batchId);
     if (!batch) return null;
-    // A client sees the newest final of each draft, not the ones before it.
-    const items = withoutEarlierFinals(this.creativesList.filter((c) => c.orgId === share.orgId && c.batchId === batch.id))
+    // A client sees the newest final of each draft, not the ones before it, and no draft the team rejected.
+    const items = forClientReview(this.creativesList.filter((c) => c.orgId === share.orgId && c.batchId === batch.id))
       .map((c) => ({
         id: c.id,
         stage: c.stage,
@@ -2488,7 +2493,8 @@ export class MemoryPapaStore implements PapaStore {
     const creative = this.creativesList.find(
       (c) => c.orgId === share.orgId && c.batchId === share.batchId && c.id === creativeId,
     );
-    if (!creative || !creative.mediaKey || creative.qaStatus !== "pass") return null;
+    // A draft the team rejected is not on the link, so a client cannot decide on it either.
+    if (!creative || !creative.mediaKey || creative.qaStatus !== "pass" || creative.approvalState === "rejected") return null;
     if (creative.mediaKey !== input.reviewedMediaKey) return "stale";
     if (renderIsRunning(creative.productionState, creative.updatedAt)) return "stale";
     creative.approvalState = input.approvalState;
@@ -5428,8 +5434,8 @@ export class PgPapaStore implements PapaStore {
           headline: batch.headline,
           subline: batch.subline,
         },
-        // A client sees the newest final of each draft, not the ones before it.
-        creatives: withoutEarlierFinals(items).map((c) => ({
+        // A client sees the newest final of each draft, not the ones before it, and no draft the team rejected.
+        creatives: forClientReview(items).map((c) => ({
           id: c.id,
           stage: c.stage as CreativeStage,
           treatment: c.treatment as Treatment,
@@ -5476,6 +5482,8 @@ export class PgPapaStore implements PapaStore {
         eq(creatives.id, creativeId),
         eq(creatives.qaStatus, "pass"),
         sql`${creatives.mediaKey} IS NOT NULL`,
+        // A draft the team rejected is not on the link, so a client cannot decide on it either.
+        sql`${creatives.approvalState} <> 'rejected'`,
       );
       const [updated] = await tx
         .update(creatives)
