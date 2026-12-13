@@ -15,6 +15,7 @@ import { createStripePlanEnd, endPlanOnRemoval } from "./billing/closed.js";
 import { createSecretReader } from "./billing/secrets.js";
 import { createStripeDisputeReader, createStripeSubscriptionLister, createStripeSubscriptionReader, createStripeTrialEnder } from "./billing/stripe.js";
 import { checkPlans, isPlanCheckEvent } from "./billing/plan-check.js";
+import { createCognitoUnconfirmedAccounts, isUnconfirmedRemovalEvent, removeUnconfirmedAccounts } from "./auth/unconfirmed.js";
 import { createSesFirstDraftsMailer, createSesInviteMailer, createSesMfaMailer, createSesPlanMailer, createSesReadOnlyMailer } from "./providers/mail.js";
 import { isTrialMailEvent, sendFirstDraftsMails } from "./billing/trial-mail.js";
 import { isReadOnlyKeepEvent, keepReadOnlyWorkspaces } from "./billing/keep.js";
@@ -298,6 +299,17 @@ export const handler: typeof http = async (event, context) => {
     const send = createSesReadOnlyMailer({ region, fromAddress: mailFromAddress, configurationSet: mailConfigurationSet });
     const { mails, deleted, left } = await keepReadOnlyWorkspaces({ store, send, webAppUrl });
     console.log(`read_only_keep mails ${mails} deleted ${deleted} left ${left}`);
+    return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
+  }
+  if (isUnconfirmedRemovalEvent(event)) {
+    const userPoolId = process.env.COGNITO_USER_POOL_ID;
+    if (!userPoolId) throw new Error("No user pool is set for the removal of accounts never confirmed.");
+    const only = (event as { only?: unknown }).only;
+    if (only !== undefined && (typeof only !== "string" || only.length === 0 || only.length > 320)) throw new Error("The account to remove is not a name.");
+    const count = await removeUnconfirmedAccounts({ accounts: createCognitoUnconfirmedAccounts({ region, userPoolId }), only });
+    console.log(`unconfirmed_accounts removed ${count.removed} failed ${count.failed} left ${count.left}`);
+    // A fault reaches the function's alarm. The next day tries again.
+    if (count.failed) throw new Error(`${count.failed} account(s) never confirmed could not be removed.`);
     return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
   }
   if (isRemovalEvent(event)) {
