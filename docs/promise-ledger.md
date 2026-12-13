@@ -1,6 +1,6 @@
 # Promise ledger: what the site says, and what Papa. does
 
-Last check: 12-12-2026, by Claude Code. Source of each claim: the live site (heypapa.pro: home, How it works, Use with AI) and `apps/marketing/src/pages/llms.txt.ts`. Each row says whether Papa. does it today, the proof, and who fixes the gap.
+Last check: 13-12-2026, by Claude Code. Source of each claim: the live site (heypapa.pro: home, How it works, Use with AI) and `apps/marketing/src/pages/llms.txt.ts`. Each row says whether Papa. does it today, the proof, and who fixes the gap.
 
 How to keep this file: when a claim or the product changes, change its row in the same pull request. A row turns "Yes" only with proof (a test, a live run, or a check at 4x). Billing and pricing rows belong to Devin.
 
@@ -24,13 +24,13 @@ How to keep this file: when a claim or the product changes, change its row in th
 | 6 | "Describe the scene. Get 2, 6, or 10." | **Yes** | `DRAFT_COUNTS = [2, 6, 10]` in `packages/domain/src/index.ts`. | None. |
 | 7 | "A draft that fails never reaches your client" and "cannot become a final, and a client cannot approve it" | **Partly** | A critical defect blocks a final and client approval. But a check that cannot see a fault (row 2) lets the draft through. | Rows 2 and 3. Claude Code. |
 | 8 | "Your client approves or asks for changes on one link. No account needed." | **Partly** | The owner opened a link and tested its Copy button on a11-dev (12-12-2026, PR 164). A client's approve and ask-for-changes on a link were not tested in this pass. | Test in the claims-and-journey check. A client cannot reject; that is by design (owner, 12-12-2026). Claude Code. |
-| 9 | Drafts 1024 x 1280; "Papa. makes each approved draft at full size, 1536 x 1920" | **Changes** | Owner decision 12-12-2026: drafts are made at full quality with Nano Banana 3 at 2K (1817 x 2272), and the picked draft is the final. No separate final render. | Change the home step 5, How it works step 5 and `/llms.txt` in the pull request that ships the switch. Claude Code. |
+| 9 | "Each draft is made at full size, 1817 x 2272, so the one you approve is the file" (home step 5, How it works step 5, Use with AI, `/llms.txt`) | **Yes**, not yet seen on a real render | Engine-port step 1 (PR #173, deployed to a11-dev, which serves heypapa.pro): Nano Banana 3 at 2K gives 1817 x 2272, and a final copies its draft with no new render. The live test checks the size. The words changed on 13-12-2026 (branch `feat/site-two-review-points`). | None. The cost line is row 10 (Devin). |
 | 10 | "On fal.ai, an image costs about US$0.02 per draft and US$0.07 per full-size final" (Pricing, `/llms.txt`) | **Changes** | A Nano Banana 3 draft at 2K costs US$0.066 to 0.071 (measured 12-12-2026), and there is no final render. | Devin (billing and pricing). |
 | 11 | "Connect Claude, ChatGPT, Grok Bot, or Devin" | **Partly** | Claude web and desktop: proven by the owner (11-12-2026). ChatGPT, Grok Bot and Devin: not proven. | The "Proof inside the real AI apps" row in `docs/progress.md`. |
 | 12 | "Your AI builds the brand, writes the brief, makes drafts, and sends the review link" | **Yes** | Claude Code ran product 1 end to end over MCP on a11-dev (11 and 12-12-2026). | None. |
 | 13 | "The workspace owner approves each one and can cut it off in one click. Every action an AI takes is logged." | **Not checked** in this pass | The approval screen and "AI connected" in Activity were seen by the owner (11-12-2026). The one-click cut-off was not tested in this pass. | Test in the claims-and-journey check. Claude Code. |
 | 14 | "No AI can see a key" | **Yes** | Keys use KMS envelope encryption and never enter MCP payloads (AGENTS.md §2). The Phase 4 work could not read the workspace fal key. | None. |
-| 15 | "A person reviews, always", at 3 points: the words, the drafts, each final | **Changes** | With no final render, the 3rd point (each final) is the same as picking the draft. | Reword to 2 points, the words and the drafts (owner, 12-12-2026), in the pull request that ships the switch. Claude Code. |
+| 15 | "A person reviews, always", at 2 points: the words, and which drafts go on (`/llms.txt`; AGENTS.md section 4) | **Yes** | Owner decision 12-12-2026: with no final render, approving the draft is the last decision. The site and AGENTS.md changed on 13-12-2026. The MCP house rules changed with it (PR #178): an AI asks for no verdict on a final, which is approved with its draft. | None. |
 
 ## The two largest gaps
 

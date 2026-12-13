@@ -38,20 +38,20 @@ What Papa. does:
 - One workflow, from brand to final file: build brand context, develop creative directions, check each one, review and approve, download the finals.
 - Brand context is built once and used again: the product, one clear product photo, the logo, and the facts you can prove. Each brand is kept apart from the others.
 - Two kinds of ad. Image only: your product in a scene, with your logo and no words. Image with headline: the same, with your words on top; Papa. never changes them.
-- A brief makes 2, 6 or 10 drafts at 1024 x 1280. Each approved draft is then made at full size, 1536 x 1920, ready for Meta.
+- A brief makes 2, 6 or 10 drafts, each at full size, 1817 x 2272, ready for Meta. The draft you approve is the final file.
 - Each draft is checked: the product's shape, the logo, and that the words are easy to read. A draft that fails a check cannot become a final, and a client cannot approve it.
 - Client review is one link. The client approves or asks for changes. No account needed.
 
 A person reviews, always:
 
-- Papa. does not run by itself from start to finish. A person decides at 3 points: the words, which drafts go on, and each final.
+- Papa. does not run by itself from start to finish. A person decides at 2 points: the words, and which drafts go on.
 - This is the same in the app and from your AI. In an AI conversation, the AI stops at each point, shows the work and waits. It saves the person's decision; it does not make it.
 - A client can also review through the review link.
 
 From your AI, over MCP:
 
 - Connect Claude, ChatGPT, Grok Bot or Devin with a standard OAuth sign-in. The workspace owner approves each connection and can cut it off in one click. Every action an AI takes is logged.
-- Your AI can set up brands and products, add the facts you can prove, save a product photo and a logo, run web research, write briefs, make drafts, record checks, make the full-size finals, download all approved finals at once, make and revoke client review links, and search the workspace.
+- Your AI can set up brands and products, add the facts you can prove, save a product photo and a logo, run web research, write briefs, make drafts, record checks, make the finals, download all approved finals at once, make and revoke client review links, and search the workspace.
 - Provider keys, people, and plan and billing stay in the app. No AI can see a key, and an AI never sees another workspace.
 
 Who Papa. is for:
