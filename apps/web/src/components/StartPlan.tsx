@@ -69,7 +69,7 @@ export function StartPlan(props: {
             <>
               <h1 className="text-2xl font-semibold tracking-tight text-foreground">{trial ? "Start your 30 days free" : "Start your plan"}</h1>
               <p className="mt-2 text-sm text-muted-foreground">
-                {trial ? "Solo: 1 brand and 1 brief at a time. Free for 30 days, then US$49 a month. Cancel any time." : "Solo: 1 brand and 1 brief at a time. US$49 a month. Cancel any time."}
+                {trial ? "Solo: 1 brand. Free for 30 days, then US$49 a month. Cancel any time." : "Solo: 1 brand. US$49 a month. Cancel any time."}
               </p>
               <Button className="mt-6" disabled={busy !== null} onClick={() => void start("solo")}>
                 {busy === "solo" ? "One moment" : trial ? "Start 30 days free" : "Start Solo"}

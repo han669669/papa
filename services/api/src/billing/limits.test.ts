@@ -39,7 +39,7 @@ async function setup() {
 
 describe("the number of brands a plan allows", () => {
   it("is 1, 3 and 10, plus each extra brand bought", () => {
-    expect(PLAN_LIMITS).toEqual({ solo: { brands: 1, briefs: 1 }, team: { brands: 3, briefs: 3 }, agency: { brands: 10, briefs: 8 } });
+    expect(PLAN_LIMITS).toEqual({ solo: { brands: 1 }, team: { brands: 3 }, agency: { brands: 10 } });
     expect(brandLimitOf(plan("solo"), null)).toBe(1);
     expect(brandLimitOf(plan("team", "trialing", 2), null)).toBe(5);
     expect(brandLimitOf(plan("agency", "past_due"), null)).toBe(10);

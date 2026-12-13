@@ -62,7 +62,7 @@ import { changePlan, MAX_EXTRA_BRANDS, previewPlanChange, undoPlanChange, type T
 import { endPlanOnDelete, endPlanOnRemoval, keepPlanOnRestore, undoPlanEndOnDelete } from "./billing/closed.js";
 import { openPortal, PLANS, publicBilling, startCheckout, type BillingConfig, type Plan } from "./billing/checkout.js";
 import { DISPUTE_MESSAGE, VIEW_ONLY_MESSAGE, hasNoPlanYet, hasOpenDispute, planHasEnded, hasTrialLeft, NO_PLAN_MESSAGE } from "./billing/lock.js";
-import { BRAND_HOLD_MESSAGE, BrandLimitError, brandLimitMessage, brandLimitOf, brandRefOf, briefLimitOf, type BrandRef } from "./billing/limits.js";
+import { BRAND_HOLD_MESSAGE, BRIEFS_AT_A_TIME, BrandLimitError, brandLimitMessage, brandLimitOf, brandRefOf, type BrandRef } from "./billing/limits.js";
 import { handleStripeWebhook, type StripeWebhookConfig } from "./billing/stripe.js";
 import { handleMcpMessage } from "./mcp/server.js";
 import type { InviteMailer, MfaMailer } from "./providers/mail.js";
@@ -1607,8 +1607,8 @@ export function createApp(config: AppConfig) {
     // `brands`: how many are open, the number the plan has room for (null: no plan sets one), and how many
     // are paused. The number is worked out from the plan in this same answer, so the two never disagree.
     const brands = { used, limit: brandLimitOf(billing, house), paused };
-    // `briefs`: how many have an image being made at this moment, and how many the plan makes at a time.
-    const briefs = { making, limit: briefLimitOf(billing, house) };
+    // `briefs`: how many have an image being made at this moment, and the fair-use guard, the same for every plan.
+    const briefs = { making, limit: BRIEFS_AT_A_TIME };
     return c.json({ billing: publicBilling(billing), house, locked, readOnly, disputed, trial: hasTrialLeft(billing, hadHouse), brands, briefs });
   });
 
