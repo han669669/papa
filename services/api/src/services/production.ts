@@ -433,11 +433,14 @@ export async function exportDownload(
 export async function research(
   deps: ProductionDeps,
   orgId: string,
+  actorSub: string,
   query: string,
   maxResults: number,
 ): Promise<Result<{ response: Awaited<ReturnType<ParallelClient["search"]>> }>> {
   const apiKey = await deps.store.getDecryptedByokKey(orgId, "parallel");
   if (!apiKey) return fail(400, "byok_key_missing", "Configure a Parallel BYOK API key first.");
+  // Record the request before spending credit. Keep the query and results out of Activity.
+  await deps.store.recordResearchRequest(orgId, actorSub);
   try {
     return { ok: true, response: await deps.parallelClient.search(apiKey, query, maxResults) };
   } catch {

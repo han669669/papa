@@ -40,6 +40,7 @@ import {
   Trash2,
   WifiOff,
 } from "lucide-react";
+import { activityItem, activityActor, localActivityItem, type AuditItem } from "@/lib/activity";
 import { Dropdown } from "@/components/Dropdown";
 import { CopyReview, IdeaCopy, type IdeaWords } from "@/components/IdeaCopy";
 import { Badge } from "@/components/ui/badge";
@@ -203,17 +204,6 @@ interface GrantItem {
   clientIdUrl: string;
   scopeMode: "owner_equivalent" | "read_only";
   status: "active" | "revoked";
-}
-
-interface AuditItem {
-  id: string;
-  action: string;
-  target: string;
-  targetId?: string;
-  /** Name of the review link, when a client made the decision on it. */
-  via?: string;
-  outcome?: string;
-  at: string;
 }
 
 /** A person in the list can also hold the client reviewer role, which nobody gives out here. */
@@ -387,6 +377,12 @@ const ACTIVITY_LABELS: Record<string, string> = {
   "creative.delete": "Ad deleted",
   "creative.restore": "Ad restored",
   "brand.create": "Brand added",
+  "brand.update": "Brand changed",
+  "product.update": "Product changed",
+  "visual_reference.verify": "Photo checked",
+  "visual_reference.delete": "Photo deleted",
+  "search.reconcile": "Search index requested",
+  "research.request": "Research requested",
   "product.create": "Product added",
   "brand_fact.add": "Fact added",
   "byok.store": "Key saved",
@@ -1028,17 +1024,7 @@ export function App() {
         // A Member may not see connections. An empty list, not the sample one.
         setGrants(grantRes.status === "fulfilled" ? grantRes.value.grants : []);
         if (auditRes.status === "fulfilled") {
-          setAudits(
-            auditRes.value.events.map((ev) => ({
-              id: ev.id,
-              action: ev.action,
-              target: ev.targetType.replace(/_/g, " "),
-              targetId: ev.targetId,
-              via: typeof ev.metadata?.shareLabel === "string" ? ev.metadata.shareLabel : undefined,
-              outcome: ev.outcome,
-              at: new Date(ev.createdAt).toLocaleTimeString(),
-            })),
-          );
+          setAudits(auditRes.value.events.map(activityItem));
         }
       } catch {
         if (!cancelled) {
@@ -1072,6 +1058,7 @@ export function App() {
       brands.find((x) => x.id === id)?.name ??
       products.find((x) => x.id === id)?.name ??
       visualRefs.find((x) => x.id === id)?.label ??
+      (ev.action === "research.request" ? "Parallel" : undefined) ??
       grants.find((x) => x.id === id)?.clientIdUrl ??
       `${ev.target} ${id.slice(0, 8)}`
     );
@@ -1082,10 +1069,8 @@ export function App() {
   }
 
   function pushAudit(action: string, target: string) {
-    setAudits((prev) => [
-      { id: `a-${Date.now()}`, action, target, at: new Date().toLocaleTimeString() },
-      ...prev,
-    ]);
+    const entry = localActivityItem(action, target);
+    setAudits((prev) => [entry, ...prev]);
   }
 
   function closeAsk() {
@@ -2400,6 +2385,89 @@ export function App() {
   const signedInManager = Boolean(liveConfig && accessToken && (yourRole === "owner" || yourRole === "admin"));
   const mayEditItems = yourRole === "owner" || yourRole === "admin" || yourRole === "member";
 
+  const [showAllActivity, setShowAllActivity] = useState(false);
+  const [activityFailed, setActivityFailed] = useState(false);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [nextBefore, setNextBefore] = useState<string>();
+  const activityRequest = useRef(0);
+
+  const loadActivity = useCallback(async (before?: string) => {
+    if (!signedInManager || !liveConfig || !accessToken || !activeOrgId) return;
+    const request = ++activityRequest.current;
+    setActivityFailed(false);
+    setActivityLoading(true);
+    try {
+      const page = await new PapaApiClient(liveConfig.apiUrl, accessToken).listAuditEvents(activeOrgId, before);
+      if (request !== activityRequest.current) return;
+      const entries = page.events.map(activityItem);
+      setAudits((current) => before ? [...current, ...entries] : entries);
+      setNextBefore(page.nextBefore);
+    } catch {
+      if (request === activityRequest.current) setActivityFailed(true);
+    } finally {
+      if (request === activityRequest.current) setActivityLoading(false);
+    }
+  }, [signedInManager, liveConfig, accessToken, activeOrgId]);
+
+  // A connected app can change the workspace while Studio is open.
+  useEffect(() => {
+    if (tab !== "settings" || firstLoad || !signedInManager) return;
+    setShowAllActivity(false);
+    setNextBefore(undefined);
+    void loadActivity();
+    return () => {
+      activityRequest.current += 1;
+    };
+  }, [tab, firstLoad, signedInManager, loadActivity]);
+
+  function renderActivity(inSettings: boolean) {
+    const visible = inSettings && showAllActivity ? audits : audits.slice(0, 5);
+    return (
+      <section className="min-w-0 space-y-3 rounded-[20px] bg-secondary p-5">
+        <h2 className="text-[17px] font-medium tracking-[-0.01em]">{inSettings ? "Activity" : "Recent activity"}</h2>
+        {!visible.length && !activityLoading && !activityFailed && <p className="text-[13px] text-muted-foreground">No activity yet.</p>}
+        {visible.length > 0 && (
+          <ul className="divide-y divide-border rounded-2xl bg-card text-[12px]">
+            {visible.map((ev) => {
+              const actor = activityActor(ev, members);
+              return (
+                <li key={ev.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
+                  <div className="min-w-0 [overflow-wrap:anywhere]">
+                    <p className="font-medium text-foreground">
+                      {ev.via ? (ev.outcome === "approved" ? "Client approved" : "Client asked for changes") : activityLabel(ev.action)}
+                    </p>
+                    {actor && <p>{actor}</p>}
+                    <p dir="auto" className="text-muted-foreground first-letter:uppercase">
+                      {auditTargetName(ev)}
+                      {ev.via ? `, on the link "${ev.via}"` : ""}
+                    </p>
+                  </div>
+                  <span className="shrink-0 text-[11px] text-muted-foreground">{ev.at}</span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {inSettings && activityLoading && <p role="status" className="text-[13px]">Loading activity...</p>}
+        {inSettings && activityFailed && <p role="status" className="text-[13px]">Could not load activity.</p>}
+        {inSettings && (audits.length > 5 || activityFailed) && (
+          <div className="flex flex-wrap gap-2">
+            {audits.length > 5 && (
+              <Button variant="secondary" className="min-h-11" aria-expanded={showAllActivity} onClick={() => setShowAllActivity(!showAllActivity)}>
+                {showAllActivity ? "Show less" : `Show last ${audits.length}`}
+              </Button>
+            )}
+            {(activityFailed || (showAllActivity && nextBefore)) && (
+              <Button variant="secondary" className="min-h-11" disabled={activityLoading} onClick={() => void loadActivity(nextBefore)}>
+                {activityFailed ? "Try again" : "Show older"}
+              </Button>
+            )}
+          </div>
+        )}
+      </section>
+    );
+  }
+
   // The list of deleted items is read each time Settings opens, so it is never older than the screen.
   useEffect(() => {
     if (tab !== "settings" || !liveConfig || !accessToken || !activeOrgId || !mayEditItems) return;
@@ -3324,26 +3392,7 @@ export function App() {
               </div>
             )}
 
-            {/* Audit Trail */}
-            {audits.length > 0 && <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-3">
-              <h2 className="text-[17px] font-medium tracking-[-0.01em]">Recent activity</h2>
-              <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card text-[12px]">
-                {audits.slice(0, 5).map((ev) => (
-                  <div key={ev.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
-                    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
-                      <span className="font-medium text-foreground">
-                        {ev.via ? (ev.outcome === "approved" ? "Client approved" : "Client asked for changes") : activityLabel(ev.action)}
-                      </span>
-                      <span dir="auto" className="break-words [overflow-wrap:anywhere] text-muted-foreground first-letter:uppercase">
-                        {auditTargetName(ev)}
-                        {ev.via ? `, on the link "${ev.via}"` : ""}
-                      </span>
-                    </div>
-                    <span className="shrink-0 text-[11px] text-muted-foreground">{ev.at}</span>
-                  </div>
-                ))}
-              </div>
-            </div>}
+            {audits.length > 0 && renderActivity(false)}
             {/* Quick Create Brief Modal (Radix Dialog) */}
             <Dialog open={showNewDraft} onOpenChange={setShowNewDraft}>
               <DialogContent className="max-h-[90dvh] max-w-lg overflow-y-auto bg-card p-6">
@@ -4490,6 +4539,8 @@ export function App() {
               </div>
             </div>
             )}
+
+            {canAdminister && renderActivity(true)}
 
             {signedInManager && (
               <div className="min-w-0 rounded-[20px] bg-secondary p-5 space-y-4">

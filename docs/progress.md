@@ -14,7 +14,7 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 **Today.** `a11-dev` runs merged work. Production has no stack, customers or live Stripe keys. Purchases use the sandbox only.
 
-1. Finish Hand-over, then Next 1 to 7. Every promise needs a Yes with proof or a corrected site claim. Settle outstanding owner decisions.
+1. Finish Hand-over and Activity, then Next 2 to 7. Every promise needs a Yes with proof or a corrected site claim. Settle outstanding owner decisions.
 2. Finish the access reset and Privacy change below. Complete Next 8 and 9. Prove a backup restore and an alarm from a real fault.
 3. Run the full live test with images on the exact release commit. Production starts empty. Remove test workspaces on `a11-dev` only with Han's approval at that point.
 4. **Get Han's approval for each launch step.** Deploy `PapaProdStack` manually per `docs/deploy.md`. Keep `signUpOpen: false`. Check the bot challenge on both the form and direct sign-up.
@@ -39,6 +39,7 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 | Work | On a11-dev | Still to prove or do |
 |---|---|---|
+| Activity names the AI app (Next 1) | In review, not live. For writes, export links and research requests made through MCP, Activity shows the verified app beside the person. Web actions show the person alone. Settings can load older entries in groups of 50. Studio shows the latest five. | Check on dev before the key link. Compare a web change with one from a connected app. Check the name stays after disconnection. |
 | Stripe billing, plans and brand limits | Steps 1 to 10 live. Checkout and plans (#124 to #131), access and limits (#133 to #142, #190), retention and mail (#144 to #156), sign-up and house plan (#188, #189, #191). | Live Stripe and opening paid plans need separate approval. See the launch map. |
 | Engine port | Both engines use Nano Banana 3. Steps 1 to 6 (#173, #176 to #180, #182), prompt and failure fixes (#184, #185). Contract in `docs/plans/2026-12-05-engine-port.md` section 8. | One real draft passed on 13-12-2026. Its label read correctly by eye. Shape and saved-label checks were unavailable. Prove OCR, brand font and the full method on both products. |
 | Proof inside the real AI apps | Claude web and desktop share the connector. Han proved discovery, sign-in, Full access, Connected AI, Activity and the tool list on 11-12-2026. He typed "Papa." himself. Claude Code cloud can use it too. | Test the launch name, ChatGPT and Devin (web and desktop), Grok, Claude Code and Codex. Grok's client identity is unclear. Record works, needs a change or cannot connect for each. |
@@ -47,7 +48,6 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 ## Next, in this order
 
-1. **Activity names the AI app.** MCP actions show the person. Only export downloads identify the AI channel. Finish attribution before the key link.
 2. **Start from a product link.** Verify setup per Hand-over 1. Then build a separate MCP tool for a short-lived, single-use link. Today AI can only check `byok_status`. The customer signs in on Papa., confirms by email for a risky act and adds fal.ai and Parallel there. Return only "key saved". Refuse keys in chat, tell the person to replace them and keep keys out of tool inputs and replies.
 3. Check all site lines about drafts and finals. Verify "say you have none" for logos and the list of forbidden ad content. Both controls were missing. Add the fal.ai key step to quick start.
 4. Close the audit gap for exports with uploads.

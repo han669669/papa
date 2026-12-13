@@ -1068,7 +1068,7 @@ export async function handleMcpMessage(
       if (!canEdit) return toolError(id, "forbidden", "This connection cannot run research.");
       const parsed = ResearchQueryInputSchema.safeParse(args);
       if (!parsed.success) return toolError(id, "invalid_arguments", issueText(parsed.error.issues[0]));
-      const found = await research(production, ctx.orgId, parsed.data.query, parsed.data.maxResults);
+      const found = await research(production, ctx.orgId, ctx.actorSub, parsed.data.query, parsed.data.maxResults);
       return found.ok ? textResult(id, found.response) : failed(found);
     }
     if (name === "share_links_list") {

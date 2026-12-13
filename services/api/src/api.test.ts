@@ -18,7 +18,7 @@ import { renderInviteMail, type InviteMail, type MfaMail } from "./providers/mai
 import type { ProductionDeps } from "./services/production.js";
 import { ImportRefusedError } from "./services/image-import.js";
 import { isRemovalEvent, removeExpiredDeletedItems, removeExpiredOrgs } from "./org-removal.js";
-import { INVITES_PER_DAY, MemoryPapaStore, ORG_KEEP_DAYS, withoutEarlierFinals, type CampaignRecord, type ChangeRequestRecord, type CreatedBatch, type CreativeRecord, type MembershipRecord, type RenderJobRecord } from "./store/repository.js";
+import { INVITES_PER_DAY, MemoryPapaStore, PgPapaStore, withMcpActor, ORG_KEEP_DAYS, withoutEarlierFinals, type CampaignRecord, type ChangeRequestRecord, type CreatedBatch, type CreativeRecord, type MembershipRecord, type RenderJobRecord } from "./store/repository.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -278,6 +278,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(labelAudit.map((e) => e.metadata.labelLines)).toEqual(expect.arrayContaining([2, 0]));
     expect(JSON.stringify(labelAudit)).not.toContain("Cold Brew 250 ml");
     expect(JSON.stringify(labelAudit)).not.toContain("Kopi Lab");
+    expect(labelAudit.map((event) => event.metadata.aiAppName)).toEqual([undefined, "claude.ai", "claude.ai"]);
 
     const mcpByok = await app.request("https://api.example.test/mcp", {
       method: "POST",
@@ -341,6 +342,26 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(phase3Sql).toContain("ALTER TABLE creative_batches FORCE ROW LEVEL SECURITY;");
     expect(phase3Sql).toContain("ALTER TABLE creatives FORCE ROW LEVEL SECURITY;");
     expect(phase3Sql).toContain("ALTER TABLE jobs FORCE ROW LEVEL SECURITY;");
+  });
+
+  it("writes the app to Postgres audit metadata for all events from one call only", async () => {
+    const values = vi.fn();
+    const tx = { execute: vi.fn(), insert: () => ({ values }), delete: () => ({ where: vi.fn() }) };
+    const db = { transaction: (run: (transaction: typeof tx) => Promise<void>) => run(tx) } as unknown as PapaDb;
+    const store = new PgPapaStore(db, createTestEnvelopeVault());
+    const orgId = randomUUID();
+    const exportId = randomUUID();
+    await withMcpActor("owner", "Claude", async () => {
+      await store.recordExportDownload(orgId, exportId, "owner", "ai_app");
+      // The failure event has no actor of its own. It still belongs to this request.
+      await store.deleteExport(orgId, exportId);
+    });
+    await store.recordExportDownload(orgId, exportId, "owner", "workspace");
+    expect(values.mock.calls.map(([row]) => row.metadata)).toEqual([
+      { actorSub: "owner", via: "ai_app", aiAppName: "Claude" },
+      { actorSub: "owner", aiAppName: "Claude" },
+      { actorSub: "owner", via: "workspace" },
+    ]);
   });
 
   it("enforces Phase 3 WILD/HEADLINE creative QA, independent approval, final promotion, and BYOK Parallel research", async () => {
@@ -438,6 +459,23 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(researchText).toContain('"untrusted":true');
     expect(researchText).not.toContain("par_live_secret_987654321");
     expect(seenKeys).toEqual(["par_live_secret_987654321"]);
+
+    await store.createAgentGrant(org.id, "sub-owner", { clientIdUrl: "https://agent.example.test/client.json", scopeMode: "owner_equivalent" });
+    const fromApp = await app.request("https://api.example.test/mcp", {
+      method: "POST",
+      headers: { authorization: "Bearer agent-tok", "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0", id: 1, method: "tools/call",
+        params: { name: "research_search", arguments: { brandId: brand.id, query: "Kopi Lab Arabica" } },
+      }),
+    });
+    expect(await fromApp.text()).toContain("Cold Brew Origin");
+    const requests = (await store.listAuditEvents(org.id)).filter((event) => event.action === "research.request");
+    expect(requests.map((event) => event.metadata)).toEqual([
+      { actorSub: "sub-owner", aiAppName: "agent.example.test" },
+      { actorSub: "sub-owner" },
+    ]);
+    expect(JSON.stringify(requests)).not.toContain("Kopi Lab Arabica");
 
     // Create HEADLINE batch + 1024x1280 draft
     const batchRes = await app.request(`https://api.example.test/v1/orgs/${org.id}/batches`, {

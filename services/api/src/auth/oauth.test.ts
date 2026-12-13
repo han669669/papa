@@ -79,8 +79,13 @@ function setup(over: Partial<OAuthLayerConfig> = {}) {
     oauth,
     webClientId: "pool-client-web",
     verifyToken: async (token) =>
-      token === "layer-token"
-        ? { sub: "user-owner", scope: `${API}/mcp/org`, clientId: "pool-client-chatgpt", audience: `${API}/mcp` }
+      token === "layer-token" || token === "direct-token"
+        ? {
+            sub: "user-owner",
+            scope: `${API}/mcp/org`,
+            clientId: token === "layer-token" ? "pool-client-chatgpt" : CLAUDE_CODE,
+            audience: `${API}/mcp`,
+          }
         : token === "web-token"
           ? { sub: "user-owner", scope: "papa/org", clientId: "pool-client-web" }
           : token === "member-token"
@@ -456,6 +461,69 @@ describe("the sign-in layer for AI apps", () => {
     expect((await call()).status).toBe(200);
     await t.store.revokeAgentGrant(org.id, "user-owner", grant.id);
     expect((await call()).status).toBe(403);
+  });
+
+  it("pages through older Activity without repeats when a new event arrives", async () => {
+    const { store, app } = setup();
+    const org = await store.createOrg("user-owner", "owner@example.test", { name: "Acme", slug: "acme" });
+    const other = await store.createOrg("user-owner", "owner@example.test", { name: "Other", slug: "other" });
+    const [foreign] = await store.listAuditEvents(other.id);
+    for (let i = 0; i < 52; i++) await store.recordResearchRequest(org.id, "user-owner");
+    const all = await store.listAuditEvents(org.id, 100);
+    const load = (query = "") => app.request(`${API}/v1/orgs/${org.id}/audit${query}`, {
+      headers: { authorization: "Bearer web-token" },
+    });
+    type Page = { events: Array<{ id: string }>; nextBefore?: string };
+    const first = await (await load()).json() as Page;
+    expect(first.events).toHaveLength(50);
+    expect(first.nextBefore).toBe(all[49]!.id);
+    await store.recordResearchRequest(org.id, "user-owner");
+    const second = await (await load(`?before=${first.nextBefore}`)).json() as Page;
+    expect(second.nextBefore).toBeUndefined();
+    expect([...first.events, ...second.events]).toEqual(all);
+    expect(await (await load(`?before=${foreign!.id}`)).json()).toEqual({ events: [] });
+    expect((await load("?before=invalid")).status).toBe(400);
+  });
+
+  it("keeps the verified app and person on concurrent writes, including after disconnect", async () => {
+    const { store, app } = setup();
+    const org = await store.createOrg("user-owner", "owner@example.test", { name: "Acme", slug: "acme" });
+    const path = `${API}/v1/orgs/${org.id}`;
+    const chat = await store.createAgentGrant(org.id, "user-owner", { clientIdUrl: CHATGPT, scopeMode: "owner_equivalent" });
+    await store.createAgentGrant(org.id, "user-owner", { clientIdUrl: CLAUDE_CODE, scopeMode: "owner_equivalent" });
+    const headers = (token: string) => ({ authorization: `Bearer ${token}`, "content-type": "application/json" });
+    const spoof = { aiAppName: "Another app", actorSub: "someone-else" };
+    const brand = (slug: string) => ({ name: "Acme", slug, ...spoof, metadata: spoof });
+    const create = (token: string, slug: string) =>
+      app.request(`${API}/mcp`, {
+        method: "POST",
+        headers: headers(token),
+        body: JSON.stringify({
+          jsonrpc: "2.0", id: 1, method: "tools/call",
+          params: { name: "brand_create", arguments: brand(slug), _meta: spoof },
+        }),
+      });
+    const [layer, direct, web] = await Promise.all([
+      create("layer-token", "via-layer"),
+      create("direct-token", "via-direct"),
+      app.request(`${path}/brands`, { method: "POST", headers: headers("web-token"), body: JSON.stringify(brand("via-web")) }),
+    ]);
+    expect([layer.status, direct.status, web.status]).toEqual([200, 200, 201]);
+    await store.revokeAgentGrant(org.id, "user-owner", chat.id);
+    expect((await create("layer-token", "revoked")).status).toBe(403);
+
+    const audit = await app.request(`${path}/audit`, { headers: headers("web-token") });
+    expect(audit.status).toBe(200);
+    const { events } = await audit.json() as { events: Array<{ action: string; metadata: Record<string, unknown> }> };
+    const writes = events.filter((event) => event.action === "brand.create").map((event) => event.metadata);
+    expect(writes).toHaveLength(3);
+    expect(writes).toEqual(expect.arrayContaining([
+      { actorSub: "user-owner", slug: "via-layer", aiAppName: "ChatGPT" },
+      { actorSub: "user-owner", slug: "via-direct", aiAppName: "Claude Code" },
+      { actorSub: "user-owner", slug: "via-web" },
+    ]));
+    expect(events.find((event) => event.action === "org.create")?.metadata).toEqual({ actorSub: "user-owner", slug: "acme" });
+    expect(JSON.stringify(events)).not.toContain("pool-client-chatgpt");
   });
 
   describe("the approval screen", () => {

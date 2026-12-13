@@ -4,6 +4,7 @@ import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import {
   AddBrandFactInputSchema,
+  aiAppName,
   ACCENT_COLOUR_MISSING,
   APPROVAL_REFUSALS,
   canEditWorkspaceEntities,
@@ -68,7 +69,7 @@ import { handleStripeWebhook, type StripeWebhookConfig } from "./billing/stripe.
 import { handleMcpMessage } from "./mcp/server.js";
 import type { InviteMailer, MfaMailer } from "./providers/mail.js";
 import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
-import { DELETED_LIST_MAX, SlugConflictError, type DeletableKind, type PapaStore } from "./store/repository.js";
+import { DELETED_LIST_MAX, SlugConflictError, withMcpActor, type DeletableKind, type PapaStore } from "./store/repository.js";
 import {
   BROWSER_LINK_SECONDS,
   createExport,
@@ -407,7 +408,7 @@ export function createApp(config: AppConfig) {
       return verified.clientId;
     });
     const grant = await authorizeOrgGrant({ ...verified, clientId }, requestedOrgId);
-    if (!grant) {
+    if (!grant || !clientId) {
       return c.json(
         { error: "forbidden", message: "Active organisation membership and agent grant required." },
         403,
@@ -424,20 +425,23 @@ export function createApp(config: AppConfig) {
       );
     }
 
-    const res = await handleMcpMessage(payload, {
-      orgId: grant.orgId,
-      actorSub: verified.sub,
-      actorRole: grant.role,
-      grantId: grant.grantId,
-      scopeMode: grant.scopeMode,
-      planGap: await planGap(grant.orgId),
-      store,
-      deleteMediaKeys: config.exportStorage
-        ? (keys) => config.exportStorage!.deleteMediaKeys(keys)
-        : undefined,
-      copyIsPlaceable,
-      production,
-    });
+    const gap = await planGap(grant.orgId);
+    const res = await withMcpActor(verified.sub, aiAppName(clientId) || clientId, () =>
+      handleMcpMessage(payload, {
+        orgId: grant.orgId,
+        actorSub: verified.sub,
+        actorRole: grant.role,
+        grantId: grant.grantId,
+        scopeMode: grant.scopeMode,
+        planGap: gap,
+        store,
+        deleteMediaKeys: config.exportStorage
+          ? (keys) => config.exportStorage!.deleteMediaKeys(keys)
+          : undefined,
+        copyIsPlaceable,
+        production,
+      }),
+    );
     if (res.status === 202) {
       return c.body(null, 202);
     }
@@ -1062,7 +1066,12 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
-    return c.json({ events: await store!.listAuditEvents(member.orgId) });
+    const before = c.req.query("before");
+    if (before !== undefined && !UUID_RE.test(before)) return c.json({ error: "invalid_request" }, 400);
+    const pageSize = 50;
+    const rows = await store!.listAuditEvents(member.orgId, pageSize + 1, before?.toLowerCase());
+    const events = rows.slice(0, pageSize);
+    return c.json({ events, nextBefore: rows.length > pageSize ? events.at(-1)?.id : undefined });
   });
 
   // --- Phase 3: Creative Production, QA, Approval & BYOK Research ---
@@ -1237,7 +1246,7 @@ export function createApp(config: AppConfig) {
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
     const parsed = ResearchQueryInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
-    const result = await research(production!, member.orgId, parsed.data.query, parsed.data.maxResults);
+    const result = await research(production!, member.orgId, user.sub, parsed.data.query, parsed.data.maxResults);
     return result.ok ? c.json(result.response) : c.json(failure(result), result.status);
   });
 

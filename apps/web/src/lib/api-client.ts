@@ -1,6 +1,16 @@
 import type { ApprovalState, BriefIdea, CampaignStatus, ChangeCategory, ChangePoint, ChangeRequestStatus, CopyCase, Look, ProductionState, QaStatus, RejectKind, TargetMarket, Treatment, UpdateBrandInput } from "@papa/domain";
 import type { BrandRoom, BriefRoom, ChangePreview, HousePlan, PlanState, PlanTarget } from "./plan-summary.js";
 
+export interface AuditEvent {
+  id: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  outcome?: string;
+  metadata?: { shareLabel?: unknown; actorSub?: unknown; aiAppName?: unknown };
+  createdAt: string;
+}
+
 /** What a refinement round leaves on an ad, and for a final, the draft and the round it was made from. */
 export interface RefinedCreative {
   sourceDraftId: string | null;
@@ -803,18 +813,9 @@ export class PapaApiClient {
     );
   }
 
-  listAuditEvents(orgId: string) {
-    return this.request<{
-      events: Array<{
-        id: string;
-        action: string;
-        targetType: string;
-        targetId: string;
-        outcome?: string;
-        metadata?: { shareLabel?: unknown };
-        createdAt: string;
-      }>;
-    }>(`/v1/orgs/${orgId}/audit`);
+  listAuditEvents(orgId: string, before?: string) {
+    const query = before ? `?before=${encodeURIComponent(before)}` : "";
+    return this.request<{ events: AuditEvent[]; nextBefore?: string }>(`/v1/orgs/${orgId}/audit${query}`);
   }
 
   listVisualReferences(orgId: string, brandId: string) {
