@@ -663,8 +663,8 @@ export function canManageSecretsAndGrants(role: OrgRole): boolean {
   return role === "owner" || role === "admin";
 }
 
-/** Roles a person can be invited to or changed to. A client reviews by link, not by membership. */
-export const AssignableRoleSchema = z.enum(["owner", "admin", "member"]);
+/** Roles a person can be invited to or changed to. Ownership changes still require a handover. */
+export const AssignableRoleSchema = OrgRoleSchema;
 export type AssignableRole = z.infer<typeof AssignableRoleSchema>;
 
 export const CreateInviteInputSchema = z.object({
@@ -677,12 +677,18 @@ export const SetMemberRoleInputSchema = z.object({ role: AssignableRoleSchema })
 export type SetMemberRoleInput = z.infer<typeof SetMemberRoleInputSchema>;
 
 /**
- * Who may give or take away a role. An Admin manages Members only. Only an Owner manages Admins and Owners.
+ * Who may give or take away a role. An Admin manages Members and invites or removes reviewers. Only an Owner manages Admins and Owners.
  * Every rule about roles goes through this one function, in the browser API and in MCP.
  */
 export function canManageRole(actor: OrgRole, target: OrgRole): boolean {
   if (actor === "owner") return true;
-  return actor === "admin" && target === "member";
+  return actor === "admin" && (target === "member" || target === "client_reviewer");
+}
+
+/** Only an Owner can turn an external reviewer into a team member. */
+export function canChangeRole(actor: OrgRole, from: OrgRole, to: OrgRole): boolean {
+  if (from === "client_reviewer" && actor !== "owner") return false;
+  return canManageRole(actor, from) && canManageRole(actor, to);
 }
 
 export function canEditWorkspaceEntities(role: OrgRole): boolean {

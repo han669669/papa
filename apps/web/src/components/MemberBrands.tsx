@@ -7,7 +7,7 @@ import type { BrandSelection, PapaApiClient } from "@/lib/api-client";
 export function MemberBrands({ api, orgId, member, brands, onSaved }: {
   api: PapaApiClient;
   orgId: string;
-  member: { userSub: string; email: string; allBrands?: boolean; brandIds?: string[] };
+  member: { userSub: string; role: string; email: string; allBrands?: boolean; brandIds?: string[] };
   brands: { id: string; name: string; slug: string }[];
   onSaved: (selection: BrandSelection) => void;
 }) {
@@ -16,12 +16,13 @@ export function MemberBrands({ api, orgId, member, brands, onSaved }: {
   const [ids, setIds] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const label = member.allBrands === false ? "Selected brands" : "All brands";
+  const reviewer = member.role === "client_reviewer";
+  const label = reviewer || member.allBrands === false ? "Selected brands" : "All brands";
   const name = memberName(member.email);
 
   function changeOpen(next: boolean) {
     if (busy) return;
-    setAll(member.allBrands !== false);
+    setAll(!reviewer && member.allBrands !== false);
     setIds(member.brandIds ?? []);
     setError("");
     setOpen(next);
@@ -53,7 +54,7 @@ export function MemberBrands({ api, orgId, member, brands, onSaved }: {
           <DialogDescription>{name}</DialogDescription>
         </DialogHeader>
         <form className="min-w-0 space-y-4 text-sm" onSubmit={(e) => { e.preventDefault(); void save(); }}>
-          <fieldset disabled={busy} className="min-w-0">
+          {!reviewer && <fieldset disabled={busy} className="min-w-0">
             <legend className="sr-only">Which brands can they use?</legend>
             {[true, false].map((value) => (
               <label key={String(value)} className="flex min-h-11 cursor-pointer items-center gap-3">
@@ -62,12 +63,12 @@ export function MemberBrands({ api, orgId, member, brands, onSaved }: {
                 <span className="centred-label">{value ? "All brands" : "Selected brands"}</span>
               </label>
             ))}
-          </fieldset>
+          </fieldset>}
           {all ? (
             <p>They can use every brand in this workspace and add new ones.</p>
           ) : (
             <fieldset disabled={busy} className="min-w-0">
-              <legend>They can only use the brands you select.</legend>
+              <legend>{reviewer ? "They can only review ads for the brands you select." : "They can only use the brands you select."}</legend>
               {brands.map((brand) => (
                 <label key={brand.id} className="flex min-h-11 cursor-pointer items-center gap-3">
                   <input type="checkbox" className="size-5 shrink-0 accent-[#1F7A7E]" checked={ids.includes(brand.id)}

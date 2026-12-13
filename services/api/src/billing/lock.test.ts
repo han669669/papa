@@ -154,12 +154,12 @@ describe("the lock for a workspace that never had a plan", () => {
     expect(await trialOf(was)).toMatchObject({ locked: true, trial: false });
   });
 
-  it("tells a client reviewer only that the workspace is locked, never its plan", async () => {
+  it("keeps billing private from reviewers even before a plan starts", async () => {
     const t = await setup();
     await t.store.addMembershipForTest({ orgId: t.org.id, userSub: "reviewer", email: "reviewer@example.test", role: "client_reviewer", status: "active" });
     const res = await t.call("GET", "/v1/orgs/:orgId/billing", "reviewer");
-    expect(res.status).toBe(402);
-    expect(await res.json()).toEqual({ error: "plan_required", message: NO_PLAN_MESSAGE });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "forbidden" });
     await save(t, "active");
     const open = await t.call("GET", "/v1/orgs/:orgId/billing", "reviewer");
     expect(open.status).toBe(403);

@@ -52,7 +52,7 @@ export interface ReviewMail extends Pick<ShareDecisionInput, "decision" | "note"
   to: string;
   workspaceName: string;
   briefTitle: string;
-  shareLabel: string;
+  shareLabel?: string;
   link: string;
 }
 
@@ -69,7 +69,9 @@ export function renderReviewMail(mail: ReviewMail): { subject: string; text: str
   const action = approved ? "approved an ad" : "asked for changes to an ad";
   const lines = [
     `A client ${action} in the brief “${reviewText(mail.briefTitle)}”.`,
-    `They used the review link “${reviewText(mail.shareLabel)}” in ${reviewText(mail.workspaceName)}.`,
+    mail.shareLabel
+      ? `They used the review link “${reviewText(mail.shareLabel)}” in ${reviewText(mail.workspaceName)}.`
+      : `They signed in to ${reviewText(mail.workspaceName)} to review it.`,
   ];
   if (!approved) {
     // The form sends the same note with each category. Other callers can send a different note per point.

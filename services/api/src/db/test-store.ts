@@ -18,6 +18,7 @@ export async function withStore(test: (store: PgPapaStore, pg: PGlite) => Promis
     // A deployment retry must be safe after the first transaction commits.
     await pg.exec(read("migrations/0039_account_deletions.sql"));
     await pg.exec(read("migrations/0040_member_brand_access.sql"));
+    await pg.exec(read("migrations/0041_client_reviewers.sql"));
     // Only the bootstrap tables predate migration-owned grants. Later tables keep their exact privileges.
     await pg.exec(`
       GRANT SELECT, INSERT, UPDATE, DELETE ON organisations, org_memberships, brands, brand_products,

@@ -47,15 +47,17 @@ import {
   type SearchEntityType,
   type SearchQueryInput,
   type SetApprovalInput,
+  type ShareDecisionInput,
   type StoreByokKeyInput,
   type Treatment,
   type VisualReferenceKind,
   type VisualReferenceStatus,
   canManageRole,
+  canChangeRole,
 } from "@papa/domain";
 import { withTenantTx, type PapaDb } from "../db/rls.js";
 import { BRIEFS_AT_A_TIME, BrandLimitError, BriefLimitError, brandLimitOf, type BrandHold, type BrandRef, type OpenBrandsResult } from "../billing/limits.js";
-import { planHasEnded } from "../billing/lock.js";
+import { hasNoPlanYet, planHasEnded } from "../billing/lock.js";
 import { READ_ONLY_FIRST_MAIL_DAY, READ_ONLY_KEEP_DAYS, READ_ONLY_LAST_MAIL_DAY, READ_ONLY_NOTICE_DAYS, readOnlyDeleteDay, readOnlyKeepAct, type ReadOnlyClock } from "../billing/keep.js";
 import {
   accountDeletions,
@@ -280,6 +282,8 @@ export interface BrandSelection {
 
 /** Undefined means all brands. An empty selection grants nothing. */
 export function selectedBrands(member: MembershipRecord): string[] | undefined {
+  // Reviewers always need explicit assignments, even on a legacy membership with the old default.
+  if (member.role === "client_reviewer") return member.brandIds ?? [];
   return member.role === "member" && member.allBrands === false ? member.brandIds ?? [] : undefined;
 }
 
@@ -568,6 +572,59 @@ function approvalAudit(input: SetApprovalInput, actorSub: string, wasRejected: b
 }
 
 type FinalSource = { stage: string; sourceDraftId: string | null; sourceRound: number | null };
+
+export function imageVersion(mediaKey: string) {
+  return createHash("sha256").update(mediaKey).digest("hex").slice(0, 32);
+}
+
+/** The storage key stays in the service. The browser gets a short-lived link and the image version. */
+interface ReviewAd {
+  id: string;
+  brandId: string;
+  batchId: string;
+  briefTitle: string;
+  stage: "draft" | "final";
+  approvalState: string;
+  mediaKey: string;
+  canApprove: boolean;
+}
+
+type ReviewResult = ReviewAd | "view_only" | "stale" | null;
+
+type ReviewCandidate = FinalSource & {
+  id: string;
+  batchId: string;
+  mediaKey: string | null;
+  qaStatus: string;
+  approvalState: string;
+  productionState: string;
+};
+
+/** An assignment covers finals. A draft also needs team approval and a live link for its brief. */
+function reviewAds(
+  candidates: ReviewCandidate[],
+  batches: { id: string; title: string; brandId: string }[],
+  shares: { batchId: string; canApprove: boolean }[],
+): ReviewAd[] {
+  const briefs = new Map(batches.map((b) => [b.id, b]));
+  const shared = new Map<string, boolean>();
+  for (const link of shares) shared.set(link.batchId, link.canApprove || shared.get(link.batchId) === true);
+  const finals = new Set(candidates.filter((ad) => ad.stage === "final").map((ad) => ad.sourceDraftId));
+  const ads: ReviewAd[] = [];
+  for (const ad of forClientReview(candidates)) {
+    const batch = briefs.get(ad.batchId);
+    if (!batch || !ad.mediaKey || ad.qaStatus !== "pass") continue;
+    if (ad.productionState !== "review_ready" && ad.productionState !== "completed") continue;
+    if (ad.stage === "draft") {
+      if (ad.approvalState !== "approved" || finals.has(ad.id) || !shared.has(batch.id)) continue;
+    } else if (ad.stage !== "final") continue;
+    ads.push({
+      id: ad.id, brandId: batch.brandId, batchId: batch.id, briefTitle: batch.title, stage: ad.stage,
+      approvalState: ad.approvalState, mediaKey: ad.mediaKey, canApprove: ad.stage === "final" || shared.get(batch.id) === true,
+    });
+  }
+  return ads;
+}
 
 /** What a client on a review link sees: never a draft the team rejected, and only the newest final of each draft. */
 export function forClientReview<T extends FinalSource & { approvalState: string; qaStatus: string }>(list: T[]): T[] {
@@ -1348,6 +1405,8 @@ export interface PapaStore {
   getPublicShareView(rawToken: string): Promise<PublicShareView | null>;
   /** The workspace of a review link that is in force, or null. For the server only: it is never sent to the client. */
   getShareOrgId(rawToken: string): Promise<string | null>;
+  listReviewAds(orgId: string, brandIds: string[]): Promise<ReviewAd[]>;
+  decideReview(orgId: string, actorSub: string, creativeId: string, input: ShareDecisionInput, billingLock: boolean): Promise<ReviewResult>;
   /**
    * A decision made by the holder of an active review link, on a creative of the shared brief only.
    * `refuseEndedPlan`: the plan is read with the workspace's row held, in the same step as the write, so a
@@ -2604,7 +2663,8 @@ export class MemoryPapaStore implements PapaStore {
       const actor = this.activeRole(orgId, actorSub);
       if (this.closedOrgs.has(orgId) || (actor !== "owner" && actor !== "admin")) return "forbidden";
       const target = this.memberships.find((m) => m.orgId === orgId && m.userSub === targetSub && m.status === "active");
-      if (target?.role !== "member") return null;
+      if (target?.role !== "member" && target?.role !== "client_reviewer") return null;
+      if (target.role === "client_reviewer" && selection.allBrands) return "forbidden";
       if (selection.brandIds.some((id) => !this.brands.some((b) => b.orgId === orgId && b.id === id && b.status === "active"))) return null;
       target.allBrands = selection.allBrands;
       target.brandIds = selection.allBrands ? [] : [...new Set(selection.brandIds)];
@@ -2683,7 +2743,7 @@ export class MemoryPapaStore implements PapaStore {
     const actor = this.memberships.find((m) => m.orgId === orgId && m.userSub === actorSub && m.status === "active");
     if (!actor) return false;
     if (actorSub === target.userSub && !newRole) return true;
-    return canManageRole(actor.role, target.role) && (!newRole || canManageRole(actor.role, newRole));
+    return newRole ? canChangeRole(actor.role, target.role, newRole) : canManageRole(actor.role, target.role);
   }
 
   async setMemberRole(orgId: string, actorSub: string, targetSub: string, role: AssignableRole): Promise<MemberChange> {
@@ -2696,7 +2756,7 @@ export class MemoryPapaStore implements PapaStore {
       if (this.isLastOwner(orgId, target)) return "last_owner";
       if (target.role === "owner") return "forbidden";
       const from = target.role;
-      if (from !== role) Object.assign(target, { allBrands: true, brandIds: [] });
+      if (from !== role) Object.assign(target, { allBrands: role !== "client_reviewer", brandIds: [] });
       target.role = role;
       this.logAudit(orgId, "member.role", "member", targetSub, "ok", { actorSub, from, to: role });
       return { ...target };
@@ -2778,8 +2838,8 @@ export class MemoryPapaStore implements PapaStore {
     if (existing?.status === "active") return "already_member";
     if (this.barredInvites.get(`${invite.orgId}:${userSub}`)?.has(invite.id)) return null;
     invite.status = "accepted";
-    if (existing) Object.assign(existing, { status: "active", allBrands: true, brandIds: [], role: invite.role, email: invite.email });
-    else this.memberships.push({ orgId: invite.orgId, userSub, email: invite.email, role: invite.role, status: "active", allBrands: true, brandIds: [] });
+    if (existing) Object.assign(existing, { status: "active", allBrands: invite.role !== "client_reviewer", brandIds: [], role: invite.role, email: invite.email });
+    else this.memberships.push({ orgId: invite.orgId, userSub, email: invite.email, role: invite.role, status: "active", allBrands: invite.role !== "client_reviewer", brandIds: [] });
     this.logAudit(invite.orgId, "invite.accept", "member", userSub, "ok", { inviteId: invite.id, role: invite.role });
     return { orgId: invite.orgId, role: invite.role };
   }
@@ -2904,6 +2964,40 @@ export class MemoryPapaStore implements PapaStore {
       },
       creatives: items,
     };
+  }
+
+  private reviewAdsFor(orgId: string, brandIds: string[]) {
+    const batches = this.batches.filter((b) => b.orgId === orgId && brandIds.includes(b.brandId));
+    const ids = new Set(batches.map((b) => b.id));
+    const ads = this.creativesList.filter((c) => c.orgId === orgId && ids.has(c.batchId));
+    const shares = this.sharesList.filter((s) => s.orgId === orgId && ids.has(s.batchId)
+      && s.status === "active" && Date.parse(s.expiresAt) > Date.now());
+    return reviewAds(ads, batches, shares);
+  }
+
+  async listReviewAds(orgId: string, brandIds: string[]) {
+    return this.reviewAdsFor(orgId, brandIds);
+  }
+
+  async decideReview(orgId: string, actorSub: string, creativeId: string, input: ShareDecisionInput, billingLock: boolean): Promise<ReviewResult> {
+    return this.underBillingLock(orgId, async () => {
+      const member = this.memberships.find((m) => m.orgId === orgId && m.userSub === actorSub && m.status === "active");
+      if (this.closedOrgs.has(orgId) || member?.role !== "client_reviewer") return null;
+      const billing = this.billing.get(orgId) ?? null;
+      const house = this.housePlans.get(orgId) ?? null;
+      if (billingLock && (hasNoPlanYet(billing, house) || planHasEnded(billing, house))) return "view_only";
+      const ad = this.reviewAdsFor(orgId, selectedBrands(member) ?? []).find((c) => c.id === creativeId);
+      if (!ad) return null;
+      if (!ad.canApprove) return "view_only";
+      if (imageVersion(ad.mediaKey) !== input.imageVersion) return "stale";
+      const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId)!;
+      creative.approvalState = input.decision;
+      creative.approvalNote = input.note ?? null;
+      creative.updatedAt = new Date().toISOString();
+      this.logAudit(orgId, "creative.approval", "creative", creativeId, input.decision, { actorSub });
+      this.addChangeRequests(creative, input.changes ?? [], "workspace", actorSub, ad.mediaKey);
+      return { ...ad, approvalState: input.decision };
+    });
   }
 
   async setCreativeApprovalByShare(
@@ -5726,7 +5820,7 @@ export class PgPapaStore implements PapaStore {
     const members = new Map<string, MembershipRecord>();
     for (const { member, brandId } of rows) {
       const { userSub, email, role, status } = member;
-      const allBrands = role !== "member" || member.allBrands;
+      const allBrands = role !== "client_reviewer" && (role !== "member" || member.allBrands);
       const record = members.get(userSub) ?? { orgId, userSub, email, role: role as OrgRole, status, allBrands, brandIds: [] as string[] };
       if (!allBrands && brandId) record.brandIds!.push(brandId);
       members.set(userSub, record);
@@ -5751,7 +5845,8 @@ export class PgPapaStore implements PapaStore {
       const actor = locked.find((m) => m.userSub === actorSub);
       if (actor?.role !== "owner" && actor?.role !== "admin") return "forbidden";
       const target = locked.find((m) => m.userSub === targetSub);
-      if (target?.role !== "member") return null;
+      if (target?.role !== "member" && target?.role !== "client_reviewer") return null;
+      if (target.role === "client_reviewer" && selection.allBrands) return "forbidden";
       const ids = [...new Set(selection.brandIds)];
       if (ids.length) {
         const found = await tx.select({ id: brands.id }).from(brands).where(and(eq(brands.orgId, orgId),
@@ -5765,7 +5860,7 @@ export class PgPapaStore implements PapaStore {
       if (brandIds.length) await tx.insert(memberBrandAccess).values(brandIds.map((brandId) => ({ orgId, userSub: targetSub, brandId })));
       await insertAudit(tx, { orgId, action: "member.brands", targetType: "member", targetId: targetSub,
         outcome: "ok", metadata: { actorSub, allBrands, brandIds } });
-      return { orgId, userSub: targetSub, email: target.email, role: "member", status: target.status, allBrands, brandIds };
+      return { orgId, userSub: targetSub, email: target.email, role: target.role, status: target.status, allBrands, brandIds };
     });
   }
 
@@ -5894,8 +5989,9 @@ export class PgPapaStore implements PapaStore {
       const allowed =
         actor !== undefined &&
         (leaves ||
-          (canManageRole(actor.role as OrgRole, target.role as OrgRole) &&
-            (!change.role || canManageRole(actor.role as OrgRole, change.role))));
+          (change.role
+            ? canChangeRole(actor.role as OrgRole, target.role as OrgRole, change.role)
+            : canManageRole(actor.role as OrgRole, target.role as OrgRole)));
       if (!allowed) return "forbidden";
       if (change.role === "owner") return "forbidden";
       if (target.role === "owner" && owners.length === 1) return "last_owner";
@@ -5904,7 +6000,7 @@ export class PgPapaStore implements PapaStore {
       if (reset) await this.clearBrandAccess(tx, orgId, targetSub);
       const [row] = await tx
         .update(orgMemberships)
-        .set({ ...change, allBrands: reset || target.allBrands, removedAt: change.status === "removed" ? new Date() : null })
+        .set({ ...change, allBrands: reset ? change.role !== "client_reviewer" : target.allBrands, removedAt: change.status === "removed" ? new Date() : null })
         .where(eq(orgMemberships.id, target.id))
         .returning();
       if (!row) return null;
@@ -6061,12 +6157,12 @@ export class PgPapaStore implements PapaStore {
         await this.clearBrandAccess(tx, invite.orgId, userSub);
         await tx
           .update(orgMemberships)
-          .set({ status: "active", allBrands: true, role: invite.role, email: invite.email, removedAt: null })
+          .set({ status: "active", allBrands: invite.role !== "client_reviewer", role: invite.role, email: invite.email, removedAt: null })
           .where(eq(orgMemberships.id, existing.id));
       } else {
         await tx
           .insert(orgMemberships)
-          .values({ orgId: invite.orgId, userSub, email: invite.email, role: invite.role, status: "active" });
+          .values({ orgId: invite.orgId, userSub, email: invite.email, role: invite.role, status: "active", allBrands: invite.role !== "client_reviewer" });
       }
       await insertAudit(tx, {
         orgId: invite.orgId,
@@ -6285,6 +6381,59 @@ export class PgPapaStore implements PapaStore {
           mediaKey: c.mediaKey,
         })),
       };
+    });
+  }
+
+  /** For a decision, lock the brief's ads and live links until Activity and feedback commit. */
+  private async reviewAdsFor(tx: Tx, orgId: string, brandIds: string[], creativeId?: string) {
+    if (!brandIds.length) return [];
+    const target = creativeId ? tx.select({ batchId: creatives.batchId }).from(creatives)
+      .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId), isNull(creatives.binId))) : undefined;
+    const batches = await tx.select({ id: creativeBatches.id, title: creativeBatches.title, brandId: creativeBatches.brandId })
+      .from(creativeBatches).where(and(eq(creativeBatches.orgId, orgId), isNull(creativeBatches.binId),
+        inArray(creativeBatches.brandId, brandIds), target && inArray(creativeBatches.id, target)));
+    if (!batches.length) return [];
+    const ids = batches.map((b) => b.id);
+    const ads = tx.select({
+      id: creatives.id, stage: creatives.stage, batchId: creatives.batchId, mediaKey: creatives.mediaKey,
+      sourceDraftId: creatives.sourceDraftId, sourceRound: creatives.sourceRound, qaStatus: creatives.qaStatus,
+      approvalState: creatives.approvalState, productionState: creatives.productionState,
+    }).from(creatives).where(and(eq(creatives.orgId, orgId), isNull(creatives.binId), inArray(creatives.batchId, ids)))
+      .orderBy(desc(creatives.createdAt), creatives.id);
+    const links = tx.select({ batchId: shareLinks.batchId, canApprove: shareLinks.canApprove, expiresAt: shareLinks.expiresAt })
+      .from(shareLinks).where(and(eq(shareLinks.orgId, orgId), inArray(shareLinks.batchId, ids),
+        isNull(shareLinks.binId), eq(shareLinks.status, "active"), sql`${shareLinks.expiresAt} > now()`));
+    // Match the public decision order: workspace, links, then creatives.
+    const shares = await (creativeId ? links.for("share") : links);
+    const items = await (creativeId ? ads.for("update") : ads);
+    return reviewAds(items, batches, shares.filter((s) => s.expiresAt.getTime() > Date.now()));
+  }
+
+  async listReviewAds(orgId: string, brandIds: string[]) {
+    return withTenantTx(this.db, orgId, (tx) => this.reviewAdsFor(tx, orgId, brandIds));
+  }
+
+  async decideReview(orgId: string, actorSub: string, creativeId: string, input: ShareDecisionInput, billingLock: boolean): Promise<ReviewResult> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      // Brand assignments, role changes, closure and plan updates all take the workspace lock first.
+      const { billing, house } = await this.lockedPlan(tx, orgId);
+      if (!(await this.orgIsOpen(tx, orgId))) return null;
+      const [member] = await this.activeMemberships(tx, orgId, actorSub);
+      if (member?.role !== "client_reviewer") return null;
+      if (billingLock && (hasNoPlanYet(billing, house) || planHasEnded(billing, house))) return "view_only";
+      const items = await this.reviewAdsFor(tx, orgId, selectedBrands(member) ?? [], creativeId);
+      const ad = items.find((c) => c.id === creativeId);
+      if (!ad) return null;
+      if (!ad.canApprove) return "view_only";
+      if (imageVersion(ad.mediaKey) !== input.imageVersion) return "stale";
+      const [updated] = await tx.update(creatives)
+        .set({ approvalState: input.decision, approvalNote: input.note ?? null, updatedAt: new Date() })
+        .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId))).returning();
+      if (!updated) return null;
+      await insertAudit(tx, { orgId, action: "creative.approval", targetType: "creative", targetId: creativeId,
+        outcome: input.decision, metadata: { actorSub } });
+      await insertChangeRequests(tx, updated, input.changes ?? [], "workspace", actorSub, ad.mediaKey);
+      return { ...ad, approvalState: input.decision };
     });
   }
 
