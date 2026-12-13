@@ -38,6 +38,7 @@ Open, in this order:
 5. The rest of the claims check: the rows of `docs/promise-ledger.md` marked "Not checked" or "Partly", and the journey at 320, 390, 768, 1024 and 1440 px in Chromium, WebKit and Firefox.
 6. "Next" item 2, part 2 (a key link from the AI): send the owner a short plan first.
 7. The rows under "In work" that wait for a check on a11-dev (PRs #163, #164, #181, #183): check each and move it.
+8. Make `LOGO_NOT_PLACED` a critical defect, so an ad whose logo could not be placed cannot go on (owner, 13-12-2026): `services/pixels/handler.py` (both places), its tests, the MCP house rules, and row 4 of `docs/promise-ledger.md`.
 
 ## In work
 
@@ -87,15 +88,12 @@ Decisions still open:
 - The Activity clean-up uses the main database sign-in. A sign-in of its own is safer; decide it in the whole-codebase review.
 
 - Headline case: the house display style sets the headline in capitals, but the site says "We never change them" (your words). Keep capitals and say so on the site, or keep the customer's own case.
-- A logo that cannot be placed gives only a `LOGO_NOT_PLACED` warning and the ad can still go on. Recommended: make it block the ad.
-- A label that the OCR reads only in part: hide such a draft as well, or show it with a warning?
-- The permanent scene rule, after the first full Nano Banana 3 run (the trial rule: one real light effect, a plain set or a real place, no invented props, no too-clean staging).
 
 His clicks or his accounts:
 
 - Connect Papa. inside each real AI app (see "In work").
-- Reconnect the Papa. connector in Claude once, so newer tools (`product_update`, `visual_reference_import`) appear.
-- Review product 1's first full run in the Studio when the agent says it is ready.
+- Review product 1's first full run in the Studio when the agent says it is ready; then set the permanent scene rule (the trial rule: one real light effect, a plain set or a real place, no invented props, no too-clean staging).
+- Connect Papa. in Devin too (owner, 13-12-2026). Papa.'s tools change with each a11-dev deploy; an AI app may keep its old tool list until its connector is refreshed or reconnected.
 - After the production launch, on the short `heypapa.pro` address: submit Papa. to the Claude Connectors Directory (claude.ai/directory/manage) and to the ChatGPT app directory (OpenAI's developer platform: identity check, and a domain check at `/.well-known/openai-apps-challenge`). Until a listing is reviewed, Claude shows "Anthropic hasn't reviewed this connector" before a tool runs; a person can set the tools to "Always allow" (owner, 11-12-2026).
 - Engine port: nothing now. Superseded on 12-12-2026: product 1 is no longer made again after PR #167; the next run follows §8 of `docs/plans/2026-12-05-engine-port.md` (Nano Banana 3, no label lock), and Claude Code asks the owner to review once its first full run passes the checks.
 - On the day of the production launch, remind the owner of two things he asked to be reminded of (10-12-2026): one real purchase by hand on production with a real card, then cancel in the trial (the live test cannot type a card into Stripe's Checkout page, which asks a robot for a captcha); and a 5-minute look at the site and the app on his own iPhone and Mac. He can make the same purchase on a11-dev with the test card `4242 4242 4242 4242` at any time.
@@ -175,6 +173,9 @@ Proven item by item, with the pull request and the live test:
 
 Settled. Do not ask again; follow them.
 
+- A logo that cannot be placed blocks the ad (owner, 13-12-2026): `LOGO_NOT_PLACED` becomes critical. Not built yet; see the hand-over list.
+- A label that the OCR reads only in part is shown with a warning, not hidden (owner, 13-12-2026). This is how `LABEL_PARTLY_READ` works today; keep it.
+- The permanent scene rule is set after the first full Nano Banana 3 run of product 1 (owner, 13-12-2026). Until then the trial rule stands.
 - Label accuracy (11-12-2026, after a redrawn label reached review): the label in every draft must be the brand's real print, checked by code, so nobody has to check it by eye. A draft whose label cannot be found or matched is hidden and made again once at once (about US$0.02 on the customer's fal key); if it fails again it shows as failed with the reason.
 - Scene look (11-12-2026, "simply excretes ai image at first glance"): real places, not seamless sets; no invented props (only what a person would really have next to the product); fewer, stronger ideas (1 scene a brief that passes the bar, not 3 average ones); start from the owner's past winners (the a11-adgen gold set). Changed to a trial (owner, 12-12-2026), for the next batch only: every scene must have one real light effect a camera would catch (a hard window shadow, light through water, a reflection); a plain set or a real place is allowed; no flat, even light; no invented props. The rejected blotting-paper scene already had real light effects, so light alone does not stop an AI look; the owner agreed the cause was the made-up prop and the too-clean staging. He decides the permanent rule after the trial; PR #169 stays a draft until then.
 - Order (11-12-2026): the label fix first, then a full check of every site claim and every step of the journey (the client review link included), written as a shared doc: claim, what really happens, proof, gap, fix and owner. The owner approves the order of the fixes.
