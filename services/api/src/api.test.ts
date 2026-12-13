@@ -1600,6 +1600,14 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       (e) => e.action === "creative.render_failed" && (e.metadata as { jobId?: string }).jobId === moderatedJob.id,
     );
     expect((refusedAudit?.metadata as { reason?: string }).reason).toContain("content check refused this render");
+    // The ad itself carries the reason, through the API the app reads, and a new render clears it.
+    const listedRes = await app.request(`https://api.example.test/v1/orgs/${orgA.id}/creatives?batchId=${createdBatch.batch.id}`, {
+      headers: { authorization: "Bearer org-a" },
+    });
+    const listed = (await listedRes.json()) as { creatives: Array<{ id: string; failureReason?: string | null }> };
+    expect(listed.creatives.find((c) => c.id === createdBatch.draft.id)?.failureReason).toContain("content check refused this render");
+    await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id);
+    expect((await store.listCreatives(orgA.id, createdBatch.batch.id)).find((c) => c.id === createdBatch.draft.id)?.failureReason).toBeNull();
 
     // Deletion propagates to S3 and search_outbox delete
     const delRefRes = await app.request(

@@ -409,6 +409,8 @@ export interface CreativeRecord {
   approvalNote: string | null;
   /** The reason chips of a rejection (RejectKind values). Empty unless approvalState is rejected. */
   rejectKinds?: string[];
+  /** Why the last image failed, in plain words. Null unless productionState is failed; a new render clears it. */
+  failureReason?: string | null;
   qaStatus: QaStatus;
   qaDefects: QaDefect[];
   /** The revised scene and words of this one ad, from its refinement round. Null means: use the brief. */
@@ -2220,6 +2222,7 @@ export class MemoryPapaStore implements PapaStore {
       createdAt: now,
     };
     creative.productionState = "queued";
+    creative.failureReason = null;
     creative.updatedAt = now;
     this.jobsList.unshift(job);
     this.logAudit(orgId, "creative.render_queued", "creative", creativeId, "ok", { actorSub, jobId: job.id });
@@ -2246,7 +2249,7 @@ export class MemoryPapaStore implements PapaStore {
     if (answered.length !== new Set(input.changeRequestIds).size) return "change_request_not_found";
     this.holdBriefRoom(orgId, creative.batchId);
     const now = new Date().toISOString();
-    Object.assign(creative, refinedFields(creative, input), { productionState: "queued", updatedAt: now });
+    Object.assign(creative, refinedFields(creative, input), { productionState: "queued", failureReason: null, updatedAt: now });
     for (const request of answered) Object.assign(request, { status: "done", resolvedAt: now, resolvedBy: actorSub });
     const job: RenderJobRecord = { id: randomUUID(), orgId, kind: "render_creative", targetId: creativeId, status: "queued", createdAt: now };
     this.jobsList.unshift(job);
@@ -2292,6 +2295,7 @@ export class MemoryPapaStore implements PapaStore {
     const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
     if (creative) {
       creative.productionState = "failed";
+      creative.failureReason = reason;
       creative.updatedAt = new Date().toISOString();
     }
     this.logAudit(orgId, "creative.render_failed", "creative", creativeId, "failed", { jobId, reason });
@@ -4924,7 +4928,7 @@ export class PgPapaStore implements PapaStore {
       if (!jobRow) throw new Error("Failed to insert render job.");
       const [updated] = await tx
         .update(creatives)
-        .set({ ...refinedFields(row, input), productionState: "queued", updatedAt: new Date() })
+        .set({ ...refinedFields(row, input), productionState: "queued", failureReason: null, updatedAt: new Date() })
         .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)))
         .returning();
       if (!updated) throw new Error("Failed to update the refined creative.");
@@ -5021,7 +5025,7 @@ export class PgPapaStore implements PapaStore {
       if (!jobRow) throw new Error("Failed to insert render job.");
       await tx
         .update(creatives)
-        .set({ productionState: "queued", updatedAt: new Date() })
+        .set({ productionState: "queued", failureReason: null, updatedAt: new Date() })
         .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)));
       await tx.insert(auditEvents).values({
         orgId,
@@ -5110,7 +5114,7 @@ export class PgPapaStore implements PapaStore {
         .where(and(eq(jobs.orgId, orgId), eq(jobs.id, jobId)));
       await tx
         .update(creatives)
-        .set({ productionState: "failed", updatedAt: now })
+        .set({ productionState: "failed", failureReason: reason, updatedAt: now })
         .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)));
       await tx.insert(auditEvents).values({
         orgId,
