@@ -71,10 +71,13 @@ export interface BrandRef {
   changeRequestId?: string;
   /** A reference image of a brand. An AI app names it `refId`. */
   refId?: string;
+  shareId?: string;
+  verifiedFactIds?: string[];
+  changeRequestIds?: string[];
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const REF_KEYS = ["brandId", "productId", "campaignId", "batchId", "creativeId", "changeRequestId", "refId"] as const;
+const REF_KEYS = ["brandId", "productId", "campaignId", "batchId", "creativeId", "changeRequestId", "refId", "shareId"] as const;
 
 /** The brand a request names, from its body or an AI app's arguments. Null when it names none. */
 export function brandRefOf(from: unknown): BrandRef | null {
@@ -83,7 +86,13 @@ export function brandRefOf(from: unknown): BrandRef | null {
   for (const key of REF_KEYS) {
     const value = (from as Record<string, unknown>)[key];
     // Only a well-formed id is looked up; the route answers for any other.
-    if (typeof value === "string" && UUID.test(value)) ref[key] = value;
+    if (typeof value === "string" && UUID.test(value)) ref[key] = value.toLowerCase();
+  }
+  for (const key of ["verifiedFactIds", "changeRequestIds"] as const) {
+    const ids = (from as Record<string, unknown>)[key];
+    if (Array.isArray(ids) && ids.length && ids.every((id) => typeof id === "string" && UUID.test(id))) {
+      ref[key] = [...new Set(ids.map((id: string) => id.toLowerCase()))];
+    }
   }
   return Object.keys(ref).length ? ref : null;
 }

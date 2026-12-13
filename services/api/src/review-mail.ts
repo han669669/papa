@@ -3,7 +3,7 @@ import type { ReviewMail, ReviewMailer } from "./providers/mail.js";
 import type { PapaStore } from "./store/repository.js";
 
 /** Only the reviewed brief and decision cross the queue. Look up the recipients when the mail goes out. */
-export type ReviewNotice = Omit<ReviewMail, "to" | "link" | "workspaceName"> & { orgId: string };
+export type ReviewNotice = Omit<ReviewMail, "to" | "link" | "workspaceName"> & { orgId: string; batchId?: string };
 
 export function createReviewQueue(region: string, functionName: string) {
   const client = new LambdaClient({ region, maxAttempts: 1 });
@@ -31,13 +31,13 @@ export function reviewMailFailure(reason: "unconfigured" | "queue" | "team" | "d
 
 /** Do not retry the whole team when a single address fails. Leave time for the last SES call (8 seconds). */
 export async function sendReviewMail(
-  { orgId, ...decision }: ReviewNotice,
+  { orgId, batchId, ...decision }: ReviewNotice,
   store: Pick<PapaStore, "getReviewMailTeam">,
   send: ReviewMailer,
   link: string,
   remainingMs: () => number,
 ): Promise<void> {
-  const team = await store.getReviewMailTeam(orgId).catch(() => {
+  const team = await store.getReviewMailTeam(orgId, batchId).catch(() => {
     reviewMailFailure("team");
     return null;
   });

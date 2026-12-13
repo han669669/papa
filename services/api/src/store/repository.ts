@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { and, asc, desc, eq, gt, ilike, inArray, isNull, isNotNull, gte, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, gt, ilike, inArray, isNull, isNotNull, gte, lt, or, sql } from "drizzle-orm";
 import {
   briefCopyIsExcluded,
   canEditWorkspaceEntities,
@@ -72,6 +72,7 @@ import {
   jobs,
   organisations,
   orgMemberships,
+  memberBrandAccess,
   providerCredentials,
   searchOutbox,
   deletedItems,
@@ -272,7 +273,25 @@ export type RestoreItemResult =
 export const ORG_KEEP_DAYS = 30;
 const ORG_KEEP_MS = ORG_KEEP_DAYS * 24 * 60 * 60 * 1000;
 
-export interface MembershipRecord {
+export interface BrandSelection {
+  allBrands: boolean;
+  brandIds: string[];
+}
+
+/** Undefined means all brands. An empty selection grants nothing. */
+export function selectedBrands(member: MembershipRecord): string[] | undefined {
+  return member.role === "member" && member.allBrands === false ? member.brandIds ?? [] : undefined;
+}
+
+/** Keep campaign retries idempotent without exposing whether a caller-supplied id is taken elsewhere. */
+export function campaignForMember(input: CreateCampaignInput, selection?: string[]): CreateCampaignInput {
+  if (!selection || !input.id) return input;
+  const digest = createHash("sha256").update([input.brandId, input.productId, input.id].join(":").toLowerCase()).digest("hex");
+  const id = [digest.slice(0, 8), digest.slice(8, 12), "8" + digest.slice(13, 16), "a" + digest.slice(17, 20), digest.slice(20, 32)].join("-");
+  return { ...input, id };
+}
+
+export interface MembershipRecord extends Partial<BrandSelection> {
   orgId: string;
   userSub: string;
   email: string;
@@ -1162,24 +1181,26 @@ export interface PapaStore {
   finishMfaUndo(userSub: string): Promise<void>;
   createOrg(ownerSub: string, ownerEmail: string, input: CreateOrgInput): Promise<OrgRecord>;
 
-  listBrands(orgId: string): Promise<BrandRecord[]>;
+  listBrands(orgId: string, selection?: string[]): Promise<BrandRecord[]>;
   /** Throws `BrandLimitError`, with nothing written, when the plan has no room for one more brand. */
   createBrand(orgId: string, actorSub: string, input: CreateBrandInput): Promise<BrandRecord>;
   /** How many brands of the workspace are not deleted and not paused: the ones that count against the plan. */
-  countBrands(orgId: string): Promise<number>;
+  countBrands(orgId: string, selection?: string[]): Promise<number>;
   /**
    * How many briefs of the workspace have an image being made at this moment. An image asked for in one brief
    * more than the fair-use guard lets through is refused with `BriefLimitError`, by `queueRenderJob` and `refineCreative`.
    */
-  countBriefsInMaking(orgId: string): Promise<number>;
+  countBriefsInMaking(orgId: string, selection?: string[]): Promise<number>;
   /** How many brands of the workspace are paused. */
-  countPausedBrands(orgId: string): Promise<number>;
+  countPausedBrands(orgId: string, selection?: string[]): Promise<number>;
   /**
    * Why a change that names this brand, or something in it, is refused. "over": the workspace has more open
    * brands than its plan has room for, so nothing new is made in any brand. "paused": this brand is paused.
    * Null: the change may go on.
    */
   brandHold(orgId: string, ref: BrandRef): Promise<BrandHold | null>;
+  /** Every id must resolve to an assigned brand. Missing and hidden ids have the same answer. */
+  allowsBrandRefs(orgId: string, selection: string[], ref: BrandRef): Promise<boolean>;
   /**
    * The Owner's pick: these brands stay open and every other brand of the workspace is paused. Refused, with
    * nothing written, when the plan sets no number, has room for fewer, or a brand is not one of the workspace's.
@@ -1187,12 +1208,12 @@ export interface PapaStore {
   setOpenBrands(orgId: string, actorSub: string, brandIds: string[]): Promise<OpenBrandsResult>;
   updateBrand(orgId: string, actorSub: string, brandId: string, input: UpdateBrandInput): Promise<BrandRecord | null>;
 
-  listProducts(orgId: string, brandId?: string): Promise<ProductRecord[]>;
+  listProducts(orgId: string, brandId?: string, selection?: string[]): Promise<ProductRecord[]>;
   createProduct(orgId: string, actorSub: string, input: CreateProductInput): Promise<ProductRecord | null>;
   /** Null when the product is not in the workspace. */
   updateProduct(orgId: string, actorSub: string, productId: string, input: UpdateProductInput): Promise<ProductRecord | null>;
 
-  listFacts(orgId: string, brandId: string): Promise<BrandFactRecord[]>;
+  listFacts(orgId: string, brandId: string, selection?: string[]): Promise<BrandFactRecord[]>;
   addFact(orgId: string, actorSub: string, input: AddBrandFactInput): Promise<BrandFactRecord | null>;
 
   listByokKeys(orgId: string): Promise<ByokKeySummary[]>;
@@ -1210,7 +1231,7 @@ export interface PapaStore {
    */
   setAgentGrantAccess(orgId: string, actorSub: string, input: CreateAgentGrantInput): Promise<{ grant: AgentGrantRecord; created: boolean }>;
 
-  listCampaigns(orgId: string, brandId?: string): Promise<CampaignRecord[]>;
+  listCampaigns(orgId: string, brandId?: string, selection?: string[]): Promise<CampaignRecord[]>;
   /** Null when the product is not a product of the brand in this workspace. */
   createCampaign(orgId: string, actorSub: string, input: CreateCampaignInput): Promise<CampaignRecord | null | "campaign_id_taken">;
   updateCampaign(
@@ -1219,14 +1240,14 @@ export interface PapaStore {
     campaignId: string,
     input: UpdateCampaignInput,
   ): Promise<CampaignRecord | null>;
-  listBatches(orgId: string, brandId?: string): Promise<CreativeBatchRecord[]>;
+  listBatches(orgId: string, brandId?: string, selection?: string[]): Promise<CreativeBatchRecord[]>;
   /** Null when the product or a fact does not fit. A campaign must be active and for the same brand and product. */
   createBatch(
     orgId: string,
     actorSub: string,
     input: CreateBatchInput,
   ): Promise<CreatedBatch | null | "campaign_not_found" | "accent_colour_missing" | "copy_excluded">;
-  listCreatives(orgId: string, batchId?: string): Promise<CreativeRecord[]>;
+  listCreatives(orgId: string, batchId?: string, selection?: string[]): Promise<CreativeRecord[]>;
   recordQaResult(
     orgId: string,
     actorSub: string,
@@ -1246,7 +1267,7 @@ export interface PapaStore {
   ): Promise<PromotionResult>;
 
   /** Newest first. With no filter, every change request of the workspace. */
-  listChangeRequests(orgId: string, filter?: ChangeRequestFilter): Promise<ChangeRequestRecord[]>;
+  listChangeRequests(orgId: string, filter?: ChangeRequestFilter, selection?: string[]): Promise<ChangeRequestRecord[]>;
   /** Marks one change request open, done or dismissed. */
   resolveChangeRequest(
     orgId: string,
@@ -1287,13 +1308,14 @@ export interface PapaStore {
   ): Promise<{ previousMediaKey: string | null }>;
   failRenderJob(orgId: string, jobId: string, creativeId: string, reason: string): Promise<void>;
 
+  setMemberBrands(orgId: string, actorSub: string, targetSub: string, selection: BrandSelection): Promise<MembershipRecord | "forbidden" | null>;
   listMembers(orgId: string): Promise<MembershipRecord[]>;
   /** Returns the workspace name, or null for a missing or closed workspace or an ineligible caller or target. */
   resetMemberMfa(orgId: string, actorSub: string, targetSub: string, reset: () => Promise<void>): Promise<string | null>;
   /** Returns the workspace name after committing both roles and the Activity entry. */
   transferOwnership(orgId: string, actorSub: string, targetSub: string): Promise<string | null>;
   /** Look up the active team at delivery time, after a client decision commits. */
-  getReviewMailTeam(orgId: string): Promise<ReviewMailTeam | null>;
+  getReviewMailTeam(orgId: string, batchId?: string): Promise<ReviewMailTeam | null>;
   /** Refuses with "last_owner" when the change would leave the workspace with no Owner. */
   setMemberRole(orgId: string, actorSub: string, targetSub: string, role: AssignableRole): Promise<MemberChange>;
   removeMember(orgId: string, actorSub: string, targetSub: string): Promise<MemberChange>;
@@ -1308,7 +1330,7 @@ export interface PapaStore {
   /** The token is the credential, and it works once, only for the invited email. */
   acceptInvite(rawToken: string, userSub: string, verifiedEmail: string): Promise<InviteAcceptance>;
 
-  listShareLinks(orgId: string, batchId?: string): Promise<ShareLinkRecord[]>;
+  listShareLinks(orgId: string, batchId?: string, selection?: string[]): Promise<ShareLinkRecord[]>;
   createShareLink(
     orgId: string,
     actorSub: string,
@@ -1466,7 +1488,7 @@ export interface PapaStore {
    */
   deleteItem(orgId: string, actorSub: string, kind: DeletableKind, itemId: string): Promise<DeleteItemResult>;
   /** The deleted brands, products and ads of a workspace that can still be restored, newest first. */
-  listDeletedItems(orgId: string): Promise<DeletedItemRecord[]>;
+  listDeletedItems(orgId: string, selection?: string[]): Promise<DeletedItemRecord[]>;
   /**
    * Brings one deleted item back, with all that went with it, inside its 30 days.
    * "parent_deleted": the brand or brief it belongs to is deleted. "final_exists": a new final was made from the same image of its draft.
@@ -1494,7 +1516,7 @@ export interface PapaStore {
   /** Removes Activity entries older than 12 months, in every workspace. Answers how many went. */
   pruneAuditEvents(): Promise<number>;
 
-  listVisualReferences(orgId: string, brandId?: string, productId?: string): Promise<VisualReferenceRecord[]>;
+  listVisualReferences(orgId: string, brandId?: string, productId?: string, selection?: string[]): Promise<VisualReferenceRecord[]>;
   getVisualReference(orgId: string, refId: string): Promise<VisualReferenceRecord | null>;
   createVisualReference(
     orgId: string,
@@ -1522,7 +1544,7 @@ export interface PapaStore {
     lastError?: string | null,
   ): Promise<void>;
   reconcileSearchOutbox(orgId: string, actorSub: string): Promise<{ enqueued: number }>;
-  searchWorkspace(orgId: string, input: SearchQueryInput): Promise<SearchHit[]>;
+  searchWorkspace(orgId: string, input: SearchQueryInput, selection?: string[]): Promise<SearchHit[]>;
 }
 
 /** The rows one delete takes with it, as the in-memory store keeps them. */
@@ -1841,8 +1863,8 @@ export class MemoryPapaStore implements PapaStore {
     this.memberships.push(record);
   }
 
-  async listBrands(orgId: string): Promise<BrandRecord[]> {
-    return this.brands.filter((b) => b.orgId === orgId);
+  async listBrands(orgId: string, selection?: string[]): Promise<BrandRecord[]> {
+    return this.brands.filter((b) => b.orgId === orgId && (!selection || selection.includes(b.id)));
   }
 
   private brandRoomNow(orgId: string): { used: number; limit: number | null } {
@@ -1852,20 +1874,21 @@ export class MemoryPapaStore implements PapaStore {
     };
   }
 
-  async countBrands(orgId: string): Promise<number> {
-    return this.brandRoomNow(orgId).used;
+  async countBrands(orgId: string, selection?: string[]): Promise<number> {
+    return (await this.listBrands(orgId, selection)).filter((b) => !b.pausedAt).length;
   }
 
-  async countPausedBrands(orgId: string): Promise<number> {
-    return this.brands.filter((b) => b.orgId === orgId && b.pausedAt).length;
+  async countPausedBrands(orgId: string, selection?: string[]): Promise<number> {
+    return (await this.listBrands(orgId, selection)).filter((b) => b.pausedAt).length;
   }
 
   private briefsInMaking(orgId: string): Set<string> {
     return new Set(this.creativesList.filter((c) => c.orgId === orgId && renderIsRunning(c.productionState, c.updatedAt)).map((c) => c.batchId));
   }
 
-  async countBriefsInMaking(orgId: string): Promise<number> {
-    return this.briefsInMaking(orgId).size;
+  async countBriefsInMaking(orgId: string, selection?: string[]): Promise<number> {
+    const visible = this.selectedBatches(orgId, selection);
+    return [...this.briefsInMaking(orgId)].filter((id) => !visible || visible.has(id)).length;
   }
 
   /** Refuses an image of one more brief than the fair-use guard lets through. A brief that is being made takes no new room. */
@@ -1873,6 +1896,26 @@ export class MemoryPapaStore implements PapaStore {
     const limit = BRIEFS_AT_A_TIME;
     const making = this.briefsInMaking(orgId);
     if (!making.has(batchId) && making.size >= limit) throw new BriefLimitError(limit);
+  }
+
+  async allowsBrandRefs(orgId: string, selection: string[], ref: BrandRef): Promise<boolean> {
+    const mine = <T extends { orgId: string; id: string }>(rows: T[], id?: string) =>
+      rows.find((r) => r.orgId === orgId && r.id === id);
+    const allowed = (id?: string) => Boolean(id && selection.includes(id));
+    const batch = (id?: string) => allowed(mine(this.batches, id)?.brandId);
+    const ad = (id?: string) => batch(mine(this.creativesList, id)?.batchId);
+    const change = (id: string) => ad(mine(this.changeRequestsList, id)?.creativeId);
+    return selection.length > 0
+      && (!ref.brandId || allowed(ref.brandId))
+      && (!ref.productId || allowed(mine(this.products, ref.productId)?.brandId))
+      && (!ref.campaignId || allowed(mine(this.campaignsList, ref.campaignId)?.brandId))
+      && (!ref.refId || allowed(mine(this.visualRefs, ref.refId)?.brandId))
+      && (!ref.batchId || batch(ref.batchId))
+      && (!ref.creativeId || ad(ref.creativeId))
+      && (!ref.shareId || batch(mine(this.sharesList, ref.shareId)?.batchId))
+      && (!ref.changeRequestId || change(ref.changeRequestId))
+      && (!ref.changeRequestIds || ref.changeRequestIds.every(change))
+      && (!ref.verifiedFactIds || ref.verifiedFactIds.every((id) => allowed(mine(this.facts, id)?.brandId)));
   }
 
   async brandHold(orgId: string, ref: BrandRef): Promise<BrandHold | null> {
@@ -1957,8 +2000,8 @@ export class MemoryPapaStore implements PapaStore {
     return rec;
   }
 
-  async listProducts(orgId: string, brandId?: string): Promise<ProductRecord[]> {
-    return this.products.filter((p) => p.orgId === orgId && (!brandId || p.brandId === brandId));
+  async listProducts(orgId: string, brandId?: string, selection?: string[]): Promise<ProductRecord[]> {
+    return this.products.filter((p) => p.orgId === orgId && (!selection || selection.includes(p.brandId)) && (!brandId || p.brandId === brandId));
   }
 
   async createProduct(orgId: string, actorSub: string, input: CreateProductInput): Promise<ProductRecord | null> {
@@ -1990,8 +2033,8 @@ export class MemoryPapaStore implements PapaStore {
     return rec;
   }
 
-  async listFacts(orgId: string, brandId: string): Promise<BrandFactRecord[]> {
-    return this.facts.filter((f) => f.orgId === orgId && f.brandId === brandId);
+  async listFacts(orgId: string, brandId: string, selection?: string[]): Promise<BrandFactRecord[]> {
+    return this.facts.filter((f) => f.orgId === orgId && (!selection || selection.includes(f.brandId)) && f.brandId === brandId);
   }
 
   async addFact(orgId: string, actorSub: string, input: AddBrandFactInput): Promise<BrandFactRecord | null> {
@@ -2110,8 +2153,8 @@ export class MemoryPapaStore implements PapaStore {
     return this.vault.decrypt(orgId, provider, entry);
   }
 
-  async listCampaigns(orgId: string, brandId?: string): Promise<CampaignRecord[]> {
-    return this.campaignsList.filter((c) => c.orgId === orgId && (!brandId || c.brandId === brandId));
+  async listCampaigns(orgId: string, brandId?: string, selection?: string[]): Promise<CampaignRecord[]> {
+    return this.campaignsList.filter((c) => c.orgId === orgId && (!selection || selection.includes(c.brandId)) && (!brandId || c.brandId === brandId));
   }
 
   async createCampaign(orgId: string, actorSub: string, input: CreateCampaignInput): Promise<CampaignRecord | null | "campaign_id_taken"> {
@@ -2144,8 +2187,8 @@ export class MemoryPapaStore implements PapaStore {
     return campaign;
   }
 
-  async listBatches(orgId: string, brandId?: string): Promise<CreativeBatchRecord[]> {
-    return this.batches.filter((b) => b.orgId === orgId && (!brandId || b.brandId === brandId));
+  async listBatches(orgId: string, brandId?: string, selection?: string[]): Promise<CreativeBatchRecord[]> {
+    return this.batches.filter((b) => b.orgId === orgId && (!selection || selection.includes(b.brandId)) && (!brandId || b.brandId === brandId));
   }
 
   async createBatch(
@@ -2236,8 +2279,14 @@ export class MemoryPapaStore implements PapaStore {
     return { batch, draft: drafts[0]!, drafts };
   }
 
-  async listCreatives(orgId: string, batchId?: string): Promise<CreativeRecord[]> {
-    return this.creativesList.filter((c) => c.orgId === orgId && (!batchId || c.batchId === batchId));
+  private selectedBatches(orgId: string, selection?: string[]) {
+    if (!selection) return undefined;
+    return new Set(this.batches.filter((b) => b.orgId === orgId && selection.includes(b.brandId)).map((b) => b.id));
+  }
+
+  async listCreatives(orgId: string, batchId?: string, selection?: string[]): Promise<CreativeRecord[]> {
+    const visible = this.selectedBatches(orgId, selection);
+    return this.creativesList.filter((c) => c.orgId === orgId && (!batchId || c.batchId === batchId) && (!visible || visible.has(c.batchId)));
   }
 
   async recordQaResult(
@@ -2336,9 +2385,9 @@ export class MemoryPapaStore implements PapaStore {
     });
   }
 
-  async listChangeRequests(orgId: string, filter: ChangeRequestFilter = {}): Promise<ChangeRequestRecord[]> {
-    const inBatch = filter.batchId
-      ? new Set(this.creativesList.filter((c) => c.orgId === orgId && c.batchId === filter.batchId).map((c) => c.id))
+  async listChangeRequests(orgId: string, filter: ChangeRequestFilter = {}, selection?: string[]): Promise<ChangeRequestRecord[]> {
+    const inBatch = filter.batchId || selection
+      ? new Set((await this.listCreatives(orgId, filter.batchId, selection)).map((c) => c.id))
       : null;
     return this.changeRequestsList.filter(
       (r) =>
@@ -2555,14 +2604,32 @@ export class MemoryPapaStore implements PapaStore {
     this.logAudit(orgId, "creative.render_failed", "creative", creativeId, "failed", { jobId, reason });
   }
 
+  async setMemberBrands(orgId: string, actorSub: string, targetSub: string, selection: BrandSelection): Promise<MembershipRecord | "forbidden" | null> {
+    return this.underBillingLock(orgId, async () => {
+      const actor = this.activeRole(orgId, actorSub);
+      if (this.closedOrgs.has(orgId) || (actor !== "owner" && actor !== "admin")) return "forbidden";
+      const target = this.memberships.find((m) => m.orgId === orgId && m.userSub === targetSub && m.status === "active");
+      if (target?.role !== "member") return null;
+      if (selection.brandIds.some((id) => !this.brands.some((b) => b.orgId === orgId && b.id === id && b.status === "active"))) return null;
+      target.allBrands = selection.allBrands;
+      target.brandIds = selection.allBrands ? [] : [...new Set(selection.brandIds)];
+      this.logAudit(orgId, "member.brands", "member", targetSub, "ok", { actorSub, allBrands: target.allBrands, brandIds: target.brandIds });
+      return { ...target };
+    });
+  }
+
   async listMembers(orgId: string): Promise<MembershipRecord[]> {
     return this.memberships.filter((m) => m.orgId === orgId && m.status === "active").map((m) => ({ ...m }));
   }
 
-  async getReviewMailTeam(orgId: string): Promise<ReviewMailTeam | null> {
+  async getReviewMailTeam(orgId: string, batchId?: string): Promise<ReviewMailTeam | null> {
     const org = this.orgs.get(orgId);
     if (!org || this.closedOrgs.has(orgId)) return null;
-    return reviewMailTeam(org.name, await this.listMembers(orgId));
+    const brandId = this.batches.find((b) => b.orgId === orgId && b.id === batchId)?.brandId;
+    return reviewMailTeam(org.name, (await this.listMembers(orgId)).filter((m) => {
+      const selection = selectedBrands(m);
+      return !selection || (brandId && selection.includes(brandId));
+    }));
   }
 
   private isLastOwner(orgId: string, target: MembershipRecord): boolean {
@@ -2592,7 +2659,7 @@ export class MemoryPapaStore implements PapaStore {
       const target = active(targetSub);
       if (!org || this.closedOrgs.has(orgId) || actor?.role !== "owner" || !target || !eligibleForOwnership(target, actorSub)) return null;
       const from = target.role;
-      target.role = "owner";
+      Object.assign(target, { role: "owner", allBrands: true, brandIds: [] });
       actor.role = "admin";
       this.logAudit(orgId, "member.ownership_transferred", "member", targetSub, "ok", { actorSub, from });
       return org.name;
@@ -2608,7 +2675,7 @@ export class MemoryPapaStore implements PapaStore {
 
   private deactivateMember(target: MembershipRecord) {
     const { orgId, userSub } = target;
-    target.status = "removed";
+    Object.assign(target, { status: "removed", allBrands: true, brandIds: [] });
     this.barredInvites.set(`${orgId}:${userSub}`, new Set(this.invitesList.filter((i) => i.orgId === orgId).map((i) => i.id)));
     for (const i of this.invitesList) {
       const theirs = i.email === target.email.toLowerCase() || i.invitedBy === userSub;
@@ -2634,6 +2701,7 @@ export class MemoryPapaStore implements PapaStore {
       if (this.isLastOwner(orgId, target)) return "last_owner";
       if (target.role === "owner") return "forbidden";
       const from = target.role;
+      if (from !== role) Object.assign(target, { allBrands: true, brandIds: [] });
       target.role = role;
       this.logAudit(orgId, "member.role", "member", targetSub, "ok", { actorSub, from, to: role });
       return { ...target };
@@ -2715,15 +2783,16 @@ export class MemoryPapaStore implements PapaStore {
     if (existing?.status === "active") return "already_member";
     if (this.barredInvites.get(`${invite.orgId}:${userSub}`)?.has(invite.id)) return null;
     invite.status = "accepted";
-    if (existing) Object.assign(existing, { status: "active", role: invite.role, email: invite.email });
-    else this.memberships.push({ orgId: invite.orgId, userSub, email: invite.email, role: invite.role, status: "active" });
+    if (existing) Object.assign(existing, { status: "active", allBrands: true, brandIds: [], role: invite.role, email: invite.email });
+    else this.memberships.push({ orgId: invite.orgId, userSub, email: invite.email, role: invite.role, status: "active", allBrands: true, brandIds: [] });
     this.logAudit(invite.orgId, "invite.accept", "member", userSub, "ok", { inviteId: invite.id, role: invite.role });
     return { orgId: invite.orgId, role: invite.role };
   }
 
-  async listShareLinks(orgId: string, batchId?: string): Promise<ShareLinkRecord[]> {
+  async listShareLinks(orgId: string, batchId?: string, selection?: string[]): Promise<ShareLinkRecord[]> {
+    const visible = this.selectedBatches(orgId, selection);
     return this.sharesList
-      .filter((s) => s.orgId === orgId && (!batchId || s.batchId === batchId))
+      .filter((s) => s.orgId === orgId && (!batchId || s.batchId === batchId) && (!visible || visible.has(s.batchId)))
       .map((s) => ({
         id: s.id,
         orgId: s.orgId,
@@ -3123,6 +3192,11 @@ export class MemoryPapaStore implements PapaStore {
     rows.changeRequests = mine(this.changeRequestsList, (r) => creativeIds.has(r.creativeId));
 
     const out = <T>(list: T[], taken: T[]) => list.filter((row) => !taken.includes(row));
+    if (kind === "brand") {
+      for (const member of this.memberships) {
+        if (member.orgId === orgId && member.brandIds) member.brandIds = member.brandIds.filter((id) => id !== itemId);
+      }
+    }
     this.brands = out(this.brands, rows.brands);
     this.products = out(this.products, rows.products);
     this.facts = out(this.facts, rows.facts);
@@ -3145,10 +3219,12 @@ export class MemoryPapaStore implements PapaStore {
     return { ok: true, deleted: deletedItemRecord(bin) };
   }
 
-  async listDeletedItems(orgId: string): Promise<DeletedItemRecord[]> {
+  async listDeletedItems(orgId: string, selection?: string[]): Promise<DeletedItemRecord[]> {
     const cut = Date.now() - ORG_KEEP_MS;
+    const visible = this.selectedBatches(orgId, selection);
     return [...this.bins.values()]
       .filter((bin) => bin.orgId === orgId && bin.deletedAt > cut)
+      .filter((bin) => !visible || (bin.kind === "creative" && bin.rows.creatives.some((c) => visible.has(c.batchId))))
       .sort((a, b) => b.deletedAt - a.deletedAt)
       .map(deletedItemRecord);
   }
@@ -3604,9 +3680,9 @@ export class MemoryPapaStore implements PapaStore {
     });
   }
 
-  async listVisualReferences(orgId: string, brandId?: string, productId?: string): Promise<VisualReferenceRecord[]> {
+  async listVisualReferences(orgId: string, brandId?: string, productId?: string, selection?: string[]): Promise<VisualReferenceRecord[]> {
     return this.visualRefs.filter(
-      (r) => r.orgId === orgId && (!brandId || r.brandId === brandId) && (!productId || r.productId === productId),
+      (r) => r.orgId === orgId && (!selection || selection.includes(r.brandId)) && (!brandId || r.brandId === brandId) && (!productId || r.productId === productId),
     );
   }
 
@@ -3735,14 +3811,14 @@ export class MemoryPapaStore implements PapaStore {
     return { enqueued };
   }
 
-  async searchWorkspace(orgId: string, input: SearchQueryInput): Promise<SearchHit[]> {
+  async searchWorkspace(orgId: string, input: SearchQueryInput, selection?: string[]): Promise<SearchHit[]> {
     const docs: SearchHit[] = [
       ...this.brands.filter((b) => b.orgId === orgId).map(brandHit),
       ...this.products.filter((p) => p.orgId === orgId).map(productHit),
       ...this.facts.filter((f) => f.orgId === orgId).map(factHit),
       ...this.visualRefs.filter((r) => r.orgId === orgId && r.status === "verified").map(visualRefHit),
     ];
-    return filterHits(docs, input);
+    return filterHits(selection ? docs.filter((hit) => hit.brandId !== null && selection.includes(hit.brandId)) : docs, input);
   }
 }
 
@@ -3759,20 +3835,7 @@ export class PgPapaStore implements PapaStore {
     return withTenantTx(this.db, orgId, async (tx) => {
       // A closed workspace has no members for any request: this one check shuts the web routes and the AI apps.
       if (!(await this.orgIsOpen(tx, orgId))) return null;
-      const rows = await tx
-        .select()
-        .from(orgMemberships)
-        .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.userSub, userSub), eq(orgMemberships.status, "active")))
-        .limit(1);
-      const row = rows[0];
-      if (!row) return null;
-      return {
-        orgId: row.orgId,
-        userSub: row.userSub,
-        email: row.email,
-        role: row.role as OrgRole,
-        status: row.status,
-      };
+      return (await this.activeMemberships(tx, orgId, userSub))[0] ?? null;
     });
   }
 
@@ -4063,7 +4126,8 @@ export class PgPapaStore implements PapaStore {
       for (const member of removals) {
         const { orgId, role } = member;
         await tx.execute(sql`SELECT set_config('app.org_id', ${orgId}, true)`);
-        await tx.update(orgMemberships).set({ status: "removed", removedAt: new Date() })
+        await this.clearBrandAccess(tx, orgId, userSub);
+        await tx.update(orgMemberships).set({ status: "removed", allBrands: true, removedAt: new Date() })
           .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.userSub, userSub)));
         await this.revokeMemberInvites(tx, member);
         await insertAudit(tx, { orgId, action: "member.remove", targetType: "member", targetId: userSub,
@@ -4148,9 +4212,16 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async listBrands(orgId: string): Promise<BrandRecord[]> {
+  private selectedBatches(tx: Tx, orgId: string, selection: string[]) {
+    return tx.select({ id: creativeBatches.id }).from(creativeBatches)
+      .where(and(eq(creativeBatches.orgId, orgId), isNull(creativeBatches.binId), inArray(creativeBatches.brandId, selection)));
+  }
+
+  async listBrands(orgId: string, selection?: string[]): Promise<BrandRecord[]> {
     return withTenantTx(this.db, orgId, async (tx) => {
-      const rows = await tx.select().from(brands).where(eq(brands.orgId, orgId)).orderBy(desc(brands.createdAt));
+      const rows = await tx.select().from(brands)
+        .where(and(eq(brands.orgId, orgId), selection ? inArray(brands.id, selection) : undefined))
+        .orderBy(desc(brands.createdAt));
       return rows.map(brandOut);
     });
   }
@@ -4175,7 +4246,7 @@ export class PgPapaStore implements PapaStore {
   }
 
   /** The briefs with an image being made at this moment: queued, and not stuck (see `renderIsRunning`). */
-  private async briefsInMaking(tx: Tx, orgId: string): Promise<string[]> {
+  private async briefsInMaking(tx: Tx, orgId: string, selection?: string[]): Promise<string[]> {
     const rows = await tx
       .selectDistinct({ batchId: creatives.batchId })
       .from(creatives)
@@ -4183,6 +4254,7 @@ export class PgPapaStore implements PapaStore {
         and(
           eq(creatives.orgId, orgId),
           isNull(creatives.binId),
+          selection ? inArray(creatives.batchId, this.selectedBatches(tx, orgId, selection)) : undefined,
           eq(creatives.productionState, "queued"),
           gt(creatives.updatedAt, new Date(Date.now() - RENDER_STUCK_AFTER_MS)),
         ),
@@ -4190,8 +4262,8 @@ export class PgPapaStore implements PapaStore {
     return rows.map((r) => r.batchId);
   }
 
-  async countBriefsInMaking(orgId: string): Promise<number> {
-    return withTenantTx(this.db, orgId, async (tx) => (await this.briefsInMaking(tx, orgId)).length);
+  async countBriefsInMaking(orgId: string, selection?: string[]): Promise<number> {
+    return withTenantTx(this.db, orgId, async (tx) => (await this.briefsInMaking(tx, orgId, selection)).length);
   }
 
   /**
@@ -4206,25 +4278,60 @@ export class PgPapaStore implements PapaStore {
     if (!making.includes(batchId) && making.length >= limit) throw new BriefLimitError(limit);
   }
 
-  private async brandCount(tx: Tx, orgId: string): Promise<number> {
+  private async brandCount(tx: Tx, orgId: string, selection?: string[]): Promise<number> {
     const [count] = await tx
       .select({ n: sql<number>`count(*)::int` })
       .from(brands)
-      .where(and(eq(brands.orgId, orgId), isNull(brands.binId), isNull(brands.pausedAt)));
+      .where(and(eq(brands.orgId, orgId), isNull(brands.binId), isNull(brands.pausedAt), selection ? inArray(brands.id, selection) : undefined));
     return Number(count?.n ?? 0);
   }
 
-  async countBrands(orgId: string): Promise<number> {
-    return withTenantTx(this.db, orgId, (tx) => this.brandCount(tx, orgId));
+  async countBrands(orgId: string, selection?: string[]): Promise<number> {
+    return withTenantTx(this.db, orgId, (tx) => this.brandCount(tx, orgId, selection));
   }
 
-  async countPausedBrands(orgId: string): Promise<number> {
+  async countPausedBrands(orgId: string, selection?: string[]): Promise<number> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const [count] = await tx
         .select({ n: sql<number>`count(*)::int` })
         .from(brands)
-        .where(and(eq(brands.orgId, orgId), isNull(brands.binId), isNotNull(brands.pausedAt)));
+        .where(and(eq(brands.orgId, orgId), isNull(brands.binId), isNotNull(brands.pausedAt), selection ? inArray(brands.id, selection) : undefined));
       return Number(count?.n ?? 0);
+    });
+  }
+
+  async allowsBrandRefs(orgId: string, selection: string[], ref: BrandRef): Promise<boolean> {
+    if (!selection.length || (ref.brandId && !selection.includes(ref.brandId))) return false;
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const batches = this.selectedBatches(tx, orgId, selection);
+      const ads = tx.select({ id: creatives.id }).from(creatives)
+        .where(and(eq(creatives.orgId, orgId), inArray(creatives.batchId, batches)));
+      const checks = [];
+      if (ref.productId) checks.push(exists(tx.select().from(brandProducts).where(and(
+        eq(brandProducts.orgId, orgId), eq(brandProducts.id, ref.productId), inArray(brandProducts.brandId, selection)))));
+      if (ref.campaignId) checks.push(exists(tx.select().from(campaigns).where(and(
+        eq(campaigns.orgId, orgId), eq(campaigns.id, ref.campaignId), inArray(campaigns.brandId, selection)))));
+      if (ref.refId) checks.push(exists(tx.select().from(visualReferences).where(and(
+        eq(visualReferences.orgId, orgId), eq(visualReferences.id, ref.refId), inArray(visualReferences.brandId, selection)))));
+      if (ref.batchId) checks.push(sql`${ref.batchId}::uuid in (${batches})`);
+      if (ref.creativeId) checks.push(sql`${ref.creativeId}::uuid in (${ads})`);
+      if (ref.shareId) checks.push(exists(tx.select().from(shareLinks).where(and(
+        eq(shareLinks.orgId, orgId), eq(shareLinks.id, ref.shareId), inArray(shareLinks.batchId, batches)))));
+      const changes = new Set(ref.changeRequestIds);
+      if (ref.changeRequestId) changes.add(ref.changeRequestId);
+      if (changes.size) {
+        const found = tx.select({ n: sql`count(*)` }).from(changeRequests).where(and(
+          eq(changeRequests.orgId, orgId), inArray(changeRequests.id, [...changes]), inArray(changeRequests.creativeId, ads)));
+        checks.push(sql`(${found}) = ${changes.size}`);
+      }
+      if (ref.verifiedFactIds?.length) {
+        const found = tx.select({ n: sql`count(*)` }).from(brandFacts).where(and(
+          eq(brandFacts.orgId, orgId), inArray(brandFacts.id, ref.verifiedFactIds), inArray(brandFacts.brandId, selection)));
+        checks.push(sql`(${found}) = ${ref.verifiedFactIds.length}`);
+      }
+      const [visible] = await tx.select({ id: organisations.id }).from(organisations)
+        .where(and(eq(organisations.id, orgId), eq(organisations.status, "active"), ...checks));
+      return Boolean(visible);
     });
   }
 
@@ -4344,12 +4451,12 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async listProducts(orgId: string, brandId?: string): Promise<ProductRecord[]> {
+  async listProducts(orgId: string, brandId?: string, selection?: string[]): Promise<ProductRecord[]> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const cond = brandId
         ? and(eq(brandProducts.orgId, orgId), eq(brandProducts.brandId, brandId))
         : eq(brandProducts.orgId, orgId);
-      const rows = await tx.select().from(brandProducts).where(cond).orderBy(desc(brandProducts.createdAt));
+      const rows = await tx.select().from(brandProducts).where(and(cond, selection ? inArray(brandProducts.brandId, selection) : undefined)).orderBy(desc(brandProducts.createdAt));
       return rows.map((r) => ({ ...r, createdAt: r.createdAt.toISOString() }));
     });
   }
@@ -4415,12 +4522,12 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async listFacts(orgId: string, brandId: string): Promise<BrandFactRecord[]> {
+  async listFacts(orgId: string, brandId: string, selection?: string[]): Promise<BrandFactRecord[]> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const rows = await tx
         .select()
         .from(brandFacts)
-        .where(and(eq(brandFacts.orgId, orgId), eq(brandFacts.brandId, brandId)))
+        .where(and(eq(brandFacts.orgId, orgId), eq(brandFacts.brandId, brandId), selection ? inArray(brandFacts.brandId, selection) : undefined))
         .orderBy(desc(brandFacts.createdAt));
       return rows.map((r) => ({ ...r, createdAt: r.createdAt.toISOString() }));
     });
@@ -4698,16 +4805,16 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async listBatches(orgId: string, brandId?: string): Promise<CreativeBatchRecord[]> {
+  async listBatches(orgId: string, brandId?: string, selection?: string[]): Promise<CreativeBatchRecord[]> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const rows = await tx
         .select()
         .from(creativeBatches)
-        .where(
-          brandId
-            ? and(eq(creativeBatches.orgId, orgId), eq(creativeBatches.brandId, brandId))
-            : eq(creativeBatches.orgId, orgId),
-        )
+        .where(and(
+          eq(creativeBatches.orgId, orgId),
+          brandId ? eq(creativeBatches.brandId, brandId) : undefined,
+          selection ? inArray(creativeBatches.brandId, selection) : undefined,
+        ))
         .orderBy(desc(creativeBatches.createdAt));
       return rows.map((r) => ({
         ...r,
@@ -4719,12 +4826,16 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async listCampaigns(orgId: string, brandId?: string): Promise<CampaignRecord[]> {
+  async listCampaigns(orgId: string, brandId?: string, selection?: string[]): Promise<CampaignRecord[]> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const rows = await tx
         .select()
         .from(campaigns)
-        .where(brandId ? and(eq(campaigns.orgId, orgId), eq(campaigns.brandId, brandId)) : eq(campaigns.orgId, orgId))
+        .where(and(
+          eq(campaigns.orgId, orgId),
+          brandId ? eq(campaigns.brandId, brandId) : undefined,
+          selection ? inArray(campaigns.brandId, selection) : undefined,
+        ))
         .orderBy(desc(campaigns.createdAt));
       return rows.map(campaignOf);
     });
@@ -4933,16 +5044,16 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async listCreatives(orgId: string, batchId?: string): Promise<CreativeRecord[]> {
+  async listCreatives(orgId: string, batchId?: string, selection?: string[]): Promise<CreativeRecord[]> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const rows = await tx
         .select()
         .from(creatives)
-        .where(
-          batchId
-            ? and(eq(creatives.orgId, orgId), eq(creatives.batchId, batchId))
-            : eq(creatives.orgId, orgId),
-        )
+        .where(and(
+          eq(creatives.orgId, orgId),
+          batchId ? eq(creatives.batchId, batchId) : undefined,
+          selection ? inArray(creatives.batchId, this.selectedBatches(tx, orgId, selection)) : undefined,
+        ))
         .orderBy(desc(creatives.createdAt), asc(creatives.draftNumber));
       return rows.map((r) => ({
         ...r,
@@ -5113,7 +5224,7 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async listChangeRequests(orgId: string, filter: ChangeRequestFilter = {}): Promise<ChangeRequestRecord[]> {
+  async listChangeRequests(orgId: string, filter: ChangeRequestFilter = {}, selection?: string[]): Promise<ChangeRequestRecord[]> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const rows = await tx
         .select()
@@ -5122,13 +5233,15 @@ export class PgPapaStore implements PapaStore {
           and(
             eq(changeRequests.orgId, orgId),
             filter.creativeId ? eq(changeRequests.creativeId, filter.creativeId) : undefined,
-            filter.batchId
+            filter.batchId || selection
               ? inArray(
                   changeRequests.creativeId,
                   tx
                     .select({ id: creatives.id })
                     .from(creatives)
-                    .where(and(eq(creatives.orgId, orgId), eq(creatives.batchId, filter.batchId))),
+                    .where(and(eq(creatives.orgId, orgId),
+                      filter.batchId ? eq(creatives.batchId, filter.batchId) : undefined,
+                      selection ? inArray(creatives.batchId, this.selectedBatches(tx, orgId, selection)) : undefined)),
                 )
               : undefined,
           ),
@@ -5589,24 +5702,78 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
+  /** One statement so the flag and its grants always come from the same committed selection. */
+  private async activeMemberships(tx: Tx, orgId: string, userSub?: string): Promise<MembershipRecord[]> {
+    const rows = await tx.select({ member: orgMemberships, brandId: memberBrandAccess.brandId })
+      .from(orgMemberships)
+      .leftJoin(memberBrandAccess, and(
+        eq(memberBrandAccess.orgId, orgMemberships.orgId),
+        eq(memberBrandAccess.userSub, orgMemberships.userSub),
+        eq(orgMemberships.allBrands, false),
+      ))
+      .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.status, "active"),
+        userSub === undefined ? undefined : eq(orgMemberships.userSub, userSub)))
+      .orderBy(orgMemberships.createdAt);
+    const members = new Map<string, MembershipRecord>();
+    for (const { member, brandId } of rows) {
+      const { userSub, email, role, status } = member;
+      const allBrands = role !== "member" || member.allBrands;
+      const record = members.get(userSub) ?? { orgId, userSub, email, role: role as OrgRole, status, allBrands, brandIds: [] as string[] };
+      if (!allBrands && brandId) record.brandIds!.push(brandId);
+      members.set(userSub, record);
+    }
+    return [...members.values()];
+  }
+
   async listMembers(orgId: string): Promise<MembershipRecord[]> {
+    return withTenantTx(this.db, orgId, (tx) => this.activeMemberships(tx, orgId));
+  }
+
+  private async clearBrandAccess(tx: Tx, orgId: string, userSub: string) {
+    await tx.delete(memberBrandAccess).where(and(eq(memberBrandAccess.orgId, orgId), eq(memberBrandAccess.userSub, userSub)));
+  }
+
+  async setMemberBrands(orgId: string, actorSub: string, targetSub: string, selection: BrandSelection): Promise<MembershipRecord | "forbidden" | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
-      const rows = await tx
-        .select()
-        .from(orgMemberships)
-        .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.status, "active")))
-        .orderBy(orgMemberships.createdAt);
-      return rows.map((r) => ({ orgId: r.orgId, userSub: r.userSub, email: r.email, role: r.role as OrgRole, status: r.status }));
+      const [org] = await tx.select().from(organisations).where(eq(organisations.id, orgId)).for("update");
+      if (org?.status !== "active") return "forbidden";
+      const locked = await tx.select().from(orgMemberships).where(and(eq(orgMemberships.orgId, orgId),
+        inArray(orgMemberships.userSub, [actorSub, targetSub]), eq(orgMemberships.status, "active"))).for("update");
+      const actor = locked.find((m) => m.userSub === actorSub);
+      if (actor?.role !== "owner" && actor?.role !== "admin") return "forbidden";
+      const target = locked.find((m) => m.userSub === targetSub);
+      if (target?.role !== "member") return null;
+      const ids = [...new Set(selection.brandIds)];
+      if (ids.length) {
+        const found = await tx.select({ id: brands.id }).from(brands).where(and(eq(brands.orgId, orgId),
+          eq(brands.status, "active"), isNull(brands.binId), inArray(brands.id, ids))).for("share");
+        if (found.length !== ids.length) return null;
+      }
+      const { allBrands } = selection;
+      const brandIds = allBrands ? [] : ids;
+      await tx.update(orgMemberships).set({ allBrands }).where(eq(orgMemberships.id, target.id));
+      await this.clearBrandAccess(tx, orgId, targetSub);
+      if (brandIds.length) await tx.insert(memberBrandAccess).values(brandIds.map((brandId) => ({ orgId, userSub: targetSub, brandId })));
+      await insertAudit(tx, { orgId, action: "member.brands", targetType: "member", targetId: targetSub,
+        outcome: "ok", metadata: { actorSub, allBrands, brandIds } });
+      return { orgId, userSub: targetSub, email: target.email, role: "member", status: target.status, allBrands, brandIds };
     });
   }
 
-  async getReviewMailTeam(orgId: string): Promise<ReviewMailTeam | null> {
+  async getReviewMailTeam(orgId: string, batchId?: string): Promise<ReviewMailTeam | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
+      // Older queued decisions have no brief id. Only unrestricted recipients qualify then.
+      const assigned = batchId ? exists(tx.select().from(memberBrandAccess)
+        .innerJoin(creativeBatches, and(eq(creativeBatches.orgId, memberBrandAccess.orgId),
+          eq(creativeBatches.brandId, memberBrandAccess.brandId)))
+        .where(and(eq(memberBrandAccess.orgId, orgId), eq(memberBrandAccess.userSub, orgMemberships.userSub),
+          eq(creativeBatches.id, batchId)))) : undefined;
       const rows = await tx
         .select({ workspaceName: organisations.name, email: orgMemberships.email, role: orgMemberships.role })
         .from(orgMemberships)
         .innerJoin(organisations, eq(organisations.id, orgMemberships.orgId))
-        .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.status, "active"), eq(organisations.status, "active")))
+        .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.status, "active"), eq(organisations.status, "active"),
+          or(sql`${orgMemberships.role} <> 'member'`, sql`${orgMemberships.allBrands}`, assigned)))
         .orderBy(orgMemberships.createdAt);
       return rows[0] ? reviewMailTeam(rows[0].workspaceName, rows) : null;
     });
@@ -5670,7 +5837,8 @@ export class PgPapaStore implements PapaStore {
       if (!target || !eligibleForOwnership(target, actorSub)) return null;
       const from = target.role;
       if (from !== "owner") {
-        await tx.update(orgMemberships).set({ role: "owner" }).where(eq(orgMemberships.id, target.id));
+        await this.clearBrandAccess(tx, orgId, target.userSub);
+        await tx.update(orgMemberships).set({ role: "owner", allBrands: true }).where(eq(orgMemberships.id, target.id));
       }
       await tx.update(orgMemberships).set({ role: "admin" })
         .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.userSub, actorSub)));
@@ -5723,9 +5891,11 @@ export class PgPapaStore implements PapaStore {
       if (change.role === "owner") return "forbidden";
       if (target.role === "owner" && owners.length === 1) return "last_owner";
       if (change.role && target.role === "owner") return "forbidden";
+      const reset = change.status === "removed" || change.role !== target.role;
+      if (reset) await this.clearBrandAccess(tx, orgId, targetSub);
       const [row] = await tx
         .update(orgMemberships)
-        .set(change.status === "removed" ? { ...change, removedAt: new Date() } : change)
+        .set({ ...change, allBrands: reset || target.allBrands, removedAt: change.status === "removed" ? new Date() : null })
         .where(eq(orgMemberships.id, target.id))
         .returning();
       if (!row) return null;
@@ -5879,9 +6049,10 @@ export class PgPapaStore implements PapaStore {
         .returning({ id: orgInvites.id });
       if (!used) return null;
       if (existing) {
+        await this.clearBrandAccess(tx, invite.orgId, userSub);
         await tx
           .update(orgMemberships)
-          .set({ status: "active", role: invite.role, email: invite.email, removedAt: null })
+          .set({ status: "active", allBrands: true, role: invite.role, email: invite.email, removedAt: null })
           .where(eq(orgMemberships.id, existing.id));
       } else {
         await tx
@@ -5900,16 +6071,16 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async listShareLinks(orgId: string, batchId?: string): Promise<ShareLinkRecord[]> {
+  async listShareLinks(orgId: string, batchId?: string, selection?: string[]): Promise<ShareLinkRecord[]> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const rows = await tx
         .select()
         .from(shareLinks)
-        .where(
-          batchId
-            ? and(eq(shareLinks.orgId, orgId), eq(shareLinks.batchId, batchId))
-            : eq(shareLinks.orgId, orgId),
-        )
+        .where(and(
+          eq(shareLinks.orgId, orgId),
+          batchId ? eq(shareLinks.batchId, batchId) : undefined,
+          selection ? inArray(shareLinks.batchId, this.selectedBatches(tx, orgId, selection)) : undefined,
+        ))
         .orderBy(desc(shareLinks.createdAt));
       return rows.map((r) => ({
         id: r.id,
@@ -7074,7 +7245,10 @@ export class PgPapaStore implements PapaStore {
           .set(mark)
           .where(and(eq(brandProducts.orgId, orgId), eq(kind === "brand" ? brandProducts.brandId : brandProducts.id, itemId), isNull(brandProducts.binId)))
           .returning({ id: brandProducts.id });
-        if (kind === "brand") await tx.update(brands).set(mark).where(and(eq(brands.orgId, orgId), eq(brands.id, itemId)));
+        if (kind === "brand") {
+          await tx.update(brands).set(mark).where(and(eq(brands.orgId, orgId), eq(brands.id, itemId)));
+          await tx.delete(memberBrandAccess).where(and(eq(memberBrandAccess.orgId, orgId), eq(memberBrandAccess.brandId, itemId)));
+        }
         const gone: Array<typeof searchOutbox.$inferInsert> = [
           ...(kind === "brand" ? [{ entityType: "brand", entityId: itemId }] : []),
           ...products.map((r) => ({ entityType: "product", entityId: r.id })),
@@ -7098,12 +7272,17 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async listDeletedItems(orgId: string): Promise<DeletedItemRecord[]> {
+  async listDeletedItems(orgId: string, selection?: string[]): Promise<DeletedItemRecord[]> {
     return withTenantTx(this.db, orgId, async (tx) => {
+      // A Member can restore only individual ads whose parent brief is still visible.
+      if (selection) await tx.execute(sql`SELECT set_config('app.show_binned', 'on', true)`);
+      const visible = selection ? and(eq(deletedItems.kind, "creative"), inArray(deletedItems.id,
+        tx.select({ id: creatives.binId }).from(creatives).where(and(eq(creatives.orgId, orgId),
+          inArray(creatives.batchId, this.selectedBatches(tx, orgId, selection)))))) : undefined;
       const rows = await tx
         .select()
         .from(deletedItems)
-        .where(and(eq(deletedItems.orgId, orgId), sql`${deletedItems.deletedAt} > now() - make_interval(days => ${ORG_KEEP_DAYS}::int)`))
+        .where(and(eq(deletedItems.orgId, orgId), visible, sql`${deletedItems.deletedAt} > now() - make_interval(days => ${ORG_KEEP_DAYS}::int)`))
         .orderBy(desc(deletedItems.deletedAt))
         .limit(DELETED_LIST_MAX + 1);
       return rows.map(deletedItemRecord);
@@ -7344,9 +7523,10 @@ export class PgPapaStore implements PapaStore {
     return total;
   }
 
-  async listVisualReferences(orgId: string, brandId?: string, productId?: string): Promise<VisualReferenceRecord[]> {
+  async listVisualReferences(orgId: string, brandId?: string, productId?: string, selection?: string[]): Promise<VisualReferenceRecord[]> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const conds = [eq(visualReferences.orgId, orgId)];
+      if (selection) conds.push(inArray(visualReferences.brandId, selection));
       if (brandId) conds.push(eq(visualReferences.brandId, brandId));
       if (productId) conds.push(eq(visualReferences.productId, productId));
       const rows = await tx
@@ -7641,7 +7821,7 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async searchWorkspace(orgId: string, input: SearchQueryInput): Promise<SearchHit[]> {
+  async searchWorkspace(orgId: string, input: SearchQueryInput, selection?: string[]): Promise<SearchHit[]> {
     const cap = Math.min(200, Math.max(input.limit * 4, 50));
     const qPattern = `%${input.q.trim().replace(/[%_\\]/g, "\\$&")}%`;
     return withTenantTx(this.db, orgId, async (tx) => {
@@ -7651,6 +7831,7 @@ export class PgPapaStore implements PapaStore {
         .where(
           and(
             eq(brands.orgId, orgId),
+            selection ? inArray(brands.id, selection) : undefined,
             input.brandId ? eq(brands.id, input.brandId) : undefined,
             or(ilike(brands.name, qPattern), ilike(brands.slug, qPattern)),
           ),
@@ -7662,6 +7843,7 @@ export class PgPapaStore implements PapaStore {
         .where(
           and(
             eq(brandProducts.orgId, orgId),
+            selection ? inArray(brandProducts.brandId, selection) : undefined,
             input.brandId ? eq(brandProducts.brandId, input.brandId) : undefined,
             or(ilike(brandProducts.name, qPattern), ilike(brandProducts.summary, qPattern)),
           ),
@@ -7673,6 +7855,7 @@ export class PgPapaStore implements PapaStore {
         .where(
           and(
             eq(brandFacts.orgId, orgId),
+            selection ? inArray(brandFacts.brandId, selection) : undefined,
             input.brandId ? eq(brandFacts.brandId, input.brandId) : undefined,
             or(ilike(brandFacts.claim, qPattern), ilike(brandFacts.sourceQuote, qPattern)),
           ),
@@ -7685,6 +7868,7 @@ export class PgPapaStore implements PapaStore {
           and(
             eq(visualReferences.orgId, orgId),
             eq(visualReferences.status, "verified"),
+            selection ? inArray(visualReferences.brandId, selection) : undefined,
             input.brandId ? eq(visualReferences.brandId, input.brandId) : undefined,
             or(ilike(visualReferences.label, qPattern), ilike(visualReferences.kind, qPattern)),
           ),

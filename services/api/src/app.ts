@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { createHash } from "node:crypto";
 import { CognitoJwtVerifier } from "aws-jwt-verify";
 import { Hono, type Context } from "hono";
@@ -68,13 +69,13 @@ import { endPlanOnDelete, endPlanOnRemoval, keepPlanOnRestore, undoPlanEndOnDele
 import { finishOrgRemoval } from "./org-removal.js";
 import { openPortal, PLANS, publicBilling, startCheckout, type BillingConfig, type Plan } from "./billing/checkout.js";
 import { DISPUTE_MESSAGE, VIEW_ONLY_MESSAGE, hasNoPlanYet, hasOpenDispute, planHasEnded, hasTrialLeft, NO_PLAN_MESSAGE } from "./billing/lock.js";
-import { BRAND_HOLD_MESSAGE, BRIEFS_AT_A_TIME, BrandLimitError, brandLimitMessage, brandLimitOf, brandRefOf, type BrandRef } from "./billing/limits.js";
+import { BRAND_HOLD_MESSAGE, BRIEFS_AT_A_TIME, BrandLimitError, brandLimitMessage, brandLimitOf, brandRefOf } from "./billing/limits.js";
 import { handleStripeWebhook, type StripeWebhookConfig } from "./billing/stripe.js";
 import { handleMcpMessage, mcpTarget } from "./mcp/server.js";
 import { reviewMailFailure, type ReviewNotice } from "./review-mail.js";
 import type { InviteMailer, MfaMailer } from "./providers/mail.js";
 import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
-import { AccountDeletedError, DELETED_LIST_MAX, eligibleForOwnership, mayResetMemberMfa, SlugConflictError, withMcpActor, type DeletableKind, type PapaStore } from "./store/repository.js";
+import { AccountDeletedError, DELETED_LIST_MAX, eligibleForOwnership, mayResetMemberMfa, SlugConflictError, selectedBrands, campaignForMember, type MembershipRecord, withMcpActor, type DeletableKind, type PapaStore } from "./store/repository.js";
 import { deletionCodeHash, finishAccountRemoval, type AccountRemoval } from "./auth/account.js";
 import {
   BROWSER_LINK_SECONDS,
@@ -520,26 +521,19 @@ export function createApp(config: AppConfig) {
     return gap === "disputed" ? c.json({ error: "payment_disputed", message: DISPUTE_MESSAGE }, 402) : c.json({ error: "plan_ended", message: NO_PLAN_MESSAGE }, 402);
   });
 
-  // The hold. A workspace with more open brands than its plan has room for makes nothing new until the Owner
-  // picks which stay, and a paused brand makes nothing new at all. Reading, downloading and deleting stay open.
-  // The brand is read from the path or the body here, before the route runs.
-  const HELD = new Set(["brands", "products", "batches", "campaigns", "creatives", "change-requests", "research", "shares"]);
-  const PATH_REF: Record<string, keyof BrandRef> = { brands: "brandId", products: "productId", campaigns: "campaignId", creatives: "creativeId", "change-requests": "changeRequestId" };
-  app.use("/v1/orgs/:orgId/*", async (c, next) => {
-    if (c.req.method === "GET" || c.req.method === "OPTIONS" || c.req.method === "DELETE" || !store) return next();
-    const [, , , orgId = "", first = "", second] = new URL(c.req.url).pathname.split("/");
-    if (!HELD.has(first)) return next();
-    const user = await requireUser(c.req.header("authorization"));
-    const member = user ? await requireOrgMember(orgId, user.sub) : null;
-    if (!member) return next();
-    // The body is read whatever its content type says, as the routes read it, and beside what the path names.
-    const body: unknown = await c.req.json().catch(() => null);
-    const key = PATH_REF[first];
-    const ref = brandRefOf({ ...(body && typeof body === "object" ? body : {}), ...(key && second ? { [key]: second } : {}) });
-    const hold = ref ? await store.brandHold(member.orgId, ref) : null;
-    if (!hold) return next();
-    return c.json({ error: hold === "over" ? "brands_over_limit" : "brand_paused", message: BRAND_HOLD_MESSAGE[hold] }, 409);
-  });
+  // Check every path and body reference before a pause, provider call or signed link
+  // can tell a Member anything about a brand. Lists apply the same selection in SQL.
+  async function checkBrandAccess(c: Context, member: MembershipRecord, mode: "write" | "createBrand" | "read" = "write") {
+    const selection = selectedBrands(member);
+    const body: unknown = mode === "write" ? await c.req.json().catch(() => null) : null;
+    const ref = brandRefOf({ ...(body && typeof body === "object" ? body : {}), ...c.req.param() });
+    if (selection && (mode === "createBrand" || !ref || !await store!.allowsBrandRefs(member.orgId, selection, ref))) {
+      return c.json({ error: "forbidden" }, 403);
+    }
+    if (mode !== "write" || !ref) return;
+    const hold = await store!.brandHold(member.orgId, ref);
+    if (hold) return c.json({ error: hold === "over" ? "brands_over_limit" : "brand_paused", message: BRAND_HOLD_MESSAGE[hold] }, 409);
+  }
 
   // The browser confirms the new address directly with Cognito. Never take an email from the request body.
   app.post("/v1/account/email", async (c) => {
@@ -872,7 +866,7 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member) return c.json({ error: "forbidden" }, 403);
-    return c.json({ brands: await store!.listBrands(member.orgId) });
+    return c.json({ allBrands: selectedBrands(member) === undefined, brands: await store!.listBrands(member.orgId, selectedBrands(member)) });
   });
 
   app.post("/v1/orgs/:orgId/brands", async (c) => {
@@ -880,6 +874,8 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const denied = await checkBrandAccess(c, member, "createBrand");
+    if (denied) return denied;
     const parsed = CreateBrandInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     let brand;
@@ -900,6 +896,8 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const denied = await checkBrandAccess(c, member);
+    if (denied) return denied;
     const brandId = c.req.param("brandId");
     if (!UUID_RE.test(brandId)) return c.json({ error: "invalid_brand_id" }, 400);
     const parsed = UpdateBrandInputSchema.safeParse(await c.req.json().catch(() => null));
@@ -915,6 +913,8 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const denied = await checkBrandAccess(c, member);
+    if (denied) return denied;
     const productId = c.req.param("productId");
     if (!UUID_RE.test(productId)) return c.json({ error: "invalid_product_id" }, 400);
     const parsed = UpdateProductInputSchema.safeParse(await c.req.json().catch(() => null));
@@ -931,7 +931,7 @@ export function createApp(config: AppConfig) {
     if (!member) return c.json({ error: "forbidden" }, 403);
     const brandId = c.req.query("brandId");
     if (brandId && !UUID_RE.test(brandId)) return c.json({ error: "invalid_brand_id" }, 400);
-    return c.json({ products: await store!.listProducts(member.orgId, brandId || undefined) });
+    return c.json({ products: await store!.listProducts(member.orgId, brandId || undefined, selectedBrands(member)) });
   });
 
   app.post("/v1/orgs/:orgId/products", async (c) => {
@@ -939,6 +939,8 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const denied = await checkBrandAccess(c, member);
+    if (denied) return denied;
     const parsed = CreateProductInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     const product = await store!.createProduct(member.orgId, user.sub, parsed.data);
@@ -956,7 +958,7 @@ export function createApp(config: AppConfig) {
     if (!member) return c.json({ error: "forbidden" }, 403);
     const brandId = c.req.param("brandId");
     if (!UUID_RE.test(brandId)) return c.json({ error: "invalid_brand_id" }, 400);
-    return c.json({ facts: await store!.listFacts(member.orgId, brandId) });
+    return c.json({ facts: await store!.listFacts(member.orgId, brandId, selectedBrands(member)) });
   });
 
   app.post("/v1/orgs/:orgId/brands/:brandId/facts", async (c) => {
@@ -964,6 +966,8 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const denied = await checkBrandAccess(c, member);
+    if (denied) return denied;
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     const parsed = AddBrandFactInputSchema.safeParse({ ...body, brandId: c.req.param("brandId") });
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
@@ -1075,6 +1079,10 @@ export function createApp(config: AppConfig) {
     if (!member || !mayDelete(member.role, kind)) return c.json({ error: "forbidden" }, 403);
     const itemId = c.req.param("itemId") ?? "";
     if (!UUID_RE.test(itemId)) return c.json({ error: "not_found" }, 404);
+    const selection = selectedBrands(member);
+    if (selection && (kind !== "creative" || !await store!.allowsBrandRefs(member.orgId, selection, { creativeId: itemId.toLowerCase() }))) {
+      return c.json({ error: "forbidden" }, 403);
+    }
     const res = await store!.deleteItem(member.orgId, user.sub, kind, itemId);
     if (!res.ok) return c.json({ error: res.reason }, res.reason === "busy" ? 409 : 404);
     if (kind !== "creative" && config.enqueueSearchIndex) {
@@ -1091,7 +1099,7 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
-    const found = await store!.listDeletedItems(member.orgId);
+    const found = await store!.listDeletedItems(member.orgId, selectedBrands(member));
     return c.json({ deleted: found.slice(0, DELETED_LIST_MAX), truncated: found.length > DELETED_LIST_MAX });
   });
 
@@ -1102,6 +1110,10 @@ export function createApp(config: AppConfig) {
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
     const deletedId = c.req.param("deletedId");
     if (!UUID_RE.test(deletedId)) return c.json({ error: "not_found" }, 404);
+    const selection = selectedBrands(member);
+    if (selection && !(await store!.listDeletedItems(member.orgId, selection)).some((item) => item.id === deletedId.toLowerCase())) {
+      return c.json({ error: "forbidden" }, 403);
+    }
     const res = await store!.restoreItem(member.orgId, user.sub, deletedId, (kind) => mayDelete(member.role, kind));
     if (!res.ok && res.reason === "brand_limit") return c.json({ error: res.reason, limit: res.limit, message: brandLimitMessage(res.limit) }, 409);
     if (!res.ok) return c.json({ error: res.reason }, res.reason === "not_found" ? 404 : res.reason === "forbidden" ? 403 : 409);
@@ -1133,7 +1145,7 @@ export function createApp(config: AppConfig) {
     if (!member) return c.json({ error: "forbidden" }, 403);
     const brandId = c.req.query("brandId");
     if (brandId && !UUID_RE.test(brandId)) return c.json({ error: "invalid_brand_id" }, 400);
-    return c.json({ batches: await store!.listBatches(member.orgId, brandId || undefined) });
+    return c.json({ batches: await store!.listBatches(member.orgId, brandId || undefined, selectedBrands(member)) });
   });
 
   app.post("/v1/orgs/:orgId/batches", async (c) => {
@@ -1141,6 +1153,8 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const denied = await checkBrandAccess(c, member);
+    if (denied) return denied;
     const parsed = CreateBatchInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     const copy = await briefCopyIsPlaceable(parsed.data, copyIsPlaceable);
@@ -1173,7 +1187,7 @@ export function createApp(config: AppConfig) {
     if (!member) return c.json({ error: "forbidden" }, 403);
     const brandId = c.req.query("brandId");
     if (brandId && !UUID_RE.test(brandId)) return c.json({ error: "invalid_brand_id" }, 400);
-    return c.json({ campaigns: await store!.listCampaigns(member.orgId, brandId || undefined) });
+    return c.json({ campaigns: await store!.listCampaigns(member.orgId, brandId || undefined, selectedBrands(member)) });
   });
 
   app.post("/v1/orgs/:orgId/campaigns", async (c) => {
@@ -1181,9 +1195,11 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const denied = await checkBrandAccess(c, member);
+    if (denied) return denied;
     const parsed = CreateCampaignInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
-    const campaign = await store!.createCampaign(member.orgId, user.sub, parsed.data);
+    const campaign = await store!.createCampaign(member.orgId, user.sub, campaignForMember(parsed.data, selectedBrands(member)));
     if (!campaign) return c.json({ error: "product_not_found" }, 404);
     if (campaign === "campaign_id_taken") {
       return c.json({ error: "campaign_id_taken", message: "That id is in use. Send the request with a new id." }, 409);
@@ -1196,6 +1212,8 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const denied = await checkBrandAccess(c, member);
+    if (denied) return denied;
     const campaignId = c.req.param("campaignId");
     if (!UUID_RE.test(campaignId)) return c.json({ error: "invalid_campaign_id" }, 400);
     const parsed = UpdateCampaignInputSchema.safeParse(await c.req.json().catch(() => null));
@@ -1212,7 +1230,7 @@ export function createApp(config: AppConfig) {
     if (!member) return c.json({ error: "forbidden" }, 403);
     const batchId = c.req.query("batchId");
     if (batchId && !UUID_RE.test(batchId)) return c.json({ error: "invalid_batch_id" }, 400);
-    return c.json({ creatives: await store!.listCreatives(member.orgId, batchId || undefined) });
+    return c.json({ creatives: await store!.listCreatives(member.orgId, batchId || undefined, selectedBrands(member)) });
   });
 
   app.post("/v1/orgs/:orgId/creatives/:creativeId/qa", async (c) => {
@@ -1220,6 +1238,8 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const denied = await checkBrandAccess(c, member);
+    if (denied) return denied;
     const creativeId = c.req.param("creativeId");
     if (!UUID_RE.test(creativeId)) return c.json({ error: "invalid_creative_id" }, 400);
     const parsed = RecordQaResultInputSchema.safeParse(await c.req.json().catch(() => null));
@@ -1234,6 +1254,8 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member) return c.json({ error: "forbidden" }, 403);
+    const denied = await checkBrandAccess(c, member);
+    if (denied) return denied;
     const creativeId = c.req.param("creativeId");
     if (!UUID_RE.test(creativeId)) return c.json({ error: "invalid_creative_id" }, 400);
     const parsed = SetApprovalInputSchema.safeParse(await c.req.json().catch(() => null));
@@ -1261,7 +1283,7 @@ export function createApp(config: AppConfig) {
     if ((creativeId && !UUID_RE.test(creativeId)) || (batchId && !UUID_RE.test(batchId))) {
       return c.json({ error: "invalid_request", message: "creativeId and batchId must be valid UUIDs." }, 400);
     }
-    return c.json({ changeRequests: await store!.listChangeRequests(member.orgId, { creativeId, batchId }) });
+    return c.json({ changeRequests: await store!.listChangeRequests(member.orgId, { creativeId, batchId }, selectedBrands(member)) });
   });
 
   app.patch("/v1/orgs/:orgId/change-requests/:changeRequestId", async (c) => {
@@ -1269,6 +1291,8 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const denied = await checkBrandAccess(c, member);
+    if (denied) return denied;
     const changeRequestId = c.req.param("changeRequestId");
     if (!UUID_RE.test(changeRequestId)) return c.json({ error: "not_found" }, 404);
     const parsed = ResolveChangeRequestInputSchema.safeParse(await c.req.json().catch(() => null));
@@ -1283,6 +1307,8 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const denied = await checkBrandAccess(c, member);
+    if (denied) return denied;
     const creativeId = c.req.param("creativeId");
     if (!UUID_RE.test(creativeId)) return c.json({ error: "invalid_creative_id" }, 400);
     const result = await store!.promoteToFinal(member.orgId, user.sub, creativeId);
@@ -1296,6 +1322,8 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const denied = await checkBrandAccess(c, member);
+    if (denied) return denied;
     const parsed = ResearchQueryInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     const result = await research(production!, member.orgId, user.sub, parsed.data.query, parsed.data.maxResults);
@@ -1308,6 +1336,8 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const denied = await checkBrandAccess(c, member);
+    if (denied) return denied;
     const creativeId = c.req.param("creativeId");
     if (!UUID_RE.test(creativeId)) return c.json({ error: "invalid_request", message: "creativeId must be a valid UUID." }, 400);
     const result = await queueRender(production!, member.orgId, user.sub, creativeId);
@@ -1319,6 +1349,8 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const denied = await checkBrandAccess(c, member);
+    if (denied) return denied;
     const creativeId = c.req.param("creativeId");
     if (!UUID_RE.test(creativeId)) return c.json({ error: "invalid_request", message: "creativeId must be a valid UUID." }, 400);
     const parsed = RefineCreativeInputSchema.safeParse(await c.req.json().catch(() => null));
@@ -1344,6 +1376,8 @@ export function createApp(config: AppConfig) {
       email: m.email,
       role: m.role,
       isYou: m.userSub === user.sub,
+      ...(m.role === "member" && canManageSecretsAndGrants(member.role)
+        ? { allBrands: selectedBrands(m) === undefined, brandIds: selectedBrands(m) ?? [] } : {}),
     }));
     const invites = canManageSecretsAndGrants(member.role) ? await store!.listInvites(member.orgId) : [];
     return c.json({ members, invites, yourRole: member.role });
@@ -1515,6 +1549,27 @@ export function createApp(config: AppConfig) {
     }
   });
 
+  const brandSelection = z.object({
+    allBrands: z.boolean(),
+    brandIds: z.array(z.string().uuid().toLowerCase()).default([]),
+  }).strict();
+
+  app.put("/v1/orgs/:orgId/members/:userSub/brands", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canManageSecretsAndGrants(member.role)) return c.json({ error: "forbidden" }, 403);
+    await requireSecondStep(member, user.sub, c.req.header("x-papa-device"));
+    const targetSub = c.req.param("userSub");
+    if (!USER_SUB_RE.test(targetSub)) return c.json({ error: "not_found" }, 404);
+    const parsed = brandSelection.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid_request" }, 400);
+    const changed = await store!.setMemberBrands(member.orgId, user.sub, targetSub, parsed.data);
+    if (changed === "forbidden") return c.json({ error: "forbidden" }, 403);
+    if (!changed) return c.json({ error: "not_found" }, 404);
+    return c.json({ member: changed });
+  });
+
   app.patch("/v1/orgs/:orgId/members/:userSub", async (c) => {
     const user = await requireUser(c.req.header("authorization"));
     if (!user) return c.json({ error: "unauthorized" }, 401);
@@ -1588,7 +1643,7 @@ export function createApp(config: AppConfig) {
     if (batchId && !UUID_RE.test(batchId)) {
       return c.json({ error: "invalid_request", message: "batchId must be a valid UUID." }, 400);
     }
-    return c.json({ shares: await store!.listShareLinks(member.orgId, batchId) });
+    return c.json({ shares: await store!.listShareLinks(member.orgId, batchId, selectedBrands(member)) });
   });
 
   app.get("/v1/orgs/:orgId/creatives/:creativeId/media", async (c) => {
@@ -1596,6 +1651,8 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member) return c.json({ error: "forbidden" }, 403);
+    const denied = await checkBrandAccess(c, member, "read");
+    if (denied) return denied;
     const creativeId = c.req.param("creativeId");
     if (!UUID_RE.test(creativeId)) return c.json({ error: "invalid_creative_id" }, 400);
     const asked = c.req.query("version");
@@ -1614,6 +1671,8 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const denied = await checkBrandAccess(c, member);
+    if (denied) return denied;
     const parsed = CreateShareLinkInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     const created = await store!.createShareLink(member.orgId, user.sub, parsed.data);
@@ -1627,6 +1686,8 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const denied = await checkBrandAccess(c, member, "read");
+    if (denied) return denied;
     const shareId = c.req.param("shareId");
     if (!UUID_RE.test(shareId)) return c.json({ error: "invalid_request", message: "shareId must be a valid UUID." }, 400);
     const share = await store!.revokeShareLink(member.orgId, user.sub, shareId);
@@ -1642,6 +1703,8 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const denied = await checkBrandAccess(c, member, "read");
+    if (denied) return denied;
     const shareId = c.req.param("shareId");
     if (!UUID_RE.test(shareId)) return c.json({ error: "invalid_request", message: "shareId must be a valid UUID." }, 400);
     const copy = await store!.copyShareLink(member.orgId, user.sub, shareId);
@@ -1726,6 +1789,7 @@ export function createApp(config: AppConfig) {
       try {
         await config.enqueueReviewMail({
           orgId: creative.orgId,
+          batchId: view.batch.id,
           briefTitle: view.batch.title,
           shareLabel: view.label,
           decision,
@@ -1788,9 +1852,9 @@ export function createApp(config: AppConfig) {
       store!.getOrgBilling(member.orgId),
       store!.getHousePlan(member.orgId),
       store!.hadHousePlan(member.orgId),
-      store!.countBrands(member.orgId),
-      store!.countPausedBrands(member.orgId),
-      store!.countBriefsInMaking(member.orgId),
+      store!.countBrands(member.orgId, selectedBrands(member)),
+      store!.countPausedBrands(member.orgId, selectedBrands(member)),
+      store!.countBriefsInMaking(member.orgId, selectedBrands(member)),
     ]);
     const locked = Boolean(config.billingLock && config.billing) && hasNoPlanYet(billing, house);
     // `readOnly`: the workspace paid before and has no plan now. It can see, download and delete.
@@ -2045,7 +2109,7 @@ export function createApp(config: AppConfig) {
     if (!UUID_RE.test(brandId)) return c.json({ error: "invalid_brand_id" }, 400);
     const productId = c.req.query("productId");
     if (productId && !UUID_RE.test(productId)) return c.json({ error: "invalid_product_id" }, 400);
-    const references = await store!.listVisualReferences(member.orgId, brandId, productId);
+    const references = await store!.listVisualReferences(member.orgId, brandId, productId, selectedBrands(member));
     return c.json({ references });
   });
 
@@ -2054,6 +2118,8 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const denied = await checkBrandAccess(c, member);
+    if (denied) return denied;
     const brandId = c.req.param("brandId");
     if (!UUID_RE.test(brandId)) return c.json({ error: "invalid_brand_id" }, 400);
     const raw = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
@@ -2070,6 +2136,8 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const denied = await checkBrandAccess(c, member);
+    if (denied) return denied;
     const brandId = c.req.param("brandId");
     const refId = c.req.param("refId");
     if (!UUID_RE.test(brandId)) return c.json({ error: "invalid_brand_id" }, 400);
@@ -2084,6 +2152,8 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const denied = await checkBrandAccess(c, member, "read");
+    if (denied) return denied;
     const brandId = c.req.param("brandId");
     const refId = c.req.param("refId");
     if (!UUID_RE.test(brandId)) return c.json({ error: "invalid_brand_id" }, 400);
@@ -2121,7 +2191,7 @@ export function createApp(config: AppConfig) {
       limit: c.req.query("limit") ? Number(c.req.query("limit")) : 20,
     });
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
-    const hits = await store!.searchWorkspace(member.orgId, parsed.data);
+    const hits = await store!.searchWorkspace(member.orgId, parsed.data, selectedBrands(member));
     return c.json({ hits, engine: "postgres_authoritative" });
   });
 

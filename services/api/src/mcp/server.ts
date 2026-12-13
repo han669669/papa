@@ -49,7 +49,7 @@ import {
 } from "../services/production.js";
 import { DISPUTE_MESSAGE, NO_PLAN_MESSAGE, VIEW_ONLY_MESSAGE } from "../billing/lock.js";
 import { BRAND_HOLD_MESSAGE, BrandLimitError, brandLimitMessage, brandRefOf } from "../billing/limits.js";
-import type { PapaStore } from "../store/repository.js";
+import { selectedBrands, campaignForMember, type PapaStore } from "../store/repository.js";
 import type { FetchedImage } from "../services/image-import.js";
 
 /** An ad as the Studio sees it: the same view rule as the app (Reject plan, PR C). */
@@ -859,9 +859,20 @@ export async function handleMcpMessage(
       if (planReadOnly && ctx.actorRole === "client_reviewer") return toolError(id, "forbidden", VIEW_ONLY_MESSAGE);
       return toolError(id, "forbidden", ctx.planGap === "disputed" ? DISPUTE_MESSAGE : NO_PLAN_MESSAGE);
     }
+    // The grant belongs to the app. A Member's current selection belongs to the person.
+    const member = await ctx.store.getMembership(ctx.orgId, ctx.actorSub);
+    if (!member || (ctx.actorRole && ctx.actorRole !== member.role)) {
+      return toolError(id, "forbidden", "This workspace is unavailable.");
+    }
+    const selection = selectedBrands(member);
+    const ref = brandRefOf(args);
+    if (selection && (!NO_PLAN_READS.has(name) || name === "creative_media_url")) {
+      if (name === "brand_create" || !ref || !await ctx.store.allowsBrandRefs(ctx.orgId, selection, ref)) {
+        return toolError(id, "forbidden", "This action is unavailable.");
+      }
+    }
     // More open brands than the plan has room for, or a paused brand: nothing new is made. A tool added later is held from its first day.
     if (!NO_PLAN_READS.has(name) && !HOLD_FREE.has(name)) {
-      const ref = brandRefOf(args);
       const hold = ref ? await ctx.store.brandHold(ctx.orgId, ref) : null;
       if (hold) return toolError(id, "refused", BRAND_HOLD_MESSAGE[hold]);
     }
@@ -870,7 +881,7 @@ export async function handleMcpMessage(
     if (gate) return toolError(id, "invalid_arguments", gate);
 
     if (name === "brands_list") {
-      return textResult(id, { brands: await ctx.store.listBrands(ctx.orgId) });
+      return textResult(id, { brands: await ctx.store.listBrands(ctx.orgId, selection) });
     }
     if (name === "brand_create") {
       if (isReadOnly) return toolError(id, "forbidden", "Agent grant is read-only.");
@@ -896,7 +907,7 @@ export async function handleMcpMessage(
     if (name === "products_list") {
       const brandId = typeof args.brandId === "string" ? args.brandId : undefined;
       if (brandId && !UUID_RE.test(brandId)) return toolError(id, "invalid_arguments", "brandId must be a valid UUID.");
-      return textResult(id, { products: await ctx.store.listProducts(ctx.orgId, brandId) });
+      return textResult(id, { products: await ctx.store.listProducts(ctx.orgId, brandId, selection) });
     }
     if (name === "product_create") {
       if (isReadOnly) return toolError(id, "forbidden", "Agent grant is read-only.");
@@ -919,7 +930,7 @@ export async function handleMcpMessage(
     if (name === "brand_facts_list") {
       const brandId = typeof args.brandId === "string" ? args.brandId : "";
       if (!UUID_RE.test(brandId)) return toolError(id, "invalid_arguments", "brandId must be a valid UUID.");
-      return textResult(id, { facts: await ctx.store.listFacts(ctx.orgId, brandId) });
+      return textResult(id, { facts: await ctx.store.listFacts(ctx.orgId, brandId, selection) });
     }
     if (name === "brand_fact_add") {
       if (isReadOnly) return toolError(id, "forbidden", "Agent grant is read-only.");
@@ -936,11 +947,11 @@ export async function handleMcpMessage(
     if (name === "batches_list") {
       const brandId = typeof args.brandId === "string" ? args.brandId : undefined;
       if (brandId && !UUID_RE.test(brandId)) return toolError(id, "invalid_arguments", "brandId must be a valid UUID.");
-      const batches = await ctx.store.listBatches(ctx.orgId, brandId);
+      const batches = await ctx.store.listBatches(ctx.orgId, brandId, selection);
       // One read of the org's ads, grouped by brief in one pass.
       const byBatch = new Map<string, StudioItem[]>(batches.map((b) => [b.id, []]));
       if (batches.length) {
-        for (const c of await ctx.store.listCreatives(ctx.orgId)) {
+        for (const c of await ctx.store.listCreatives(ctx.orgId, undefined, selection)) {
           if (c.batchId) byBatch.get(c.batchId)?.push(studioItem(c));
         }
       }
@@ -969,13 +980,13 @@ export async function handleMcpMessage(
     if (name === "campaign_list") {
       const brandId = typeof args.brandId === "string" ? args.brandId : undefined;
       if (brandId && !UUID_RE.test(brandId)) return toolError(id, "invalid_arguments", "brandId must be a valid UUID.");
-      return textResult(id, { campaigns: await ctx.store.listCampaigns(ctx.orgId, brandId) });
+      return textResult(id, { campaigns: await ctx.store.listCampaigns(ctx.orgId, brandId, selection) });
     }
     if (name === "campaign_create") {
       if (isReadOnly) return toolError(id, "forbidden", "Agent grant is read-only.");
       const parsed = CreateCampaignInputSchema.safeParse(args);
       if (!parsed.success) return toolError(id, "invalid_arguments", issueText(parsed.error.issues[0]));
-      const campaign = await ctx.store.createCampaign(ctx.orgId, ctx.actorSub, parsed.data);
+      const campaign = await ctx.store.createCampaign(ctx.orgId, ctx.actorSub, campaignForMember(parsed.data, selection));
       if (!campaign) return toolError(id, "invalid_arguments", "Brand or product not found in active organisation.");
       if (campaign === "campaign_id_taken") return toolError(id, "invalid_arguments", "That id is in use. Call again with a new id, or with none.");
       return textResult(id, { campaign });
@@ -1001,7 +1012,7 @@ export async function handleMcpMessage(
       const sinceIso = z.string().datetime({ offset: true }).safeParse(args.since);
       const since = args.since === undefined ? null : sinceIso.success ? Date.parse(sinceIso.data) : Number.NaN;
       if (since !== null && Number.isNaN(since)) return toolError(id, "invalid_arguments", "since must be an ISO 8601 time.");
-      const creatives = (await ctx.store.listCreatives(ctx.orgId, batchId)).filter(
+      const creatives = (await ctx.store.listCreatives(ctx.orgId, batchId, selection)).filter(
         (c) => inStudioFilter(studioItem(c), filter.data) && (since === null || Date.parse(c.createdAt) > since),
       );
       return textResult(id, { creatives });
@@ -1044,7 +1055,7 @@ export async function handleMcpMessage(
         }
       }
       return textResult(id, {
-        changeRequests: await ctx.store.listChangeRequests(ctx.orgId, filter as { creativeId?: string; batchId?: string }),
+        changeRequests: await ctx.store.listChangeRequests(ctx.orgId, filter as { creativeId?: string; batchId?: string }, selection),
       });
     }
     if (name === "change_request_resolve") {
@@ -1139,7 +1150,7 @@ export async function handleMcpMessage(
     if (name === "share_links_list") {
       const batchId = typeof args.batchId === "string" ? args.batchId : undefined;
       if (batchId && !UUID_RE.test(batchId)) return toolError(id, "invalid_arguments", "batchId must be a valid UUID.");
-      return textResult(id, { shares: await ctx.store.listShareLinks(ctx.orgId, batchId) });
+      return textResult(id, { shares: await ctx.store.listShareLinks(ctx.orgId, batchId, selection) });
     }
     if (name === "share_link_create") {
       if (isReadOnly) return toolError(id, "forbidden", "Agent grant is read-only.");
@@ -1162,7 +1173,7 @@ export async function handleMcpMessage(
       const productId = typeof args.productId === "string" ? args.productId : undefined;
       if (brandId && !UUID_RE.test(brandId)) return toolError(id, "invalid_arguments", "brandId must be a valid UUID.");
       if (productId && !UUID_RE.test(productId)) return toolError(id, "invalid_arguments", "productId must be a valid UUID.");
-      return textResult(id, { references: await ctx.store.listVisualReferences(ctx.orgId, brandId, productId) });
+      return textResult(id, { references: await ctx.store.listVisualReferences(ctx.orgId, brandId, productId, selection) });
     }
     if (name === "visual_reference_create") {
       if (isReadOnly) return toolError(id, "forbidden", "Agent grant is read-only.");
@@ -1205,7 +1216,7 @@ export async function handleMcpMessage(
     if (name === "workspace_search") {
       const parsed = SearchQueryInputSchema.safeParse(args);
       if (!parsed.success) return toolError(id, "invalid_arguments", issueText(parsed.error.issues[0]));
-      return textResult(id, { hits: await ctx.store.searchWorkspace(ctx.orgId, parsed.data) });
+      return textResult(id, { hits: await ctx.store.searchWorkspace(ctx.orgId, parsed.data, selection) });
     }
     if (name === "search_reconcile") {
       if (isReadOnly || !ctx.actorRole || !canManageSecretsAndGrants(ctx.actorRole)) {

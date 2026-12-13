@@ -1,5 +1,5 @@
 import type { CopyCase } from "@papa/domain";
-import { boolean, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { boolean, foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 export const organisations = pgTable("organisations", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -28,6 +28,7 @@ export const orgMemberships = pgTable(
     userSub: text("user_sub").notNull(),
     email: text("email").notNull(),
     role: text("role").notNull().default("member"),
+    allBrands: boolean("all_brands").notNull().default(true),
     status: text("status").notNull().default("active"),
     /** Set when the person is removed or leaves. An invite made before this time cannot bring them back. */
     removedAt: timestamp("removed_at", { withTimezone: true }),
@@ -68,7 +69,19 @@ export const brands = pgTable("brands", {
   binId: uuid("bin_id"),
   // Set while the brand is paused: the plan had room for fewer and the Owner kept others. See 0026_brand_pause.sql.
   pausedAt: timestamp("paused_at", { withTimezone: true }),
-});
+}, (t) => [uniqueIndex("uq_brands_org_id_id").on(t.orgId, t.id)]);
+
+export const memberBrandAccess = pgTable("member_brand_access", {
+  orgId: uuid("org_id").notNull(),
+  userSub: text("user_sub").notNull(),
+  brandId: uuid("brand_id").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (t) => [
+  primaryKey({ columns: [t.orgId, t.userSub, t.brandId] }),
+  index("member_brand_access_brand").on(t.orgId, t.brandId),
+  foreignKey({ columns: [t.orgId, t.userSub], foreignColumns: [orgMemberships.orgId, orgMemberships.userSub] }).onDelete("cascade"),
+  foreignKey({ columns: [t.orgId, t.brandId], foreignColumns: [brands.orgId, brands.id] }).onDelete("cascade"),
+]);
 
 export const brandProducts = pgTable("brand_products", {
   id: uuid("id").defaultRandom().primaryKey(),
