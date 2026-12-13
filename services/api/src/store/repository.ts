@@ -283,6 +283,12 @@ export function selectedBrands(member: MembershipRecord): string[] | undefined {
   return member.role === "member" && member.allBrands === false ? member.brandIds ?? [] : undefined;
 }
 
+function referencedChanges(ref: BrandRef) {
+  const ids = new Set(ref.changeRequestIds);
+  if (ref.changeRequestId) ids.add(ref.changeRequestId);
+  return ids;
+}
+
 /** Keep campaign retries idempotent without exposing whether a caller-supplied id is taken elsewhere. */
 export function campaignForMember(input: CreateCampaignInput, selection?: string[]): CreateCampaignInput {
   if (!selection || !input.id) return input;
@@ -1898,43 +1904,32 @@ export class MemoryPapaStore implements PapaStore {
     if (!making.has(batchId) && making.size >= limit) throw new BriefLimitError(limit);
   }
 
-  async allowsBrandRefs(orgId: string, selection: string[], ref: BrandRef): Promise<boolean> {
+  /** Keep missing resources in the result. Access requires every reference, billing checks only existing brands. */
+  private referencedBrands(orgId: string, ref: BrandRef) {
     const mine = <T extends { orgId: string; id: string }>(rows: T[], id?: string) =>
       rows.find((r) => r.orgId === orgId && r.id === id);
-    const allowed = (id?: string) => Boolean(id && selection.includes(id));
-    const batch = (id?: string) => allowed(mine(this.batches, id)?.brandId);
+    const batch = (id?: string) => mine(this.batches, id)?.brandId;
     const ad = (id?: string) => batch(mine(this.creativesList, id)?.batchId);
-    const change = (id: string) => ad(mine(this.changeRequestsList, id)?.creativeId);
-    return selection.length > 0
-      && (!ref.brandId || allowed(ref.brandId))
-      && (!ref.productId || allowed(mine(this.products, ref.productId)?.brandId))
-      && (!ref.campaignId || allowed(mine(this.campaignsList, ref.campaignId)?.brandId))
-      && (!ref.refId || allowed(mine(this.visualRefs, ref.refId)?.brandId))
-      && (!ref.batchId || batch(ref.batchId))
-      && (!ref.creativeId || ad(ref.creativeId))
-      && (!ref.shareId || batch(mine(this.sharesList, ref.shareId)?.batchId))
-      && (!ref.changeRequestId || change(ref.changeRequestId))
-      && (!ref.changeRequestIds || ref.changeRequestIds.every(change))
-      && (!ref.verifiedFactIds || ref.verifiedFactIds.every((id) => allowed(mine(this.facts, id)?.brandId)));
+    const ids: (string | undefined)[] = [];
+    if (ref.brandId) ids.push(ref.brandId);
+    if (ref.productId) ids.push(mine(this.products, ref.productId)?.brandId);
+    if (ref.campaignId) ids.push(mine(this.campaignsList, ref.campaignId)?.brandId);
+    if (ref.refId) ids.push(mine(this.visualRefs, ref.refId)?.brandId);
+    if (ref.batchId) ids.push(batch(ref.batchId));
+    if (ref.creativeId) ids.push(ad(ref.creativeId));
+    if (ref.shareId) ids.push(batch(mine(this.sharesList, ref.shareId)?.batchId));
+    for (const id of referencedChanges(ref)) ids.push(ad(mine(this.changeRequestsList, id)?.creativeId));
+    for (const id of ref.verifiedFactIds ?? []) ids.push(mine(this.facts, id)?.brandId);
+    return ids.map((id) => mine(this.brands, id));
+  }
+
+  async allowsBrandRefs(orgId: string, selection: string[], ref: BrandRef): Promise<boolean> {
+    const named = this.referencedBrands(orgId, ref);
+    return named.length > 0 && named.every((brand) => brand && selection.includes(brand.id));
   }
 
   async brandHold(orgId: string, ref: BrandRef): Promise<BrandHold | null> {
-    const mine = <T extends { orgId: string; id: string }>(list: T[], id: string | undefined) => (id ? list.find((r) => r.orgId === orgId && r.id === id) : undefined);
-    // Every brand the change names, by each thing it names: one open brand beside a paused one opens nothing.
-    const ad = mine(this.creativesList, ref.creativeId);
-    const asked = mine(this.creativesList, mine(this.changeRequestsList, ref.changeRequestId)?.creativeId);
-    const named = [
-      ref.brandId,
-      mine(this.products, ref.productId)?.brandId,
-      mine(this.campaignsList, ref.campaignId)?.brandId,
-      mine(this.visualRefs, ref.refId)?.brandId,
-      mine(this.batches, ref.batchId)?.brandId,
-      mine(this.batches, ad?.batchId)?.brandId,
-      mine(this.batches, asked?.batchId)?.brandId,
-    ]
-      .map((id) => mine(this.brands, id))
-      // A brand that is deleted or not this workspace's: the route gives its own answer.
-      .filter((b) => b !== undefined);
+    const named = this.referencedBrands(orgId, ref).filter((brand) => brand !== undefined);
     if (!named.length) return null;
     const room = this.brandRoomNow(orgId);
     if (room.limit !== null && room.used > room.limit) return "over";
@@ -4317,8 +4312,7 @@ export class PgPapaStore implements PapaStore {
       if (ref.creativeId) checks.push(sql`${ref.creativeId}::uuid in (${ads})`);
       if (ref.shareId) checks.push(exists(tx.select().from(shareLinks).where(and(
         eq(shareLinks.orgId, orgId), eq(shareLinks.id, ref.shareId), inArray(shareLinks.batchId, batches)))));
-      const changes = new Set(ref.changeRequestIds);
-      if (ref.changeRequestId) changes.add(ref.changeRequestId);
+      const changes = referencedChanges(ref);
       if (changes.size) {
         const found = tx.select({ n: sql`count(*)` }).from(changeRequests).where(and(
           eq(changeRequests.orgId, orgId), inArray(changeRequests.id, [...changes]), inArray(changeRequests.creativeId, ads)));
@@ -4351,8 +4345,23 @@ export class PgPapaStore implements PapaStore {
       if (ref.refId) add(await one(tx.select({ id: visualReferences.brandId }).from(visualReferences).where(and(eq(visualReferences.orgId, orgId), eq(visualReferences.id, ref.refId))).limit(1)));
       add(await ofBatch(ref.batchId));
       add(await ofAd(ref.creativeId));
-      if (ref.changeRequestId) {
-        add(await ofAd(await one(tx.select({ id: changeRequests.creativeId }).from(changeRequests).where(and(eq(changeRequests.orgId, orgId), eq(changeRequests.id, ref.changeRequestId))).limit(1))));
+      if (ref.shareId) {
+        const batchId = await one(tx.select({ id: shareLinks.batchId }).from(shareLinks)
+          .where(and(eq(shareLinks.orgId, orgId), eq(shareLinks.id, ref.shareId))));
+        add(await ofBatch(batchId));
+      }
+      const changes = referencedChanges(ref);
+      if (changes.size) {
+        const rows = await tx.select({ brandId: creativeBatches.brandId }).from(changeRequests)
+          .innerJoin(creatives, and(eq(creatives.orgId, orgId), eq(creatives.id, changeRequests.creativeId)))
+          .innerJoin(creativeBatches, and(eq(creativeBatches.orgId, orgId), eq(creativeBatches.id, creatives.batchId)))
+          .where(and(eq(changeRequests.orgId, orgId), inArray(changeRequests.id, [...changes])));
+        for (const row of rows) add(row.brandId);
+      }
+      if (ref.verifiedFactIds?.length) {
+        const rows = await tx.select({ brandId: brandFacts.brandId }).from(brandFacts)
+          .where(and(eq(brandFacts.orgId, orgId), inArray(brandFacts.id, ref.verifiedFactIds)));
+        for (const row of rows) add(row.brandId);
       }
       if (!ids.size) return null;
       // A brand that is deleted or not this workspace's: the route gives its own answer.

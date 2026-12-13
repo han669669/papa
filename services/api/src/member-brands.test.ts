@@ -242,6 +242,44 @@ it("applies the same filters in PostgreSQL, including direct checks, deleted ads
     expect(await store.getMembership(orgId, "member")).toMatchObject({ role: "owner", allBrands: true, brandIds: [] });
   }), 20000);
 
+async function checkPausedReferences(store: PapaStore) {
+  const { orgId, shown, hidden, call, tool, assign } = await fixture(store);
+  await store.updateOrgBilling(orgId, null, async () => ({
+    stripeCustomerId: "cus_1", stripeSubscriptionId: "sub_1", status: "active", plan: "solo",
+    extraBrands: 0, trialEnd: null, currentPeriodEnd: new Date(Date.now() + 30 * 86400_000).toISOString(), cancelAtPeriodEnd: false,
+  }));
+  expect(await store.setOpenBrands(orgId, "owner", [shown.brandId])).toMatchObject({ ok: true, paused: 1 });
+  const open = { brandId: shown.brandId, verifiedFactIds: [shown.factId], changeRequestId: shown.changeRequestId, shareId: shown.shareId };
+  expect(await store.brandHold(orgId, open)).toBeNull();
+  for (const ref of [
+    { verifiedFactIds: [shown.factId, hidden.factId] },
+    { changeRequestIds: [shown.changeRequestId, hidden.changeRequestId] },
+    { changeRequestId: hidden.changeRequestId },
+    { shareId: hidden.shareId },
+  ]) {
+    expect(await store.brandHold(orgId, { ...open, ...ref })).toBe("paused");
+  }
+  const input = { brandId: shown.brandId, verifiedFactIds: [shown.factId, hidden.factId] };
+  expect(await (await call("POST", "batches", input)).json()).toMatchObject({ error: "brand_paused" });
+  expect(await tool("batch_create", input)).toMatchObject({ error: "refused" });
+  await assign({ allBrands: false, brandIds: [shown.brandId] });
+  expect((await call("POST", "batches", input)).status).toBe(403);
+  expect(await tool("batch_create", input)).toMatchObject({ error: "forbidden" });
+}
+
+it("checks paused references after brand access in memory", () => checkPausedReferences(memory()));
+
+it("checks paused references with the app role and migration privileges", () =>
+  withStore(async (store, pg) => {
+    const privileges = await pg.query(`
+      SELECT has_table_privilege('org_house_plan', 'SELECT') AS read_plan,
+             has_table_privilege('org_house_plan', 'INSERT, UPDATE, DELETE') AS write_plan,
+             has_table_privilege('plan_mail', 'DELETE') AS delete_mail
+    `);
+    expect(privileges.rows).toEqual([{ read_plan: true, write_plan: false, delete_mail: false }]);
+    await checkPausedReferences(store);
+  }), 20000);
+
 it("forces tenant RLS, rolls back failed Activity and clears grants on soft and hard brand deletion", () =>
   withStore(async (store, pg) => {
     const { orgId, shown, other, foreign, assign } = await fixture(store);
