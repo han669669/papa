@@ -4,6 +4,7 @@ import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import {
   AddBrandFactInputSchema,
+  APPROVAL_REFUSALS,
   canEditWorkspaceEntities,
   canManageRole,
   canManageSecretsAndGrants,
@@ -1175,11 +1176,16 @@ export function createApp(config: AppConfig) {
     if (!UUID_RE.test(creativeId)) return c.json({ error: "invalid_creative_id" }, 400);
     const parsed = SetApprovalInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    // A rejection, and a move back to review, are the team's: a client reviewer approves or asks for changes.
+    if (parsed.data.approvalState === "rejected" || parsed.data.approvalState === "pending") {
+      if (!canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden", message: "Only the team can reject a draft or move it back to review." }, 403);
+    }
     const creative = await store!.setCreativeApproval(member.orgId, user.sub, creativeId, parsed.data);
     if (!creative) return c.json({ error: "not_found" }, 404);
     if (creative === "stale") {
       return c.json({ error: "stale_image", message: "This image changed. Look at the new one, then decide." }, 409);
     }
+    if (creative === "has_final" || creative === "is_final") return c.json({ error: creative, message: APPROVAL_REFUSALS[creative] }, 409);
     return c.json({ creative });
   });
 

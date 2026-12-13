@@ -1,4 +1,4 @@
-import type { ApprovalState, CampaignStatus, ChangeCategory, ChangePoint, ChangeRequestStatus, Look, ProductionState, QaStatus, TargetMarket, Treatment } from "@papa/domain";
+import type { ApprovalState, CampaignStatus, ChangeCategory, ChangePoint, ChangeRequestStatus, Look, ProductionState, QaStatus, RejectKind, TargetMarket, Treatment } from "@papa/domain";
 import type { BrandRoom, BriefRoom, ChangePreview, HousePlan, PlanState, PlanTarget } from "./plan-summary.js";
 
 /** What a refinement round leaves on an ad, and for a final, the draft and the round it was made from. */
@@ -630,6 +630,7 @@ export class PapaApiClient {
         qaStatus: QaStatus;
         approvalState: ApprovalState;
         approvalNote?: string | null;
+        rejectKinds?: string[];
       } & RefinedCreative>;
     }>(`/v1/orgs/${orgId}/creatives`);
   }
@@ -687,9 +688,9 @@ export class PapaApiClient {
   setApproval(
     orgId: string,
     creativeId: string,
-    approvalState: "approved" | "changes_requested" | "rejected",
+    approvalState: "approved" | "changes_requested" | "rejected" | "pending",
     reviewedMediaKey?: string,
-    ask?: { note?: string; changes?: ChangePoint[] },
+    ask?: { note?: string; changes?: ChangePoint[]; rejectKinds?: RejectKind[] },
   ) {
     return this.request<{
       creative: {
@@ -698,6 +699,7 @@ export class PapaApiClient {
         qaStatus: QaStatus;
         approvalState: ApprovalState;
         approvalNote?: string | null;
+        rejectKinds?: string[];
       };
     }>(`/v1/orgs/${orgId}/creatives/${creativeId}/approval`, {
       method: "POST",

@@ -1923,6 +1923,13 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     // The AI named no image, so the point names none.
     expect(all.find((r) => r.category === "composition")).toMatchObject({ source: "workspace", actor: "agent-1", mediaKey: null });
     expect((await tool("creative_set_approval", { creativeId: draft.id, approvalState: "changes_requested", reviewedMediaKey: "obj/old.png", changes: [{ category: "colour" }] })).error?.code).toBe("refused");
+    // An AI rejects on the person's word, with their reasons, and only an image it named.
+    expect((await tool("creative_set_approval", { creativeId: draft.id, approvalState: "rejected", reviewedMediaKey: `obj/${draft.id}.png` }, "read_only")).error?.code).toBe("forbidden");
+    expect((await tool("creative_set_approval", { creativeId: draft.id, approvalState: "approved", reviewedMediaKey: `obj/${draft.id}.png`, rejectKinds: ["label"] })).error?.code).toBe("invalid_arguments");
+    expect((await tool("creative_set_approval", { creativeId: draft.id, approvalState: "rejected", rejectKinds: ["label"] })).error?.code).toBe("refused");
+    const turnedDown = await tool("creative_set_approval", { creativeId: draft.id, approvalState: "rejected", reviewedMediaKey: `obj/${draft.id}.png`, rejectKinds: ["label", "words"], note: "Label is wrong." });
+    expect((turnedDown.data as unknown as { creative: CreativeRecord }).creative).toMatchObject({ approvalState: "rejected", rejectKinds: ["label", "words"] });
+    expect((await tool("creative_set_approval", { creativeId: draft.id, approvalState: "changes_requested", note: "Bottle sits too low." })).error).toBeUndefined();
     expect((await store.collectOrgMediaKeys(org.id)).filter((k) => k === `obj/${draft.id}.png`).length).toBe(1);
 
     // 7. Activity, the download, and deletion.
@@ -3440,4 +3447,64 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect((await recover("x@example.test", theirs[0]!)).status).toBe(400);
   });
 
+});
+
+describe("reject a draft in the app", () => {
+  it("is the team's: it needs the seen image, keeps the reasons, and never touches a draft with a final", async () => {
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const app = createApp({
+      stage: "test",
+      region: "ap-southeast-2",
+      webClientId: "web-client-1",
+      store,
+      verifyToken: async (token) => {
+        if (token === "owner-web") return { sub: "sub-owner", email: "owner@example.test", scope: "papa/org", clientId: "web-client-1" };
+        if (token === "reviewer-web") return { sub: "sub-rev", email: "rev@example.test", scope: "papa/org", clientId: "web-client-1" };
+        return null;
+      },
+    });
+    const org = await store.createOrg("sub-owner", "owner@example.test", { name: "Roast Co", slug: "roast-co" });
+    await store.addMembershipForTest({ orgId: org.id, userSub: "sub-rev", email: "rev@example.test", role: "client_reviewer", status: "active" });
+    const brand = await store.createBrand(org.id, "sub-owner", { name: "Roast", slug: "roast" });
+    const product = (await store.createProduct(org.id, "sub-owner", { brandId: brand.id, name: "Cold brew", slug: "cold-brew", summary: "" }))!;
+    const { batch } = (await store.createBatch(org.id, "sub-owner", {
+      brandId: brand.id,
+      productId: product.id,
+      treatment: "wild",
+      title: "Cold brew",
+      prompt: "A dark glass bottle of cold brew.",
+      look: "colour_block",
+      verifiedFactIds: [],
+      draftCount: 1,
+    })) as CreatedBatch;
+    const [draft] = await store.listCreatives(org.id, batch.id);
+    const held = (store as unknown as { creativesList: CreativeRecord[] }).creativesList.find((c) => c.id === draft!.id)!;
+    held.mediaKey = "media/draft.png";
+    held.qaStatus = "pass";
+    const decide = (who: string, body: Record<string, unknown>) =>
+      app.request(`https://api.example.test/v1/orgs/${org.id}/creatives/${draft!.id}/approval`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${who}` },
+        body: JSON.stringify(body),
+      });
+
+    // A client reviewer approves or asks for changes; only the team rejects or moves a draft back.
+    expect((await decide("reviewer-web", { approvalState: "rejected", reviewedMediaKey: "media/draft.png" })).status).toBe(403);
+    expect((await decide("reviewer-web", { approvalState: "pending", reviewedMediaKey: "media/draft.png" })).status).toBe(403);
+    // Not on an image the person did not see.
+    expect((await decide("owner-web", { approvalState: "rejected" })).status).toBe(409);
+    // Reason chips go only with a rejection.
+    expect((await decide("owner-web", { approvalState: "approved", reviewedMediaKey: "media/draft.png", rejectKinds: ["label"] })).status).toBe(400);
+    const no = await decide("owner-web", { approvalState: "rejected", reviewedMediaKey: "media/draft.png", rejectKinds: ["weak_idea"], note: "Too plain." });
+    expect(no.status).toBe(200);
+    expect(((await no.json()) as { creative: CreativeRecord }).creative).toMatchObject({ approvalState: "rejected", rejectKinds: ["weak_idea"] });
+    expect((await store.listAuditEvents(org.id, 1))[0]).toMatchObject({ action: "creative.rejected", metadata: { kinds: ["weak_idea"] } });
+    // Move back, approve, make the final: then the draft cannot be rejected.
+    expect((await decide("owner-web", { approvalState: "pending", reviewedMediaKey: "media/draft.png" })).status).toBe(200);
+    expect((await decide("owner-web", { approvalState: "approved", reviewedMediaKey: "media/draft.png" })).status).toBe(200);
+    expect((await store.promoteToFinal(org.id, "sub-owner", draft!.id)).ok).toBe(true);
+    const late = await decide("owner-web", { approvalState: "rejected", reviewedMediaKey: "media/draft.png" });
+    expect(late.status).toBe(409);
+    expect(await late.json()).toEqual({ error: "has_final", message: "This draft has a final. Ask for changes on the final, or delete it first." });
+  });
 });

@@ -350,6 +350,18 @@ const ChangePointsSchema = z
   });
 const CHANGES_NEED_REQUEST = "Send changes only when you ask for changes.";
 
+/** Why a person rejected a draft: optional reason chips, kept for learning. Only with approvalState "rejected". */
+export const RejectKindSchema = z.enum(["label", "ai_look", "weak_idea", "words", "product_shape", "other"]);
+export type RejectKind = z.infer<typeof RejectKindSchema>;
+export const REJECT_KINDS: readonly RejectKind[] = RejectKindSchema.options;
+export const REJECT_KINDS_MAX = 6;
+export const REJECT_KINDS_NEED_REJECT = "rejectKinds go only with approvalState rejected.";
+/** Why a rejection was refused, in the words the app and an AI show the person. */
+export const APPROVAL_REFUSALS = {
+  has_final: "This draft has a final. Ask for changes on the final, or delete it first.",
+  is_final: "A final cannot be rejected. Ask for changes on it, or delete it.",
+} as const;
+
 export const SetApprovalInputSchema = z
   .object({
     approvalState: ApprovalStateSchema,
@@ -358,8 +370,11 @@ export const SetApprovalInputSchema = z
     reviewedMediaKey: z.string().max(200).optional(),
     /** The points to change. Only with approvalState "changes_requested". */
     changes: ChangePointsSchema.optional(),
+    /** The reason chips of a rejection. Only with approvalState "rejected". */
+    rejectKinds: z.array(RejectKindSchema).max(REJECT_KINDS_MAX).optional(),
   })
-  .refine((v) => !v.changes?.length || v.approvalState === "changes_requested", { message: CHANGES_NEED_REQUEST });
+  .refine((v) => !v.changes?.length || v.approvalState === "changes_requested", { message: CHANGES_NEED_REQUEST })
+  .refine((v) => !v.rejectKinds?.length || v.approvalState === "rejected", { message: REJECT_KINDS_NEED_REJECT });
 
 export const ResolveChangeRequestInputSchema = z.object({ status: ChangeRequestStatusSchema });
 export type ResolveChangeRequestInput = z.infer<typeof ResolveChangeRequestInputSchema>;
