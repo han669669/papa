@@ -4,7 +4,7 @@ import { processRenderMessage, type RenderWorkerDeps } from "../render-worker.js
 import { queueRender, type ProductionDeps } from "../services/production.js";
 import { createTestEnvelopeVault } from "../security/kms-vault.js";
 import { MemoryPapaStore, type CreatedBatch, type RenderJobRecord } from "../store/repository.js";
-import { buildDraftPrompt, LOOKS, RENDER_SUFFIX, RENDER_SUFFIX_WILD, RENDER_SYSTEM_PROMPT } from "./house.js";
+import { buildDraftPrompt, labelLines, LOOKS, RENDER_SUFFIX, RENDER_SUFFIX_WILD, RENDER_SYSTEM_PROMPT } from "./house.js";
 
 const draft = (over: Partial<Parameters<typeof buildDraftPrompt>[0]> = {}) =>
   buildDraftPrompt({
@@ -17,13 +17,24 @@ const draft = (over: Partial<Parameters<typeof buildDraftPrompt>[0]> = {}) =>
   });
 
 describe("house recipe prompts", () => {
+  it("quotes each label line in reading order, as data, so the model copies the print", () => {
+    const p = draft({ scene: "The bar on a desk", labelText: 'Oaty\n  Oat bar "crunchy"  \n\n120  g e' });
+    expect(p).toContain(`The front label reads, line by line in reading order: "Oaty", "Oat bar \\"crunchy\\"", "120  g e".`);
+    expect(p).toContain("never add, drop, move or respell a word.");
+    expect(labelLines("a\n".repeat(40)).length).toBe(30);
+    expect(labelLines("x".repeat(200))[0]!.length).toBe(200);
+    expect(labelLines(null)).toEqual([]);
+  });
+
   it("has one entry for every look", () => {
     expect(Object.keys(LOOKS).sort()).toEqual([...LookSchema.options].sort());
   });
 
   it("builds a HEADLINE draft from the recipe: product, scene, look, room for words, suffix", () => {
     const p = draft({ scene: "Lunch, sorted. The bar stands on a desk" });
-    expect(p.startsWith("Premium studio product photograph for a static social ad. Image 1 is the exact product: Oat bar.")).toBe(true);
+    expect(p.startsWith("Premium studio product photograph for a static social ad. Image 1 is the product photo: Oat bar.")).toBe(true);
+    expect(p).toContain("Do not copy image 1's background or its light.");
+    expect(p).not.toContain("The front label reads");
     expect(p).toContain("Scene: The bar stands on a desk. A seamless warm cream sweep");
     expect(p).not.toContain("Lunch, sorted.");
     expect(p).toContain("from 15% to 42% of the height");
@@ -108,9 +119,11 @@ describe("render worker with the house recipe", () => {
       },
     };
 
+    await store.updateProduct(org.id, "user-a", product.id, { labelText: "Oaty\nOat bar" });
     const job1 = (await store.queueRenderJob(org.id, "user-a", draftCreative.id)) as RenderJobRecord;
     await processRenderMessage(deps, { orgId: org.id, jobId: job1.id, creativeId: draftCreative.id });
     expect(calls[0]?.prompt).toContain("One bold flat colour backdrop");
+    expect(calls[0]?.prompt).toContain('The front label reads, line by line in reading order: "Oaty", "Oat bar".');
     // Image 1 of the draft is the product photo, and the house rule goes as the system instruction.
     expect(calls[0]?.image).toBe(`data:image/png;base64,${Buffer.from([1]).toString("base64")}`);
     expect(calls[0]?.system).toBe(RENDER_SYSTEM_PROMPT);

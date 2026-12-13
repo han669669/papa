@@ -47,10 +47,10 @@ async function defaultFetchImageBytes(url: string): Promise<{ bytes: Uint8Array;
   }
 }
 
-/** The product's name for the prompt. Customer text, so it only names the product and adds no instruction of its own. */
-async function productName(deps: RenderWorkerDeps, orgId: string, brandId: string, productId: string): Promise<string> {
+/** The product's name and label lines for the prompt. Customer text, so it only names the product and its print. */
+async function productText(deps: RenderWorkerDeps, orgId: string, brandId: string, productId: string): Promise<{ productName: string; labelText: string | null }> {
   const found = (await deps.store.listProducts(orgId, brandId)).find((p) => p.id === productId);
-  return found?.name.replace(/\s+/g, " ").trim() || "the product in the photo";
+  return { productName: found?.name.replace(/\s+/g, " ").trim() || "the product in the photo", labelText: found?.labelText ?? null };
 }
 
 export async function processRenderMessage(
@@ -145,7 +145,7 @@ export async function processRenderMessage(
     const prompt = buildDraftPrompt({
       treatment: record.creative.treatment,
       look: brief.look,
-      productName: await productName(deps, msg.orgId, record.batch.brandId, record.batch.productId),
+      ...(await productText(deps, msg.orgId, record.batch.brandId, record.batch.productId)),
       scene: brief.scene,
       copy: isHeadline ? [brief.headline, brief.subline] : [],
     });

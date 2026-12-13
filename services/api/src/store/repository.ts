@@ -22,6 +22,7 @@ import {
   type CreateExportInput,
   type CreateOrgInput,
   type CreateProductInput,
+  type UpdateProductInput,
   type AssignableRole,
   type CreateInviteInput,
   type CreateShareLinkInput,
@@ -309,6 +310,8 @@ export interface ProductRecord {
   slug: string;
   productUrl: string | null;
   summary: string;
+  /** The front label's printed lines, in reading order (engine-port step 2). Null until someone gives them. */
+  labelText: string | null;
   status: string;
   createdAt: string;
 }
@@ -439,10 +442,16 @@ export function forClientReview<T extends FinalSource & { approvalState: string 
   return withoutEarlierFinals(list).filter((c) => c.approvalState !== "rejected");
 }
 
+/** How many printed lines a label text holds. The audit keeps the count, not the customer's words. */
+export function labelLineCount(text: string | null): number {
+  return text ? text.split(/\r?\n/).filter((l) => l.trim()).length : 0;
+}
+
 /**
  * The list without the earlier finals of a draft: where a draft has several finals, only the one of its
  * newest round stays. Drafts, and a final with no known draft, stay.
  */
+
 export function withoutEarlierFinals<T extends FinalSource>(list: T[]): T[] {
   return list.filter(
     (c) =>
@@ -980,6 +989,8 @@ export interface PapaStore {
 
   listProducts(orgId: string, brandId?: string): Promise<ProductRecord[]>;
   createProduct(orgId: string, actorSub: string, input: CreateProductInput): Promise<ProductRecord | null>;
+  /** Null when the product is not in the workspace. */
+  updateProduct(orgId: string, actorSub: string, productId: string, input: UpdateProductInput): Promise<ProductRecord | null>;
 
   listFacts(orgId: string, brandId: string): Promise<BrandFactRecord[]>;
   addFact(orgId: string, actorSub: string, input: AddBrandFactInput): Promise<BrandFactRecord | null>;
@@ -1690,12 +1701,21 @@ export class MemoryPapaStore implements PapaStore {
       slug: input.slug,
       productUrl: input.productUrl ?? null,
       summary: input.summary,
+      labelText: input.labelText || null,
       status: "active",
       createdAt: new Date().toISOString(),
     };
     this.products.push(rec);
     this.enqueueOutbox(orgId, "product", rec.id, "upsert", productSearchPayload(rec));
-    this.logAudit(orgId, "product.create", "product", rec.id, "ok", { actorSub, brandId: input.brandId });
+    this.logAudit(orgId, "product.create", "product", rec.id, "ok", { actorSub, brandId: input.brandId, labelLines: labelLineCount(rec.labelText) });
+    return rec;
+  }
+
+  async updateProduct(orgId: string, actorSub: string, productId: string, input: UpdateProductInput): Promise<ProductRecord | null> {
+    const rec = this.products.find((p) => p.orgId === orgId && p.id === productId);
+    if (!rec) return null;
+    rec.labelText = input.labelText || null;
+    this.logAudit(orgId, "product.update", "product", rec.id, "ok", { actorSub, labelLines: labelLineCount(rec.labelText) });
     return rec;
   }
 
@@ -3873,6 +3893,7 @@ export class PgPapaStore implements PapaStore {
           slug: input.slug,
           productUrl: input.productUrl ?? null,
           summary: input.summary,
+          labelText: input.labelText || null,
         })
         .returning();
       await tx.insert(searchOutbox).values({
@@ -3888,9 +3909,30 @@ export class PgPapaStore implements PapaStore {
         targetType: "product",
         targetId: row!.id,
         outcome: "ok",
-        metadata: { actorSub, brandId: input.brandId },
+        metadata: { actorSub, brandId: input.brandId, labelLines: labelLineCount(row!.labelText) },
       });
       return { ...row!, createdAt: row!.createdAt.toISOString() };
+    });
+  }
+
+  async updateProduct(orgId: string, actorSub: string, productId: string, input: UpdateProductInput): Promise<ProductRecord | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const labelText = input.labelText || null;
+      const [row] = await tx
+        .update(brandProducts)
+        .set({ labelText })
+        .where(and(eq(brandProducts.orgId, orgId), eq(brandProducts.id, productId)))
+        .returning();
+      if (!row) return null;
+      await tx.insert(auditEvents).values({
+        orgId,
+        action: "product.update",
+        targetType: "product",
+        targetId: row.id,
+        outcome: "ok",
+        metadata: { actorSub, labelLines: labelLineCount(labelText) },
+      });
+      return { ...row, createdAt: row.createdAt.toISOString() };
     });
   }
 
