@@ -15,6 +15,7 @@ describe("Studio views", () => {
     expect(inStudioFilter(draft(), "ready")).toBe(true);
     expect(inStudioFilter(draft({ hasImage: false }), "ready")).toBe(false);
     expect(inStudioFilter(draft({ qaStatus: "fail" }), "ready")).toBe(false);
+    expect(inStudioFilter(draft({ qaStatus: "pending" }), "ready")).toBe(false);
     expect(inStudioFilter(draft({ approvalState: "rejected" }), "ready")).toBe(false);
     expect(inStudioFilter(draft({ productionState: "generating" }), "ready")).toBe(false);
   });
@@ -24,8 +25,11 @@ describe("Studio views", () => {
     expect(inStudioFilter(draft({ qaStatus: "fail", approvalState: "rejected" }), "failed")).toBe(false);
   });
 
-  it("folds a brief as done only when no draft waits and one has a decision", () => {
+  it("folds a brief as done only when every draft with an image has a decision", () => {
     expect(briefCounts([draft(), draft({ approvalState: "approved" })]).done).toBe(false);
+    // A failed or still-rendering draft with an image keeps the brief open until a person decides it.
+    expect(briefCounts([draft({ qaStatus: "fail" }), draft({ approvalState: "approved" })]).done).toBe(false);
+    expect(briefCounts([draft({ productionState: "generating" }), draft({ approvalState: "approved" })]).done).toBe(false);
     expect(briefCounts([draft({ hasImage: false })]).done).toBe(false);
     const done = briefCounts([
       draft({ approvalState: "approved" }),

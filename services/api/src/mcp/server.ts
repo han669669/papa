@@ -841,9 +841,15 @@ export async function handleMcpMessage(
       const brandId = typeof args.brandId === "string" ? args.brandId : undefined;
       if (brandId && !UUID_RE.test(brandId)) return toolError(id, "invalid_arguments", "brandId must be a valid UUID.");
       const batches = await ctx.store.listBatches(ctx.orgId, brandId);
-      const creatives = batches.length ? await ctx.store.listCreatives(ctx.orgId) : [];
+      // One read of the org's ads, grouped by brief in one pass.
+      const byBatch = new Map<string, StudioItem[]>(batches.map((b) => [b.id, []]));
+      if (batches.length) {
+        for (const c of await ctx.store.listCreatives(ctx.orgId)) {
+          if (c.batchId) byBatch.get(c.batchId)?.push(studioItem(c));
+        }
+      }
       return textResult(id, {
-        batches: batches.map((b) => ({ ...b, counts: briefCounts(creatives.filter((c) => c.batchId === b.id).map(studioItem)) })),
+        batches: batches.map((b) => ({ ...b, counts: briefCounts(byBatch.get(b.id) ?? []) })),
       });
     }
     if (name === "batch_create") {

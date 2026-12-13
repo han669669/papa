@@ -3077,7 +3077,7 @@ export function App() {
                   {brandCreatives.length === 0 ? "No ads yet" : studioFilter === "ready" ? "Nothing waits for you" : "No ads at this stage"}
                 </p>
                 <p className="mt-1 text-[13px] text-muted-foreground">
-                  {brandCreatives.length === 0 ? (setupOpen ? "Finish the setup above, then start a brief." : "Start a brief to make your first drafts.") : studioFilter === "ready" ? "Every draft with an image has a decision." : "Pick another stage above."}
+                  {brandCreatives.length === 0 ? (setupOpen ? "Finish the setup above, then start a brief." : "Start a brief to make your first drafts.") : studioFilter === "ready" ? "Nothing needs a decision right now." : "Pick another stage above."}
                 </p>
                 {!setupOpen && brandCreatives.length > 0 && (
                   <div className="mt-5 flex justify-center">

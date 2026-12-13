@@ -488,7 +488,7 @@ export function waitsForDecision(item: StudioItem): boolean {
   return (
     item.approvalState === "pending" &&
     item.hasImage &&
-    item.qaStatus !== "fail" &&
+    item.qaStatus === "pass" &&
     (item.productionState === "review_ready" || item.productionState === "completed")
   );
 }
@@ -521,7 +521,7 @@ export interface BriefCounts {
   changesRequested: number;
   failed: number;
   finals: number;
-  /** Nothing waits for a person and at least one draft has a decision (a failed check is not waiting: it is made again). */
+  /** Every draft with an image has a decision, so a failed or still-rendering draft keeps its brief open until a person decides it. */
   done: boolean;
 }
 
@@ -537,7 +537,7 @@ export function briefCounts(items: readonly StudioItem[]): BriefCounts {
     changesRequested: drafts.filter((i) => i.approvalState === "changes_requested").length,
     failed: drafts.filter((i) => inStudioFilter(i, "failed")).length,
     finals: items.filter((i) => i.stage === "final").length,
-    done: drafts.filter(waitsForDecision).length === 0 && drafts.some((i) => i.approvalState !== "pending"),
+    done: drafts.filter((i) => i.hasImage).every((i) => i.approvalState !== "pending") && drafts.some((i) => i.approvalState !== "pending"),
   };
 }
 

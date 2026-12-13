@@ -3551,6 +3551,9 @@ describe("the Studio's views through MCP", () => {
     const counts = async () => (await tool("batches_list", {})).data!.batches.find((b) => b.id === batch.id)!.counts;
     expect(await counts()).toMatchObject({ drafts: 6, withImage: 3, toReview: 1, approved: 0, rejected: 1, failed: 1, finals: 0, done: false });
     waiting!.approvalState = "approved";
-    expect(await counts()).toMatchObject({ toReview: 0, approved: 1, rejected: 1, done: true });
+    // The failed draft has an image and no decision, so the brief stays open until a person decides it.
+    expect(await counts()).toMatchObject({ toReview: 0, approved: 1, rejected: 1, done: false });
+    failed!.approvalState = "rejected";
+    expect(await counts()).toMatchObject({ toReview: 0, approved: 1, rejected: 2, done: true });
   });
 });
