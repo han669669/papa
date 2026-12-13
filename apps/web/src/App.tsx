@@ -2416,26 +2416,28 @@ export function App() {
         <h2 className="text-[17px] font-medium tracking-[-0.01em]">{inSettings ? "Activity" : "Recent activity"}</h2>
         {inSettings && activityFailed && <p role="status" className="text-[13px]">Could not refresh Activity. Open Settings again to retry.</p>}
         {!visible.length && !activityFailed && <p className="text-[13px] text-muted-foreground">No activity yet.</p>}
-        <ul className="divide-y divide-border rounded-2xl bg-card text-[12px]">
-          {visible.map((ev) => {
-            const actor = activityActor(ev, members);
-            return (
-              <li key={ev.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
-                <div className="min-w-0 [overflow-wrap:anywhere]">
-                  <p className="font-medium text-foreground">
-                    {ev.via ? (ev.outcome === "approved" ? "Client approved" : "Client asked for changes") : activityLabel(ev.action)}
-                  </p>
-                  {actor && <p>{actor}</p>}
-                  <p dir="auto" className="text-muted-foreground first-letter:uppercase">
-                    {auditTargetName(ev)}
-                    {ev.via ? `, on the link "${ev.via}"` : ""}
-                  </p>
-                </div>
-                <span className="shrink-0 text-[11px] text-muted-foreground">{ev.at}</span>
-              </li>
-            );
-          })}
-        </ul>
+        {visible.length > 0 && (
+          <ul className="divide-y divide-border rounded-2xl bg-card text-[12px]">
+            {visible.map((ev) => {
+              const actor = activityActor(ev, members);
+              return (
+                <li key={ev.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
+                  <div className="min-w-0 [overflow-wrap:anywhere]">
+                    <p className="font-medium text-foreground">
+                      {ev.via ? (ev.outcome === "approved" ? "Client approved" : "Client asked for changes") : activityLabel(ev.action)}
+                    </p>
+                    {actor && <p>{actor}</p>}
+                    <p dir="auto" className="text-muted-foreground first-letter:uppercase">
+                      {auditTargetName(ev)}
+                      {ev.via ? `, on the link "${ev.via}"` : ""}
+                    </p>
+                  </div>
+                  <span className="shrink-0 text-[11px] text-muted-foreground">{ev.at}</span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
         {inSettings && audits.length > 5 && (
           <Button variant="secondary" className="min-h-11" aria-expanded={showAllActivity} onClick={() => setShowAllActivity(!showAllActivity)}>
             {showAllActivity ? "Show less" : `Show last ${audits.length}`}
