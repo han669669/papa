@@ -47,7 +47,7 @@ import {
   canManageRole,
 } from "@papa/domain";
 import { withTenantTx, type PapaDb } from "../db/rls.js";
-import { BrandLimitError, BriefLimitError, brandLimitOf, briefLimitOf, type BrandHold, type BrandRef, type OpenBrandsResult } from "../billing/limits.js";
+import { BRIEFS_AT_A_TIME, BrandLimitError, BriefLimitError, brandLimitOf, type BrandHold, type BrandRef, type OpenBrandsResult } from "../billing/limits.js";
 import { planHasEnded } from "../billing/lock.js";
 import { READ_ONLY_FIRST_MAIL_DAY, READ_ONLY_KEEP_DAYS, READ_ONLY_LAST_MAIL_DAY, READ_ONLY_NOTICE_DAYS, readOnlyDeleteDay, readOnlyKeepAct, type ReadOnlyClock } from "../billing/keep.js";
 import {
@@ -1003,7 +1003,7 @@ export interface PapaStore {
   countBrands(orgId: string): Promise<number>;
   /**
    * How many briefs of the workspace have an image being made at this moment. An image asked for in one brief
-   * more than the plan makes at a time is refused with `BriefLimitError`, by `queueRenderJob` and `refineCreative`.
+   * more than the fair-use guard lets through is refused with `BriefLimitError`, by `queueRenderJob` and `refineCreative`.
    */
   countBriefsInMaking(orgId: string): Promise<number>;
   /** How many brands of the workspace are paused. */
@@ -1638,10 +1638,9 @@ export class MemoryPapaStore implements PapaStore {
     return this.briefsInMaking(orgId).size;
   }
 
-  /** Refuses an image of one more brief than the plan makes at a time. A brief that is being made takes no new room. */
+  /** Refuses an image of one more brief than the fair-use guard lets through. A brief that is being made takes no new room. */
   private holdBriefRoom(orgId: string, batchId: string): void {
-    const limit = briefLimitOf(this.billing.get(orgId) ?? null, this.housePlans.get(orgId) ?? null);
-    if (limit === null) return;
+    const limit = BRIEFS_AT_A_TIME;
     const making = this.briefsInMaking(orgId);
     if (!making.has(batchId) && making.size >= limit) throw new BriefLimitError(limit);
   }
@@ -3772,14 +3771,13 @@ export class PgPapaStore implements PapaStore {
   }
 
   /**
-   * Refuses an image of one more brief than the plan makes at a time. The workspace's row is held, so of two
+   * Refuses an image of one more brief than the fair-use guard lets through, whatever the plan. The workspace's row is held, so of two
    * images asked for at one moment in two briefs the second counts the first. A brief that is being made
-   * takes no new room. `plan` is from `lockedPlan`, read before the ad's own row is locked, so two requests
-   * take the locks in one order. Call it after the ad's own refusals: those are told first.
+   * takes no new room. The caller has run `lockedPlan`, which holds that row before the ad's own row is locked,
+   * so two requests take the locks in one order. Call it after the ad's own refusals: those are told first.
    */
-  private async holdBriefRoom(tx: Tx, orgId: string, batchId: string, plan: { billing: OrgBillingRecord | null; house: HousePlan | null }): Promise<void> {
-    const limit = briefLimitOf(plan.billing, plan.house);
-    if (limit === null) return;
+  private async holdBriefRoom(tx: Tx, orgId: string, batchId: string): Promise<void> {
+    const limit = BRIEFS_AT_A_TIME;
     const making = await this.briefsInMaking(tx, orgId);
     if (!making.includes(batchId) && making.length >= limit) throw new BriefLimitError(limit);
   }
@@ -4873,7 +4871,7 @@ export class PgPapaStore implements PapaStore {
     return withTenantTx(this.db, orgId, async (tx) => {
       const [seen] = await tx.select({ batchId: creatives.batchId }).from(creatives).where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId))).limit(1);
       if (!seen) return "not_found";
-      const plan = await this.lockedPlan(tx, orgId);
+      await this.lockedPlan(tx, orgId);
       // The row lock makes two requests for one ad run one after the other, so the one round is used once.
       const [row] = await tx
         .select()
@@ -4915,7 +4913,7 @@ export class PgPapaStore implements PapaStore {
         if (answered.length !== ids.length) throw new RefineRollback();
       }
       // A throw: the answered requests above are undone with it.
-      await this.holdBriefRoom(tx, orgId, row.batchId, plan);
+      await this.holdBriefRoom(tx, orgId, row.batchId);
       const [jobRow] = await tx
         .insert(jobs)
         .values({
@@ -4974,7 +4972,7 @@ export class PgPapaStore implements PapaStore {
     return withTenantTx(this.db, orgId, async (tx) => {
       const [seen] = await tx.select({ batchId: creatives.batchId }).from(creatives).where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId))).limit(1);
       if (!seen) return null;
-      const plan = await this.lockedPlan(tx, orgId);
+      await this.lockedPlan(tx, orgId);
       // The row lock makes two requests for one creative run one after the other, so only one job is made.
       const [existing] = await tx
         .select()
@@ -5012,7 +5010,7 @@ export class PgPapaStore implements PapaStore {
           .limit(1);
         if (!finalIsOfCurrentDraft(existing, draft)) return "earlier_final";
       }
-      await this.holdBriefRoom(tx, orgId, existing.batchId, plan);
+      await this.holdBriefRoom(tx, orgId, existing.batchId);
       const [jobRow] = await tx
         .insert(jobs)
         .values({

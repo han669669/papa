@@ -2312,13 +2312,13 @@ try {
       expect(ten.status === 201 && ten.json.drafts.length === 10, `ten -> ${ten.status} ${ten.json.drafts?.length}`);
     });
 
-    await step("billing: an image of one brief more than the plan makes at a time is refused, and of two asked for at one moment one is let through", async () => {
+    await step("billing: no plan limits briefs at a time; two briefs asked for at one moment are both let through, under the fair-use guard", async () => {
       if (STACK !== "PapaDevStack") return { skipped: "a11-dev only" };
       const before = (await get("/billing")).json;
       expect(before.briefs && before.briefs.making === 0, `the plan shows ${JSON.stringify(before.briefs)} before any image`);
+      // The guard is one number for every workspace (`BRIEFS_AT_A_TIME`). Meeting it is proved in the unit tests.
+      expect(before.briefs.limit === 25, `the fair-use guard is ${before.briefs.limit}, not 25`);
       if (!before.billing || before.house) return { skipped: "needs the Stripe steps of this run" };
-      const name = (await (await rest(webToken, "/v1/orgs")).json()).orgs.find((o) => (o.id ?? o.orgId) === orgId).name;
-      const house = (...args) => houseOverStripe(orgId, name, args);
       const body = { brandId, productId, campaignId, treatment: "wild", prompt: "A dark glass bottle of cold brew coffee on wet black stone." };
       const drafts = [];
       for (const title of ["E2E brief at a time 1", "E2E brief at a time 2"]) {
@@ -2327,46 +2327,22 @@ try {
         drafts.push(made.json.drafts.map((d) => d.id));
       }
       const states = async () => (await get("/creatives")).json.creatives.filter((c) => drafts.flat().includes(c.id)).map((c) => c.productionState);
-      let given = false;
       try {
-        // Not a key of fal.ai: fal refuses it, so the image that is let through fails and nothing is bought.
+        // Not a key of fal.ai: fal refuses it, so each image fails and nothing is bought.
         const fake = await post("/byok/fal", { provider: "fal", apiKey: `e2e-not-a-key-${Date.now()}` }, "PUT");
         expect(fake.status < 300, `store a made-up key -> ${fake.status}`);
-        house("--plan", "solo");
-        given = true;
-        expect((await get("/billing")).json.briefs.limit === 1, "Solo does not show 1 brief at a time");
-        // Two at one moment in two briefs, with room for one: the database lets one through.
-        const both = await Promise.all([post(`/creatives/${drafts[0][0]}/render`), post(`/creatives/${drafts[1][0]}/render`)]);
-        const refused = both.find((r) => r.status === 409);
-        expect(both.filter((r) => r.status === 202).length === 1 && refused?.json.error === "brief_limit", `two briefs at one moment -> ${both.map((r) => `${r.status} ${r.json.error ?? ""}`).join(", ")}`);
-        const through = both[0].status === 202 ? 0 : 1;
-        const queued = (await states()).filter((x) => x === "queued").length;
-        // The brief that is being made takes no new room; while it is, the other brief stays refused.
-        if (queued === 1) {
-          const same = await post(`/creatives/${drafts[through][1]}/render`);
-          const other = await post(`/creatives/${drafts[1 - through][1]}/render`);
-          expect(same.status === 202 || (await states()).every((x) => x !== "queued"), `the same brief -> ${same.status} ${same.json.error ?? ""}`);
-          // The other brief is let through only when the first brief's images have failed by then. Its own image is
-          // queued now, so only the first brief's images are looked at.
-          const first = (await get("/creatives")).json.creatives.filter((c) => drafts[through].includes(c.id));
-          expect(other.status === 409 || first.every((c) => c.productionState !== "queued"), `the other brief -> ${other.status}`);
-        }
-        // Once no image is being made, the other brief has room.
+        // Every draft of two briefs at one moment: a plan's old number (Solo 1) would have refused the second brief.
+        const all = await Promise.all(drafts.flat().map((id) => post(`/creatives/${id}/render`)));
+        expect(all.every((r) => r.status === 202), `two briefs at one moment -> ${all.map((r) => `${r.status} ${r.json.error ?? ""}`).join(", ")}`);
         for (let i = 0; i < 40 && (await states()).some((x) => x === "queued"); i += 1) await new Promise((r) => setTimeout(r, 3000));
         expect((await states()).every((x) => x !== "queued"), "an image with a made-up key did not fail");
         expect((await get("/billing")).json.briefs.making === 0, "a failed image still counts as being made");
         expect((await get("/creatives")).json.creatives.filter((c) => drafts.flat().includes(c.id)).every((c) => !c.mediaKey), "an image was made with a made-up key");
-        const after = await post(`/creatives/${drafts[1 - through][0]}/render`);
-        expect(after.status === 202, `the other brief, once the first is done with -> ${after.status} ${after.json.error ?? ""}`);
-        for (let i = 0; i < 40 && (await states()).some((x) => x === "queued"); i += 1) await new Promise((r) => setTimeout(r, 3000));
-        expect((await states()).every((x) => x !== "queued"), "the last image with a made-up key did not fail");
       } finally {
-        if (given) houseOverStripe(orgId, name, ["--remove"]);
         const real = await post("/byok/fal", { provider: "fal", apiKey: FAL_KEY }, "PUT");
         expect(real.status < 300, `put the key back -> ${real.status}`);
       }
-      expect((await get("/billing")).json.house === null, "the free plan of this step was not taken away");
-      return { refused: "brief_limit" };
+      return { guard: before.briefs.limit, briefs: 2, images: drafts.flat().length };
     });
 
     // A step that needs a sound draft. After a third refusal it is not run, so no further image is bought.

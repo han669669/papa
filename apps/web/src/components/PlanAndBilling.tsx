@@ -13,7 +13,6 @@ import {
   EXTRA_BRAND_USD,
   brandPickWords,
   brandRoomWords,
-  briefRoomWords,
   brandsNeedPick,
   type BrandRoom,
   houseSummary,
@@ -38,10 +37,9 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
   const [billing, setBilling] = useState<PlanState | null>(null);
   const [house, setHouse] = useState<HousePlan | null>(null);
   const [brands, setBrands] = useState<BrandRoom | null>(null);
-  const [briefLimit, setBriefLimit] = useState<number | null>(null);
   const [readOnly, setReadOnly] = useState(false);
   const [disputed, setDisputed] = useState(false);
-  const room = [brandRoomWords(brands), briefRoomWords(briefLimit)].filter(Boolean).join(" ") || null;
+  const room = brandRoomWords(brands);
   const picker = isOwner && brands && brandsNeedPick(brands) ? <BrandsToKeep {...props} room={brands} onRoom={setBrands} /> : null;
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -51,7 +49,6 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
     setBilling(null);
     setHouse(null);
     setBrands(null);
-    setBriefLimit(null);
     setReadOnly(false);
     new PapaApiClient(config.apiUrl, accessToken)
       .getBilling(orgId)
@@ -60,7 +57,6 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
         setBilling(res.billing);
         setHouse(res.house);
         setBrands(res.brands ?? null);
-        setBriefLimit(res.briefs?.limit ?? null);
         setReadOnly(res.readOnly === true);
         setDisputed(res.disputed === true);
       })
@@ -71,20 +67,18 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
     };
   }, [config, accessToken, orgId]);
 
-  /** After a change of the plan: the plan as it now is, and its numbers of brands and of briefs at a time. */
+  /** After a change of the plan: the plan as it now is, and its number of brands. */
   function changed(next: PlanState | null) {
     setBilling(next);
     new PapaApiClient(config.apiUrl, accessToken)
       .getBilling(orgId)
       .then((res) => {
         setBrands(res.brands ?? null);
-        setBriefLimit(res.briefs?.limit ?? null);
         setReadOnly(res.readOnly === true);
         setDisputed(res.disputed === true);
       })
       .catch(() => {
         setBrands(null);
-        setBriefLimit(null);
       });
   }
 

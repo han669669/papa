@@ -201,10 +201,14 @@ describe("the brands a plan has room for", () => {
     expect(brandRoomWords({ used: 2, limit: 13 })).toBe("2 of 13 brands in use.");
     expect(brandRoomWords({ used: 4, limit: null })).toBeNull();
     expect(brandRoomWords(undefined)).toBeNull();
-    const { briefRoomWords } = await import("./plan-summary.js");
-    expect(briefRoomWords(1)).toBe("Images of 1 brief are made at a time.");
-    expect(briefRoomWords(8)).toBe("Images of 8 briefs are made at a time.");
-    expect(briefRoomWords(null)).toBeNull();
+  });
+
+  it("tells a person who met the fair-use guard what happened, that nothing was charged, and when to try again, with no word of a plan", async () => {
+    const { BRIEF_LIMIT_NOTE } = await import("./plan-summary.js");
+    expect(BRIEF_LIMIT_NOTE).toMatch(/not started/);
+    expect(BRIEF_LIMIT_NOTE).toMatch(/charged nothing/);
+    expect(BRIEF_LIMIT_NOTE).toMatch(/Try again in a few minutes/);
+    expect(BRIEF_LIMIT_NOTE).not.toMatch(/plan|Owner|Settings/i);
   });
 });
 

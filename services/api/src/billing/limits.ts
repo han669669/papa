@@ -1,11 +1,19 @@
 import type { HousePlan, OrgBillingRecord } from "../store/repository.js";
 
-/** What each plan allows: brands that are not deleted, and briefs whose images are being made at one moment. */
-export const PLAN_LIMITS: Record<OrgBillingRecord["plan"], { brands: number; briefs: number }> = {
-  solo: { brands: 1, briefs: 1 },
-  team: { brands: 3, briefs: 3 },
-  agency: { brands: 10, briefs: 8 },
+/** What each plan allows: brands that are not deleted. */
+export const PLAN_LIMITS: Record<OrgBillingRecord["plan"], { brands: number }> = {
+  solo: { brands: 1 },
+  team: { brands: 3 },
+  agency: { brands: 10 },
 };
+
+/**
+ * The fair-use guard (owner, 11-12-2026): how many briefs of one workspace can have images being made at one
+ * moment. It is not part of a plan and no plan has another number: customers pay fal.ai themselves, so a limit
+ * sells nothing. It only stops a runaway script or AI app. It sits well above normal work: the largest plan has
+ * 10 brands, and a brief's whole set of drafts and their spares counts once.
+ */
+export const BRIEFS_AT_A_TIME = 25;
 
 /** Stripe's words for a plan that is on. `past_due` is the 7 days of grace after a failed payment. */
 const PLAN_ON = new Set(["trialing", "active", "past_due"]);
@@ -27,17 +35,7 @@ export function brandLimitOf(
   return PLAN_LIMITS[billing.plan].brands + Math.max(0, billing.extraBrands);
 }
 
-/**
- * How many briefs can have images being made at one moment, or null when no plan sets a number. The free
- * plan from Papa. has the number of its tier. Read as `brandLimitOf` is: the free plan first.
- */
-export function briefLimitOf(billing: Pick<OrgBillingRecord, "plan" | "status"> | null, house: HousePlan | null): number | null {
-  if (house) return PLAN_LIMITS[house.plan].briefs;
-  if (!billing || !PLAN_ON.has(billing.status)) return null;
-  return PLAN_LIMITS[billing.plan].briefs;
-}
-
-/** An image of one more brief than the plan makes at a time was asked for. Nothing was written. */
+/** An image of one more brief than the fair-use guard lets through was asked for. Nothing was written. */
 export class BriefLimitError extends Error {
   constructor(readonly limit: number) {
     super("brief_limit");
@@ -45,7 +43,7 @@ export class BriefLimitError extends Error {
 }
 
 export function briefLimitMessage(limit: number): string {
-  return `This workspace's plan makes the images of ${limit} ${limit === 1 ? "brief" : "briefs"} at a time, and that many are being made now. Try again when an image that is being made is ready, or the Owner can change the plan in Settings.`;
+  return `Papa. is making the images of ${limit} briefs for this workspace right now, the most at one time. This image was not started, and fal.ai charged nothing for it. Try again in a few minutes, when one of those briefs is ready.`;
 }
 
 /** Thrown by the Store when one more brand would pass the plan's number. Nothing was written. */
