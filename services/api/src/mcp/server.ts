@@ -19,6 +19,7 @@ import {
   CreateProductInputSchema,
   CreateShareLinkInputSchema,
   CreateVisualReferenceInputSchema,
+  ImportVisualReferenceInputSchema,
   RecordQaResultInputSchema,
   ResearchQueryInputSchema,
   SearchQueryInputSchema,
@@ -32,6 +33,7 @@ import {
   AGENT_LINK_SECONDS,
   createExport,
   createReference,
+  importReference,
   creativeMedia,
   exportDownload,
   briefCopyIsPlaceable,
@@ -45,6 +47,7 @@ import {
 import { DISPUTE_MESSAGE, NO_PLAN_MESSAGE, VIEW_ONLY_MESSAGE } from "../billing/lock.js";
 import { BRAND_HOLD_MESSAGE, BrandLimitError, brandLimitMessage, brandRefOf } from "../billing/limits.js";
 import type { PapaStore } from "../store/repository.js";
+import type { FetchedImage } from "../services/image-import.js";
 
 /** An ad as the Studio sees it: the same view rule as the app (Reject plan, PR C). */
 const studioItem = (c: { stage: StudioItem["stage"]; productionState: StudioItem["productionState"]; qaStatus: StudioItem["qaStatus"]; approvalState: StudioItem["approvalState"]; mediaKey: string | null }): StudioItem => ({
@@ -113,6 +116,8 @@ export interface McpContext {
   deleteMediaKeys?: (keys: string[]) => Promise<void>;
   /** The same production steps the web routes run. */
   production?: ProductionDeps;
+  /** For tests: how an imported image is fetched. Defaults to `fetchPublicImage`. */
+  fetchImage?: (url: string) => Promise<FetchedImage>;
 }
 
 const LABEL_TEXT_HELP =
@@ -568,6 +573,23 @@ const MCP_TOOLS = [
         contentType: { type: "string", enum: ["image/png", "image/jpeg", "image/webp"] },
       },
       required: ["brandId", "label"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "visual_reference_import",
+    description:
+      "Import a product photo (kind product_lock, with productId) or a logo (kind logo) that you found on the brand's own pages or a retailer's listing, when you cannot send a file. Give the image's own https address (sourceUrl), not the page's. Papa fetches it, checks the real bytes as an upload is checked, and answers the verified record: no visual_reference_verify needed. Refused: an address that is not public https, not a PNG, JPEG or WebP image, over 15 MB, or a product photo under 800 pixels on its shortest side (a logo: 200). Use only the brand's real photo and logo, never an edited, generated or competitor's image; when none is good enough, ask the person for the file.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        brandId: { type: "string" },
+        productId: { type: "string" },
+        kind: { type: "string", enum: ["product_lock", "packaging", "logo", "lifestyle", "other"] },
+        label: { type: "string", description: "What it is and where it came from, for example 'Niacinamide 30ml packshot (brand site)'." },
+        sourceUrl: { type: "string", description: "The image's own https address." },
+      },
+      required: ["brandId", "label", "sourceUrl"],
       additionalProperties: false,
     },
   },
@@ -1074,6 +1096,15 @@ export async function handleMcpMessage(
       const made = await createReference(ctx.production, ctx.orgId, ctx.actorSub, parsed.data);
       if (!made.ok) return failed(made);
       return textResult(id, { reference: made.reference, uploadUrl: made.uploadUrl, expiresInSeconds: made.expiresInSeconds });
+    }
+    if (name === "visual_reference_import") {
+      if (isReadOnly) return toolError(id, "forbidden", "Agent grant is read-only.");
+      const parsed = ImportVisualReferenceInputSchema.safeParse(args);
+      if (!parsed.success) return toolError(id, "invalid_arguments", issueText(parsed.error.issues[0]));
+      if (!ctx.production) return toolError(id, "unavailable", "Production is not configured.");
+      const made = await importReference(ctx.production, ctx.orgId, ctx.actorSub, parsed.data, ctx.fetchImage);
+      if (!made.ok) return failed(made);
+      return textResult(id, { reference: made.reference, sourceUrl: made.sourceUrl });
     }
     if (name === "visual_reference_verify") {
       if (isReadOnly) return toolError(id, "forbidden", "Agent grant is read-only.");
