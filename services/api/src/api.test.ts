@@ -3609,6 +3609,8 @@ describe("the Studio's views through MCP", () => {
     expect(await ids({ filter: "ready" })).not.toContain(spare!.id);
     expect((await tool("creatives_list", { filter: "new" })).error?.code).toBe("invalid_arguments");
     expect((await tool("creatives_list", { since: "yesterday-ish" })).error?.code).toBe("invalid_arguments");
+    // Date.parse takes this, but it is not an ISO 8601 time.
+    expect((await tool("creatives_list", { since: "Dec 13 2026" })).error?.code).toBe("invalid_arguments");
     expect(await ids({ since: new Date(Date.now() + 60_000).toISOString() })).toEqual([]);
     expect((await ids({ since: "2000-01-01T00:00:00Z" })).length).toBe(6);
     const counts = async () => (await tool("batches_list", {})).data!.batches.find((b) => b.id === batch.id)!.counts;

@@ -1,4 +1,4 @@
-import type { z } from "zod";
+import { z } from "zod";
 import {
   AddBrandFactInputSchema,
   APPROVAL_REFUSALS,
@@ -899,7 +899,9 @@ export async function handleMcpMessage(
       if (batchId && !UUID_RE.test(batchId)) return toolError(id, "invalid_arguments", "batchId must be a valid UUID.");
       const filter = StudioFilterSchema.safeParse(args.filter ?? "all");
       if (!filter.success) return toolError(id, "invalid_arguments", `filter must be one of: ${STUDIO_FILTERS.join(", ")}.`);
-      const since = args.since === undefined ? null : typeof args.since === "string" ? Date.parse(args.since) : Number.NaN;
+      // An ISO 8601 time only ("2026-12-13T06:00:00Z"); Date.parse alone would also take "Dec 13".
+      const sinceIso = z.string().datetime({ offset: true }).safeParse(args.since);
+      const since = args.since === undefined ? null : sinceIso.success ? Date.parse(sinceIso.data) : Number.NaN;
       if (since !== null && Number.isNaN(since)) return toolError(id, "invalid_arguments", "since must be an ISO 8601 time.");
       const creatives = (await ctx.store.listCreatives(ctx.orgId, batchId)).filter(
         (c) => inStudioFilter(studioItem(c), filter.data) && (since === null || Date.parse(c.createdAt) > since),
