@@ -34,6 +34,7 @@ import * as sfn from "aws-cdk-lib/aws-stepfunctions";
 import * as sfnTasks from "aws-cdk-lib/aws-stepfunctions-tasks";
 import * as cr from "aws-cdk-lib/custom-resources";
 import * as triggers from "aws-cdk-lib/triggers";
+import * as wafv2 from "aws-cdk-lib/aws-wafv2";
 import type { Construct } from "constructs";
 import { ALARM_EMAIL_PARAMETER } from "./github-deploy-stack.js";
 
@@ -352,6 +353,56 @@ export class PapaStack extends Stack {
       cognitoDomain: { domainPrefix: cognitoDomainPrefix },
       managedLoginVersion: cognito.ManagedLoginVersion.NEWER_MANAGED_LOGIN,
     });
+
+    // The bot check on sign-up (billing step 10b; owner said yes to its fixed monthly cost on 13-12-2026): one
+    // firewall with two rules in front of the sign-in service. Nothing else is looked at: sign-in, the new
+    // password and an AI app's sign-in pass untouched.
+    const noTransform = [{ priority: 0, type: "NONE" }];
+    const signUpPage: wafv2.CfnWebACL.StatementProperty = {
+      byteMatchStatement: { fieldToMatch: { uriPath: {} }, positionalConstraint: "STARTS_WITH", searchString: "/signup", textTransformations: noTransform },
+    };
+    // The same sign-up asked for with no page, straight at the service. A CAPTCHA cannot be shown there.
+    const signUpCall: wafv2.CfnWebACL.StatementProperty = {
+      byteMatchStatement: {
+        fieldToMatch: { singleHeader: { Name: "x-amz-target" } },
+        positionalConstraint: "EXACTLY",
+        searchString: "AWSCognitoIdentityProviderService.SignUp",
+        textTransformations: noTransform,
+      },
+    };
+    const signUpAny: wafv2.CfnWebACL.StatementProperty = { orStatement: { statements: [signUpPage, signUpCall] } };
+    const seen = (metricName: string) => ({ cloudWatchMetricsEnabled: true, metricName, sampledRequestsEnabled: false });
+    const signUpFirewall = new wafv2.CfnWebACL(this, "SignUpFirewall", {
+      scope: "REGIONAL",
+      defaultAction: { allow: {} },
+      visibilityConfig: seen(`papa-${props.stage}-sign-in`),
+      rules: [
+        {
+          // One address that asks for sign-up more than 20 times in 5 minutes is refused until it slows down.
+          name: "SignUpRate",
+          priority: 0,
+          action: { block: {} },
+          statement: { rateBasedStatement: { aggregateKeyType: "IP", evaluationWindowSec: 300, limit: 20, scopeDownStatement: signUpAny } },
+          visibilityConfig: seen(`papa-${props.stage}-sign-up-rate`),
+        },
+        {
+          // The sign-up page asks a person to solve a puzzle first. On production the call with no page is held
+          // by the same rule, which refuses it, since no puzzle can be shown there: a person only ever uses the
+          // page. On a11-dev that call stays open, under the rate rule, because the live test makes its
+          // unconfirmed account with it.
+          name: "SignUpCaptcha",
+          priority: 1,
+          action: { captcha: {} },
+          statement: isProd ? signUpAny : signUpPage,
+          visibilityConfig: seen(`papa-${props.stage}-sign-up-captcha`),
+        },
+      ],
+    });
+    const signUpFirewallLink = new wafv2.CfnWebACLAssociation(this, "SignUpFirewallLink", {
+      resourceArn: userPool.userPoolArn,
+      webAclArn: signUpFirewall.attrArn,
+    });
+    signUpFirewallLink.node.addDependency(userPoolDomain);
 
     const orgScope = new cognito.ResourceServerScope({
       scopeName: "org",
