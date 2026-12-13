@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createFalClient, FAL_IMAGE_ENDPOINT, FalKeyRefusedError } from "./fal.js";
+import { createFalClient, FAL_IMAGE_ENDPOINT, FalContentRefusedError, FalKeyRefusedError } from "./fal.js";
 
 describe("fal.ai Nano Banana 3 adapter", () => {
   it("asks for a 4:5 image at 2K with minimal thinking, the product photo as image 1, and reads the cost", async () => {
@@ -39,11 +39,23 @@ describe("fal.ai Nano Banana 3 adapter", () => {
     expect([unsized.width, unsized.height]).toEqual([1817, 2272]);
   });
 
-  it("turns a refused key into FalKeyRefusedError and a missing image into an error", async () => {
+  it("turns a refused key, a refused prompt and a missing image into errors", async () => {
     const refused = (async () => new Response("no", { status: 401 })) as unknown as typeof fetch;
     await expect(
       createFalClient(refused).renderFourByFive("bad", { prompt: "p", systemPrompt: "s", stage: "draft", productImage: "data:image/png;base64,AA" }),
     ).rejects.toBeInstanceOf(FalKeyRefusedError);
+    // fal.ai's own 422 answer to a prompt its content check refused (a11-dev, 13-12-2026).
+    const moderated = (async () =>
+      new Response(JSON.stringify({ detail: [{ loc: ["body"], type: "content_policy_violation", categories: ["model_moderated"] }] }), {
+        status: 422,
+      })) as unknown as typeof fetch;
+    await expect(
+      createFalClient(moderated).renderFourByFive("k", { prompt: "p", systemPrompt: "s", stage: "draft", productImage: "data:image/png;base64,AA" }),
+    ).rejects.toBeInstanceOf(FalContentRefusedError);
+    const invalid = (async () => new Response(JSON.stringify({ detail: [{ type: "value_error" }] }), { status: 422 })) as unknown as typeof fetch;
+    await expect(
+      createFalClient(invalid).renderFourByFive("k", { prompt: "p", systemPrompt: "s", stage: "draft", productImage: "data:image/png;base64,AA" }),
+    ).rejects.toThrow("fal.ai render failed with HTTP 422");
     const empty = (async () => new Response(JSON.stringify({ images: [] }), { status: 200 })) as unknown as typeof fetch;
     await expect(
       createFalClient(empty).renderFourByFive("k", { prompt: "p", systemPrompt: "s", stage: "draft", productImage: "data:image/png;base64,AA" }),

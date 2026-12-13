@@ -22,6 +22,18 @@ export interface FalClient {
   renderFourByFive(apiKey: string, req: FalRenderRequest): Promise<FalRenderResult>;
 }
 
+/**
+ * The image model's content check refused the request (HTTP 422, content_policy_violation). fal names only the body,
+ * so it may be the prompt's words or the product photo; on a11-dev it was words ("a dropper bottle on a block of ice"
+ * and the old room line, 13-12-2026). fal may still bill a refusal if GPU work had started.
+ */
+export class FalContentRefusedError extends Error {
+  constructor() {
+    super("fal.ai's content check refused the render (HTTP 422, content_policy_violation)");
+    this.name = "FalContentRefusedError";
+  }
+}
+
 /** fal.ai refused the workspace's own key. That is for the workspace to put right, not a fault of Papa. */
 export class FalKeyRefusedError extends Error {
   constructor(status: number) {
@@ -64,6 +76,9 @@ export function createFalClient(fetchImpl: typeof fetch = fetch): FalClient {
         });
         if (res.status === 401 || res.status === 403) throw new FalKeyRefusedError(res.status);
         if (!res.ok) {
+          // fal names a refused prompt in the 422 body; any other failure keeps its status only.
+          const detail = res.status === 422 ? await res.text().catch(() => "") : "";
+          if (detail.includes("content_policy_violation")) throw new FalContentRefusedError();
           throw new Error(`fal.ai render failed with HTTP ${res.status}`);
         }
         const data = (await res.json()) as {

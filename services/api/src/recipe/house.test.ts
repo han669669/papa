@@ -37,7 +37,7 @@ describe("house recipe prompts", () => {
     expect(p).not.toContain("The front label reads");
     expect(p).toContain("Scene: The bar stands on a desk. A seamless warm cream sweep");
     expect(p).not.toContain("Lunch, sorted.");
-    expect(p).toContain("from 15% to 42% of the height");
+    expect(p).toContain("down to 42% of the height, as plain, even, empty backdrop");
     expect(p).toContain("sits below 45% of the height");
     expect(p).toContain("No other objects. No hands.");
     expect(p).toContain("clean cut faces, no crumbs anywhere");
@@ -60,9 +60,25 @@ describe("house recipe prompts", () => {
     expect(p).toContain("Concept: The bar stands on a desk beside one open wrapper.");
     expect(p).toContain("Scale and the extras are free");
     expect(p).toContain("No human faces.");
-    expect(p).not.toContain("15% to 42%");
+    expect(p).not.toContain("down to 42% of the height");
+    expect(p).toContain("plain, empty strip of backdrop along the top edge");
     expect(p.endsWith(RENDER_SUFFIX_WILD)).toBe(true);
     expect(p).not.toContain("keeps its real size");
+  });
+});
+
+describe("render prompts and Nano Banana 3's content check", () => {
+  // fal.ai answered HTTP 422 content_policy_violation to every a11-dev render while the prompt asked for room for
+  // "a logo added later" or "words added later" beside the system prompt's "copy every printed word exactly" (13-12-2026).
+  it("never tells the model that words, a logo or a watermark come later", () => {
+    for (const treatment of ["headline", "wild"] as const) {
+      const p = draft(treatment === "wild" ? { treatment, copy: [] } : { treatment });
+      for (const text of [p, RENDER_SYSTEM_PROMPT]) {
+        // "logos" in the system prompt's ban was refused too (13-12-2026); neither it nor any hint that a logo or words come afterwards may return.
+        expect(text).not.toMatch(/\blater\b|afterwards|added after|watermark|for (a|the) logo|for (the )?words|logo (is|goes|comes|will)/i);
+      }
+    }
+    expect(RENDER_SYSTEM_PROMPT).not.toMatch(/\blogos?\b/i);
   });
 });
 
