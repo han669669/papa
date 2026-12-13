@@ -1944,10 +1944,10 @@ try {
     expect(brief.status === 201, `brief -> ${brief.status}`);
     const [turnedDown, ...others] = brief.json.drafts;
     expect(others.length > 0, `the brief has ${brief.json.drafts.length} drafts`);
-    const no = await post(`/creatives/${turnedDown.id}/approval`, { approvalState: "rejected", note: "E2E: looks AI-made." });
+    const no = await post(`/creatives/${turnedDown.id}/approval`, { approvalState: "rejected", note: "E2E: looks AI-made.", rejectKinds: ["ai_look"] });
     expect(no.status === 200 && no.json.creative?.approvalState === "rejected", `reject -> ${no.status}`);
     const listed = (await get(`/creatives?batchId=${brief.json.batch.id}`)).json.creatives.find((c) => c.id === turnedDown.id);
-    expect(listed?.approvalState === "rejected" && listed.approvalNote === "E2E: looks AI-made.", "the list does not say rejected with its reason");
+    expect(listed?.approvalState === "rejected" && listed.approvalNote === "E2E: looks AI-made." && listed.rejectKinds?.[0] === "ai_look", "the list does not say rejected with its reason and its chip");
     const share = await post("/shares", { batchId: brief.json.batch.id, label: "E2E rejected draft", canApprove: false });
     expect(share.status === 201, `share -> ${share.status}`);
     try {

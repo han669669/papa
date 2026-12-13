@@ -1,4 +1,4 @@
-import type { ApprovalState, CampaignStatus, ChangeCategory, ChangePoint, ChangeRequestStatus, Look, ProductionState, QaStatus, TargetMarket, Treatment } from "@papa/domain";
+import type { ApprovalState, CampaignStatus, ChangeCategory, ChangePoint, ChangeRequestStatus, Look, ProductionState, QaStatus, RejectKind, TargetMarket, Treatment } from "@papa/domain";
 import type { BrandRoom, BriefRoom, ChangePreview, HousePlan, PlanState, PlanTarget } from "./plan-summary.js";
 
 /** What a refinement round leaves on an ad, and for a final, the draft and the round it was made from. */
@@ -555,8 +555,16 @@ export class PapaApiClient {
 
   listProducts(orgId: string) {
     return this.request<{
-      products: Array<{ id: string; brandId: string; name: string; productUrl?: string | null }>;
+      products: Array<{ id: string; brandId: string; name: string; productUrl?: string | null; labelText?: string | null }>;
     }>(`/v1/orgs/${orgId}/products`);
+  }
+
+  /** Saves the words on the product's front label, line by line; null clears them. */
+  updateProductLabel(orgId: string, productId: string, labelText: string | null) {
+    return this.request<{ product: { id: string; labelText: string | null } }>(`/v1/orgs/${orgId}/products/${productId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ labelText }),
+    });
   }
 
   createProduct(orgId: string, brandId: string, name: string, slug: string) {
@@ -622,6 +630,7 @@ export class PapaApiClient {
         qaStatus: QaStatus;
         approvalState: ApprovalState;
         approvalNote?: string | null;
+        rejectKinds?: string[];
       } & RefinedCreative>;
     }>(`/v1/orgs/${orgId}/creatives`);
   }
@@ -679,9 +688,9 @@ export class PapaApiClient {
   setApproval(
     orgId: string,
     creativeId: string,
-    approvalState: "approved" | "changes_requested" | "rejected",
+    approvalState: "approved" | "changes_requested" | "rejected" | "pending",
     reviewedMediaKey?: string,
-    ask?: { note?: string; changes?: ChangePoint[] },
+    ask?: { note?: string; changes?: ChangePoint[]; rejectKinds?: RejectKind[] },
   ) {
     return this.request<{
       creative: {
@@ -690,6 +699,7 @@ export class PapaApiClient {
         qaStatus: QaStatus;
         approvalState: ApprovalState;
         approvalNote?: string | null;
+        rejectKinds?: string[];
       };
     }>(`/v1/orgs/${orgId}/creatives/${creativeId}/approval`, {
       method: "POST",

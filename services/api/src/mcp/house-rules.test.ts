@@ -53,15 +53,16 @@ describe("house rules", () => {
     for (const part of ["HEX colours", "by thirds", "with its top below 45% of the height", "named as the only light", "where its shadow falls", "the lens and the camera height", "a short avoid list", "Never ask for a masked patch on the product"]) {
       expect(rules).toContain(part);
     }
+    expect(rules).toContain("3 to 5 plain sentences");
     expect(rules).not.toContain("in one or two plain sentences");
   });
 
   it("carries the owner's trial scene rules, marked as a trial", () => {
     const { rules } = houseRules("critic");
-    expect(rules).toContain("Trial rule (owner, 12-12-2026), until the owner sets the permanent rule");
-    expect(rules).toContain("no invented props");
-    expect(rules).toContain("no staging that is too clean");
-    expect(rules).toContain("one real light effect that a camera would catch");
+    const trial = "Trial rule (owner, 12-12-2026), until the owner sets the permanent rule after the first full Nano Banana 3 run: ";
+    for (const rule of ["no invented props", "no staging that is too clean", "each scene has one real light effect that a camera would catch"]) {
+      expect(rules).toContain(trial + rule);
+    }
   });
 
   it("names only tools the Papa MCP server has", () => {
