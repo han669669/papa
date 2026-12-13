@@ -393,7 +393,9 @@ const ACTIVITY_LABELS: Record<string, string> = {
   "billing.house_plan_removed": "Free plan taken away by Papa.",
 };
 
-function activityLabel(action: string): string {
+function activityLabel({ action, outcome }: AuditItem): string {
+  if (outcome === "failed" && action === "export.create") return "Export failed";
+  if (outcome === "failed" && action === "export.download") return "Download link failed";
   const label = ACTIVITY_LABELS[action] ?? action.replace(/[._]/g, " ");
   return label.charAt(0).toUpperCase() + label.slice(1);
 }
@@ -2434,7 +2436,7 @@ export function App() {
                 <li key={ev.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
                   <div className="min-w-0 [overflow-wrap:anywhere]">
                     <p className="font-medium text-foreground">
-                      {ev.via ? (ev.outcome === "approved" ? "Client approved" : "Client asked for changes") : activityLabel(ev.action)}
+                      {ev.via ? (ev.outcome === "approved" ? "Client approved" : "Client asked for changes") : activityLabel(ev)}
                     </p>
                     {actor && <p>{actor}</p>}
                     <p dir="auto" className="text-muted-foreground first-letter:uppercase">

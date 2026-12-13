@@ -1059,7 +1059,7 @@ export async function handleMcpMessage(
       if (parsed.data.scope === "batch_pack" && !parsed.data.batchId) {
         return toolError(id, "invalid_arguments", "batchId is required for scope 'batch_pack'.");
       }
-      const made = await createExport(production, ctx.orgId, ctx.actorSub, parsed.data, AGENT_LINK_SECONDS);
+      const made = await createExport(production, ctx.orgId, { actorSub: ctx.actorSub, via: "ai_app" }, parsed.data, AGENT_LINK_SECONDS);
       return made.ok ? textResult(id, { export: made.export, downloadUrl: made.downloadUrl }) : failed(made);
     }
     if (name === "research_search") {
