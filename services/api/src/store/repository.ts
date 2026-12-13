@@ -308,6 +308,11 @@ export interface InviteRecord {
 
 export type MemberChange = MembershipRecord | "last_owner" | "forbidden" | null;
 
+export function eligibleForOwnership(target: { userSub: string; role: string; status: string }, actorSub: string) {
+  return target.userSub !== actorSub && target.status === "active"
+    && (target.role === "member" || target.role === "admin" || target.role === "owner");
+}
+
 /** Both rows must come from the active workspace, including at the point of reset. */
 export function mayResetMemberMfa(
   actor: { userSub: string; role: string; status: string } | null | undefined,
@@ -1285,6 +1290,8 @@ export interface PapaStore {
   listMembers(orgId: string): Promise<MembershipRecord[]>;
   /** Returns the workspace name, or null for a missing or closed workspace or an ineligible caller or target. */
   resetMemberMfa(orgId: string, actorSub: string, targetSub: string, reset: () => Promise<void>): Promise<string | null>;
+  /** Returns the workspace name after committing both roles and the Activity entry. */
+  transferOwnership(orgId: string, actorSub: string, targetSub: string): Promise<string | null>;
   /** Look up the active team at delivery time, after a client decision commits. */
   getReviewMailTeam(orgId: string): Promise<ReviewMailTeam | null>;
   /** Refuses with "last_owner" when the change would leave the workspace with no Owner. */
@@ -2577,6 +2584,21 @@ export class MemoryPapaStore implements PapaStore {
     });
   }
 
+  async transferOwnership(orgId: string, actorSub: string, targetSub: string) {
+    return this.underBillingLock(orgId, async () => {
+      const org = this.orgs.get(orgId);
+      const active = (sub: string) => this.memberships.find((m) => m.orgId === orgId && m.userSub === sub && m.status === "active");
+      const actor = active(actorSub);
+      const target = active(targetSub);
+      if (!org || this.closedOrgs.has(orgId) || actor?.role !== "owner" || !target || !eligibleForOwnership(target, actorSub)) return null;
+      const from = target.role;
+      target.role = "owner";
+      actor.role = "admin";
+      this.logAudit(orgId, "member.ownership_transferred", "member", targetSub, "ok", { actorSub, from });
+      return org.name;
+    });
+  }
+
   private clearSignInData(sub: string) {
     this.recoveryCodes.delete(sub);
     this.inboxCodes.delete(sub);
@@ -2607,7 +2629,9 @@ export class MemoryPapaStore implements PapaStore {
       const target = this.memberships.find((m) => m.orgId === orgId && m.userSub === targetSub && m.status === "active");
       if (!target) return null;
       if (!this.mayChange(orgId, actorSub, target, role)) return "forbidden";
-      if (role !== "owner" && this.isLastOwner(orgId, target)) return "last_owner";
+      if (role === "owner") return "forbidden";
+      if (this.isLastOwner(orgId, target)) return "last_owner";
+      if (target.role === "owner") return "forbidden";
       const from = target.role;
       target.role = role;
       this.logAudit(orgId, "member.role", "member", targetSub, "ok", { actorSub, from, to: role });
@@ -5633,16 +5657,39 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
+  async transferOwnership(orgId: string, actorSub: string, targetSub: string) {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      // Lock the open workspace and its active Owners first, as for closure and account deletion.
+      const org = await this.orgForOwner(tx, orgId, actorSub, "active");
+      if (typeof org === "string") return null;
+      const [target] = await tx.select().from(orgMemberships)
+        .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.userSub, targetSub), eq(orgMemberships.status, "active")))
+        .for("update");
+      if (!target || !eligibleForOwnership(target, actorSub)) return null;
+      if (target.role !== "owner") {
+        await tx.update(orgMemberships).set({ role: "owner" }).where(eq(orgMemberships.id, target.id));
+      }
+      await tx.update(orgMemberships).set({ role: "admin" })
+        .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.userSub, actorSub)));
+      await insertAudit(tx, { orgId, action: "member.ownership_transferred", targetType: "member",
+        targetId: targetSub, outcome: "ok", metadata: { actorSub, from: target.role } });
+      return org.name;
+    });
+  }
+
   /** Changes one active member inside one transaction. The Owner rows are locked, so two changes cannot both remove the last Owner. */
   private async changeMember(
     orgId: string,
     actorSub: string,
     targetSub: string,
-    keepsOwner: boolean,
     change: { role?: AssignableRole; status?: string },
     audit: (target: { role: string }) => { action: string; metadata: Record<string, unknown> },
   ): Promise<MemberChange> {
     return withTenantTx(this.db, orgId, async (tx) => {
+      // Count Owners only after any concurrent transfer has committed.
+      const [org] = await tx.select({ status: organisations.status }).from(organisations)
+        .where(eq(organisations.id, orgId)).for("update");
+      if (org?.status !== "active") return "forbidden";
       const owners = await tx
         .select({ userSub: orgMemberships.userSub })
         .from(orgMemberships)
@@ -5670,7 +5717,9 @@ export class PgPapaStore implements PapaStore {
           (canManageRole(actor.role as OrgRole, target.role as OrgRole) &&
             (!change.role || canManageRole(actor.role as OrgRole, change.role))));
       if (!allowed) return "forbidden";
-      if (!keepsOwner && target.role === "owner" && owners.length === 1) return "last_owner";
+      if (change.role === "owner") return "forbidden";
+      if (target.role === "owner" && owners.length === 1) return "last_owner";
+      if (change.role && target.role === "owner") return "forbidden";
       const [row] = await tx
         .update(orgMemberships)
         .set(change.status === "removed" ? { ...change, removedAt: new Date() } : change)
@@ -5687,14 +5736,14 @@ export class PgPapaStore implements PapaStore {
   }
 
   async setMemberRole(orgId: string, actorSub: string, targetSub: string, role: AssignableRole): Promise<MemberChange> {
-    return this.changeMember(orgId, actorSub, targetSub, role === "owner", { role }, (target) => ({
+    return this.changeMember(orgId, actorSub, targetSub, { role }, (target) => ({
       action: "member.role",
       metadata: { actorSub, from: target.role, to: role },
     }));
   }
 
   async removeMember(orgId: string, actorSub: string, targetSub: string): Promise<MemberChange> {
-    return this.changeMember(orgId, actorSub, targetSub, false, { status: "removed" }, (target) => ({
+    return this.changeMember(orgId, actorSub, targetSub, { status: "removed" }, (target) => ({
       action: "member.remove",
       metadata: { actorSub, role: target.role },
     }));

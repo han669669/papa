@@ -48,6 +48,7 @@ import { activityItem, activityActor, localActivityItem, memberName, type AuditI
 import { Dropdown } from "@/components/Dropdown";
 import { BrandAdRules } from "@/components/BrandAdRules";
 import { ResetSignInApp } from "@/components/ResetSignInApp";
+import { TransferOwnership } from "@/components/TransferOwnership";
 import { CopyReview, IdeaCopy, type IdeaWords } from "@/components/IdeaCopy";
 import { Badge } from "@/components/ui/badge";
 import { Banner, BannerDescription, BannerTitle } from "@/components/ui/banner";
@@ -229,7 +230,7 @@ function canManage(yours: string, theirs: ListedRole): boolean {
 /** Says why a change to people or invites was refused, from the API's error code. */
 function memberNote(err: unknown, fallback: string): string {
   const code = err instanceof ApiRequestError ? err.code : undefined;
-  if (code === "last_owner") return "A workspace needs one Owner. Make another person an Owner first.";
+  if (code === "last_owner") return "A workspace needs one Owner. In People, choose Transfer ownership first.";
   if (code === "email_mismatch") return "This invite is for another email address. Sign out, then sign in with that address.";
   if (code === "email_unverified") return "Confirm your email address, then sign in again.";
   if (code === "already_member") return "You are in this workspace already.";
@@ -373,6 +374,7 @@ const ACTIVITY_LABELS: Record<string, string> = {
   "invite.revoke": "Invite switched off",
   "invite.accept": "Person joined",
   "member.role": "Role changed",
+  "member.ownership_transferred": "Ownership transferred",
   "mfa.recovery_codes_made": "Recovery codes made",
   "mfa.recovery_code_used": "Recovery code used",
   "mfa.app_off_by_link": "Authenticator app switched off by email link",
@@ -1098,10 +1100,11 @@ export function App() {
   function auditTargetName(ev: AuditItem): string {
     if (!ev.targetId) return ev.target;
     const id = ev.targetId;
-    if (ev.action === "mfa.owner_reset") {
+    if (ev.action === "mfa.owner_reset" || ev.action === "member.ownership_transferred") {
       const person = members.find((m) => m.userSub === id);
-      if (person?.isYou) return "For you";
-      return person ? `For ${memberName(person.email)}` : `For member ${id.slice(0, 8)}`;
+      const prefix = ev.action === "mfa.owner_reset" ? "For" : "To";
+      if (person?.isYou) return `${prefix} you`;
+      return person ? `${prefix} ${memberName(person.email)}` : `${prefix} member ${id.slice(0, 8)}`;
     }
     return (
       shares.find((x) => x.id === id)?.label ??
@@ -4773,21 +4776,22 @@ export function App() {
                       {m.isYou && <span className="font-normal text-muted-foreground"> (you)</span>}
                     </p>
                     <div className="flex max-w-full flex-wrap items-center gap-1.5">
-                      {canManage(yourRole, m.role) ? (
+                      {m.role !== "owner" && canManage(yourRole, m.role) ? (
                         <Dropdown
                           ariaLabel={`Role of ${memberName(m.email)}`}
+                          showFullOptions
                           value={m.role}
                           onChange={(v) => void handleSetRole(m.userSub, v as MemberRole)}
                           options={[
                             ...(m.role === "client_reviewer"
                               ? [{ value: "client_reviewer", label: ROLE_LABELS.client_reviewer, disabled: true }]
                               : []),
-                            ...(["member", "admin", "owner"] as const)
+                            ...(["member", "admin"] as const)
                               .filter((r) => canManage(yourRole, r))
                               .map((r) => ({ value: r, label: ROLE_LABELS[r] })),
                           ]}
                           className="w-36 shrink-0 sm:w-40"
-                          triggerClassName="rounded-full"
+                          triggerClassName="h-11 rounded-full"
                         />
                       ) : (
                         <span className="px-1 text-[13px] text-muted-foreground">{ROLE_LABELS[m.role]}</span>
@@ -4806,6 +4810,7 @@ export function App() {
                           variant="destructive"
                           size="compact"
                           onClick={() => void handleRemoveMember(m.userSub, m.isYou)}
+                          className="min-h-11"
                         >
                           {m.isYou ? "Leave" : "Remove"}
                         </Button>
@@ -4847,6 +4852,16 @@ export function App() {
                   </div>
                 ))}
               </div>
+              {yourRole === "owner" && liveConfig && accessToken && activeOrgId && (
+                <TransferOwnership
+                  key={activeOrgId}
+                  api={new PapaApiClient(liveConfig.apiUrl, accessToken)}
+                  orgId={activeOrgId}
+                  workspace={workspaces.find((o) => o.id === activeOrgId)?.name ?? activeOrgSlug}
+                  members={members}
+                  onDone={() => reloadWorkspace(authSessionRef, activeOrgId)}
+                />
+              )}
             </div>
             {liveConfig && accessToken && activeOrgId && mayEditItems && (
               <RecentlyDeleted

@@ -100,6 +100,8 @@ export function createSesReviewMailer(options: { region: string; fromAddress: st
 
 /** Mail about a person's authenticator app. `link` is the "This was not me" link. */
 export type MfaMail =
+  | { kind: "transfer_code"; to: string; code: string; targetEmail: string; workspaceName: string }
+  | { kind: "ownership_transferred"; to: string; workspaceName: string; role: "owner" | "admin" }
   | { kind: "delete_account"; to: string; code: string }
   | { kind: "owner_reset_code"; to: string; code: string; targetEmail: string }
   | { kind: "owner_reset"; to: string; ownerEmail: string; workspaceName: string }
@@ -112,6 +114,21 @@ export type MfaMail =
 export type MfaMailer = (mail: MfaMail) => Promise<boolean>;
 
 export function renderMfaMail(mail: MfaMail): { subject: string; text: string; html: string } {
+  if (mail.kind === "transfer_code" || mail.kind === "ownership_transferred") {
+    const name = oneLine(mail.workspaceName);
+    const subject = mail.kind === "transfer_code" ? "Confirm a transfer of ownership on Papa." : "Workspace ownership changed on Papa.";
+    const lines = mail.kind === "transfer_code"
+      ? [
+          `Your Papa. code is ${mail.code}. It works for 10 minutes. Never share it.`,
+          `Use it only to hand over “${name}” to ${oneLine(mail.targetEmail, 320)}. You will become an Admin.`,
+          "If you did not ask for this, change your password now.",
+        ]
+      : [
+          `Ownership of “${name}” has changed. You are now an ${mail.role === "owner" ? "Owner" : "Admin"}.`,
+          "Check People in Settings. If you did not expect this, contact han@heypapa.pro straight away.",
+        ];
+    return { subject, text: lines.join("\n\n"), html: lines.map((line) => `<p>${escapeHtml(line)}</p>`).join("") };
+  }
   if (mail.kind === "owner_reset_code" || mail.kind === "owner_reset") {
     const subject = mail.kind === "owner_reset_code" ? "Confirm a sign-in app reset on Papa." : "An Owner reset your sign-in app on Papa.";
     const lines = mail.kind === "owner_reset_code"

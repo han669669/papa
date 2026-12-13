@@ -126,11 +126,13 @@ describe("Owner sign-in app reset", () => {
     const proof = await f.requestCode();
     const consume = f.store.useMfaInboxCode.bind(f.store);
     vi.spyOn(f.store, "useMfaInboxCode").mockImplementationOnce(async (sub, hash) => {
-      await f.store.setMemberRole(f.org.id, "second", person, "member");
+      if (person === "owner") await f.store.transferOwnership(f.org.id, "owner", "staff");
+      else await f.store.setMemberRole(f.org.id, "second", person, "member");
       return consume(sub, hash);
     });
     expect((await f.call("admin", proof)).status).toBe(403);
-    await f.store.setMemberRole(f.org.id, "second", person, person === "owner" ? "owner" : "admin");
+    if (person === "owner") await f.store.transferOwnership(f.org.id, "staff", "owner");
+    else await f.store.setMemberRole(f.org.id, "second", person, "admin");
     expect((await f.call("admin", proof)).status).toBe(403);
     await f.store.closeOrg(f.org.id, "owner", f.org.slug);
     expect((await f.call("second", { action: "send_code" })).status).toBe(403);

@@ -6,7 +6,7 @@ import type { PapaDb } from "../db/rls.js";
 import { createTestEnvelopeVault } from "../security/kms-vault.js";
 import { AccountDeletedError, PgPapaStore } from "../store/repository.js";
 
-it("updates only the signed-in person's memberships and commits all removals or none under RLS", async () => {
+async function withStore(test: (store: PgPapaStore, pg: PGlite) => Promise<void>) {
   const pg = new PGlite();
   try {
     const db = new URL("../db/", import.meta.url);
@@ -19,6 +19,14 @@ it("updates only the signed-in person's memberships and commits all removals or 
     await pg.exec(read("migrations/0039_account_deletions.sql"));
     await pg.exec("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO papa_app; SET ROLE papa_app");
     const store = new PgPapaStore(drizzle(pg) as unknown as PapaDb, createTestEnvelopeVault());
+    await test(store, pg);
+  } finally {
+    await pg.close();
+  }
+}
+
+it("updates only the signed-in person's memberships and commits all removals or none under RLS", () =>
+  withStore(async (store, pg) => {
     const shared = await store.createOrg("other", "other@example.test", { name: "Tea", slug: "tea" });
     const mine = await store.createOrg("me", "old@example.test", { name: "Coffee", slug: "coffee" });
     const invite = await store.createInvite(shared.id, "other", { email: "old@example.test", role: "member" });
@@ -80,7 +88,44 @@ it("updates only the signed-in person's memberships and commits all removals or 
     await pg.exec("RESET ROLE");
     expect((await pg.query("SELECT * FROM account_deletions")).rows).toEqual([]);
     expect((await pg.query("SELECT * FROM mfa_inbox_codes")).rows).toEqual([]);
-  } finally {
-    await pg.close();
-  }
-}, 30_000);
+  }), 30_000);
+
+it("commits ownership and Activity together under RLS and serialises competing handovers", () =>
+  withStore(async (store, pg) => {
+    const org = await store.createOrg("old", "old@example.test", { name: "Tea", slug: "tea" });
+    const other = await store.createOrg("old", "old@example.test", { name: "Coffee", slug: "coffee" });
+    for (const sub of ["a", "b"]) {
+      const email = `${sub}@example.test`;
+      const invite = await store.createInvite(org.id, "old", { email, role: sub === "a" ? "member" : "admin" });
+      if (!invite || typeof invite === "string") throw new Error("Missing invite");
+      await store.acceptInvite(invite.rawToken, sub, email);
+    }
+    const role = async (sub: string) => (await store.getMembership(org.id, sub))?.role;
+    const events = async () => (await store.listAuditEvents(org.id)).filter((e) => e.action === "member.ownership_transferred");
+    expect(await store.transferOwnership(other.id, "old", "a")).toBeNull();
+    expect(await store.transferOwnership(org.id, "a", "old")).toBeNull();
+    expect(await store.transferOwnership(org.id, "old", "old")).toBeNull();
+    expect(await store.setMemberRole(org.id, "old", "b", "owner")).toBe("forbidden");
+    expect(await store.setMemberRole(org.id, "old", "old", "admin")).toBe("last_owner");
+    await pg.exec("RESET ROLE; REVOKE INSERT ON audit_events FROM papa_app; SET ROLE papa_app");
+    await expect(store.transferOwnership(org.id, "old", "a")).rejects.toMatchObject({
+      code: "42501", message: "permission denied for table audit_events",
+    });
+    expect(await role("old")).toBe("owner");
+    expect(await role("a")).toBe("member");
+    expect(await events()).toEqual([]);
+    await pg.exec("RESET ROLE; GRANT INSERT ON audit_events TO papa_app; SET ROLE papa_app");
+    const results = await Promise.all(["a", "b"].map((sub) => store.transferOwnership(org.id, "old", sub)));
+    expect(results.filter(Boolean)).toEqual(["Tea"]);
+    const winner = results[0] ? "a" : "b";
+    expect(await role("old")).toBe("admin");
+    expect(await role(winner)).toBe("owner");
+    expect(await events()).toEqual([expect.objectContaining({ targetId: winner, metadata: { actorSub: "old", from: winner === "a" ? "member" : "admin" } })]);
+    expect(await store.removeMember(org.id, winner, winner)).toBe("last_owner");
+    expect(await store.beginAccountDeletion(winner)).toBe(false);
+    expect((await store.getMembership(other.id, "old"))?.role).toBe("owner");
+    expect((await store.closeOrg(org.id, winner, org.slug)).ok).toBe(true);
+    expect(await store.transferOwnership(org.id, winner, "old")).toBeNull();
+    expect(await events()).toHaveLength(1);
+    expect((await pg.query("SELECT * FROM org_memberships")).rows).toEqual([]);
+  }), 30_000);

@@ -1001,6 +1001,18 @@ export class PapaApiClient {
     return result;
   }
 
+  requestTransferCode(orgId: string, targetUserSub: string) {
+    return this.request<{ sent: true }>(`/v1/orgs/${orgId}/transfer-ownership`, {
+      method: "POST", body: JSON.stringify({ action: "send_code", targetUserSub }),
+    });
+  }
+
+  transferOwnership(orgId: string, targetUserSub: string, code: string, confirmation: string) {
+    return this.request<{ ok: true; emailsSent: boolean }>(`/v1/orgs/${orgId}/transfer-ownership`, {
+      method: "POST", body: JSON.stringify({ action: "transfer", targetUserSub, code, confirmation }),
+    });
+  }
+
   requestResetCode(orgId: string, userSub: string) {
     return this.request<{ sent: true }>(`/v1/orgs/${orgId}/members/${encodeURIComponent(userSub)}/reset-mfa`, {
       method: "POST", body: JSON.stringify({ action: "send_code" }),
