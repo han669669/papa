@@ -14,7 +14,7 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 **Today.** `a11-dev` runs merged work. Production has no stack, customers or live Stripe keys. Purchases use the sandbox only.
 
-1. Finish Hand-over, Activity and export checks, then the remaining steps in Next 2 to 7. Every promise needs a Yes with proof or a corrected site claim. Settle outstanding owner decisions.
+1. Finish Hand-over, export and client email checks, then the remaining steps in Next 2 to 7. Every promise needs a Yes with proof or a corrected site claim. Settle outstanding owner decisions.
 2. Finish the access reset and Privacy change below. Complete Next 8 and 9. Prove a backup restore and an alarm from a real fault.
 3. Run the full live test with images on the exact release commit. Production starts empty. Remove test workspaces on `a11-dev` only with Han's approval at that point.
 4. **Get Han's approval for each launch step.** Deploy `PapaProdStack` manually per `docs/deploy.md`. Keep `signUpOpen: false`. Check the bot challenge on both the form and direct sign-up.
@@ -30,7 +30,7 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 3. Run The Ordinary Niacinamide 10% + Zinc 1% under the full method. Save the front label with `product_update`. Research buyers, generate 24 ideas and use a fresh critic. Show the label lines with the copy. Correct misreads and wait for Han's approval before rendering. Check every word at full size and 4x before his Studio review.
 4. Pause for his verdict. Then run Twinings English Breakfast (80 tea bags). Check the flat box face as well as the print.
 5. Check all remaining claims, especially Partly and Not checked, and the full journey including client review. Use all five widths and three engines in `AGENTS.md` section 3. Han sets the order of fixes.
-6. Send Han a short plan for the key link in Next 2 before building it.
+6. Before the key link in Next 2, compare a web change with one from a connected app in Activity on dev. Check the name stays after disconnection. Send Han a short plan before building the link.
 7. Check Studio, Share and Reject on dev (PRs #163, #164, #181, #183). Move verified items to Done.
 8. Logo placement is a hard requirement (PR #192). See Done.
 9. Headline style per idea is live (PR #194). See Done.
@@ -39,8 +39,7 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 | Work | On a11-dev | Still to prove or do |
 |---|---|---|
-| Activity names the AI app (Next 1) | In review, not live. For writes, export links and research requests made through MCP, Activity shows the verified app beside the person. Web actions show the person alone. Settings can load older entries in groups of 50. Studio shows the latest five. | Check on dev before the key link. Compare a web change with one from a connected app. Check the name stays after disconnection. |
-| Export uploads (Next 4) | In review, not live. Activity records one result for the upload and first link together. Only completed exports appear in history. A failed request for a fresh link leaves the file available. | Check a workspace download and a ZIP on dev. Compare the person and app on web and MCP requests. |
+| Export uploads (Next 4) | PR #197 merged and deployed to a11-dev. The live test with images is running. Activity records one result for the upload and first link together. Only completed exports appear in history. A failed request for a fresh link leaves the file available. | Check a workspace download and a ZIP on dev. Compare the person and app on web and MCP requests. |
 | Client review emails (Next 5) | In review, not live. After a client approves an ad or asks for changes, the API queues a separate Lambda invocation. It emails each active Owner, Admin and Member once per address. Mail failures leave the decision saved. | Check both emails on dev. Look for `review_mail_failed` in the API logs. |
 | Stripe billing, plans and brand limits | Steps 1 to 10 live. Checkout and plans (#124 to #131), access and limits (#133 to #142, #190), retention and mail (#144 to #156), sign-up and house plan (#188, #189, #191). | Live Stripe and opening paid plans need separate approval. See the launch map. |
 | Engine port | Both engines use Nano Banana 3. Steps 1 to 6 (#173, #176 to #180, #182), prompt and failure fixes (#184, #185). Contract in `docs/plans/2026-12-05-engine-port.md` section 8. | One real draft passed on 13-12-2026. Its label read correctly by eye. Shape and saved-label checks were unavailable. Prove OCR, brand font and the full method on both products. |
@@ -84,6 +83,7 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 ## Done and live on a11-dev
 
+- Activity names the AI app (Next 1). PR #196, 14-12-2026, 65 of 65 without images; AgentMail: 14 real mail, 0 database. For writes, export links and research requests made through MCP, Activity shows the verified app beside the person. Web actions show the person alone. Settings can load older entries in groups of 50. Studio shows the latest five.
 - Each idea can set the headline case, subline case and an optional accent word in the saved brand accent colour. PR #194, 14-12-2026, 76 of 76 with images (AgentMail: 14 real mail, 0 database). No checks skipped.
 - Workspaces, encrypted keys, brands, products, facts, photos and campaigns. Parallel research, fal.ai drafts, checks, refinement, finals and PNG, JPEG and ZIP downloads. The web app and MCP share the production workflow.
 - Sign-in, People, invites, AI approval, Activity, deletion and recovery. Client links support view, approval and changes. Client review was checked without an account at 390px on 13-12-2026, including revocation (ledger row 8).
