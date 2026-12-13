@@ -2278,6 +2278,7 @@ export class MemoryPapaStore implements PapaStore {
     if (creative) {
       creative.mediaKey = mediaKey;
       creative.productionState = "review_ready";
+      creative.failureReason = null;
       creative.approvalState = "pending";
       creative.approvalNote = null;
       creative.rejectKinds = [];
@@ -5084,6 +5085,7 @@ export class PgPapaStore implements PapaStore {
         .set({
           mediaKey,
           productionState: "review_ready",
+          failureReason: null,
           approvalState: "pending",
           approvalNote: null,
           rejectKinds: [],
