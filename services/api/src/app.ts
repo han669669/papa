@@ -113,11 +113,6 @@ export function tokenIsForConnector(token: VerifiedToken, connectorUrl: string):
   return scopes.includes(WORKSPACE_SCOPE) || scopes.includes(`${connectorUrl}/org`);
 }
 export type TokenVerifier = (token: string) => Promise<VerifiedToken | null>;
-type AuthorisedGrant = { orgId: string; grantId: string; scopeMode: string; role?: OrgRole };
-export type OrgGrantAuthorizer = (
-  claims: VerifiedToken,
-  requestedOrgId?: string,
-) => Promise<AuthorisedGrant | null>;
 
 export interface ExportStorage {
   writeArtifact(key: string, body: Uint8Array, contentType: string): Promise<void>;
@@ -142,7 +137,6 @@ export interface AppConfig {
   cognitoDomainUrl?: string;
   /** Returns the verified email of the token holder, lower case, or null. */
   resolveVerifiedEmail?: (accessToken: string) => Promise<string | null>;
-  authorizeOrgGrant?: OrgGrantAuthorizer;
   /**
    * Says whether a person has a second sign-in step on. With it, an Owner or Admin without one is refused the
    * sensitive acts (a provider key, an AI app, people, the end of the workspace) and every call of an AI app. Without it (a local run with no user pool) nobody is asked.
@@ -254,15 +248,11 @@ async function requireRecoveryCodes(config: AppConfig, userSub: string): Promise
   return true;
 }
 
-type WorkspaceGrant = AuthorisedGrant & { name: string };
+type WorkspaceGrant = { orgId: string; name: string; grantId: string; scopeMode: string; role: OrgRole };
 
 function buildGrantAuthorizer(config: AppConfig) {
   return async (claims: VerifiedToken, requestedOrgId?: string): Promise<WorkspaceGrant[]> => {
     if (!claims.clientId) return [];
-    if (config.authorizeOrgGrant) {
-      const grant = await config.authorizeOrgGrant(claims, requestedOrgId);
-      return grant && (!requestedOrgId || grant.orgId === requestedOrgId) ? [{ ...grant, name: grant.orgId }] : [];
-    }
     const store = config.store;
     if (!store) return [];
     // Only active memberships in open workspaces. Check this exact app again on every call.
@@ -275,7 +265,7 @@ function buildGrantAuthorizer(config: AppConfig) {
       grants.push({ orgId: org.id, name: org.name, role: org.role, grantId: grant.id, scopeMode });
     }
     // One sign-in covers the person. Discovery uses the same recovery check as a selected workspace.
-    if (config.hasMfa && grants.some((g) => g.role && roleRequiresMfa(g.role)) && (await config.hasMfa(claims.sub))) {
+    if (config.hasMfa && grants.some((g) => roleRequiresMfa(g.role)) && (await config.hasMfa(claims.sub))) {
       await requireRecoveryCodes(config, claims.sub);
     }
     return grants;

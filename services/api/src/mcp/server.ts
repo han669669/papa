@@ -693,8 +693,8 @@ export function mcpTarget(body: unknown, header?: string) {
   const args = call ? req.params?.arguments : undefined;
   const choice = (args as { orgId?: unknown } | undefined)?.orgId;
   if (choice !== undefined && typeof choice !== "string") return null;
-  if (header !== undefined && choice !== undefined && header !== choice) return null;
-  const orgId = header ?? choice;
+  const orgId = (header ?? choice)?.toLowerCase();
+  if (choice !== undefined && choice.toLowerCase() !== orgId) return null;
   if (orgId !== undefined && !UUID_RE.test(orgId)) return null;
   const discovery = call && req.params?.name === "workspaces_list";
   return { orgId, discovery, workspaceCall: call && !discovery };
@@ -832,7 +832,9 @@ export async function handleMcpMessage(
       return toolError(id, "invalid_arguments",
         `Choose a workspace. Pass its orgId on each call or set X-Papa-Org-Id. Connected workspaces: ${JSON.stringify(workspaces)}`);
     }
-    if (orgId !== undefined && orgId !== ctx?.orgId) return toolError(id, "forbidden", "This workspace is unavailable.");
+    if (orgId !== undefined && (typeof orgId !== "string" || orgId.toLowerCase() !== ctx?.orgId)) {
+      return toolError(id, "forbidden", "This workspace is unavailable.");
+    }
     if (name === "workspace_ping") {
       return textResult(id, { ok: true, server: SERVER_INFO.name, orgId: ctx?.orgId ?? null });
     }

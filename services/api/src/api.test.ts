@@ -3370,6 +3370,11 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     ];
     expect((await answer("workspaces_list")).data).toEqual({ workspaces: choices });
     expect((await answer("workspaces_list", {}, south.id)).data).toEqual({ workspaces: choices });
+    const upper = north.id.toUpperCase();
+    expect((await answer("workspace_ping", { orgId: upper })).data).toMatchObject({ orgId: north.id });
+    expect((await answer("workspace_ping", {}, upper)).data).toMatchObject({ orgId: north.id });
+    expect((await answer("workspace_ping", { orgId: upper }, north.id)).data).toMatchObject({ orgId: north.id });
+    expect((await call("workspace_ping", { orgId: upper }, south.id)).status).toBe(403);
     const brand = { name: "Coffee", slug: "coffee" };
     for (const refusal of [await answer("brands_list"), await answer("brand_create", brand)]) {
       expect(refusal.error?.code).toBe("invalid_arguments");

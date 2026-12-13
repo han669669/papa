@@ -30,7 +30,7 @@ export function ConnectApp(props: {
   const [app, setApp] = useState<string | null | undefined>(undefined);
   const [appTry, setAppTry] = useState(0);
   const [appFailed, setAppFailed] = useState(false);
-  const [orgs, setOrgs] = useState<Array<{ id: string; name: string; slug: string; role: string }>>([]);
+  const [orgs, setOrgs] = useState<Array<{ id: string; name: string; slug: string; role: string }> | null>(null);
   const [chosenOrgId, setChosenOrgId] = useState<string | null>(null);
   const [access, setAccess] = useState<Access>("owner_equivalent");
   const [busy, setBusy] = useState(false);
@@ -58,8 +58,12 @@ export function ConnectApp(props: {
     };
   }, [config, accessToken, orgId]);
 
-  // The workspace the app opened is the first choice. A person in several workspaces can pick another.
-  const org = orgs.find((o) => o.id === (chosenOrgId ?? orgId)) ?? null;
+  // Continue uses existing grants across workspaces. Only a new approval has a target.
+  const manageable = orgs?.filter((o) => o.role === "owner" || o.role === "admin") ?? [];
+  const approvalIds = new Set(manageable.map((o) => o.id));
+  const choices = workspaceChoices(orgs ?? []).filter((o) => approvalIds.has(o.id));
+  const firstChoice = choices[0];
+  const org = choices.find((o) => o.id === (chosenOrgId ?? orgId));
   const query = new URLSearchParams({ request }).toString();
   const leaveTo = (path: "continue" | "deny") => {
     props.onLeave();
@@ -81,8 +85,7 @@ export function ConnectApp(props: {
     }
   }
 
-  const canAllow = org?.role === "owner" || org?.role === "admin";
-  const workspacePicker = orgs.length > 1 && org && (
+  const workspacePicker = choices.length > 1 && org && (
     <div className="mt-6">
       <label htmlFor="connect-workspace" className="mb-1.5 block text-[13px] text-muted-foreground">
         Workspace
@@ -92,7 +95,7 @@ export function ConnectApp(props: {
         value={org.id}
         disabled={busy}
         onChange={setChosenOrgId}
-        options={workspaceChoices(orgs).map((o) => ({ value: o.id, label: o.name }))}
+        options={choices.map((o) => ({ value: o.id, label: o.name }))}
         showFullOptions
         triggerClassName="h-11"
       />
@@ -120,7 +123,7 @@ export function ConnectApp(props: {
                 Try again
               </Button>
             </>
-          ) : app === undefined || (accessToken && !org && !note) ? (
+          ) : app === undefined || (accessToken && !orgs && !note) ? (
             <p className="text-sm text-muted-foreground" role="status">
               One moment.
             </p>
@@ -149,13 +152,13 @@ export function ConnectApp(props: {
                 </Button>
               </div>
             </>
-          ) : !org ? (
+          ) : !orgs ? (
             <p role="alert" className="text-sm text-destructive">
               {note}
             </p>
-          ) : canAllow ? (
+          ) : org ? (
             <>
-              <h1 className="text-2xl font-semibold tracking-tight text-foreground">
+              <h1 className="text-2xl font-semibold tracking-tight text-foreground [overflow-wrap:anywhere]">
                 Let {app} work in {org.name}?
               </h1>
               <p className="mt-2 text-sm text-muted-foreground">You can disconnect it in Settings at any time.</p>
@@ -180,6 +183,11 @@ export function ConnectApp(props: {
                 <Button disabled={busy} onClick={() => void allow()}>
                   {busy ? "Connecting" : "Allow"}
                 </Button>
+                {choices.length < orgs.length && (
+                  <Button variant="ghost" disabled={busy} onClick={() => leaveTo("continue")}>
+                    Use existing access
+                  </Button>
+                )}
                 <Button variant="ghost" disabled={busy} onClick={() => leaveTo("deny")}>
                   Not now
                 </Button>
@@ -188,14 +196,18 @@ export function ConnectApp(props: {
           ) : (
             <>
               <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-                {app} wants to work in {org.name}
+                {app} wants to work in Papa.
               </h1>
               <p className="mt-2 text-sm text-muted-foreground">
-                Only an Owner or Admin can allow an AI app. If one of them already has, continue.
+                Continue if an Owner or Admin has already approved this app. It can only use workspaces where it has access.
               </p>
-              {workspacePicker}
               <div className="mt-6 flex flex-wrap gap-2">
                 <Button onClick={() => leaveTo("continue")}>Continue</Button>
+                {firstChoice && (
+                  <Button variant="ghost" onClick={() => setChosenOrgId(firstChoice.id)}>
+                    Approve a workspace
+                  </Button>
+                )}
                 <Button variant="ghost" onClick={() => leaveTo("deny")}>
                   Not now
                 </Button>
