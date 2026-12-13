@@ -39,6 +39,7 @@ Open, in this order:
 6. "Next" item 2, part 2 (a key link from the AI): send the owner a short plan first.
 7. The rows under "In work" that wait for a check on a11-dev (PRs #163, #164, #181, #183): check each and move it.
 8. Make `LOGO_NOT_PLACED` a critical defect, so an ad whose logo could not be placed cannot go on (owner, 13-12-2026): `services/pixels/handler.py` (both places), its tests, the MCP house rules, and row 4 of `docs/promise-ledger.md`.
+9. Headline style chosen per idea (owner, 13-12-2026): add `headlineCase`, `sublineCase` (each `auto`, `upper` or `as_typed`) and an optional accent word to each idea in `batch_create` and the app's brief; pass them to the pixel step (`headline.py` already has `--case`, `--sub-case` and `--accent`; `services/pixels/handler.py` today always sends `--case upper` and never the others); show the words in their final case at the copy review; add the rule for the art director to the MCP house rules. Default `auto`: capitals for the headline, the subline as typed. No change to the site's words.
 
 ## In work
 
@@ -87,7 +88,6 @@ Decisions still open:
 - Before paid plans open: read the words of "Plan and billing" in Settings (with the change of plan and its refusals, step 5c) and of the page after Checkout, and say yes or change them. They are in `apps/web/src/lib/plan-summary.ts`, `apps/web/src/components/PlanAndBilling.tsx`, `apps/web/src/BillingReturnPage.tsx` and, for the screen "Start your 30 days free" (step 6b), `apps/web/src/components/StartPlan.tsx`. Nobody sees them while buying from the app is closed. The owner was told on 09-12-2026.
 - The Activity clean-up uses the main database sign-in. A sign-in of its own is safer; decide it in the whole-codebase review.
 
-- Headline case: the house display style sets the headline in capitals, but the site says "We never change them" (your words). Keep capitals and say so on the site, or keep the customer's own case.
 
 His clicks or his accounts:
 
@@ -174,6 +174,7 @@ Proven item by item, with the pull request and the live test:
 
 Settled. Do not ask again; follow them.
 
+- Headline style is an art-direction choice for each idea (owner, 13-12-2026), as on the Examples page (headlines mostly in capitals; sublines in sentence case, capitals or lower case by idea; sometimes one accent word in colour). The customer's AI chooses the headline case, the subline case and any accent word; the copy review shows the words exactly as they will print, so what a person approves is what prints and "We never change them" stays true. A person decides only if they want to. The web app, which has no AI, uses the default: capitals for the headline, the subline as typed. Keep the site's words. Not built yet; see the hand-over list.
 - A logo that cannot be placed blocks the ad (owner, 13-12-2026): `LOGO_NOT_PLACED` becomes critical. Not built yet; see the hand-over list.
 - A label that the OCR reads only in part is shown with a warning, not hidden (owner, 13-12-2026). This is how `LABEL_PARTLY_READ` works today; keep it.
 - The permanent scene rule is set after the first full Nano Banana 3 run of product 1 (owner, 13-12-2026). Until then the trial rule stands.
