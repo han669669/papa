@@ -34,7 +34,6 @@ import {
 import { houseRules, RULE_ROLES, rulesGate, type RuleRole } from "./house-rules.js";
 import {
   AGENT_LINK_SECONDS,
-  BROWSER_LINK_SECONDS,
   createExport,
   createReference,
   importReference,
@@ -887,8 +886,8 @@ export async function handleMcpMessage(
       }
       const storage = ctx.production?.exportStorage;
       if (!storage) return toolError(id, "unavailable", "Image storage is unavailable.");
-      const url = await storage.presignDownload(ad.mediaKey, BROWSER_LINK_SECONDS);
-      return textResult(id, { url, expiresInSeconds: BROWSER_LINK_SECONDS });
+      const url = await storage.presignDownload(ad.mediaKey, AGENT_LINK_SECONDS);
+      return textResult(id, { url, mediaKey: ad.mediaKey, expiresInSeconds: AGENT_LINK_SECONDS });
     }
     const ref = brandRefOf(args);
     if (selection && (!NO_PLAN_READS.has(name) || name === "creative_media_url")) {

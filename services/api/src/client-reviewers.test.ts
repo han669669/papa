@@ -176,6 +176,9 @@ it("uses only live shares for approved drafts and honours view-only links and re
   for (const link of [read, write]) await t.store.revokeShareLink(t.orgId, "owner", link!.share.id);
   expect((await t.decide(ad.id, approve(ad.id))).status).toBe(404);
   expect(await t.review()).toMatchObject({ creatives: [] });
+  await share(ad.batchId, true);
+  expect((await t.decide(ad.id, changes(ad.id))).status).toBe(200);
+  expect(await t.review()).toMatchObject({ creatives: [] });
 });
 
 it("limits even an owner-equivalent MCP grant to current reviewer reads", async () => {
@@ -195,12 +198,15 @@ it("limits even an owner-equivalent MCP grant to current reviewer reads", async 
   }
   expect(JSON.parse((await tool("brands_list")).content[0]!.text)).toEqual({ brands: [{ id: t.visible.id, name: "Visible" }] });
   expect(JSON.parse((await tool("creatives_list")).content[0]!.text)).toMatchObject({ creatives: [{ id: ad.id }] });
-  expect((await tool("creative_media_url", { creativeId: ad.id })).isError).toBeFalsy();
+  const media = await tool("creative_media_url", { creativeId: ad.id });
+  expect(JSON.parse(media.content[0]!.text)).toEqual({
+    url: "https://image.example.test/ad.png", mediaKey: key(ad.id), expiresInSeconds: 300,
+  });
   for (const creativeId of [ad.draftId, hidden.id]) expect((await tool("creative_media_url", { creativeId })).isError).toBe(true);
   expect((await tool("creative_media_url", { creativeId: ad.id, version: "previous" })).isError).toBe(true);
   await t.assign([]);
   expect((await tool("creative_media_url", { creativeId: ad.id })).isError).toBe(true);
-  expect(t.signed).toHaveBeenCalledExactlyOnceWith(key(ad.id), 60);
+  expect(t.signed).toHaveBeenCalledExactlyOnceWith(key(ad.id), 300);
 });
 
 it.each(["incomplete", "canceled", "disputed"] as const)("keeps %s workspaces view-only in both the API and the transaction", async (status) => {

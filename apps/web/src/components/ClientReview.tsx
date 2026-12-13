@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ChangeCategory, ShareDecisionInput } from "@papa/domain";
 import { ApiRequestError, PapaApiClient, type ReviewAd } from "@/lib/api-client";
 import { ChangeKindPicker, changePoints } from "./ChangeKinds";
@@ -6,6 +6,8 @@ import { Dropdown } from "./Dropdown";
 import { Logo } from "./Logo";
 import { Button } from "./ui/button";
 import { Textarea } from "./ui/textarea";
+
+type ReviewView = Awaited<ReturnType<PapaApiClient["review"]>> & { notice?: string };
 
 export function ClientReview({ orgId, apiUrl, accessToken, workspacePicker, account, openAccount, onSignOut }: {
   orgId: string;
@@ -18,7 +20,8 @@ export function ClientReview({ orgId, apiUrl, accessToken, workspacePicker, acco
 }) {
   const [settings, setSettings] = useState(openAccount);
   const api = useMemo(() => new PapaApiClient(apiUrl, accessToken), [apiUrl, accessToken]);
-  const [view, setView] = useState<Awaited<ReturnType<PapaApiClient["review"]>>>();
+  const [view, setView] = useState<ReviewView>();
+  const refreshing = useRef<Promise<ReviewView> | null>(null);
   const [failed, setFailed] = useState(false);
   const [selected, setSelected] = useState("");
 
@@ -26,6 +29,7 @@ export function ClientReview({ orgId, apiUrl, accessToken, workspacePicker, acco
     // Fetch fresh links when returning from Account or opening a different brand.
     if (settings) return;
     let cancelled = false;
+    refreshing.current = null;
     setFailed(false);
     api.review(orgId).then(
       (data) => { if (!cancelled) setView(data); },
@@ -33,6 +37,24 @@ export function ClientReview({ orgId, apiUrl, accessToken, workspacePicker, acco
     );
     return () => { cancelled = true; };
   }, [api, orgId, settings, selected]);
+
+  async function refreshImage(ad: ReviewAd) {
+    // Links expire together. Share the request and only replace cards that failed.
+    const request = refreshing.current ??= api.review(orgId);
+    try {
+      const data = await request;
+      const fresh = data.creatives.find((item) => item.id === ad.id);
+      setView((prev) => {
+        if (!prev?.creatives.includes(ad)) return prev;
+        const creatives = fresh
+          ? prev.creatives.map((item) => item === ad ? fresh : item)
+          : prev.creatives.filter((item) => item !== ad);
+        return { ...prev, creatives };
+      });
+    } finally {
+      if (refreshing.current === request) refreshing.current = null;
+    }
+  }
 
   const brands = view?.brands ?? [];
   const brandId = brands.find((brand) => brand.id === selected)?.id ?? brands[0]?.id;
@@ -65,6 +87,7 @@ export function ClientReview({ orgId, apiUrl, accessToken, workspacePicker, acco
                   options={brands.map((b) => ({ value: b.id, label: b.name }))} />
               )}
             </div>
+            {view?.notice && <p role="status" className="[overflow-wrap:anywhere]">{view.notice}</p>}
             {failed ? (
               <p role="alert">Could not load your review. Reload the page to try again.</p>
             ) : !view ? (
@@ -76,12 +99,19 @@ export function ClientReview({ orgId, apiUrl, accessToken, workspacePicker, acco
             ) : (
               <div className="grid items-start gap-8 sm:grid-cols-2">
                 {ads.map((ad) => (
-                  <ReviewCard key={ad.id + ad.imageVersion} ad={ad} onDecide={async (input) => {
+                  <ReviewCard key={ad.id + ad.imageVersion} ad={ad} refreshImage={refreshImage} onDecide={async (input) => {
                     const { creative } = await api.decideReview(orgId, ad.id, input);
-                    setView((prev) => prev && ({
-                      ...prev,
-                      creatives: prev.creatives.map((item) => item.id === ad.id ? { ...item, ...creative } : item),
-                    }));
+                    setView((prev) => {
+                      if (!prev?.creatives.includes(ad)) return prev;
+                      if (ad.stage === "draft" && creative.approvalState === "changes_requested") {
+                        return {
+                          ...prev,
+                          notice: `Changes requested for ${ad.briefTitle}.`,
+                          creatives: prev.creatives.filter((item) => item !== ad),
+                        };
+                      }
+                      return { ...prev, creatives: prev.creatives.map((item) => item === ad ? { ...item, ...creative } : item) };
+                    });
                   }} />
                 ))}
               </div>
@@ -93,14 +123,28 @@ export function ClientReview({ orgId, apiUrl, accessToken, workspacePicker, acco
   );
 }
 
-function ReviewCard({ ad, onDecide }: { ad: ReviewAd; onDecide: (input: ShareDecisionInput) => Promise<void> }) {
-  const [image, setImage] = useState<"loading" | "ready" | "failed">("loading");
+function ReviewCard({ ad, refreshImage, onDecide }: {
+  ad: ReviewAd;
+  refreshImage: (ad: ReviewAd) => Promise<void>;
+  onDecide: (input: ShareDecisionInput) => Promise<void>;
+}) {
+  const [image, setImage] = useState<"loading" | "refreshing" | "retry" | "ready" | "failed">("loading");
   const [asking, setAsking] = useState(false);
   const [kinds, setKinds] = useState<ChangeCategory[]>([]);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState("");
+
+  async function retryImage() {
+    setImage("refreshing");
+    try {
+      await refreshImage(ad);
+      setImage("retry");
+    } catch {
+      setImage("failed");
+    }
+  }
 
   async function decide(decision: ShareDecisionInput["decision"]) {
     if (busy || image !== "ready" || !ad.canApprove) return;
@@ -128,11 +172,17 @@ function ReviewCard({ ad, onDecide }: { ad: ReviewAd; onDecide: (input: ShareDec
   return (
     <article className="min-w-0 space-y-3">
       <h2 className="text-lg font-medium [overflow-wrap:anywhere]" dir="auto">{ad.briefTitle}</h2>
-      {image === "failed" ? (
-        <p role="alert">Could not load this image. Reload the page for a new link.</p>
+      {image === "refreshing" ? (
+        <p role="status">Refreshing image…</p>
+      ) : image === "failed" ? (
+        <div className="space-y-2">
+          <p role="alert">Could not load this image.</p>
+          <Button className="min-h-11" variant="secondary" onClick={() => void retryImage()}>Try again</Button>
+        </div>
       ) : (
-        <img className="h-auto w-full rounded-2xl" src={ad.imageUrl}
-          alt={`Ad for ${ad.briefTitle}`} referrerPolicy="no-referrer" onLoad={() => setImage("ready")} onError={() => setImage("failed")} />
+        <img key={ad.imageUrl} className="h-auto w-full rounded-2xl" src={ad.imageUrl}
+          alt={`Ad for ${ad.briefTitle}`} referrerPolicy="no-referrer" onLoad={() => setImage("ready")}
+          onError={() => image === "loading" ? void retryImage() : setImage("failed")} />
       )}
       {saved && ad.approvalState === "approved" && <p role="status">Approved</p>}
       {ad.approvalState === "changes_requested" && <p role="status">Changes requested</p>}
