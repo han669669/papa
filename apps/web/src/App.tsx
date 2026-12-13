@@ -44,7 +44,7 @@ import {
   Trash2,
   WifiOff,
 } from "lucide-react";
-import { activityItem, activityActor, localActivityItem, type AuditItem } from "@/lib/activity";
+import { activityItem, activityActor, localActivityItem, memberName, type AuditItem } from "@/lib/activity";
 import { Dropdown } from "@/components/Dropdown";
 import { BrandAdRules } from "@/components/BrandAdRules";
 import { ResetSignInApp } from "@/components/ResetSignInApp";
@@ -1083,7 +1083,8 @@ export function App() {
     const id = ev.targetId;
     if (ev.action === "mfa.owner_reset") {
       const person = members.find((m) => m.userSub === id);
-      return person?.isYou ? "For you" : `For ${person?.email ?? `member ${id.slice(0, 8)}`}`;
+      if (person?.isYou) return "For you";
+      return person ? `For ${memberName(person.email)}` : `For member ${id.slice(0, 8)}`;
     }
     return (
       shares.find((x) => x.id === id)?.label ??
@@ -4712,13 +4713,13 @@ export function App() {
                 {members.map((m) => (
                   <div key={m.userSub} className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 p-3.5">
                     <p className="min-w-0 flex-1 basis-full text-[13px] font-medium [overflow-wrap:anywhere] lg:basis-48">
-                      {m.email.endsWith("@users.invalid") ? "Workspace owner" : m.email}
+                      {memberName(m.email)}
                       {m.isYou && <span className="font-normal text-muted-foreground"> (you)</span>}
                     </p>
                     <div className="flex max-w-full flex-wrap items-center gap-1.5">
                       {canManage(yourRole, m.role) ? (
                         <Dropdown
-                          ariaLabel={`Role of ${m.email}`}
+                          ariaLabel={`Role of ${memberName(m.email)}`}
                           value={m.role}
                           onChange={(v) => void handleSetRole(m.userSub, v as MemberRole)}
                           options={[

@@ -64,6 +64,7 @@ import {
 import { appLinkOf, appOfRequest, mountOAuthLayer, type OAuthLayerConfig } from "./auth/oauth.js";
 import { changePlan, MAX_EXTRA_BRANDS, previewPlanChange, undoPlanChange, type Target } from "./billing/change.js";
 import { endPlanOnDelete, endPlanOnRemoval, keepPlanOnRestore, undoPlanEndOnDelete } from "./billing/closed.js";
+import { finishOrgRemoval } from "./org-removal.js";
 import { openPortal, PLANS, publicBilling, startCheckout, type BillingConfig, type Plan } from "./billing/checkout.js";
 import { DISPUTE_MESSAGE, VIEW_ONLY_MESSAGE, hasNoPlanYet, hasOpenDispute, planHasEnded, hasTrialLeft, NO_PLAN_MESSAGE } from "./billing/lock.js";
 import { BRAND_HOLD_MESSAGE, BRIEFS_AT_A_TIME, BrandLimitError, brandLimitMessage, brandLimitOf, brandRefOf, type BrandRef } from "./billing/limits.js";
@@ -1378,16 +1379,16 @@ export function createApp(config: AppConfig) {
         if (!(await store.issueMfaInboxCode(user.sub, hash(code)))) return c.json({ error: "rate_limited" }, 429);
         const to = await mfaRecovery.findEmail(user.sub);
         if (!to || !(await sendMfaMail({ kind: "owner_reset_code", to, code, targetEmail: target.email }))) {
+          console.error("owner_reset_code_failed");
           return c.json({ error: "mail_failed" }, 502);
         }
         return c.json({ sent: true });
       }
+      // Spend the proof once, even if permissions change or Cognito fails partway through.
       if (body?.action !== "reset" || typeof body.code !== "string" || !/^\d{6}$/.test(body.code)
         || !(await store.useMfaInboxCode(user.sub, hash(body.code)))) {
         return c.json({ error: "email_code_wrong" }, 403);
       }
-      const [ownerEmail, to] = await Promise.all([mfaRecovery.findEmail(user.sub), mfaRecovery.findEmail(targetSub)]);
-      if (!ownerEmail || !to) return c.json({ error: "mail_failed" }, 502);
       const workspaceName = await store.resetMemberMfa(actor.orgId, user.sub, targetSub, async () => {
         hasMfa.forget?.(targetSub);
         if (!(await hasMfa(targetSub))) throw new AppAlreadyOff();
@@ -1399,7 +1400,8 @@ export function createApp(config: AppConfig) {
       if (workspaceName === null) return c.json({ error: "forbidden" }, 403);
       let emailSent = false;
       try {
-        emailSent = await sendMfaMail({ kind: "owner_reset", to, ownerEmail, workspaceName });
+        const [ownerEmail, to] = await Promise.all([mfaRecovery.findEmail(user.sub), mfaRecovery.findEmail(targetSub)]);
+        if (ownerEmail && to) emailSent = await sendMfaMail({ kind: "owner_reset", to, ownerEmail, workspaceName });
       } catch {
         // The reset committed. Report a delivery failure without logging provider details.
       }
@@ -1408,6 +1410,10 @@ export function createApp(config: AppConfig) {
     } catch (err) {
       if (err instanceof RecoveryCodesRequiredError) throw err;
       if (err instanceof AppAlreadyOff) return c.json({ error: "mfa_not_on" }, 409);
+      if (body?.action === "send_code") {
+        console.error("owner_reset_code_failed");
+        return c.json({ error: "mail_failed" }, 502);
+      }
       console.error("owner_reset_failed");
       return c.json({ error: "reset_failed" }, 502);
     }
@@ -1905,13 +1911,11 @@ export function createApp(config: AppConfig) {
     await requireSecondStep({ role: "owner" }, user.sub, c.req.header("x-papa-device"));
     const parsed = DeleteOrgInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
-    const mediaKeys = config.exportStorage ? await store.collectOrgMediaKeys(orgId) : [];
-    // The plan ends now, in the same step as the removal: its records are what names the plan, and a restore
-    // at the same moment waits for this or comes first.
+    // End the plan and commit the Owner's decision before touching any files.
     const end = config.billing?.end;
     let res;
     try {
-      res = await store.deleteOrg(orgId, user.sub, parsed.data.confirmSlug, end ? ({ billing }) => endPlanOnRemoval({ end }, orgId, billing) : undefined);
+      res = await store.beginOrgRemoval(orgId, user.sub, parsed.data.confirmSlug, end ? ({ billing }) => endPlanOnRemoval({ end }, orgId, billing) : undefined);
     } catch (err) {
       if (!end) throw err;
       console.error("stripe_plan_end_failed", "removal", err instanceof Error ? err.name : "unknown");
@@ -1919,13 +1923,20 @@ export function createApp(config: AppConfig) {
     }
     if (!res.ok && res.reason === "forbidden") return c.json({ error: "forbidden" }, 403);
     if (!res.ok) return c.json({ error: "confirm_slug_mismatch", message: res.reason }, 400);
-    if (config.exportStorage && mediaKeys.length > 0) {
-      await config.exportStorage.deleteMediaKeys(mediaKeys).catch(() => {});
+    const { exportStorage, enqueueSearchIndex } = config;
+    try {
+      const count = await finishOrgRemoval({
+        store,
+        deleteMediaKeys: exportStorage && ((keys) => exportStorage.deleteMediaKeys(keys)),
+        purgeSearch: enqueueSearchIndex && ((id) => enqueueSearchIndex(id, { purgeOrg: true })),
+        endPlan: end && ((id, billing) => endPlanOnRemoval({ end }, id, billing)),
+      }, orgId);
+      if (count !== null) return c.json({ ok: true, deletedOrgId: orgId, deletedMediaCount: count });
+    } catch {
+      // The daily removal retries from the retained records, including after a partial S3 delete.
+      console.error("workspace_removal_pending");
     }
-    if (config.enqueueSearchIndex) {
-      await config.enqueueSearchIndex(orgId, { purgeOrg: true }).catch(() => {});
-    }
-    return c.json({ ok: true, deletedOrgId: orgId, deletedMediaCount: mediaKeys.length });
+    return c.json({ ok: true, removalPending: true }, 202);
   });
 
   // Visual Reference Library & Product-Lock uploads

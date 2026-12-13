@@ -1,18 +1,19 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { memberName } from "@/lib/activity";
 import { ApiRequestError, type PapaApiClient } from "@/lib/api-client";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 
-function resetError(error: unknown) {
+function resetError(error: unknown, sendCode: boolean) {
   const code = error instanceof ApiRequestError ? error.code : undefined;
   if (code === "email_code_wrong") return "Check the six digits or ask for a new code.";
   if (code === "rate_limited") return "Too many codes. Try again in an hour.";
   if (code === "mfa_not_on") return "This person’s sign-in app is already off.";
   if (code === "recovery_codes_required") return "Save your own recovery codes first.";
   if (code === "forbidden") return "Check that you are still an Owner and this person is an Owner or Admin.";
-  if (code === "mail_failed") return "We could not send the email. Try again.";
-  return "We could not confirm the reset. Check Activity before trying again.";
+  if (sendCode) return "We could not send the code. Try again.";
+  return "We could not confirm the reset. Check Activity before you ask for a new code.";
 }
 
 export function ResetSignInApp({ api, orgId, member, onReset }: {
@@ -27,6 +28,12 @@ export function ResetSignInApp({ api, orgId, member, onReset }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState("");
+  const codeInput = useRef<HTMLInputElement>(null);
+  const name = memberName(member.email);
+
+  useEffect(() => {
+    if (sent && !busy) codeInput.current?.focus();
+  }, [sent, busy]);
 
   async function submit(sendCode: boolean) {
     if (busy) return;
@@ -43,7 +50,7 @@ export function ResetSignInApp({ api, orgId, member, onReset }: {
         onReset();
       }
     } catch (err) {
-      setError(resetError(err));
+      setError(resetError(err, sendCode));
     } finally {
       setBusy(false);
     }
@@ -59,12 +66,12 @@ export function ResetSignInApp({ api, orgId, member, onReset }: {
       setError("");
     }}>
       <DialogTrigger asChild>
-        <Button size="compact" variant="secondary" className="min-h-11" aria-label={`Reset sign-in app for ${member.email}`}>Reset sign-in app</Button>
+        <Button size="compact" variant="secondary" className="min-h-11" aria-label={`Reset sign-in app for ${name}`}>Reset sign-in app</Button>
       </DialogTrigger>
       <DialogContent showCloseButton={false} className="max-h-[90dvh] overflow-y-auto bg-card [overflow-wrap:anywhere]">
         <DialogHeader>
           <DialogTitle>{result ? "Sign-in app reset" : "Reset sign-in app?"}</DialogTitle>
-          <DialogDescription>{member.email}</DialogDescription>
+          <DialogDescription>{name}</DialogDescription>
         </DialogHeader>
         {result ? (
           <>
@@ -78,7 +85,7 @@ export function ResetSignInApp({ api, orgId, member, onReset }: {
             {sent && (
               <label className="block">
                 Enter the six digits we sent to your email. The code lasts 10 minutes.
-                <Input className="mt-2 min-h-11" inputMode="numeric" autoComplete="one-time-code" maxLength={6}
+                <Input ref={codeInput} className="mt-2 min-h-11" inputMode="numeric" autoComplete="one-time-code" maxLength={6}
                   value={code} disabled={busy} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} />
               </label>
             )}

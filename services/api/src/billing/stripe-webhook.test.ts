@@ -244,7 +244,8 @@ describe("POST /v1/stripe/webhook", () => {
     // A cancel after a close must be kept: the workspace can be opened again inside 30 days.
     expect((await t.post(subEvent("evt_1"))).status).toBe(200);
     expect(await t.store.getOrgBilling(t.org.id)).toMatchObject({ status: "trialing" });
-    expect((await t.store.deleteOrg(t.org.id, "owner-sub", "fizz")).ok).toBe(true);
+    expect((await t.store.beginOrgRemoval(t.org.id, "owner-sub", "fizz")).ok).toBe(true);
+    expect(await t.store.removeExpiredOrg(t.org.id)).toBe(true);
     expect(await t.store.getOrgBilling(t.org.id)).toBeNull();
     expect((await t.post(subEvent("evt_2"))).status).toBe(200);
     expect(await t.store.getOrgBilling(t.org.id)).toBeNull();
@@ -452,7 +453,8 @@ describe("one free trial per card", () => {
     stripeSide.set("sub_1", subscription(org.id, { status: "canceled", ...card("fp_a") }));
     await post(subEvent("evt_2", "customer.subscription.deleted"));
     expect((await store.closeOrg(org.id, "owner-sub", "fizz")).ok).toBe(true);
-    expect((await store.deleteOrg(org.id, "owner-sub", "fizz")).ok).toBe(true);
+    expect((await store.beginOrgRemoval(org.id, "owner-sub", "fizz")).ok).toBe(true);
+    expect(await store.removeExpiredOrg(org.id)).toBe(true);
     stripeSide.set("sub_2", subscription(other.id, { id: "sub_2", customer: "cus_2", ...card("fp_a") }));
     await post(subEvent("evt_3", "customer.subscription.created", "sub_2"));
     expect(ended).toEqual(["sub_2"]);

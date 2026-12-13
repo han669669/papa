@@ -120,7 +120,7 @@ export function renderMfaMail(mail: MfaMail): { subject: string; text: string; h
           "If you did not ask for this, change your password now.",
         ]
       : [
-          `${oneLine(mail.ownerEmail, 320)}, an Owner of “${reviewText(mail.workspaceName)}”, reset your sign-in app.`,
+          `${oneLine(mail.ownerEmail, 320)}, an Owner of “${oneLine(mail.workspaceName)}”, reset your sign-in app.`,
           "Papa. signed you out on all devices and cancelled your recovery codes.",
           "Sign in with your password. In Settings, set up your authenticator app again and save your new recovery codes.",
           "If you did not ask for this, change your password now and contact han@heypapa.pro.",
@@ -339,6 +339,7 @@ export function createSesPlanMailer(options: { region: string; fromAddress: stri
 
 export function createSesMfaMailer(options: { region: string; fromAddress: string; configurationSet: string }): MfaMailer {
   const send = createSesSender(options);
+  // The reset route reports code and notice failures separately, including failed address lookups.
   return async (mail) => send(mail.to, renderMfaMail(mail), mail.kind.startsWith("owner_reset") ? undefined : "mfa_mail_failed");
 }
 

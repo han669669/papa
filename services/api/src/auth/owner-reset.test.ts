@@ -24,12 +24,13 @@ async function setup(mailConfigured = true) {
   const switchOff = vi.fn(async (sub: string) => { enabled.delete(sub); });
   const lockOutStrangers = vi.fn(async () => true);
   const sendMfaMail = vi.fn(async (_mail: MfaMail) => true);
+  const findEmail = vi.fn(async (sub: string): Promise<string | null> => `${sub}@example.test`);
   const app = createApp({
     stage: "test", region: "ap-southeast-2", store, webClientId: "web",
     verifyToken: async (token) => ({ sub: token, scope: "papa/org", clientId: "web" }),
     hasMfa: async (sub) => enabled.has(sub),
     mfaRecovery: {
-      findEmail: async (sub) => `${sub}@example.test`, findUserSub: async () => null,
+      findEmail, findUserSub: async () => null,
       signOutEverywhere, switchOff, lockOutStrangers,
     },
     sendMfaMail: mailConfigured ? sendMfaMail : undefined,
@@ -50,7 +51,7 @@ async function setup(mailConfigured = true) {
     return { action: "reset", code: mail.code };
   }
   const events = async () => (await store.listAuditEvents(org.id)).filter((e) => e.action === "mfa.owner_reset");
-  return { store, org, other, app, call, requestCode, events, enabled, signOutEverywhere, switchOff, lockOutStrangers, sendMfaMail };
+  return { store, org, other, app, call, requestCode, events, enabled, signOutEverywhere, switchOff, lockOutStrangers, sendMfaMail, findEmail };
 }
 
 describe("Owner sign-in app reset", () => {
@@ -120,19 +121,38 @@ describe("Owner sign-in app reset", () => {
     expect(f.switchOff).toHaveBeenCalledTimes(1);
   });
 
-  it("rechecks membership during the change and refuses a closed workspace", async () => {
+  it.each(["owner", "admin"])("rechecks the role of %s and spends the proof on refusal", async (person) => {
     const f = await setup();
     const proof = await f.requestCode();
     const consume = f.store.useMfaInboxCode.bind(f.store);
     vi.spyOn(f.store, "useMfaInboxCode").mockImplementationOnce(async (sub, hash) => {
-      await f.store.setMemberRole(f.org.id, "owner", "admin", "member");
+      await f.store.setMemberRole(f.org.id, "second", person, "member");
       return consume(sub, hash);
     });
+    expect((await f.call("admin", proof)).status).toBe(403);
+    await f.store.setMemberRole(f.org.id, "second", person, person === "owner" ? "owner" : "admin");
     expect((await f.call("admin", proof)).status).toBe(403);
     await f.store.closeOrg(f.org.id, "owner", f.org.slug);
     expect((await f.call("second", { action: "send_code" })).status).toBe(403);
     expect(f.signOutEverywhere).not.toHaveBeenCalled();
     expect(await f.events()).toEqual([]);
+  });
+
+  it("serialises closure with the provider call and audit", async () => {
+    const f = await setup();
+    const order: string[] = [];
+    let close: Promise<void> | undefined;
+    await f.store.resetMemberMfa(f.org.id, "owner", "admin", async () => {
+      close = f.store.closeOrg(f.org.id, "owner", f.org.slug, async () => {
+        order.push("close");
+        return {};
+      }).then((result) => { expect(result.ok).toBe(true); });
+      await Promise.resolve();
+      order.push("reset");
+    });
+    await close;
+    expect(order).toEqual(["reset", "close"]);
+    expect(await f.events()).toHaveLength(1);
   });
 
   it("refuses unauthenticated requests and cannot proceed without the mail service", async () => {
@@ -144,14 +164,15 @@ describe("Owner sign-in app reset", () => {
     expect(f.signOutEverywhere).not.toHaveBeenCalled();
   });
 
-  it("expires the reset proof after ten minutes", async () => {
+  it.each([[599_999, 200], [600_000, 403]])("checks the reset proof at %i ms", async (age, status) => {
     const f = await setup();
-    const proof = await f.requestCode();
-    const later = Date.now() + 10 * 60 * 1000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
     try {
-      expect((await f.call("admin", proof)).status).toBe(403);
-      expect(f.switchOff).not.toHaveBeenCalled();
+      const proof = await f.requestCode();
+      clock.mockReturnValue(start + age);
+      expect((await f.call("admin", proof)).status).toBe(status);
+      expect(f.switchOff).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
     } finally {
       clock.mockRestore();
     }
@@ -172,12 +193,34 @@ describe("Owner sign-in app reset", () => {
     try {
       await f.store.replaceMfaRecoveryCodes("admin", ["keep"]);
       f.signOutEverywhere.mockRejectedValueOnce(new Error("provider detail"));
-      expect((await f.call("admin", await f.requestCode())).status).toBe(502);
+      const proof = await f.requestCode();
+      expect((await f.call("admin", proof)).status).toBe(502);
+      expect((await f.call("admin", proof)).status).toBe(403);
       expect(f.switchOff).not.toHaveBeenCalled();
       expect(await f.store.countMfaRecoveryCodes("admin")).toBe(1);
       expect(await f.events()).toEqual([]);
       expect(f.sendMfaMail).toHaveBeenCalledTimes(1);
       expect(log.mock.calls).toEqual([["owner_reset_failed"]]);
+      expect((await f.call("admin", await f.requestCode())).status).toBe(200);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it.each(["missing", "error"])("keeps the committed reset when the target address lookup returns %s", async (reason) => {
+    const f = await setup();
+    const proof = await f.requestCode();
+    f.findEmail.mockImplementation(async (sub) => {
+      if (sub === "owner") return "owner@example.test";
+      if (reason === "error") throw new Error("private lookup detail");
+      return null;
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await (await f.call("admin", proof)).json()).toEqual({ ok: true, emailSent: false });
+      expect(f.sendMfaMail).toHaveBeenCalledTimes(1);
+      expect(log.mock.calls).toEqual([["owner_reset_notice_failed"]]);
+      expect(await f.events()).toHaveLength(1);
     } finally {
       log.mockRestore();
     }
@@ -189,6 +232,8 @@ describe("Owner sign-in app reset", () => {
     try {
       f.sendMfaMail.mockResolvedValueOnce(false);
       expect((await f.call("admin", { action: "send_code" })).status).toBe(502);
+      expect(log.mock.calls).toEqual([["owner_reset_code_failed"]]);
+      log.mockClear();
       expect(f.signOutEverywhere).not.toHaveBeenCalled();
       const proof = await f.requestCode();
       f.sendMfaMail.mockRejectedValueOnce(new Error("private provider detail " + proof.code));

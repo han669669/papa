@@ -38,10 +38,14 @@ export function activityItem(event: AuditEvent): AuditItem {
   };
 }
 
+export function memberName(email: string): string {
+  return email.endsWith("@users.invalid") ? "Workspace owner" : email;
+}
+
 export function activityActor(event: AuditItem, members: Array<{ userSub: string; email: string; isYou: boolean }>): string {
   if (event.byYou) return "You";
   if (!event.actorSub) return "";
   const member = members.find((m) => m.userSub === event.actorSub);
-  const name = member?.isYou ? "You" : member?.email || `Member ${event.actorSub.slice(0, 8)}`;
+  const name = member?.isYou ? "You" : member?.email ? memberName(member.email) : `Member ${event.actorSub.slice(0, 8)}`;
   return event.aiAppName ? `${name} via ${event.aiAppName}` : name;
 }

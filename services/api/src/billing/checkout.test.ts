@@ -415,7 +415,8 @@ describe("the free plan from Papa.", () => {
     expect(await errorOf(await t.buy("solo"))).toBe("plan_exists");
     expect(t.calls).toEqual([]);
     await t.store.closeOrg(t.org.id, "owner", "fizz");
-    expect((await t.store.deleteOrg(t.org.id, "owner", "fizz")).ok).toBe(true);
+    expect((await t.store.beginOrgRemoval(t.org.id, "owner", "fizz")).ok).toBe(true);
+    expect(await t.store.removeExpiredOrg(t.org.id)).toBe(true);
     expect(await t.store.getHousePlan(t.org.id)).toBeNull();
   });
 

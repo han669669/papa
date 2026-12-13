@@ -15,9 +15,9 @@ export function isRemovalEvent(event: unknown): boolean {
 }
 
 /**
- * Removes for good each workspace closed for more than 30 days: its plan ends, then its files, its search
+ * Removes each workspace past its 30 days or marked for early removal: its plan ends, then its files, its search
  * entries, then its records (with the plan checked once more in that step). The records go last: they name the files, so a fault before them leaves the workspace on the
- * list and the next day does all of it again. After its 30 days a workspace cannot be restored, so no
+ * list and the next day does all of it again. Neither expired nor early removals can be restored, so no
  * Owner can open one whose files are gone. A fault stops the run with an error, so the function's alarm tells us.
  */
 export async function removeExpiredOrgs(deps: OrgRemovalDeps): Promise<number> {
@@ -27,13 +27,26 @@ export async function removeExpiredOrgs(deps: OrgRemovalDeps): Promise<number> {
     const plan = endPlan ? ({ billing }: { billing: OrgBillingRecord | null }) => endPlan(orgId, billing) : undefined;
     // First, so a fault at Stripe, or with the files or the search after it, leaves no plan that charges: no plan outlives its workspace.
     if (plan && !(await deps.store.endExpiredOrgPlan(orgId, plan))) continue;
-    const mediaKeys = deps.deleteMediaKeys ? await deps.store.collectOrgMediaKeys(orgId) : [];
-    if (mediaKeys.length > 0) await deps.deleteMediaKeys!(mediaKeys);
-    await deps.purgeSearch?.(orgId);
-    // Again in the same step as the records go: a plan that came in the meantime ends too. A fault at Stripe keeps the records for the next day.
-    if (await deps.store.removeExpiredOrg(orgId, plan)) removed += 1;
+    if (await finishOrgRemoval(deps, orgId) !== null) removed += 1;
   }
   return removed;
+}
+
+async function deleteFiles(keys: string[], remove: OrgRemovalDeps["deleteMediaKeys"]) {
+  if (keys.length === 0) return;
+  if (!remove) throw new Error("media_storage_unavailable");
+  await remove(keys);
+}
+
+/** Only after expiry or a committed Owner decision, when restoration is impossible. */
+export async function finishOrgRemoval(deps: OrgRemovalDeps, orgId: string): Promise<number | null> {
+  const mediaKeys = await deps.store.collectOrgMediaKeys(orgId);
+  await deleteFiles(mediaKeys, deps.deleteMediaKeys);
+  await deps.purgeSearch?.(orgId);
+  // A plan that came in during cleanup must end under the lock before the records go.
+  const endPlan = deps.endPlan;
+  const removed = await deps.store.removeExpiredOrg(orgId, endPlan ? ({ billing }) => endPlan(orgId, billing) : undefined);
+  return removed ? mediaKeys.length : null;
 }
 
 export interface DeletedItemRemovalDeps {
@@ -49,8 +62,8 @@ export interface DeletedItemRemovalDeps {
 export async function removeExpiredDeletedItems(deps: DeletedItemRemovalDeps): Promise<number> {
   let removed = 0;
   for (const { orgId, deletedId } of await deps.store.listDeletedItemsPastKeep()) {
-    const mediaKeys = deps.deleteMediaKeys ? await deps.store.collectDeletedItemMediaKeys(orgId, deletedId) : [];
-    if (mediaKeys.length > 0) await deps.deleteMediaKeys!(mediaKeys);
+    const mediaKeys = await deps.store.collectDeletedItemMediaKeys(orgId, deletedId);
+    await deleteFiles(mediaKeys, deps.deleteMediaKeys);
     if (await deps.store.removeExpiredDeletedItem(orgId, deletedId)) removed += 1;
   }
   return removed;
