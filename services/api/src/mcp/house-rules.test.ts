@@ -48,6 +48,23 @@ describe("house rules", () => {
     expect(houseRules("main").rules).not.toContain("Save each verdict");
   });
 
+  it("asks the art director for a photographer's brief in the Nano Banana 3 method (engine-port 8.2)", () => {
+    const { rules } = houseRules("art-director");
+    for (const part of ["HEX colours", "by thirds", "with its top below 45% of the height", "named as the only light", "where its shadow falls", "the lens and the camera height", "a short avoid list", "Never ask for a masked patch on the product"]) {
+      expect(rules).toContain(part);
+    }
+    expect(rules).toContain("3 to 5 plain sentences");
+    expect(rules).not.toContain("in one or two plain sentences");
+  });
+
+  it("carries the owner's trial scene rules, marked as a trial", () => {
+    const { rules } = houseRules("critic");
+    const trial = "Trial rule (owner, 12-12-2026), until the owner sets the permanent rule after the first full Nano Banana 3 run: ";
+    for (const rule of ["no invented props", "no staging that is too clean", "each scene has one real light effect that a camera would catch"]) {
+      expect(rules).toContain(trial + rule);
+    }
+  });
+
   it("names only tools the Papa MCP server has", () => {
     const named = new Set(all.match(/\b[a-z]+_[a-z_]+\b/g));
     const tools = ["rules_get", "brands_list", "brand_update", "products_list", "product_update", "brand_facts_list", "brand_fact_add", "batch_create", "creatives_list", "creative_record_qa", "creative_set_approval", "creative_promote_final", "creative_render", "creative_refine", "creative_media_url", "export_create", "research_search", "share_link_create", "visual_references_list", "visual_reference_create", "visual_reference_verify"];
