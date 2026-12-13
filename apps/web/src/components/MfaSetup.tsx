@@ -7,15 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ApiRequestError, SIGN_IN_SETTINGS_SCOPE } from "@/lib/api-client";
 
-/** The claims of an access token. Read for display and routing only: the sign-in service checks the token itself. */
-function claimsOf(token: string): { iss?: string; scope?: string } {
-  try {
-    const part = token.split(".")[1] ?? "";
-    return JSON.parse(atob(part.replace(/-/g, "+").replace(/_/g, "/"))) as { iss?: string; scope?: string };
-  } catch {
-    return {};
-  }
-}
+import { claimsOf, signInService } from "@/lib/sign-in-service";
 
 const ASKED_KEY = "papa.auth.mfa_setup_asked";
 
@@ -35,22 +27,6 @@ export function clearMfaSetupAsked(): void {
   } catch {
     // No tab storage: nothing was kept.
   }
-}
-
-/** The sign-in service's own API, at the address that issued the token. Papa. never sees the secret. */
-async function signInService(token: string, action: string, body: Record<string, unknown>) {
-  const issuer = claimsOf(token).iss;
-  if (!issuer) throw new Error("no issuer");
-  const res = await fetch(`${new URL(issuer).origin}/`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/x-amz-json-1.1",
-      "x-amz-target": `AWSCognitoIdentityProviderService.${action}`,
-    },
-    body: JSON.stringify({ AccessToken: token, ...body }),
-  });
-  const json = (await res.json().catch(() => ({}))) as { SecretCode?: string; __type?: string };
-  return { ok: res.ok, type: json.__type, secret: json.SecretCode };
 }
 
 /**

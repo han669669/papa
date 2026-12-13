@@ -8,6 +8,7 @@ import { createReviewQueue, reviewMailEvent, reviewMailFailure, sendReviewMail }
 import { createApp } from "./app.js";
 import { isRemovalEvent, removeExpiredDeletedItems, removeExpiredOrgs } from "./org-removal.js";
 import { createCognitoMfaChecker, createCognitoMfaRecovery } from "./auth/mfa.js";
+import { createAccountRemover, retryAccountRemovals } from "./auth/account.js";
 import { createKmsOAuthSealer } from "./auth/oauth.js";
 import { createAppClientReader } from "./auth/app-clients.js";
 import { createStripePlanChange } from "./billing/change.js";
@@ -26,6 +27,8 @@ import { createAwsKmsVault } from "./security/kms-vault.js";
 import { PgPapaStore } from "./store/repository.js";
 
 const region = process.env.AWS_REGION ?? "ap-southeast-2";
+const pool = process.env.COGNITO_USER_POOL_ID;
+const mfaRecovery = pool ? createCognitoMfaRecovery({ region, userPoolId: pool }) : undefined;
 const dbClusterArn = process.env.DB_CLUSTER_ARN;
 const dbSecretArn = process.env.DB_SECRET_ARN;
 const dbName = process.env.DB_NAME ?? "papa";
@@ -89,8 +92,9 @@ const config: Parameters<typeof createApp>[0] = {
   hasMfa: process.env.COGNITO_USER_POOL_ID
     ? createCognitoMfaChecker({ region, userPoolId: process.env.COGNITO_USER_POOL_ID })
     : undefined,
-  mfaRecovery: process.env.COGNITO_USER_POOL_ID
-    ? createCognitoMfaRecovery({ region, userPoolId: process.env.COGNITO_USER_POOL_ID })
+  mfaRecovery,
+  accountRemoval: pool && mfaRecovery
+    ? { signOutEverywhere: mfaRecovery.signOutEverywhere, deleteUser: createAccountRemover(region, pool) }
     : undefined,
   oauth:
     mcpAppClientsParameter && cognitoDomainUrl && byokKmsKeyArn && webAppUrl
@@ -333,7 +337,7 @@ export const handler: typeof http = async (event, context) => {
     if (!store) throw new Error("No database is set for the removal of closed workspaces.");
     const planEnd = config.billing?.end;
     const deleteMediaKeys = config.exportStorage ? (keys: string[]) => config.exportStorage!.deleteMediaKeys(keys) : undefined;
-    // A fault in one removal must not stop the other. Both faults reach the function's alarm.
+    // A fault in one removal must not stop the others. Failures reach the function's alarm.
     const runs = await Promise.allSettled([
       removeExpiredDeletedItems({ store, deleteMediaKeys }),
       removeExpiredOrgs({
@@ -342,10 +346,12 @@ export const handler: typeof http = async (event, context) => {
         purgeSearch: config.enqueueSearchIndex ? (orgId) => config.enqueueSearchIndex!(orgId, { purgeOrg: true }) : undefined,
         endPlan: planEnd ? (orgId, billing) => endPlanOnRemoval({ end: planEnd }, orgId, billing) : undefined,
       }),
+      config.accountRemoval && retryAccountRemovals(store, config.accountRemoval),
     ]);
-    const [items, orgs] = runs;
+    const [items, orgs, accounts] = runs;
     if (items.status === "fulfilled") console.log(`deleted_items_removed ${items.value}`);
     if (orgs.status === "fulfilled") console.log(`closed_workspaces_removed ${orgs.value}`);
+    if (accounts.status === "fulfilled" && accounts.value !== undefined) console.log(`account_removals_finished ${accounts.value}`);
     const faults = runs.flatMap((run) => (run.status === "rejected" ? [run.reason as unknown] : []));
     if (faults.length > 1) throw new AggregateError(faults, faults.map((fault) => String(fault)).join("; "));
     if (faults.length === 1) throw faults[0];
