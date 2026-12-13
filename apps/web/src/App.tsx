@@ -44,9 +44,10 @@ import {
   Trash2,
   WifiOff,
 } from "lucide-react";
-import { activityItem, activityActor, localActivityItem, type AuditItem } from "@/lib/activity";
+import { activityItem, activityActor, localActivityItem, memberName, type AuditItem } from "@/lib/activity";
 import { Dropdown } from "@/components/Dropdown";
 import { BrandAdRules } from "@/components/BrandAdRules";
+import { ResetSignInApp } from "@/components/ResetSignInApp";
 import { CopyReview, IdeaCopy, type IdeaWords } from "@/components/IdeaCopy";
 import { Badge } from "@/components/ui/badge";
 import { Banner, BannerDescription, BannerTitle } from "@/components/ui/banner";
@@ -372,6 +373,7 @@ const ACTIVITY_LABELS: Record<string, string> = {
   "mfa.recovery_codes_made": "Recovery codes made",
   "mfa.recovery_code_used": "Recovery code used",
   "mfa.app_off_by_link": "Authenticator app switched off by email link",
+  "mfa.owner_reset": "Sign-in app reset by Owner",
   "security.device_remembered": "Device remembered after an email code",
   "security.devices_forgotten": "Remembered devices forgotten",
   "member.remove": "Person removed",
@@ -1079,6 +1081,11 @@ export function App() {
   function auditTargetName(ev: AuditItem): string {
     if (!ev.targetId) return ev.target;
     const id = ev.targetId;
+    if (ev.action === "mfa.owner_reset") {
+      const person = members.find((m) => m.userSub === id);
+      if (person?.isYou) return "For you";
+      return person ? `For ${memberName(person.email)}` : `For member ${id.slice(0, 8)}`;
+    }
     return (
       shares.find((x) => x.id === id)?.label ??
       creatives.find((x) => x.id === id)?.title ??
@@ -4705,14 +4712,14 @@ export function App() {
               <div className="divide-y divide-border overflow-hidden rounded-2xl bg-card">
                 {members.map((m) => (
                   <div key={m.userSub} className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 p-3.5">
-                    <p className="min-w-0 flex-1 basis-full truncate text-[13px] font-medium sm:basis-0">
-                      {m.email.endsWith("@users.invalid") ? "Workspace owner" : m.email}
+                    <p className="min-w-0 flex-1 basis-full text-[13px] font-medium [overflow-wrap:anywhere] lg:basis-48">
+                      {memberName(m.email)}
                       {m.isYou && <span className="font-normal text-muted-foreground"> (you)</span>}
                     </p>
-                    <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="flex max-w-full flex-wrap items-center gap-1.5">
                       {canManage(yourRole, m.role) ? (
                         <Dropdown
-                          ariaLabel={`Role of ${m.email}`}
+                          ariaLabel={`Role of ${memberName(m.email)}`}
                           value={m.role}
                           onChange={(v) => void handleSetRole(m.userSub, v as MemberRole)}
                           options={[
@@ -4723,11 +4730,20 @@ export function App() {
                               .filter((r) => canManage(yourRole, r))
                               .map((r) => ({ value: r, label: ROLE_LABELS[r] })),
                           ]}
-                          className="w-40 shrink-0"
+                          className="w-36 shrink-0 sm:w-40"
                           triggerClassName="rounded-full"
                         />
                       ) : (
                         <span className="px-1 text-[13px] text-muted-foreground">{ROLE_LABELS[m.role]}</span>
+                      )}
+                      {yourRole === "owner" && !m.isYou && (m.role === "owner" || m.role === "admin") && liveConfig && accessToken && activeOrgId && (
+                        <ResetSignInApp
+                          key={activeOrgId}
+                          api={new PapaApiClient(liveConfig.apiUrl, accessToken)}
+                          orgId={activeOrgId}
+                          member={m}
+                          onReset={() => void loadActivity()}
+                        />
                       )}
                       {(m.isYou || canManage(yourRole, m.role)) && (
                         <Button

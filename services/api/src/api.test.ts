@@ -754,6 +754,50 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     });
   });
 
+  it("keeps an early removal on the daily list through a partial storage failure and refuses restoration", async () => {
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const org = await store.createOrg("owner", "owner@example.test", { name: "Tea", slug: "tea" });
+    const first = await store.beginExport(org.id, { scope: "org_snapshot" });
+    const second = await store.beginExport(org.id, { scope: "org_snapshot" });
+    const keys = [first!.artifactKey, second!.artifactKey].sort();
+    const deleteMediaKeys = vi.fn(async (_keys: string[]) => {});
+    const app = createApp({
+      stage: "test", region: "ap-southeast-2", webClientId: "web", store,
+      verifyToken: async () => ({ sub: "owner", scope: "papa/org", clientId: "web" }),
+      exportStorage: { writeArtifact: async () => {}, presignDownload: async () => "", deleteMediaKeys },
+    });
+    await store.closeOrg(org.id, "owner", org.slug);
+    const remove = (confirmSlug: string) => app.request(`/v1/orgs/${org.id}/closed`, {
+      method: "DELETE", headers: { authorization: "Bearer owner" }, body: JSON.stringify({ confirmSlug }),
+    });
+    expect((await remove("wrong")).status).toBe(400);
+    expect(deleteMediaKeys).not.toHaveBeenCalled();
+    expect(await store.listOrgsPastKeep()).toEqual([]);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    let restoredDuringRemoval: boolean | undefined;
+    try {
+      deleteMediaKeys.mockImplementationOnce(async () => {
+        restoredDuringRemoval = await store.restoreOrg(org.id, "owner");
+        throw new Error(`Failed on ${keys[1]}`);
+      });
+      const pending = await remove(org.slug);
+      expect(pending.status).toBe(202);
+      expect(await pending.json()).toEqual({ ok: true, removalPending: true });
+      expect(log.mock.calls).toEqual([["workspace_removal_pending"]]);
+    } finally {
+      log.mockRestore();
+    }
+    expect(restoredDuringRemoval).toBe(false);
+    expect(await store.listClosedOrgs("owner")).toEqual([]);
+    expect(await store.restoreOrg(org.id, "owner")).toBe(false);
+    expect(await store.listOrgsPastKeep()).toEqual([org.id]);
+    await expect(removeExpiredOrgs({ store })).rejects.toThrow("media_storage_unavailable");
+    expect(await removeExpiredOrgs({ store, deleteMediaKeys })).toBe(1);
+    expect(deleteMediaKeys.mock.calls.map(([batch]) => [...batch].sort())).toEqual([keys, keys]);
+    expect(await store.collectOrgMediaKeys(org.id)).toEqual([]);
+    expect(await removeExpiredOrgs({ store, deleteMediaKeys })).toBe(0);
+  });
+
   it("runs Phase 4 async render pipeline, revocable client review links, exports, org deletion, and migration invariants", async () => {
     const linkLives: Array<number | undefined> = [];
     const phase4Sql = readFileSync(path.join(__dirname, "db/migrations/0003_phase4_shares_exports.sql"), "utf8");
@@ -1349,6 +1393,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       vi.setSystemTime(Date.now() + ORG_KEEP_DAYS * 24 * 3600_000 + 60_000);
       expect(await bin()).toEqual([]);
       expect(await restore(again.id)).toBe("404 not_found");
+      await expect(removeExpiredDeletedItems({ store })).rejects.toThrow("media_storage_unavailable");
       await expect(removeExpiredDeletedItems({ store, deleteMediaKeys: async () => Promise.reject(new Error("storage down")) })).rejects.toThrow("storage down");
       expect(await store.collectDeletedItemMediaKeys(org.id, again.id)).toEqual(["media/can-2.png"]);
       // The final had no image yet, so the run with the fault took it before it reached the ad with a file.
@@ -2363,7 +2408,8 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const pack = (await store.buildExportBundle(org.id, "batch_pack", mine.second.batch.id)) as { changeRequests: ChangeRequestRecord[] };
     expect(pack.changeRequests).toEqual([]);
     expect((await store.closeOrg(org.id, "user-a", "change-studio")).ok).toBe(true);
-    expect((await store.deleteOrg(org.id, "user-a", "change-studio")).ok).toBe(true);
+    expect((await store.beginOrgRemoval(org.id, "user-a", "change-studio")).ok).toBe(true);
+    expect(await store.removeExpiredOrg(org.id)).toBe(true);
     expect(await store.listChangeRequests(org.id)).toEqual([]);
 
     // The database file: forced row rules, a same-workspace link to the ad, and the eight kinds.
@@ -3492,6 +3538,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
           findUserSub: async () => "owner",
           switchOff: async (sub) => void settings.delete(sub),
           findEmail: async () => null,
+          signOutEverywhere: async () => undefined,
           lockOutStrangers: async () => true,
         },
       });
@@ -3553,6 +3600,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
         findUserSub: async (email) => Object.entries(emails).find(([, e]) => e === email)?.[0] ?? null,
         switchOff: async () => undefined,
         findEmail: async (sub) => emails[sub] ?? null,
+        signOutEverywhere: async () => undefined,
         lockOutStrangers: async () => true,
       },
       sendMfaMail: async (mail) => {
@@ -3690,6 +3738,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
         findUserSub: async (email) => Object.entries(emails).find(([, e]) => e === email)?.[0] ?? null,
         switchOff: async (sub) => void on.delete(sub),
         findEmail: async (sub) => emails[sub] ?? null,
+        signOutEverywhere: async () => undefined,
         lockOutStrangers: async (sub) => {
           lockedOut.push(sub);
           return true;
@@ -3715,7 +3764,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       if (mail.kind !== "inbox_code") throw new Error("the last mail has no code");
       return mail.code;
     };
-    const tokenOf = (mail: MfaMail) => (mail.kind === "act_code" ? "" : mail.link.split("#")[1]!);
+    const tokenOf = (mail: MfaMail) => ("link" in mail ? mail.link.split("#")[1]! : "");
     const storeKey = () => app.request(`/v1/orgs/${org.id}/byok/fal`, { method: "PUT", headers: { authorization: "Bearer owner", "content-type": "application/json" }, body: "{}" });
 
     // 1. No code, a wrong code: no recovery codes, so the sensitive acts stay shut.
@@ -3846,6 +3895,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
           on.delete(sub);
         },
         findEmail: async () => null,
+        signOutEverywhere: async () => undefined,
         lockOutStrangers: async () => true,
       },
     });

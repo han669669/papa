@@ -306,6 +306,15 @@ export interface InviteRecord {
 }
 
 export type MemberChange = MembershipRecord | "last_owner" | "forbidden" | null;
+
+/** Both rows must come from the active workspace, including at the point of reset. */
+export function mayResetMemberMfa(
+  actor: { userSub: string; role: string; status: string } | null | undefined,
+  target: { userSub: string; role: string; status: string } | null | undefined,
+) {
+  return actor?.status === "active" && actor.role === "owner" && target?.status === "active"
+    && actor.userSub !== target.userSub && (target.role === "owner" || target.role === "admin");
+}
 export type InviteAcceptance = { orgId: string; role: AssignableRole } | "email_mismatch" | "already_member" | null;
 
 const INVITE_TTL_MS = 7 * 24 * 3600_000;
@@ -1257,6 +1266,8 @@ export interface PapaStore {
   failRenderJob(orgId: string, jobId: string, creativeId: string, reason: string): Promise<void>;
 
   listMembers(orgId: string): Promise<MembershipRecord[]>;
+  /** Returns the workspace name, or null for a missing or closed workspace or an ineligible caller or target. */
+  resetMemberMfa(orgId: string, actorSub: string, targetSub: string, reset: () => Promise<void>): Promise<string | null>;
   /** Look up the active team at delivery time, after a client decision commits. */
   getReviewMailTeam(orgId: string): Promise<ReviewMailTeam | null>;
   /** Refuses with "last_owner" when the change would leave the workspace with no Owner. */
@@ -1319,9 +1330,9 @@ export interface PapaStore {
   listClosedOrgs(userSub: string): Promise<ClosedOrgRecord[]>;
   /** Opens a closed workspace again. Only an Owner can, and only inside the 30 days. */
   restoreOrg(orgId: string, actorSub: string, plan?: OrgPlanStep<OrgBillingInput | null>): Promise<boolean>;
-  /** Removes a closed workspace for good, before its 30 days end. Only an Owner can, and only with the slug. */
-  deleteOrg(orgId: string, actorSub: string, confirmSlug: string, plan?: OrgPlanStep<void>): Promise<{ ok: true } | { ok: false; reason: string }>;
-  /** The workspaces closed for more than 30 days, of every person. At most 50 a call. */
+  /** Commits early removal and prevents restoration before files are deleted. Only an Owner can, and only with the slug. */
+  beginOrgRemoval(orgId: string, actorSub: string, confirmSlug: string, plan?: OrgPlanStep<void>): Promise<{ ok: true } | { ok: false; reason: string }>;
+  /** Workspaces past 30 days or marked for early removal. At most 50 a call. */
   listOrgsPastKeep(): Promise<string[]>;
 
   /** True when this message from Stripe was handled before. */
@@ -1420,9 +1431,9 @@ export interface PapaStore {
     fn: (state: { billing: OrgBillingRecord | null; setup: OrgBillingSetup | null; house: HousePlan | null; hadHouse: boolean }) => Promise<{ answer: T; setup?: OrgBillingSetup; billing?: OrgBillingInput }>,
     mails?: (before: OrgBillingRecord | null, after: OrgBillingInput) => PlanMailDraft[],
   ): Promise<T | null>;
-  /** Removes one workspace for good, only if it is still closed and its 30 days are over. */
+  /** Removes one workspace for good, only after expiry or an Owner request. */
   removeExpiredOrg(orgId: string, plan?: OrgPlanStep<void>): Promise<boolean>;
-  /** Runs the plan step for a workspace closed for more than 30 days, under its lock, and removes nothing. False: no such workspace. */
+  /** Runs the plan step for a workspace due for removal, under its lock, and removes nothing. False: no such workspace. */
   endExpiredOrgPlan(orgId: string, plan: OrgPlanStep<void>): Promise<boolean>;
 
   /**
@@ -2483,6 +2494,21 @@ export class MemoryPapaStore implements PapaStore {
     );
   }
 
+  async resetMemberMfa(orgId: string, actorSub: string, targetSub: string, reset: () => Promise<void>): Promise<string | null> {
+    return this.underBillingLock(orgId, async () => {
+      const org = this.orgs.get(orgId);
+      const member = (sub: string) => this.memberships.find((m) => m.orgId === orgId && m.userSub === sub && m.status === "active");
+      if (!org || this.closedOrgs.has(orgId) || !mayResetMemberMfa(member(actorSub), member(targetSub))) return null;
+      await reset();
+      this.recoveryCodes.delete(targetSub);
+      this.inboxCodes.delete(targetSub);
+      this.undoLinks.delete(targetSub);
+      this.devices.delete(targetSub);
+      this.logAudit(orgId, "mfa.owner_reset", "member", targetSub, "ok", { actorSub });
+      return org.name;
+    });
+  }
+
   /** The roles are read again at the moment of the change, so a check made earlier in the request cannot go stale. */
   private mayChange(orgId: string, actorSub: string, target: MembershipRecord, newRole?: AssignableRole): boolean {
     const actor = this.memberships.find((m) => m.orgId === orgId && m.userSub === actorSub && m.status === "active");
@@ -2492,30 +2518,34 @@ export class MemoryPapaStore implements PapaStore {
   }
 
   async setMemberRole(orgId: string, actorSub: string, targetSub: string, role: AssignableRole): Promise<MemberChange> {
-    const target = this.memberships.find((m) => m.orgId === orgId && m.userSub === targetSub && m.status === "active");
-    if (!target) return null;
-    if (!this.mayChange(orgId, actorSub, target, role)) return "forbidden";
-    if (role !== "owner" && this.isLastOwner(orgId, target)) return "last_owner";
-    const from = target.role;
-    target.role = role;
-    this.logAudit(orgId, "member.role", "member", targetSub, "ok", { actorSub, from, to: role });
-    return { ...target };
+    return this.underBillingLock(orgId, async () => {
+      const target = this.memberships.find((m) => m.orgId === orgId && m.userSub === targetSub && m.status === "active");
+      if (!target) return null;
+      if (!this.mayChange(orgId, actorSub, target, role)) return "forbidden";
+      if (role !== "owner" && this.isLastOwner(orgId, target)) return "last_owner";
+      const from = target.role;
+      target.role = role;
+      this.logAudit(orgId, "member.role", "member", targetSub, "ok", { actorSub, from, to: role });
+      return { ...target };
+    });
   }
 
   async removeMember(orgId: string, actorSub: string, targetSub: string): Promise<MemberChange> {
-    const target = this.memberships.find((m) => m.orgId === orgId && m.userSub === targetSub && m.status === "active");
-    if (!target) return null;
-    if (!this.mayChange(orgId, actorSub, target)) return "forbidden";
-    if (this.isLastOwner(orgId, target)) return "last_owner";
-    target.status = "removed";
-    this.barredInvites.set(`${orgId}:${targetSub}`, new Set(this.invitesList.filter((i) => i.orgId === orgId).map((i) => i.id)));
-    // An open invite for this person, or one this person made, would let them back in with no new decision.
-    for (const i of this.invitesList) {
-      const theirs = i.email === target.email.toLowerCase() || i.invitedBy === targetSub;
-      if (i.orgId === orgId && theirs && i.status === "pending") i.status = "revoked";
-    }
-    this.logAudit(orgId, "member.remove", "member", targetSub, "ok", { actorSub, role: target.role });
-    return { ...target };
+    return this.underBillingLock(orgId, async () => {
+      const target = this.memberships.find((m) => m.orgId === orgId && m.userSub === targetSub && m.status === "active");
+      if (!target) return null;
+      if (!this.mayChange(orgId, actorSub, target)) return "forbidden";
+      if (this.isLastOwner(orgId, target)) return "last_owner";
+      target.status = "removed";
+      this.barredInvites.set(`${orgId}:${targetSub}`, new Set(this.invitesList.filter((i) => i.orgId === orgId).map((i) => i.id)));
+      // An open invite for this person, or one this person made, would let them back in with no new decision.
+      for (const i of this.invitesList) {
+        const theirs = i.email === target.email.toLowerCase() || i.invitedBy === targetSub;
+        if (i.orgId === orgId && theirs && i.status === "pending") i.status = "revoked";
+      }
+      this.logAudit(orgId, "member.remove", "member", targetSub, "ok", { actorSub, role: target.role });
+      return { ...target };
+    });
   }
 
   /** The token hash never leaves the store. */
@@ -2844,7 +2874,7 @@ export class MemoryPapaStore implements PapaStore {
     }
   }
 
-  async deleteOrg(
+  async beginOrgRemoval(
     orgId: string,
     actorSub: string,
     confirmSlug: string,
@@ -2852,16 +2882,16 @@ export class MemoryPapaStore implements PapaStore {
   ): Promise<{ ok: true } | { ok: false; reason: string }> {
     return this.underBillingLock(orgId, async () => {
       const org = this.orgs.get(orgId);
-      if (!org || !this.closedOrgs.has(orgId)) return { ok: false, reason: "Organisation not found." };
+      if (org?.status !== "closed") return { ok: false, reason: "Organisation not found." };
       if (this.activeRole(orgId, actorSub) !== "owner") return { ok: false, reason: "forbidden" };
       if (org.slug !== confirmSlug) return { ok: false, reason: "confirmSlug does not match organisation slug." };
       await plan?.(this.planState(orgId));
-      this.dropOrg(orgId);
+      org.status = "removing";
       return { ok: true };
     });
   }
 
-  /** Runs `fn` when every purchase, message of Stripe, close, restore and removal of this workspace before it is done. */
+  /** Serialise billing, workspace lifecycle, role changes and Owner resets as the database row locks do. */
   private underBillingLock<T>(orgId: string, fn: () => Promise<T>): Promise<T> {
     const run = (this.billingLocks.get(orgId) ?? Promise.resolve()).then(fn);
     this.billingLocks.set(orgId, run.catch(() => undefined));
@@ -2904,7 +2934,7 @@ export class MemoryPapaStore implements PapaStore {
     const out: ClosedOrgRecord[] = [];
     for (const [orgId, at] of this.closedOrgs) {
       const org = this.orgs.get(orgId);
-      if (!org || this.activeRole(orgId, userSub) !== "owner") continue;
+      if (org?.status !== "closed" || this.activeRole(orgId, userSub) !== "owner") continue;
       out.push({ id: org.id, name: org.name, slug: org.slug, closedAt: new Date(at).toISOString(), removeAfter: new Date(at + ORG_KEEP_MS).toISOString() });
     }
     return out;
@@ -2914,7 +2944,7 @@ export class MemoryPapaStore implements PapaStore {
     return this.underBillingLock(orgId, async () => {
       const org = this.orgs.get(orgId);
       const closedAt = this.closedOrgs.get(orgId);
-      if (!org || closedAt === undefined || this.activeRole(orgId, actorSub) !== "owner") return false;
+      if (org?.status !== "closed" || closedAt === undefined || this.activeRole(orgId, actorSub) !== "owner") return false;
       // After its 30 days a workspace belongs to the daily removal, which may have taken its files already.
       if (closedAt <= Date.now() - ORG_KEEP_MS) return false;
       const billing = await plan?.(this.planState(orgId));
@@ -2927,15 +2957,18 @@ export class MemoryPapaStore implements PapaStore {
     });
   }
 
+  private removalDue(orgId: string): boolean {
+    const at = this.closedOrgs.get(orgId);
+    return at !== undefined && (this.orgs.get(orgId)?.status === "removing" || at < Date.now() - ORG_KEEP_MS);
+  }
+
   async listOrgsPastKeep(): Promise<string[]> {
-    const cut = Date.now() - ORG_KEEP_MS;
-    return [...this.closedOrgs].filter(([, at]) => at < cut).map(([orgId]) => orgId).slice(0, 50);
+    return [...this.closedOrgs.keys()].filter((id) => this.removalDue(id)).slice(0, 50);
   }
 
   async endExpiredOrgPlan(orgId: string, plan: OrgPlanStep<void>): Promise<boolean> {
     return this.underBillingLock(orgId, async () => {
-      const at = this.closedOrgs.get(orgId);
-      if (at === undefined || at >= Date.now() - ORG_KEEP_MS) return false;
+      if (!this.removalDue(orgId)) return false;
       await plan(this.planState(orgId));
       return true;
     });
@@ -2943,8 +2976,7 @@ export class MemoryPapaStore implements PapaStore {
 
   async removeExpiredOrg(orgId: string, plan?: OrgPlanStep<void>): Promise<boolean> {
     return this.underBillingLock(orgId, async () => {
-      const at = this.closedOrgs.get(orgId);
-      if (at === undefined || at >= Date.now() - ORG_KEEP_MS) return false;
+      if (!this.removalDue(orgId)) return false;
       await plan?.(this.planState(orgId));
       this.dropOrg(orgId);
       return true;
@@ -5387,6 +5419,34 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
+  async resetMemberMfa(orgId: string, actorSub: string, targetSub: string, reset: () => Promise<void>): Promise<string | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      // Hold the workspace and both roles through the provider calls. A removal or demotion must wait.
+      const rows = await tx
+        .select({ member: orgMemberships, name: organisations.name })
+        .from(orgMemberships)
+        .innerJoin(organisations, eq(organisations.id, orgMemberships.orgId))
+        .where(and(eq(orgMemberships.orgId, orgId), eq(organisations.status, "active"),
+          eq(orgMemberships.status, "active"), inArray(orgMemberships.userSub, [actorSub, targetSub])))
+        .for("share");
+      const actor = rows.find((r) => r.member.userSub === actorSub);
+      const target = rows.find((r) => r.member.userSub === targetSub);
+      if (!actor || !mayResetMemberMfa(actor.member, target?.member)) return null;
+
+      // Cognito and recovery data belong to the person. Serialise resets even across their workspaces.
+      await tx.execute(sql`SELECT set_config('app.user_sub', ${targetSub}, true)`);
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`mfa-inbox:${targetSub}`}, 0))`);
+      await tx.delete(mfaRecoveryCodes).where(eq(mfaRecoveryCodes.userSub, targetSub));
+      await tx.delete(mfaInboxCodes).where(eq(mfaInboxCodes.userSub, targetSub));
+      await tx.delete(mfaUndoLinks).where(eq(mfaUndoLinks.userSub, targetSub));
+      await tx.delete(trustedDevices).where(eq(trustedDevices.userSub, targetSub));
+      await insertAudit(tx, { orgId, action: "mfa.owner_reset", targetType: "member", targetId: targetSub, outcome: "ok", metadata: { actorSub } });
+      // Stage all writes first. A provider failure rolls back the cleanup and the success event.
+      await reset();
+      return actor.name;
+    });
+  }
+
   /** Changes one active member inside one transaction. The Owner rows are locked, so two changes cannot both remove the last Owner. */
   private async changeMember(
     orgId: string,
@@ -6074,7 +6134,7 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  async deleteOrg(
+  async beginOrgRemoval(
     orgId: string,
     actorSub: string,
     confirmSlug: string,
@@ -6085,7 +6145,7 @@ export class PgPapaStore implements PapaStore {
       if (typeof org === "string") return { ok: false, reason: org };
       if (org.slug !== confirmSlug) return { ok: false, reason: "confirmSlug does not match organisation slug." };
       if (plan) await plan(await this.planState(tx, orgId));
-      await tx.delete(organisations).where(eq(organisations.id, orgId));
+      await tx.update(organisations).set({ status: "removing" }).where(eq(organisations.id, orgId));
       return { ok: true };
     });
   }
@@ -6625,27 +6685,33 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
+  private removalDue() {
+    return or(
+      eq(organisations.status, "removing"),
+      and(eq(organisations.status, "closed"), sql`${organisations.closedAt} < now() - make_interval(days => ${ORG_KEEP_DAYS}::int)`),
+    );
+  }
+
   async listOrgsPastKeep(): Promise<string[]> {
     return this.db.transaction(async (tx) => {
-      // With no workspace set, the tenant rule shows no row. The rule of migration 0016 shows this step the
-      // workspaces closed for more than 30 days, and no other.
+      // Migration 0038 permits this read only for workspaces due for removal.
       await tx.execute(sql`SELECT set_config('app.org_purge', 'on', true)`);
       const rows = await tx
         .select({ id: organisations.id })
         .from(organisations)
-        .where(and(eq(organisations.status, "closed"), sql`${organisations.closedAt} < now() - make_interval(days => ${ORG_KEEP_DAYS}::int)`))
+        .where(this.removalDue())
         .limit(50);
       return rows.map((r) => r.id);
     });
   }
 
-  /** Runs the plan step under the lock of a workspace closed for more than 30 days. False: no such workspace. */
+  /** Runs the plan step under the lock of a workspace due for removal. False: no such workspace. */
   private async expiredOrgPlan(tx: Tx, orgId: string, plan: OrgPlanStep<void>): Promise<boolean> {
     // Under the workspace's lock, so a message of Stripe cannot change the plan between the read and the call.
     const [due] = await tx
       .select({ id: organisations.id })
       .from(organisations)
-      .where(and(eq(organisations.id, orgId), eq(organisations.status, "closed"), sql`${organisations.closedAt} < now() - make_interval(days => ${ORG_KEEP_DAYS}::int)`))
+      .where(and(eq(organisations.id, orgId), this.removalDue()))
       .limit(1)
       .for("update");
     if (!due) return false;
@@ -6663,13 +6729,7 @@ export class PgPapaStore implements PapaStore {
       // The check and the removal are one statement: a workspace restored a moment ago stays.
       const gone = await tx
         .delete(organisations)
-        .where(
-          and(
-            eq(organisations.id, orgId),
-            eq(organisations.status, "closed"),
-            sql`${organisations.closedAt} < now() - make_interval(days => ${ORG_KEEP_DAYS}::int)`,
-          ),
-        )
+        .where(and(eq(organisations.id, orgId), this.removalDue()))
         .returning({ id: organisations.id });
       return gone.length > 0;
     });

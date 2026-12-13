@@ -26,6 +26,12 @@ describe("Activity attribution", () => {
     expect(activityActor({ ...item, actorSub: "owner" }, members)).toBe("You via Claude");
   });
 
+  it("uses the People label for an Owner with a placeholder address", () => {
+    const item = activityItem({ ...event, action: "mfa.owner_reset", metadata: { actorSub: "owner" } });
+    const owner = { userSub: "owner", email: "demo@users.invalid", isYou: false };
+    expect(activityActor(item, [owner])).toBe("Workspace owner");
+  });
+
   it("keeps web, old, system and review link entries free of guessed app names", () => {
     expect(activityActor(activityItem(event), members)).toBe("");
     const web = activityItem({ ...event, metadata: { actorSub: "owner" } });

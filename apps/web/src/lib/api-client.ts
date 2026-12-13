@@ -958,6 +958,18 @@ export class PapaApiClient {
     return this.request<{ invite: { id: string } }>(`/v1/orgs/${orgId}/invites/${inviteId}`, { method: "DELETE" });
   }
 
+  requestResetCode(orgId: string, userSub: string) {
+    return this.request<{ sent: true }>(`/v1/orgs/${orgId}/members/${encodeURIComponent(userSub)}/reset-mfa`, {
+      method: "POST", body: JSON.stringify({ action: "send_code" }),
+    });
+  }
+
+  resetMemberMfa(orgId: string, userSub: string, code: string) {
+    return this.request<{ ok: true; emailSent: boolean }>(`/v1/orgs/${orgId}/members/${encodeURIComponent(userSub)}/reset-mfa`, {
+      method: "POST", body: JSON.stringify({ action: "reset", code }),
+    });
+  }
+
   setMemberRole(orgId: string, userSub: string, role: MemberRole) {
     return this.request<{ member: { userSub: string; role: MemberRole } }>(
       `/v1/orgs/${orgId}/members/${encodeURIComponent(userSub)}`,

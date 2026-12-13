@@ -91,7 +91,7 @@ ${PAID_PLANS_OPEN ? plansAtLaunch : plansToday}
 - [About](${SITE}/about)
 - [Security](${SITE}/security): how work is kept safe, and how to report an issue.
 - [Terms](${SITE}/terms)
-- [Privacy](${SITE}/privacy)
+- [Privacy](${SITE}/privacy): in production, versioned storage keeps deleted files recoverable for up to 7 extra days after permanent removal from Papa. The storage service then deletes them for good.
 - [Acceptable use](${SITE}/acceptable-use)
 - [Refunds](${SITE}/refund-policy)
 - [Subprocessors](${SITE}/subprocessors)

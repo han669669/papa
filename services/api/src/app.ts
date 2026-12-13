@@ -45,6 +45,7 @@ import {
   hashRecoveryCode,
   EmailCodeRequiredError,
   hashActCode,
+  hashOwnerResetCode,
   hashDeviceToken,
   newDeviceToken,
   TRUSTED_DEVICE_MAX,
@@ -63,6 +64,7 @@ import {
 import { appLinkOf, appOfRequest, mountOAuthLayer, type OAuthLayerConfig } from "./auth/oauth.js";
 import { changePlan, MAX_EXTRA_BRANDS, previewPlanChange, undoPlanChange, type Target } from "./billing/change.js";
 import { endPlanOnDelete, endPlanOnRemoval, keepPlanOnRestore, undoPlanEndOnDelete } from "./billing/closed.js";
+import { finishOrgRemoval } from "./org-removal.js";
 import { openPortal, PLANS, publicBilling, startCheckout, type BillingConfig, type Plan } from "./billing/checkout.js";
 import { DISPUTE_MESSAGE, VIEW_ONLY_MESSAGE, hasNoPlanYet, hasOpenDispute, planHasEnded, hasTrialLeft, NO_PLAN_MESSAGE } from "./billing/lock.js";
 import { BRAND_HOLD_MESSAGE, BRIEFS_AT_A_TIME, BrandLimitError, brandLimitMessage, brandLimitOf, brandRefOf, type BrandRef } from "./billing/limits.js";
@@ -71,7 +73,7 @@ import { handleMcpMessage } from "./mcp/server.js";
 import { reviewMailFailure, type ReviewNotice } from "./review-mail.js";
 import type { InviteMailer, MfaMailer } from "./providers/mail.js";
 import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
-import { DELETED_LIST_MAX, SlugConflictError, withMcpActor, type DeletableKind, type PapaStore } from "./store/repository.js";
+import { DELETED_LIST_MAX, mayResetMemberMfa, SlugConflictError, withMcpActor, type DeletableKind, type PapaStore } from "./store/repository.js";
 import {
   BROWSER_LINK_SECONDS,
   createExport,
@@ -1282,6 +1284,7 @@ export function createApp(config: AppConfig) {
 
   // --- Members and invites ---
 
+  class AppAlreadyOff extends Error {}
   const USER_SUB_RE = /^[\w.:-]{1,128}$/;
   const INVITE_TOKEN_RE = /^papa_inv_[A-Za-z0-9_-]{32}$/;
   const lastOwner = { error: "last_owner", message: "A workspace needs one Owner. Make another person an Owner first." };
@@ -1352,6 +1355,68 @@ export function createApp(config: AppConfig) {
     if (!invite) return c.json({ error: "not_found" }, 404);
     if (invite === "forbidden") return c.json({ error: "forbidden" }, 403);
     return c.json({ invite });
+  });
+
+  // This affects every workspace the person uses. Always require a fresh, purpose-bound inbox proof.
+  app.post("/v1/orgs/:orgId/members/:userSub/reset-mfa", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const actor = await requireOrgMember(c.req.param("orgId"), user.sub);
+    const targetSub = c.req.param("userSub");
+    if (!actor || actor.role !== "owner" || !USER_SUB_RE.test(targetSub) || targetSub === user.sub) {
+      return c.json({ error: "forbidden" }, 403);
+    }
+    const { hasMfa, mfaRecovery, sendMfaMail } = config;
+    if (!store || !hasMfa || !mfaRecovery || !sendMfaMail) return c.json({ error: "service_unavailable" }, 503);
+    const target = await store.getMembership(actor.orgId, targetSub);
+    if (!target || !mayResetMemberMfa(actor, target)) return c.json({ error: "forbidden" }, 403);
+    const body = await c.req.json<{ action?: unknown; code?: unknown }>().catch(() => null);
+    const hash = (code: string) => hashOwnerResetCode(user.sub, actor.orgId, targetSub, code);
+    try {
+      if (await hasMfa(user.sub)) await requireRecoveryCodes(config, user.sub);
+      if (body?.action === "send_code") {
+        const code = newInboxCode();
+        if (!(await store.issueMfaInboxCode(user.sub, hash(code)))) return c.json({ error: "rate_limited" }, 429);
+        const to = await mfaRecovery.findEmail(user.sub);
+        if (!to || !(await sendMfaMail({ kind: "owner_reset_code", to, code, targetEmail: target.email }))) {
+          console.error("owner_reset_code_failed");
+          return c.json({ error: "mail_failed" }, 502);
+        }
+        return c.json({ sent: true });
+      }
+      // Spend the proof once, even if permissions change or Cognito fails partway through.
+      if (body?.action !== "reset" || typeof body.code !== "string" || !/^\d{6}$/.test(body.code)
+        || !(await store.useMfaInboxCode(user.sub, hash(body.code)))) {
+        return c.json({ error: "email_code_wrong" }, 403);
+      }
+      const workspaceName = await store.resetMemberMfa(actor.orgId, user.sub, targetSub, async () => {
+        hasMfa.forget?.(targetSub);
+        if (!(await hasMfa(targetSub))) throw new AppAlreadyOff();
+        // End existing sessions before relaxing sign-in. Only "This was not me" changes the password.
+        await mfaRecovery.signOutEverywhere(targetSub);
+        await mfaRecovery.switchOff(targetSub);
+        hasMfa.forget?.(targetSub);
+      });
+      if (workspaceName === null) return c.json({ error: "forbidden" }, 403);
+      let emailSent = false;
+      try {
+        const [ownerEmail, to] = await Promise.all([mfaRecovery.findEmail(user.sub), mfaRecovery.findEmail(targetSub)]);
+        if (ownerEmail && to) emailSent = await sendMfaMail({ kind: "owner_reset", to, ownerEmail, workspaceName });
+      } catch {
+        // The reset committed. Report a delivery failure without logging provider details.
+      }
+      if (!emailSent) console.error("owner_reset_notice_failed");
+      return c.json({ ok: true, emailSent });
+    } catch (err) {
+      if (err instanceof RecoveryCodesRequiredError) throw err;
+      if (err instanceof AppAlreadyOff) return c.json({ error: "mfa_not_on" }, 409);
+      if (body?.action === "send_code") {
+        console.error("owner_reset_code_failed");
+        return c.json({ error: "mail_failed" }, 502);
+      }
+      console.error("owner_reset_failed");
+      return c.json({ error: "reset_failed" }, 502);
+    }
   });
 
   app.patch("/v1/orgs/:orgId/members/:userSub", async (c) => {
@@ -1846,13 +1911,11 @@ export function createApp(config: AppConfig) {
     await requireSecondStep({ role: "owner" }, user.sub, c.req.header("x-papa-device"));
     const parsed = DeleteOrgInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
-    const mediaKeys = config.exportStorage ? await store.collectOrgMediaKeys(orgId) : [];
-    // The plan ends now, in the same step as the removal: its records are what names the plan, and a restore
-    // at the same moment waits for this or comes first.
+    // End the plan and commit the Owner's decision before touching any files.
     const end = config.billing?.end;
     let res;
     try {
-      res = await store.deleteOrg(orgId, user.sub, parsed.data.confirmSlug, end ? ({ billing }) => endPlanOnRemoval({ end }, orgId, billing) : undefined);
+      res = await store.beginOrgRemoval(orgId, user.sub, parsed.data.confirmSlug, end ? ({ billing }) => endPlanOnRemoval({ end }, orgId, billing) : undefined);
     } catch (err) {
       if (!end) throw err;
       console.error("stripe_plan_end_failed", "removal", err instanceof Error ? err.name : "unknown");
@@ -1860,13 +1923,20 @@ export function createApp(config: AppConfig) {
     }
     if (!res.ok && res.reason === "forbidden") return c.json({ error: "forbidden" }, 403);
     if (!res.ok) return c.json({ error: "confirm_slug_mismatch", message: res.reason }, 400);
-    if (config.exportStorage && mediaKeys.length > 0) {
-      await config.exportStorage.deleteMediaKeys(mediaKeys).catch(() => {});
+    const { exportStorage, enqueueSearchIndex } = config;
+    try {
+      const count = await finishOrgRemoval({
+        store,
+        deleteMediaKeys: exportStorage && ((keys) => exportStorage.deleteMediaKeys(keys)),
+        purgeSearch: enqueueSearchIndex && ((id) => enqueueSearchIndex(id, { purgeOrg: true })),
+        endPlan: end && ((id, billing) => endPlanOnRemoval({ end }, id, billing)),
+      }, orgId);
+      if (count !== null) return c.json({ ok: true, deletedOrgId: orgId, deletedMediaCount: count });
+    } catch {
+      // The daily removal retries from the retained records, including after a partial S3 delete.
+      console.error("workspace_removal_pending");
     }
-    if (config.enqueueSearchIndex) {
-      await config.enqueueSearchIndex(orgId, { purgeOrg: true }).catch(() => {});
-    }
-    return c.json({ ok: true, deletedOrgId: orgId, deletedMediaCount: mediaKeys.length });
+    return c.json({ ok: true, removalPending: true }, 202);
   });
 
   // Visual Reference Library & Product-Lock uploads

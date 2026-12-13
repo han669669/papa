@@ -111,7 +111,7 @@ async function setup(options: { off?: boolean; plan?: string; extraBrands?: numb
     verifyToken: async (t) => ({ sub: t, scope: "papa/org", clientId: "web" }),
     webClientId: "web",
     hasMfa: async () => false,
-    mfaRecovery: { findUserSub: async () => null, switchOff: async () => undefined, findEmail: async () => "owner@example.test", lockOutStrangers: async () => true },
+    mfaRecovery: { findUserSub: async () => null, switchOff: async () => undefined, findEmail: async () => "owner@example.test", signOutEverywhere: async () => undefined, lockOutStrangers: async () => true },
     sendMfaMail: async (mail) => {
       mails.push(mail as { kind: string; code?: string });
       return true;
