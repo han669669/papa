@@ -18,8 +18,8 @@ const draft = (over: Partial<Parameters<typeof buildDraftPrompt>[0]> = {}) =>
 
 describe("house recipe prompts", () => {
   it("quotes each label line in reading order, as data, so the model copies the print", () => {
-    const p = draft({ scene: "The bar on a desk", labelText: 'Oaty\n  Oat bar "crunchy"  \n\n120 g e' });
-    expect(p).toContain(`The front label reads, line by line in reading order: "Oaty", "Oat bar \\"crunchy\\"", "120 g e".`);
+    const p = draft({ scene: "The bar on a desk", labelText: 'Oaty\n  Oat bar "crunchy"  \n\n120  g e' });
+    expect(p).toContain(`The front label reads, line by line in reading order: "Oaty", "Oat bar \\"crunchy\\"", "120  g e".`);
     expect(p).toContain("never add, drop, move or respell a word.");
     expect(labelLines("a\n".repeat(40)).length).toBe(30);
     expect(labelLines("x".repeat(200))[0]!.length).toBe(200);
