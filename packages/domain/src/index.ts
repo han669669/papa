@@ -77,7 +77,10 @@ function phraseWords(value: string): string {
 }
 
 export const ExcludedPhrasesSchema = z.array(
-  z.string().trim().min(1).max(200).refine((value) => !/[\r\n\0]/.test(value) && !!phraseWords(value)),
+  z.string().trim().max(200).refine(
+    (value) => !/[\r\n\0]/.test(value) && !!phraseWords(value),
+    "Use a single line with at least one word or number.",
+  ),
 ).max(50);
 
 export const COPY_EXCLUDED = "The headline or subline uses wording this brand excludes. Check the list in Brands.";

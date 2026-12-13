@@ -37,7 +37,7 @@ Quick start:
 
 1. An Owner or Admin adds the workspace's own fal.ai key in Settings in the app and taps Save. Keep keys out of chat. You pay fal.ai directly for images.
 2. In Brands, add the brand and product. Open Photos and upload a clear product photo. Add your logo or tick "This brand has no logo". Save one word or phrase per line under "Words to leave out". Papa. checks headlines and sublines against this list.
-3. In Studio, open New brief. Approve the words before making drafts, then choose which drafts go on. For client review, send a link from Share.
+3. In Studio, open New brief. For Image with headline, approve the words before making drafts. For both kinds of ad, choose which drafts go on. For client review, send a link from Share.
 
 What Papa. does:
 
@@ -50,7 +50,7 @@ What Papa. does:
 
 A person reviews, always:
 
-- Papa. does not run by itself from start to finish. A person decides at 2 points: the words, and which drafts go on.
+- Papa. does not run by itself from start to finish. For Image with headline, a person approves the headline and subline first. Image only has no ad copy to approve. For both, a person chooses which drafts go on.
 - This is the same in the app and from your AI. In an AI conversation, the AI stops at each point, shows the work and waits. It saves the person's decision; it does not make it.
 - A client can also review through the review link.
 

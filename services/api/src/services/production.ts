@@ -8,7 +8,9 @@ import type { ParallelClient } from "../providers/parallel.js";
 import { fetchPublicImage, ImportRefusedError, type FetchedImage } from "./image-import.js";
 import {
   briefOf,
+  copyOf,
   refinedWords,
+  sourceForFinal,
   type CreativeRecord,
   type ExportRequester,
   type ExportSummary,
@@ -75,12 +77,19 @@ export async function queueRender(
   const { store } = deps;
   const target = await store.getCreativeWithBatch(orgId, creativeId);
   if (!target) return fail(404, "not_found");
+  if (target.creative.treatment === "headline" && target.brand.excludedPhrases.length) {
+    const draft = target.creative.stage === "final"
+      ? sourceForFinal(target.creative, await store.listCreatives(orgId, target.batch.id))
+      : target.creative;
+    if (draft) {
+      const words = copyOf(draft, target.batch);
+      if (copyIsExcluded(target.brand.excludedPhrases, words.headline, words.subline)) {
+        return fail(400, "copy_excluded", COPY_EXCLUDED);
+      }
+    }
+  }
   // A final copies its draft's image with no new render (owner, 12-12-2026), so it needs no fal key or photo.
   if (target.creative.stage !== "final") {
-    const brief = briefOf(target.creative, target.batch);
-    if (target.creative.treatment === "headline" && copyIsExcluded(target.brand.excludedPhrases, brief.headline, brief.subline)) {
-      return fail(400, "copy_excluded", COPY_EXCLUDED);
-    }
     if (!(await store.getDecryptedByokKey(orgId, "fal"))) {
       return fail(400, "byok_key_missing", "Configure a fal.ai BYOK API key first.");
     }

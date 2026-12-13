@@ -16,9 +16,18 @@ export function BrandAdRules({ brand, onSave }: { brand: Rules; onSave: (change:
   async function save(event: FormEvent) {
     event.preventDefault();
     if (saving) return;
-    const phrases = ExcludedPhrasesSchema.safeParse(lines.split(/\r?\n/).map((line) => line.trim()).filter(Boolean));
+    const entries = lines.split(/\r?\n/).map((line, index) => ({ text: line.trim(), line: index + 1 }))
+      .filter((entry) => entry.text);
+    const phrases = ExcludedPhrasesSchema.safeParse(entries.map((entry) => entry.text));
     if (!phrases.success) {
-      setNote("Use up to 50 lines. Each needs a word or number and up to 200 characters.");
+      const issue = phrases.error.issues[0]!;
+      const index = issue.path[0];
+      if (typeof index === "number") {
+        const reason = issue.code === "too_big" ? "Use up to 200 characters." : issue.message;
+        setNote(`Line ${entries[index]!.line}. ${reason}`);
+      } else {
+        setNote("Use up to 50 lines.");
+      }
       return;
     }
     const change: Rules = {};

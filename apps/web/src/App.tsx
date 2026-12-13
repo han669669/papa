@@ -359,7 +359,7 @@ const ACTIVITY_LABELS: Record<string, string> = {
   "creative.refine": "Refinement round started",
   "change_request.create": "Change points saved",
   "change_request.resolve": "Change point marked",
-  "creative.promote_final": "Full-size ad made",
+  "creative.promote_final": "Draft chosen as final",
   "visual_reference.create": "Photo added",
   "invite.create": "Person invited",
   "invite.revoke": "Invite switched off",
@@ -1781,8 +1781,9 @@ export function App() {
         try {
           await api.queueRender(activeOrgId, res.creative.id);
           finalState = "queued";
-        } catch {
-          setAuthStatusNote("Full-size ad added. Tap Make image.");
+        } catch (err) {
+          if (authSessionRef.current !== sid) return;
+          setAuthStatusNote(err instanceof ApiRequestError && err.code === "copy_excluded" ? COPY_EXCLUDED : "Full-size ad added. Tap Make image.");
         }
         if (authSessionRef.current !== sid) return;
         const liveFinal: CreativeItem = {
@@ -1795,7 +1796,10 @@ export function App() {
           qaStatus: res.creative.qaStatus,
           approvalState: res.creative.approvalState,
           approvalNote: res.creative.approvalNote,
-          // The image before a round belongs to the draft, not to its final.
+          // Promotion adds a record. Only the file copy gives the final its own image.
+          hasImage: false,
+          mediaKey: null,
+          spare: false,
           hasPrevious: false,
           sourceDraftId: res.creative.sourceDraftId,
           sourceRound: res.creative.sourceRound,
@@ -1803,9 +1807,9 @@ export function App() {
         setCreatives((prev) => [liveFinal, ...prev]);
         pushAudit("creative.promote_final", item.title);
         return;
-      } catch {
+      } catch (err) {
         if (authSessionRef.current === sid) {
-          setAuthStatusNote("Couldn't make the final. Try again.");
+          setAuthStatusNote(err instanceof ApiRequestError && err.code === "copy_excluded" ? COPY_EXCLUDED : "Couldn't make the final. Try again.");
         }
         return;
       }
@@ -2805,7 +2809,9 @@ export function App() {
     return !draft || (draft.refinementRound ?? 0) !== (c.sourceRound ?? 0);
   };
   const readyForFinal = brandCreatives.filter((c) => c.stage === "draft" && !hasFinal(c) && canPromoteToFinal(c));
-  const shareableFinals = brandCreatives.filter((c) => c.stage === "final" && c.approvalState === "approved" && !isEarlierFinal(c));
+  const shareableFinals = brandCreatives.filter(
+    (c) => c.stage === "final" && c.approvalState === "approved" && c.hasImage !== false && !isEarlierFinal(c),
+  );
   const finalsReadyCount = shareableFinals.length;
   const firstShareableFinal = shareableFinals[0];
   const hasActiveShare = shares.some((sh) => sh.status === "active");
@@ -3330,7 +3336,7 @@ export function App() {
                   // A draft the workspace says has no image shows none, even if an older link is still held.
                   const previewUrl =
                     !brokenMedia[item.id] && item.hasImage !== false ? mediaUrls[item.id] : undefined;
-                  const noImage = isLiveConnected && item.stage === "draft" && item.hasImage === false;
+                  const noImage = isLiveConnected && item.hasImage === false;
                   // A person's no comes first: a rejected draft says so, with or without an image.
                   const statusInfo =
                     item.stage === "draft" && item.approvalState === "rejected"
@@ -5181,7 +5187,7 @@ export function App() {
                         <>
                           <p className="text-[13px] text-muted-foreground">
                             {c.stage !== "final"
-                              ? "The final of this draft is made. Find it under Finals."
+                              ? "You chose this draft. Check the file under Finals."
                               : isEarlierFinal(c)
                                 ? "An earlier final. Its draft was changed and has a newer final. Share and downloads use the newer one."
                                 : "This is a final. Send it to your client, or download it in Share."}

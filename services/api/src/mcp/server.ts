@@ -127,7 +127,7 @@ const LABEL_TEXT_HELP =
   "Every line printed on the front label, in reading order, one line each, exactly as printed (spelling, case, accents, symbols such as % and +). Read it from the product photo and the product page. Papa quotes these lines in the render prompt so the model copies the print exactly, then reads the label on each draft and compares its words with them.";
 
 const brandAdRules = {
-  noLogo: { type: "boolean", description: "True only when the person says this brand has no logo. False uses saved logos again." },
+  noLogo: { type: "boolean", description: "True only when the person says this brand has no logo or asks to skip logos for this brand. False uses saved logos again." },
   excludedPhrases: {
     type: "array", maxItems: 50, items: { type: "string", minLength: 1, maxLength: 200 },
     description: "Words or phrases to keep out of headlines and sublines. Replaces the list. Send [] to clear it.",

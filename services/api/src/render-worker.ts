@@ -6,7 +6,7 @@ import { createDataApiDb } from "./db/rls.js";
 import { createFalClient, FalContentRefusedError, FalKeyRefusedError, type FalClient } from "./providers/fal.js";
 import { buildDraftPrompt, RENDER_SYSTEM_PROMPT } from "./recipe/house.js";
 import { createAwsKmsVault } from "./security/kms-vault.js";
-import { briefOf, finalIsOfCurrentDraft, PgPapaStore, type PapaStore } from "./store/repository.js";
+import { briefOf, CopyExcludedError, copyOf, finalIsOfCurrentDraft, PgPapaStore, sourceForFinal, type PapaStore } from "./store/repository.js";
 
 const MAX_IMAGE_BYTES = 12_000_000;
 
@@ -152,16 +152,18 @@ export async function processRenderMessage(
     if (record.creative.stage === "final") {
       const drafts = await deps.store.listCreatives(msg.orgId, record.batch.id);
       const { sourceDraftId } = record.creative;
-      // A final from before finals named their draft has none on record: the approved draft of the brief is used.
-      const draft = drafts.find((c) =>
-        sourceDraftId ? c.id === sourceDraftId : c.stage === "draft" && c.approvalState === "approved" && c.mediaKey,
-      );
+      const draft = sourceForFinal(record.creative, drafts);
       if (sourceDraftId && !finalIsOfCurrentDraft(record.creative, draft)) {
         await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, "The draft of this final has changed. Make a new final from the draft.");
         return;
       }
       if (!draft?.mediaKey) {
         await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, "The draft of this final has no image. Make the draft's image first.");
+        return;
+      }
+      const placedCopy = draft.treatment === "headline" ? { brandId: record.batch.brandId, ...copyOf(draft, record.batch) } : undefined;
+      if (placedCopy && copyIsExcluded(record.brand.excludedPhrases, placedCopy.headline, placedCopy.subline)) {
+        await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, COPY_EXCLUDED);
         return;
       }
       const image = await deps.readMedia(draft.mediaKey);
@@ -173,6 +175,7 @@ export async function processRenderMessage(
         finalKey,
         draft.qaDefects,
         deriveQaStatus(draft.qaDefects),
+        placedCopy,
       );
       if (deps.deleteMedia && replacedKey && replacedKey !== finalKey && replacedKey !== keptKey) {
         await deps.deleteMedia(replacedKey).catch(() => {});
@@ -260,16 +263,20 @@ export async function processRenderMessage(
       if (!mayRenderAgain(rendersStarted, Date.now())) break;
     }
 
-    // Copy and logo are placed by code. The model never draws them.
-    // The explicit brand choice overrides saved logos without deleting them.
-    const { noLogo } = record.brand;
+    // The brand can change during a slow image call. Check again before placing copy or a saved logo.
+    const latest = await deps.store.getCreativeWithBatch(msg.orgId, msg.creativeId);
+    if (!latest) throw new Error("The ad was removed during rendering.");
+    if (isHeadline && copyIsExcluded(latest.brand.excludedPhrases, words.headline, words.subline)) {
+      throw new CopyExcludedError();
+    }
+    const { noLogo } = latest.brand;
     const logos = noLogo ? [] : (await deps.store.listVisualReferences(msg.orgId, record.batch.brandId)).filter(
       (ref) => ref.kind === "logo" && ref.status === "verified" && ref.mediaKey,
     );
     const logoRef =
       logos.find((ref) => ref.productId === record.batch.productId) ??
       logos.find((ref) => !ref.productId);
-    const fontFamily = isHeadline ? record.brand.fontFamily : null;
+    const fontFamily = isHeadline ? latest.brand.fontFamily : null;
     const composed = await deps.invokePixels({
       action: "compose_s3",
       key: finishedKey,
@@ -330,6 +337,7 @@ export async function processRenderMessage(
       finalKey,
       defects,
       deriveQaStatus(defects),
+      isHeadline ? { brandId: record.batch.brandId, ...words } : undefined,
     );
     // A new render replaces the image, so the old object must not stay in storage.
     // The image from before a refinement round is the one exception: it is kept to compare.
@@ -340,6 +348,10 @@ export async function processRenderMessage(
   } catch (err) {
     if (deps.deleteMedia) {
       await Promise.all([rawKey, finishedKey, finalKey].map((key) => deps.deleteMedia!(key).catch(() => {})));
+    }
+    if (err instanceof CopyExcludedError) {
+      await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, COPY_EXCLUDED);
+      return;
     }
     const reason =
       err instanceof FalContentRefusedError
