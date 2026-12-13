@@ -567,7 +567,8 @@ export function createApp(config: AppConfig) {
       const email = await store.syncAccountEmail(user.sub, () => resolveVerifiedEmail(extractBearerToken(auth)!));
       if (!email) return c.json({ error: "email_unverified" }, 409);
       return c.json({ email });
-    } catch {
+    } catch (err) {
+      if (err instanceof AccountDeletedError) throw err;
       return c.json({ error: "email_sync_failed" }, 503);
     }
   });
@@ -616,15 +617,17 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     if (!store) return c.json({ error: "service_unavailable" }, 503);
     // Repair a lost response or a tab closing between Cognito verification and the membership update.
+    let accountEmail: string | null = null;
     if (config.cognitoDomainUrl || config.resolveVerifiedEmail) {
       const token = extractBearerToken(c.req.header("authorization"))!;
-      await store.syncAccountEmail(user.sub, () => resolveVerifiedEmail(token)).catch((err) => {
+      accountEmail = await store.syncAccountEmail(user.sub, () => resolveVerifiedEmail(token)).catch((err) => {
         if (err instanceof AccountDeletedError) throw err;
         console.error("account_email_sync_failed");
+        return null;
       });
     }
     // `closed`: the workspaces this Owner deleted in the last 30 days, which can still be opened again.
-    return c.json({ orgs: await store.listUserOrgs(user.sub), closed: await store.listClosedOrgs(user.sub) });
+    return c.json({ orgs: await store.listUserOrgs(user.sub), closed: await store.listClosedOrgs(user.sub), accountEmail: accountEmail ?? undefined });
   });
 
   // The inbox proof needs the mail, the person's address and the address of the web app. See `sendMfaMail`.

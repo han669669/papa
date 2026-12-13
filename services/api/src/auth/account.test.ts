@@ -63,7 +63,9 @@ describe("Verified account email", () => {
     expect((await f.post({}, "email")).status).toBe(409);
     expect((await f.post({}, "email")).status).toBe(503);
     expect((await f.store.getMembership(f.a.id, "me"))?.email).toBe("old@example.test");
-    expect((await f.app.request("/v1/orgs", { headers: { authorization: "Bearer web" } })).status).toBe(200);
+    const res = await f.app.request("/v1/orgs", { headers: { authorization: "Bearer web" } });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ accountEmail: "new@example.test" });
     expect((await f.store.getMembership(f.a.id, "me"))?.email).toBe("new@example.test");
   });
 
@@ -84,12 +86,17 @@ describe("Delete own account", () => {
       await f.store.addMfaUndoLink(sub, "link", 60_000);
     }
     const proof = await f.proof();
+    let atSignOut;
     f.accountRemoval.signOutEverywhere.mockImplementationOnce(async () => {
-      expect(await f.store.pendingAccountDeletions()).toEqual(["me"]);
-      expect(await f.store.listUserOrgs("me")).toHaveLength(0);
-      expect(await f.store.countMfaRecoveryCodes("me")).toBe(0);
+      atSignOut = {
+        pending: await f.store.pendingAccountDeletions(),
+        orgs: await f.store.listUserOrgs("me"),
+        codes: await f.store.countMfaRecoveryCodes("me"),
+      };
     });
-    expect((await f.post({ ...proof, userSub: "other" })).status).toBe(200);
+    const response = await f.post({ ...proof, userSub: "other" });
+    expect(atSignOut).toEqual({ pending: ["me"], orgs: [], codes: 0 });
+    expect(response.status).toBe(200);
     expect(f.accountRemoval.signOutEverywhere).toHaveBeenCalledWith("me");
     expect(f.accountRemoval.signOutEverywhere).toHaveBeenCalledBefore(f.accountRemoval.deleteUser);
     expect(f.accountRemoval.deleteUser).toHaveBeenCalledWith("me");
@@ -108,6 +115,7 @@ describe("Delete own account", () => {
     expect(await f.store.claimMfaUndoLink("me", "link")).toBe(false);
     expect(await f.store.pendingAccountDeletions()).toEqual([]);
     expect((await f.post(proof)).status).toBe(403);
+    expect((await f.post({}, "email")).status).toBe(401);
     await expect(f.store.issueMfaInboxCode("me", "again")).rejects.toThrow(AccountDeletedError);
     await expect(f.store.createOrg("me", "x@example.test", { name: "More", slug: "more" })).rejects.toThrow(AccountDeletedError);
   });
@@ -178,10 +186,12 @@ describe("Delete own account", () => {
     expect(log.mock.calls).toEqual([["account_removal_pending"]]);
     if (step === "signOutEverywhere") expect(f.accountRemoval.deleteUser).not.toHaveBeenCalled();
     expect(await f.store.pendingAccountDeletions()).toEqual(["me"]);
-    f.accountRemoval.deleteUser.mockRejectedValueOnce(new Error("unavailable"));
-    await expect(retryAccountRemovals(f.store, f.accountRemoval)).rejects.toThrow("account_removal_pending");
+    f.accountRemoval.deleteUser.mockRejectedValueOnce(Object.assign(new Error("private detail"), { name: "TooManyRequestsException" }));
+    await expect(retryAccountRemovals(f.store, f.accountRemoval)).rejects.toThrow(
+      /^account_removal_pending 1 \(TooManyRequestsException\) account_removals_finished 0$/,
+    );
     f.accountRemoval.deleteUser.mockRejectedValueOnce(Object.assign(new Error(), { name: "UserNotFoundException" }));
-    await retryAccountRemovals(f.store, f.accountRemoval);
+    expect(await retryAccountRemovals(f.store, f.accountRemoval)).toBe(1);
     expect(await f.store.pendingAccountDeletions()).toEqual([]);
     expect(await f.events(f.a.id)).toHaveLength(1);
   });

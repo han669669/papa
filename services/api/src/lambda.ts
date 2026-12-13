@@ -348,9 +348,10 @@ export const handler: typeof http = async (event, context) => {
       }),
       config.accountRemoval && retryAccountRemovals(store, config.accountRemoval),
     ]);
-    const [items, orgs] = runs;
+    const [items, orgs, accounts] = runs;
     if (items.status === "fulfilled") console.log(`deleted_items_removed ${items.value}`);
     if (orgs.status === "fulfilled") console.log(`closed_workspaces_removed ${orgs.value}`);
+    if (accounts.status === "fulfilled" && accounts.value !== undefined) console.log(`account_removals_finished ${accounts.value}`);
     const faults = runs.flatMap((run) => (run.status === "rejected" ? [run.reason as unknown] : []));
     if (faults.length > 1) throw new AggregateError(faults, faults.map((fault) => String(fault)).join("; "));
     if (faults.length === 1) throw faults[0];

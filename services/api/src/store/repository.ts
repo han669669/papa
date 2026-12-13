@@ -922,6 +922,13 @@ class ItemBusyError extends Error {}
 
 export class AccountDeletedError extends Error {}
 
+// A slower Cognito response must never undo a newer sync. The next load can try again.
+function emailChanges<T extends { orgId: string; email: string }>(before: Map<string, string>, current: T[], email: string) {
+  const changes = current.filter((member) => member.email !== email);
+  if (changes.some((member) => before.get(member.orgId) !== member.email)) throw new Error("account_email_changed");
+  return changes;
+}
+
 export class SlugConflictError extends Error {
   constructor(slug: string) {
     super(`Organisation slug already exists: ${slug}`);
@@ -1764,11 +1771,12 @@ export class MemoryPapaStore implements PapaStore {
 
   async syncAccountEmail(userSub: string, readVerified: () => Promise<string | null>) {
     this.requireAccount(userSub);
+    const active = () => this.memberships.filter((m) => m.userSub === userSub && m.status === "active");
+    const before = new Map(active().map((m) => [m.orgId, m.email]));
     const email = await readVerified();
+    this.requireAccount(userSub);
     if (!email) return null;
-    for (const member of this.memberships) {
-      if (member.userSub === userSub && member.status === "active") member.email = email;
-    }
+    for (const member of emailChanges(before, active(), email)) member.email = email;
     return email;
   }
 
@@ -4059,14 +4067,18 @@ export class PgPapaStore implements PapaStore {
   }
 
   async syncAccountEmail(userSub: string, readVerified: () => Promise<string | null>) {
+    const active = (tx: Tx) => tx.select({ orgId: orgMemberships.orgId, email: orgMemberships.email }).from(orgMemberships)
+      .where(and(eq(orgMemberships.userSub, userSub), eq(orgMemberships.status, "active")))
+      .orderBy(orgMemberships.orgId);
+    const before = await this.db.transaction(async (tx) => {
+      await this.lockAccount(tx, userSub);
+      return new Map((await active(tx)).map((m) => [m.orgId, m.email]));
+    });
+    const email = await readVerified();
     return this.db.transaction(async (tx) => {
       await this.lockAccount(tx, userSub);
-      const email = await readVerified();
       if (!email) return null;
-      const memberships = await tx.select({ orgId: orgMemberships.orgId }).from(orgMemberships)
-        .where(and(eq(orgMemberships.userSub, userSub), eq(orgMemberships.status, "active"), sql`${orgMemberships.email} <> ${email}`))
-        .orderBy(orgMemberships.orgId);
-      for (const { orgId } of memberships) {
+      for (const { orgId } of emailChanges(before, await active(tx), email)) {
         await tx.execute(sql`SELECT set_config('app.org_id', ${orgId}, true)`);
         await tx.update(orgMemberships).set({ email })
           .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.userSub, userSub), eq(orgMemberships.status, "active")));

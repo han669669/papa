@@ -70,13 +70,14 @@ function AccountDialog({ action, config, token, onClose, onSignOut, onEmail }: {
   const [error, setError] = useState("");
   const [result, setResult] = useState("");
   const deleting = action === "delete";
-  const [needsLogin] = useState(() => {
+  function requiresLogin() {
     if (deleting) return false;
     const claims = claimsOf(token);
     if (!(claims.scope ?? "").split(" ").includes(SIGN_IN_SETTINGS_SCOPE)) return true;
     // For email, ask for a fresh sign-in before sending the code. Allow time to read the email afterwards.
     return action === "email" && Date.now() - (claims.auth_time ?? 0) * 1000 > 5 * 60_000;
-  });
+  }
+  const [needsLogin, setNeedsLogin] = useState(requiresLogin);
 
   async function savePassword(data: FormData) {
     const failure = await changePassword(token, String(data.get("current")), String(data.get("next")));
@@ -119,6 +120,7 @@ function AccountDialog({ action, config, token, onClose, onSignOut, onEmail }: {
       if (!sent || resend) {
         if (deleting) await api.requestDeletionCode();
         else {
+          if (requiresLogin()) return setNeedsLogin(true);
           const address = email.trim().toLowerCase();
           const failure = await requestEmailChange(token, address);
           if (failure) return setError(failure);
@@ -149,7 +151,7 @@ function AccountDialog({ action, config, token, onClose, onSignOut, onEmail }: {
   }
 
   const finish = deleting && result ? onSignOut : onClose;
-  const needsCode = sent && !verified;
+  const needsCode = !needsLogin && sent && !verified;
   const disabled = busy || (needsCode && (code.length !== 6 || (deleting && confirmation !== "DELETE")));
   const submitLabel = needsLogin ? "Sign in again" : action === "password" ? titles.password
     : !sent ? "Send code" : deleting ? titles.delete : verified ? "Try again" : "Verify email";

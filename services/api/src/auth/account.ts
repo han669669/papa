@@ -25,19 +25,33 @@ export async function finishAccountRemoval(store: PapaStore, provider: AccountRe
     await provider.signOutEverywhere(sub);
     await provider.deleteUser(sub);
   } catch (err) {
-    if (!(err instanceof Error && err.name === "UserNotFoundException")) throw new Error("account_removal_pending");
+    if (!(err instanceof Error && err.name === "UserNotFoundException")) {
+      throw new Error("account_removal_pending", { cause: err });
+    }
   }
   await store.finishAccountDeletion(sub);
 }
 
+// Only report known service error names. Provider messages and database errors may identify a person.
+const serviceErrors = new Set([
+  "AccessDeniedException", "NotAuthorizedException", "TooManyRequestsException", "ThrottlingException",
+  "InternalErrorException", "ResourceNotFoundException", "InvalidParameterException", "TimeoutError",
+]);
+
 export async function retryAccountRemovals(store: PapaStore, provider: AccountRemoval) {
-  let failed = 0;
+  let finished = 0;
+  const failures: string[] = [];
   for (const sub of await store.pendingAccountDeletions()) {
     try {
       await finishAccountRemoval(store, provider, sub);
-    } catch {
-      failed++;
+      finished++;
+    } catch (err) {
+      const cause = err instanceof Error ? err.cause : undefined;
+      failures.push(cause instanceof Error && serviceErrors.has(cause.name) ? cause.name : "unknown");
     }
   }
-  if (failed) throw new Error(`account_removal_pending ${failed}`);
+  if (failures.length) {
+    throw new Error(`account_removal_pending ${failures.length} (${[...new Set(failures)].join(", ")}) account_removals_finished ${finished}`);
+  }
+  return finished;
 }

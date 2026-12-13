@@ -473,6 +473,7 @@ export function App() {
   // True until the first read of the person's workspace ends, well or not.
   const [firstLoad, setFirstLoad] = useState(STARTS_SIGNED_IN);
   const [accountAction, setAccountAction] = useState(returningToAccount);
+  const [accountEmail, setAccountEmail] = useState<string>();
   const [tab, setTab] = useState<TabId>(accountAction ? "settings" : "studio");
   // The Studio opens on what waits for a person (Reject plan, PR C).
   const [studioFilter, setStudioFilter] = useState<StudioFilter>("ready");
@@ -840,8 +841,9 @@ export function App() {
           }
           if (isStale()) return;
         }
-        const { orgs, closed = [] } = await api.listOrgs();
+        const { orgs, closed = [], accountEmail } = await api.listOrgs();
         if (isStale()) return;
+        setAccountEmail(accountEmail);
         setClosedOrgs(closed);
         const wantedOrgId = joinedOrgId ?? readOrgId();
         let firstOrgId = orgs.find((o) => o.id === wantedOrgId)?.id ?? orgs[0]?.id;
@@ -1071,6 +1073,7 @@ export function App() {
           setCodesLeft(null);
           setMfaOn(null);
           setAccessToken(null);
+          setAccountEmail(undefined);
           setActiveOrgId(null);
           setAuthStatusNote("You were signed out. Sign in again.");
           showDemo();
@@ -1339,6 +1342,7 @@ export function App() {
     setCodesLeft(null);
     setMfaOn(null);
     setAccessToken(null);
+    setAccountEmail(undefined);
     setActiveOrgId(null);
     setActiveOrgSlug(null);
     setClosedOrgs([]);
@@ -3017,9 +3021,12 @@ export function App() {
   }
 
   const account = liveConfig && accessToken && !firstLoad && (
-    <AccountSettings config={liveConfig} accessToken={accessToken} email={members.find((m) => m.isYou)?.email}
+    <AccountSettings config={liveConfig} accessToken={accessToken} email={accountEmail ?? members.find((m) => m.isYou)?.email}
       initialAction={accountAction} onResume={() => setAccountAction(null)} onSignOut={handleSignOut}
-      onEmail={(email) => setMembers((people) => people.map((m) => m.isYou ? { ...m, email } : m))} />
+      onEmail={(email) => {
+        setAccountEmail(email);
+        setMembers((people) => people.map((m) => m.isYou ? { ...m, email } : m));
+      }} />
   );
 
   if (liveConfig && accessToken && activeOrgId && noPlan) {

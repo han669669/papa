@@ -59,6 +59,11 @@ describe("Account sign-in settings", () => {
     ]);
   });
 
+  it("explains when the email code could not be sent", async () => {
+    service("CodeDeliveryFailureException");
+    expect(await requestEmailChange(token, "new@example.test")).toBe("We could not send the code. Try again.");
+  });
+
   it.each(["AliasExistsException", "UsernameExistsException"])("handles %s at either step", async (type) => {
     service(type);
     expect(await requestEmailChange(token, "used@example.test")).toContain("already in use");

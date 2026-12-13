@@ -511,6 +511,7 @@ export class PapaApiClient {
 
   listOrgs() {
     return this.request<{
+      accountEmail?: string;
       orgs: Array<{ id: string; name: string; slug: string; role: string }>;
       closed?: Array<{ id: string; name: string; slug: string; removeAfter: string }>;
     }>("/v1/orgs");

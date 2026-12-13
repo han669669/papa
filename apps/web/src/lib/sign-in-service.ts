@@ -53,6 +53,7 @@ export async function verifyEmailChange(token: string, code: string) {
 function emailError(type?: string) {
   if (type === "AliasExistsException" || type === "UsernameExistsException") return "That email address is already in use.";
   if (type === "InvalidParameterException") return "Check the email address and try again.";
+  if (type === "CodeDeliveryFailureException") return "We could not send the code. Try again.";
   if (type === "CodeMismatchException") return "Check the six digits and try again.";
   if (type === "ExpiredCodeException") return "That code has expired. Ask for a new one.";
   if (type === "NotAuthorizedException") return "Sign in again to change your email.";

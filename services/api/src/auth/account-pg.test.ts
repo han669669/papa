@@ -33,7 +33,11 @@ it("updates only the signed-in person's memberships and commits all removals or 
 
     expect(await store.syncAccountEmail("me", async () => null)).toBeNull();
     expect((await store.getMembership(shared.id, "me"))?.email).toBe("old@example.test");
-    await store.syncAccountEmail("me", async () => "new@example.test");
+    // Another tab verifies a new address before the first Cognito lookup returns.
+    await expect(store.syncAccountEmail("me", async () => {
+      await store.syncAccountEmail("me", async () => "new@example.test");
+      return "old@example.test";
+    })).rejects.toThrow("account_email_changed");
     for (const org of [shared, mine]) {
       expect((await store.getMembership(org.id, "me"))?.email).toBe("new@example.test");
     }
@@ -44,7 +48,9 @@ it("updates only the signed-in person's memberships and commits all removals or 
 
     // Fail the last write, after both memberships and the recovery data have changed.
     await pg.exec("RESET ROLE; REVOKE INSERT ON account_deletions FROM papa_app; SET ROLE papa_app");
-    await expect(store.beginAccountDeletion("me")).rejects.toThrow();
+    await expect(store.beginAccountDeletion("me")).rejects.toMatchObject({
+      code: "42501", message: "permission denied for table account_deletions",
+    });
     expect(await store.getMembership(shared.id, "me")).toBeTruthy();
     expect(await store.listClosedOrgs("me")).toHaveLength(1);
     expect(await store.countMfaRecoveryCodes("me")).toBe(1);
