@@ -2647,6 +2647,9 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
   });
 
   it("shows the exact case at copy review for old briefs and each idea", () => {
+    const migration = readFileSync(new URL("./db/migrations/0036_idea_copy.sql", import.meta.url), "utf8");
+    expect(migration).toContain("idea_headline_case text NOT NULL DEFAULT 'auto'");
+    expect(migration).toContain("idea_subline_case text NOT NULL DEFAULT 'auto'");
     const words = { headline: "Café today.", subline: "No sugar." };
     expect(copyForReview(words)).toEqual({ headline: "CAFÉ TODAY.", subline: "No sugar." });
     expect(copyForReview(words, "auto", "auto")).toEqual(copyForReview(words));

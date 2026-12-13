@@ -76,6 +76,7 @@ export function IdeaCopy({
           aria-invalid={!!invalid} aria-describedby={`${id}-hint`}
           onChange={(e) => onChange({ ...value, accentWord: e.target.value })} />
         <p id={`${id}-hint`} className={invalid ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+          {invalid && "This word does not match the headline. "}
           {colour ? "Copy one headline word with its punctuation." : "Set a colour in Brands under Photos first."}
         </p>
       </div>
