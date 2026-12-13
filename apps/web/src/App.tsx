@@ -48,6 +48,7 @@ import { activityItem, activityActor, localActivityItem, memberName, type AuditI
 import { Dropdown } from "@/components/Dropdown";
 import { BrandAdRules } from "@/components/BrandAdRules";
 import { ResetSignInApp } from "@/components/ResetSignInApp";
+import { MemberBrands } from "@/components/MemberBrands";
 import { TransferOwnership } from "@/components/TransferOwnership";
 import { CopyReview, IdeaCopy, type IdeaWords } from "@/components/IdeaCopy";
 import { Badge } from "@/components/ui/badge";
@@ -89,6 +90,7 @@ import {
   type ChangeRequest,
   type DeletedItem,
   type MemberRole,
+  type BrandSelection,
   type RefinedCreative,
   PapaApiClient,
   readInviteToken,
@@ -373,6 +375,7 @@ const ACTIVITY_LABELS: Record<string, string> = {
   "invite.create": "Person invited",
   "invite.revoke": "Invite switched off",
   "invite.accept": "Person joined",
+  "member.brands": "Brand access changed",
   "member.role": "Role changed",
   "member.ownership_transferred": "Ownership transferred",
   "mfa.recovery_codes_made": "Recovery codes made",
@@ -582,6 +585,7 @@ export function App() {
   }, []);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  const [allBrands, setAllBrands] = useState<boolean | null>(null);
   const [brands, setBrands] = useState<BrandItem[]>(STARTS_SIGNED_IN ? [] : DEMO_BRANDS);
   const [activeBrandId, setActiveBrandId] = useState<string>(STARTS_SIGNED_IN ? "" : "b-1");
   const [products, setProducts] = useState<ProductItem[]>([
@@ -661,7 +665,7 @@ export function App() {
       ? "You have an invite. Sign in or sign up with the invited email address to join."
       : null,
   );
-  const [members, setMembers] = useState<Array<{ userSub: string; email: string; role: ListedRole; isYou: boolean }>>(() =>
+  const [members, setMembers] = useState<Array<Partial<BrandSelection> & { userSub: string; email: string; role: ListedRole; isYou: boolean }>>(() =>
     // The demo has no server, so it shows one person: you, as the Owner.
     liveConfig ? [] : [{ userSub: "demo-owner", email: "demo@users.invalid", role: "owner", isYou: true }],
   );
@@ -941,6 +945,7 @@ export function App() {
         };
         loadPeople(2);
         if (brandRes.status === "fulfilled") {
+          setAllBrands(brandRes.value.allBrands !== false);
           setBrands(brandRes.value.brands);
           if (brandRes.value.brands.length > 0) {
             const firstBrand = brandRes.value.brands[0]!.id;
@@ -985,6 +990,10 @@ export function App() {
             setFacts([]);
             setVisualRefs([]);
           }
+        } else {
+          setAllBrands(null);
+          setBrands([]);
+          setActiveBrandId("");
         }
         if (prodRes.status === "fulfilled") {
           const loadedProducts = prodRes.value.products.map((p) => ({
@@ -1100,9 +1109,9 @@ export function App() {
   function auditTargetName(ev: AuditItem): string {
     if (!ev.targetId) return ev.target;
     const id = ev.targetId;
-    if (ev.action === "mfa.owner_reset" || ev.action === "member.ownership_transferred") {
+    if (ev.action === "mfa.owner_reset" || ev.action === "member.ownership_transferred" || ev.action === "member.brands") {
       const person = members.find((m) => m.userSub === id);
-      const prefix = ev.action === "mfa.owner_reset" ? "For" : "To";
+      const prefix = ev.action === "member.ownership_transferred" ? "To" : "For";
       if (person?.isYou) return `${prefix} you`;
       return person ? `${prefix} ${memberName(person.email)}` : `${prefix} member ${id.slice(0, 8)}`;
     }
@@ -1355,6 +1364,7 @@ export function App() {
     setActiveOrgSlug(null);
     setWorkspaces([]);
     setClosedOrgs([]);
+    setAllBrands(null);
     setBrands([]);
     setActiveBrandId("");
     setProducts([]);
@@ -2244,6 +2254,7 @@ export function App() {
 
   async function handleAddBrand(e: FormEvent) {
     e.preventDefault();
+    if (isLiveConnected && !allBrands) return;
     const name = brandName.trim();
     if (name.length < 2) return;
     const sid = authSessionRef.current;
@@ -2682,7 +2693,7 @@ export function App() {
         return;
       }
     }
-    setMembers((prev) => prev.map((m) => (m.userSub === userSub ? { ...m, role } : m)));
+    setMembers((prev) => prev.map((m) => (m.userSub === userSub && m.role !== role ? { ...m, role, allBrands: true, brandIds: [] } : m)));
     if (members.find((m) => m.userSub === userSub)?.isYou) setYourRole(role);
     pushAudit("member.role", ROLE_LABELS[role]);
   }
@@ -2862,7 +2873,8 @@ export function App() {
   };
   // A workspace with no ad yet gets three steps first: the key, a brand, the first drafts. A sample workspace has none.
   const hasFalKey = byok.some((k) => k.provider === "fal");
-  const starting = isLiveConnected && loaded.ads ? firstSteps({ hasKey: canAdminister && loaded.keys ? hasFalKey : null, brands: brands.length, ads: creatives.length }) : null;
+  const noAssignedBrands = isLiveConnected && !allBrands && !brands.length;
+  const starting = isLiveConnected && allBrands && loaded.ads ? firstSteps({ hasKey: canAdminister && loaded.keys ? hasFalKey : null, brands: brands.length, ads: creatives.length }) : null;
   const nextFirstStep = starting?.find((st) => !st.done);
   const setupSteps = [
     { label: "Add a product", done: brandProducts.length > 0, go: () => openBrand("truth") },
@@ -3117,6 +3129,7 @@ export function App() {
               <Dropdown
                 dark
                 ariaLabel="Active brand"
+                showFullOptions
                 value={selectedBrand?.id ?? ""}
                 onChange={(v) => {
                   setActiveBrandId(v);
@@ -3242,7 +3255,13 @@ export function App() {
             Loading your workspace
           </p>
         )}
-        {!firstLoad && tab === "studio" && (
+        {!firstLoad && noAssignedBrands && tab !== "settings" && (
+          <section role="status" className="space-y-3 py-16 text-center">
+            <h1 className="text-[28px] font-medium">{allBrands === null ? "Could not load brands" : "No brands assigned"}</h1>
+            <p>{allBrands === null ? "Reload the page to try again." : "Ask an Owner or Admin to choose your brands in People."}</p>
+          </section>
+        )}
+        {!firstLoad && !noAssignedBrands && tab === "studio" && (
           <section aria-label="Creative Studio" className="space-y-6">
             {/* Next step: the one thing to do now */}
             <div className="flex flex-col gap-6 pb-2 lg:flex-row lg:items-end lg:justify-between">
@@ -3720,7 +3739,7 @@ export function App() {
         )}
 
         {/* BRANDS TAB */}
-        {!firstLoad && tab === "brands" && (
+        {!firstLoad && !noAssignedBrands && tab === "brands" && (
           <section aria-label="Brand, products and facts" className="space-y-6">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
               <div>
@@ -3838,23 +3857,27 @@ export function App() {
                     ))}
                   </div>
 
-                  <Separator className="my-4" />
+                  {(!isLiveConnected || allBrands) && (
+                    <>
+                      <Separator className="my-4" />
 
-                  <form onSubmit={(e) => void handleAddBrand(e)} className="space-y-2.5">
-                    <Label htmlFor="new-brand">Add brand</Label>
-                    <div className="flex gap-2">
-                      <Input
-                        id="new-brand"
-                        value={brandName}
-                        onChange={(e) => setBrandName(e.target.value)}
-                        placeholder="Brand name"
-                        required
-                      />
-                      <Button type="submit" variant="primary" size="default">
-                        Add
-                      </Button>
-                    </div>
-                  </form>
+                      <form onSubmit={(e) => void handleAddBrand(e)} className="space-y-2.5">
+                        <Label htmlFor="new-brand">Add brand</Label>
+                        <div className="flex gap-2">
+                          <Input
+                            id="new-brand"
+                            value={brandName}
+                            onChange={(e) => setBrandName(e.target.value)}
+                            placeholder="Brand name"
+                            required
+                          />
+                          <Button type="submit" variant="primary" size="default">
+                            Add
+                          </Button>
+                        </div>
+                      </form>
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -3870,12 +3893,16 @@ export function App() {
                     onValueChange={(v) => setBrandSubTab(v as "truth" | "visuals" | "search")}
                     className="min-w-0 space-y-4"
                   >
-                    <TabsList className="w-full justify-start overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                      <TabsTrigger value="truth" className="flex-none px-3">Products and facts</TabsTrigger>
-                      <TabsTrigger value="visuals" className="flex-none px-3">
-                        Photos ({brandVisualRefs.length})
+                    <TabsList className="w-full flex-wrap justify-start group-data-[orientation=horizontal]/tabs:h-auto">
+                      <TabsTrigger value="truth" className="h-11 flex-auto px-3 sm:flex-none">
+                        <span className="centred-label">Products and facts</span>
                       </TabsTrigger>
-                      <TabsTrigger value="search" className="flex-none px-3">Search</TabsTrigger>
+                      <TabsTrigger value="visuals" className="h-11 flex-auto px-3 sm:flex-none">
+                        <span className="centred-label">Photos ({brandVisualRefs.length})</span>
+                      </TabsTrigger>
+                      <TabsTrigger value="search" className="h-11 flex-auto px-3 sm:flex-none">
+                        <span className="centred-label">Search</span>
+                      </TabsTrigger>
                     </TabsList>
 
                     <TabsContent value="truth" className="min-w-0 space-y-6">
@@ -4280,7 +4307,7 @@ export function App() {
         )}
 
         {/* SHARES TAB */}
-        {!firstLoad && tab === "shares" && (
+        {!firstLoad && !noAssignedBrands && tab === "shares" && (
           <section aria-label="Client Shares and Exports" className="space-y-6">
             <div>
               <p className="text-[14px] text-muted-foreground">
@@ -4737,6 +4764,7 @@ export function App() {
                 <h2 className="text-[17px] font-medium tracking-[-0.01em]">People</h2>
                 <p className="text-[13px] text-muted-foreground">
                   No fee per person. Papa. emails the invite. Its link works once, for that email address only, for 7 days.
+                  {signedInManager && " Members start with all brands. You can choose their brands once they join."}
                 </p>
               </div>
 
@@ -4795,6 +4823,18 @@ export function App() {
                         />
                       ) : (
                         <span className="px-1 text-[13px] text-muted-foreground">{ROLE_LABELS[m.role]}</span>
+                      )}
+                      {m.role === "member" && signedInManager && allBrands && liveConfig && accessToken && activeOrgId && (
+                        <MemberBrands
+                          api={new PapaApiClient(liveConfig.apiUrl, accessToken)}
+                          orgId={activeOrgId}
+                          member={m}
+                          brands={brands}
+                          onSaved={(selection) => {
+                            setMembers((people) => people.map((person) => person.userSub === m.userSub ? { ...person, ...selection } : person));
+                            void loadActivity();
+                          }}
+                        />
                       )}
                       {yourRole === "owner" && !m.isYou && (m.role === "owner" || m.role === "admin") && liveConfig && accessToken && activeOrgId && (
                         <ResetSignInApp

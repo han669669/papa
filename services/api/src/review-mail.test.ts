@@ -70,6 +70,23 @@ describe("client review mail", () => {
     expect(renderReviewMail(sent[0]!).html).toContain(`href="${link}"`);
   });
 
+  it("checks selected brands at delivery, even if the assignment changed after the client replied", async () => {
+    const { store, orgId, post, sent, queue } = await fixture();
+    const [brand] = await store.listBrands(orgId);
+    const other = await store.createBrand(orgId, "owner", { name: "Other", slug: "other" });
+    await store.addMembershipForTest({ orgId, userSub: "member", email: "member@example.test", role: "member", status: "active" });
+    const collect = vi.fn(async (_event: ReviewNotice) => {});
+    expect((await post({}, collect)).status).toBe(200);
+    const event = collect.mock.calls[0]![0];
+    await store.setMemberBrands(orgId, "owner", "member", { allBrands: false, brandIds: [other.id] });
+    await queue(event);
+    expect(sent.map((mail) => mail.to)).toEqual(["owner@example.test"]);
+    sent.length = 0;
+    await store.setMemberBrands(orgId, "owner", "member", { allBrands: false, brandIds: [brand!.id] });
+    await queue(event);
+    expect(sent.map((mail) => mail.to)).toEqual(["owner@example.test", "member@example.test"]);
+  });
+
   it("escapes client text, keeps distinct points and prints a shared note once", async () => {
     const { post, queue, sent, rawToken, store, orgId } = await fixture('<img src="x"> & \'Retail\'\r\n\u202e');
     const note = '<script>alert("hello")</script>\n& more';
@@ -141,7 +158,7 @@ describe("client review mail", () => {
     const input = (invoke.mock.calls[0]![0] as InvokeCommand).input;
     expect(input).toMatchObject({ FunctionName: "api", InvocationType: "Event" });
     const event = JSON.parse(Buffer.from(input.Payload as Uint8Array).toString());
-    expect(event).toEqual({ reviewMail: { ...notice, orgId } });
+    expect(event).toEqual({ reviewMail: { ...notice, orgId, batchId: (await store.listBatches(orgId))[0]!.id } });
     expect(reviewMailEvent({ ...event, requestContext: {} })).toBeNull();
     await sendReviewMail(reviewMailEvent(event)!, store, createSesReviewMailer(ses), link, remaining);
     const email = (send.mock.calls[0]![0] as SendEmailCommand).input;
@@ -220,6 +237,6 @@ describe("client review mail", () => {
     const queued = vi.fn(async () => { steps.push("queue"); });
     expect((await post({}, queued, pg)).status).toBe(200);
     expect(steps).toEqual(["audit", "commit", "queue"]);
-    expect(queued).toHaveBeenCalledWith({ ...notice, orgId });
+    expect(queued).toHaveBeenCalledWith({ ...notice, orgId, batchId: draft.batchId });
   });
 });

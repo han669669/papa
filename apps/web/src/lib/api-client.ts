@@ -318,6 +318,7 @@ export class ApiRequestError extends Error {
   }
 }
 
+export type BrandSelection = { allBrands: boolean; brandIds: string[] };
 export type MemberRole = "owner" | "admin" | "member";
 
 /** An invite link is /invite/<token>. The token waits here through sign-in, in this tab only. */
@@ -573,7 +574,7 @@ export class PapaApiClient {
   }
 
   listBrands(orgId: string) {
-    return this.request<{ brands: Array<{ id: string; name: string; slug: string; fontFamily?: string | null; accentColour?: string | null; noLogo?: boolean; excludedPhrases?: string[]; pausedAt?: string | null }> }>(
+    return this.request<{ allBrands: boolean; brands: Array<{ id: string; name: string; slug: string; fontFamily?: string | null; accentColour?: string | null; noLogo?: boolean; excludedPhrases?: string[]; pausedAt?: string | null }> }>(
       `/v1/orgs/${orgId}/brands`,
     );
   }
@@ -964,7 +965,7 @@ export class PapaApiClient {
 
   listMembers(orgId: string) {
     return this.request<{
-      members: Array<{ userSub: string; email: string; role: MemberRole | "client_reviewer"; isYou: boolean }>;
+      members: Array<Partial<BrandSelection> & { userSub: string; email: string; role: MemberRole | "client_reviewer"; isYou: boolean }>;
       invites: Array<{ id: string; email: string; role: MemberRole; expiresAt: string }>;
       yourRole: MemberRole | "client_reviewer";
     }>(`/v1/orgs/${orgId}/members`);
@@ -1022,6 +1023,13 @@ export class PapaApiClient {
   resetMemberMfa(orgId: string, userSub: string, code: string) {
     return this.request<{ ok: true; emailSent: boolean }>(`/v1/orgs/${orgId}/members/${encodeURIComponent(userSub)}/reset-mfa`, {
       method: "POST", body: JSON.stringify({ action: "reset", code }),
+    });
+  }
+
+  setMemberBrands(orgId: string, userSub: string, selection: BrandSelection) {
+    return this.request<{ member: BrandSelection }>(`/v1/orgs/${orgId}/members/${encodeURIComponent(userSub)}/brands`, {
+      method: "PUT",
+      body: JSON.stringify(selection),
     });
   }
 

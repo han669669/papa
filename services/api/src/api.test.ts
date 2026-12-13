@@ -1142,7 +1142,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     // The same over MCP: the link an AI app asks for is on record as asked by an AI app.
     const mcpCtx = {
       orgId: org.id,
-      actorSub: "agent-owner",
+      actorSub: "sub-owner",
       actorRole: "owner" as const,
       grantId: "grant-1",
       scopeMode: "owner_equivalent",
@@ -1156,7 +1156,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(mcpAnswer<{ expiresInSeconds: number }>(viaAi.body).data?.expiresInSeconds).toBe(300);
     const aiDownloads = (await store.listAuditEvents(org.id)).filter((ev) => ev.action === "export.download" && ev.metadata.via === "ai_app");
     expect(aiDownloads).toHaveLength(1);
-    expect(aiDownloads[0]).toMatchObject({ targetId: exportBody.export.id, metadata: { actorSub: "agent-owner" } });
+    expect(aiDownloads[0]).toMatchObject({ targetId: exportBody.export.id, metadata: { actorSub: "sub-owner" } });
 
     // Org deletion requires owner role + exact confirmSlug and sweeps S3 media + export keys
     const badDel = await app.request(`https://api.example.test/v1/orgs/${org.id}`, {
@@ -1974,7 +1974,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     } as unknown as ProductionDeps;
     const ctx = (orgId: string, scopeMode: string, deps: ProductionDeps = production) => ({
       orgId,
-      actorSub: "sub-owner",
+      actorSub: orgId === org.id ? "sub-owner" : "sub-other",
       grantId: "grant-1",
       scopeMode,
       store,
@@ -2372,7 +2372,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const done = (await call("PATCH", one, "a", { status: "done" })).body.changeRequest;
     expect([done.status, done.resolvedBy, typeof done.resolvedAt]).toEqual(["done", "user-a", "string"]);
     const tool = async (name: string, args: Record<string, unknown>, scopeMode = "owner_equivalent", orgId = org.id) => {
-      const ctx = { orgId, actorSub: "agent-1", grantId: "grant-1", scopeMode, store, production: { store } as unknown as ProductionDeps };
+      const ctx = { orgId, actorSub: orgId === org.id ? "user-a" : "user-b", grantId: "grant-1", scopeMode, store, production: { store } as unknown as ProductionDeps };
       const res = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, ctx);
       type Data = { changeRequests: ChangeRequestRecord[]; changeRequest: ChangeRequestRecord };
       return mcpAnswer<Data>(res.body);
@@ -2388,7 +2388,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const all = (await tool("change_requests_list", { creativeId: draft.id }, "read_only")).data!.changeRequests;
     expect(all.map((r) => r.category).sort()).toEqual(["brand_fit", "composition", "headline", "lighting"]);
     // The AI named no image, so the point names none.
-    expect(all.find((r) => r.category === "composition")).toMatchObject({ source: "workspace", actor: "agent-1", mediaKey: null });
+    expect(all.find((r) => r.category === "composition")).toMatchObject({ source: "workspace", actor: "user-a", mediaKey: null });
     expect((await tool("creative_set_approval", { creativeId: draft.id, approvalState: "changes_requested", reviewedMediaKey: "obj/old.png", changes: [{ category: "colour" }] })).error?.code).toBe("refused");
     // An AI rejects on the person's word, with their reasons, and only an image it named.
     expect((await tool("creative_set_approval", { creativeId: draft.id, approvalState: "rejected", reviewedMediaKey: `obj/${draft.id}.png` }, "read_only")).error?.code).toBe("forbidden");
@@ -2671,7 +2671,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
 
     // 8. Over MCP: the house rules first, no read-only AI, and the same one round.
     const tool = async (name: string, args: Record<string, unknown>, scopeMode = "owner_equivalent") => {
-      const ctx = { orgId: org.id, actorSub: "agent-1", actorRole: "owner" as const, grantId: "grant-1", scopeMode, store, production: production as unknown as ProductionDeps };
+      const ctx = { orgId: org.id, actorSub: "user-a", actorRole: "owner" as const, grantId: "grant-1", scopeMode, store, production: production as unknown as ProductionDeps };
       const res = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, ctx);
       type Data = { rulesVersion: string; creative: CreativeRecord; mediaKey: string; expiresInSeconds: number };
       return mcpAnswer<Data>(res.body);
@@ -3194,7 +3194,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const call = async (name: unknown, args: Record<string, unknown> = {}, scopeMode = "owner_equivalent", withStore = true) =>
       (await handleMcpMessage(
         { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name, arguments: args } },
-        withStore ? { orgId: org.id, actorSub: "agent-1", actorRole: "owner" as const, grantId: "grant-1", scopeMode, store } : undefined,
+        withStore ? { orgId: org.id, actorSub: "user-a", actorRole: "owner" as const, grantId: "grant-1", scopeMode, store } : undefined,
       )).body;
 
     // 1, 2, 5: every tool, called by a read-only grant with nothing but a secret-looking argument, answers a result or a readable refusal.
@@ -4135,7 +4135,7 @@ describe("the Studio's views through MCP", () => {
     rejected!.approvalState = "rejected";
     failed!.qaStatus = "fail";
     const tool = async (name: string, args: Record<string, unknown>) => {
-      const ctx = { orgId: org.id, actorSub: "agent-1", grantId: "grant-1", scopeMode: "read_only", store, production: { store } as unknown as ProductionDeps };
+      const ctx = { orgId: org.id, actorSub: "user-a", grantId: "grant-1", scopeMode: "read_only", store, production: { store } as unknown as ProductionDeps };
       const res = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, ctx);
       return mcpAnswer<{ creatives: CreativeRecord[]; batches: Array<{ id: string; counts: Record<string, unknown> }> }>(res.body);
     };
