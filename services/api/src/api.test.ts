@@ -16,6 +16,7 @@ import { buildSearchDocId, processSearchOutboxForOrg, sanitizeSearchDocument } f
 import { createTestEnvelopeVault, maskKeyHint } from "./security/kms-vault.js";
 import { renderInviteMail, type InviteMail, type MfaMail } from "./providers/mail.js";
 import type { ProductionDeps } from "./services/production.js";
+import { ImportRefusedError } from "./services/image-import.js";
 import { isRemovalEvent, removeExpiredDeletedItems, removeExpiredOrgs } from "./org-removal.js";
 import { INVITES_PER_DAY, MemoryPapaStore, ORG_KEEP_DAYS, withoutEarlierFinals, type CampaignRecord, type ChangeRequestRecord, type CreatedBatch, type CreativeRecord, type MembershipRecord, type RenderJobRecord } from "./store/repository.js";
 
@@ -1772,6 +1773,89 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     put(third.data!.uploadUrl!, PNG);
     expect((await tool("visual_reference_verify", { refId: third.data!.reference.id })).data?.reference.status).toBe("rejected");
     expect(objects.size).toBe(0);
+  });
+
+  // Ways an import can fail: a read-only grant imports; the address is refused or cannot be fetched; the file is not
+  // an image; a product photo is too small for a true pack; the storage is down; a failed import leaves a record.
+  it("lets an AI import a product photo or a logo from the brand's page over MCP, and checks it as an upload", async () => {
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const org = await store.createOrg("sub-owner", "owner@example.test", { name: "Import Studio", slug: "import-studio" });
+    const brand = await store.createBrand(org.id, "sub-owner", { name: "Cold Brew", slug: "cold-brew" });
+    const product = (await store.createProduct(org.id, "sub-owner", { brandId: brand.id, name: "Can", slug: "can", summary: "" }))!;
+    const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+    const objects = new Map<string, Uint8Array>();
+    let size = { width: 1200, height: 1500 };
+    let writeDown = false;
+    const storage = {
+      presignDownload: async (key: string) => `https://media.example.test/get/${key}`,
+      writeArtifact: async (key: string, body: Uint8Array) => {
+        if (writeDown) throw new Error("down");
+        objects.set(key, body);
+      },
+      sealUpload: async (from: string, to: string) => {
+        const bytes = objects.get(from);
+        if (bytes) objects.set(to, bytes);
+        return Boolean(bytes);
+      },
+      deleteMediaKeys: async (keys: string[]) => keys.forEach((k) => objects.delete(k)),
+    };
+    const production = {
+      store,
+      parallelClient: { search: async () => ({ query: "", results: [] }) },
+      exportStorage: storage,
+      invokePixels: async (payload: Record<string, unknown>) => {
+        const bytes = objects.get(String(payload.key));
+        return bytes && bytes[0] === 0x89 && bytes[1] === 0x50 ? { ok: true, ...size, format: "PNG" } : { ok: false };
+      },
+    } as unknown as ProductionDeps;
+    let served: { bytes: Uint8Array; contentType: "image/png" } | Error = { bytes: PNG, contentType: "image/png" };
+    const fetched: string[] = [];
+    const fetchImage = async (url: string) => {
+      fetched.push(url);
+      if (served instanceof Error) throw served;
+      return { ...served, finalUrl: url };
+    };
+    const ctx = (scopeMode: string) => ({ orgId: org.id, actorSub: "sub-owner", grantId: "grant-1", scopeMode, store, production, fetchImage });
+    type Ref = { id: string; status: string; kind: string; mediaKey: string; width?: number; height?: number };
+    const tool = async (args: Record<string, unknown>, c = ctx("owner_equivalent")) => {
+      const res = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "visual_reference_import", arguments: args } }, c);
+      return mcpAnswer<{ reference: Ref; sourceUrl: string }>(res.body);
+    };
+    const count = async () => (await store.listVisualReferences(org.id, brand.id)).length;
+    const packshot = { brandId: brand.id, productId: product.id, kind: "product_lock", label: "Can packshot (brand site)", sourceUrl: "https://brand.example/can.png" };
+
+    expect((await tool(packshot, ctx("read_only"))).error?.code).toBe("forbidden");
+    expect((await tool({ ...packshot, sourceUrl: "not an address" })).error?.code).toBe("invalid_arguments");
+    // A product photo must name its product, or it could serve no product.
+    expect((await tool({ ...packshot, productId: undefined })).error?.code).toBe("invalid_arguments");
+    expect(fetched).toEqual([]);
+
+    // A good image becomes a verified product photo in one call, with no upload address and no second step.
+    const ok = await tool(packshot);
+    expect(ok.data?.reference).toMatchObject({ status: "verified", kind: "product_lock", width: 1200, height: 1500 });
+    expect(ok.data?.sourceUrl).toBe("https://brand.example/can.png");
+    expect([...objects.keys()]).toEqual([ok.data!.reference.mediaKey]);
+    expect(await count()).toBe(1);
+
+    // Every refusal leaves no record and no file behind.
+    served = new ImportRefusedError("not_public", "sourceUrl points to a private address.");
+    const refused = await tool(packshot);
+    expect(refused.error?.code).toBe("refused");
+    expect(refused.error?.message).toMatch(/private address/);
+    served = { bytes: new TextEncoder().encode("<html>"), contentType: "image/png" };
+    expect((await tool(packshot)).error?.message).toMatch(/not a sound PNG, JPEG or WebP/);
+    served = { bytes: PNG, contentType: "image/png" };
+    size = { width: 600, height: 900 };
+    const small = await tool(packshot);
+    expect(small.error?.message).toMatch(/600 x 900; a product photo needs at least 800 pixels/);
+    // A logo may be smaller than a product photo.
+    const logo = await tool({ brandId: brand.id, kind: "logo", label: "Logo (brand site)", sourceUrl: "https://brand.example/logo.png" });
+    expect(logo.data?.reference.status).toBe("verified");
+    writeDown = true;
+    expect((await tool(packshot)).error?.code).toBe("unavailable");
+    writeDown = false;
+    expect(await count()).toBe(2);
+    expect(objects.size).toBe(2);
   });
 
   // Ways the invite email can fail: the mail service is down (the link must still work); a workspace is used to send

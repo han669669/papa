@@ -1,9 +1,10 @@
 // Production steps that the web routes and the MCP tools both run. One place, so the two cannot drift.
 import { randomUUID } from "node:crypto";
-import type { CreateBatchInput, CreateExportInput, CreateVisualReferenceInput, RefineCreativeInput } from "@papa/domain";
+import type { CreateBatchInput, CreateExportInput, CreateVisualReferenceInput, ImportVisualReferenceInput, RefineCreativeInput } from "@papa/domain";
 import type { ExportStorage } from "../app.js";
 import { BriefLimitError, briefLimitMessage } from "../billing/limits.js";
 import type { ParallelClient } from "../providers/parallel.js";
+import { fetchPublicImage, ImportRefusedError, type FetchedImage } from "./image-import.js";
 import {
   briefOf,
   refinedWords,
@@ -223,6 +224,71 @@ export async function createReference(
     await deps.store.deleteVisualReference(orgId, actorSub, reference.id).catch(() => {});
     return fail(503, "upload_unavailable", "The upload could not start; please retry.");
   }
+}
+
+/** The shortest side a product photo needs, so the real pack and its label stay sharp; a logo needs less. */
+export const IMPORT_MIN_SIDE = { product_lock: 800, other: 200 } as const;
+
+/**
+ * Fetches a product photo or a logo from a public https page and checks it as an upload is checked. For an AI app
+ * that can read a brand's pages but cannot send a file. The address is untrusted (see `fetchPublicImage`); the bytes
+ * are checked by the pixel service, and a product photo too small for a true pack is refused and removed.
+ */
+export async function importReference(
+  deps: ProductionDeps,
+  orgId: string,
+  actorSub: string,
+  input: ImportVisualReferenceInput,
+  fetchImage: (url: string) => Promise<FetchedImage> = (url) => fetchPublicImage(url),
+): Promise<Result<{ reference: VisualReferenceRecord; sourceUrl: string }>> {
+  const storage = deps.exportStorage;
+  if (!storage) return fail(503, "media_storage_not_configured");
+  let image;
+  try {
+    image = await fetchImage(input.sourceUrl);
+  } catch (err) {
+    if (err instanceof ImportRefusedError) return fail(400, `import_${err.code}`, err.message);
+    return fail(502, "import_fetch_failed", "The image could not be fetched; check the address, or ask the person for the file.");
+  }
+  const reference = await deps.store.createVisualReference(orgId, actorSub, {
+    brandId: input.brandId,
+    productId: input.productId,
+    kind: input.kind,
+    label: input.label,
+    contentType: image.contentType,
+  });
+  if (!reference) return fail(404, "brand_or_product_not_found");
+  // A refused import leaves nothing behind: neither the record nor the file it may have written.
+  const discard = async (id: string, mediaKey: string) => {
+    await deps.store.deleteVisualReference(orgId, actorSub, id).catch(() => {});
+    await storage.deleteMediaKeys([mediaKey]).catch(() => {});
+  };
+  try {
+    await storage.writeArtifact(reference.mediaKey, image.bytes, image.contentType);
+  } catch {
+    await discard(reference.id, reference.mediaKey);
+    return fail(503, "media_storage_unavailable", "The image could not be stored just now; please retry.");
+  }
+  const verified = await verifyReference(deps, orgId, actorSub, reference.id);
+  if (!verified.ok) {
+    await discard(reference.id, reference.mediaKey);
+    return verified;
+  }
+  const checked = verified.reference;
+  if (checked.status !== "verified") {
+    await discard(checked.id, reference.mediaKey);
+    return fail(400, "import_not_an_image", "The file at that address is not a sound PNG, JPEG or WebP image. Ask the person for the file.");
+  }
+  const minSide = checked.kind === "product_lock" ? IMPORT_MIN_SIDE.product_lock : IMPORT_MIN_SIDE.other;
+  if (Math.min(checked.width ?? 0, checked.height ?? 0) < minSide) {
+    await discard(checked.id, reference.mediaKey);
+    return fail(
+      400,
+      "import_too_small",
+      `The image is ${checked.width} x ${checked.height}; a ${checked.kind === "product_lock" ? "product photo" : "logo"} needs at least ${minSide} pixels on its shortest side. Find a larger file on the brand's pages, or ask the person for one.`,
+    );
+  }
+  return { ok: true, reference: checked, sourceUrl: image.finalUrl };
 }
 
 /**
