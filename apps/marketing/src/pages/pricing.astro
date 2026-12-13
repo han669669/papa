@@ -10,7 +10,6 @@ const plans = [
     price: "US$49",
     period: "/month",
     brands: "1 active brand",
-    concurrency: "1 brief at a time",
     fit: "Founders and freelancers with one brand.",
     highlight: false,
   },
@@ -19,7 +18,6 @@ const plans = [
     price: "US$129",
     period: "/month",
     brands: "3 active brands",
-    concurrency: "3 briefs at a time",
     fit: "In-house teams and small studios.",
     highlight: false,
   },
@@ -28,7 +26,6 @@ const plans = [
     price: "US$299",
     period: "/month",
     brands: "10 active brands",
-    concurrency: "8 briefs at a time",
     fit: "Agencies shipping ads every week.",
     highlight: true,
   },
@@ -37,7 +34,6 @@ const plans = [
     price: "Custom",
     period: "",
     brands: "25+ active brands",
-    concurrency: "More briefs at a time",
     fit: "Large agencies that need more room.",
     highlight: false,
   },
@@ -72,7 +68,6 @@ const plans = [
 
           <ul class:list={["mt-6 text-[15px]", plan.highlight ? "divide-y divide-white/10 border-y border-white/10" : "divide-y divide-[#191B19]/[0.08] border-y border-[#191B19]/[0.08]"]}>
             <li class="py-3">{plan.brands}</li>
-            <li class="py-3">{plan.concurrency}</li>
           </ul>
 
           <a
@@ -92,7 +87,7 @@ const plans = [
       {[
         ["Need one more brand?", "Add it for US$25 a month. No need to change plans."],
         ["Your keys, no markup", "In alpha, you bring your own fal.ai and Parallel keys. You pay them direct. We add nothing."],
-        ["What one ad costs on fal.ai", "About US$0.02 per draft and US$0.07 per full-size final, at fal.ai prices in December 2026. Six drafts and one final cost about US$0.20."],
+        ["What one ad costs on fal.ai", "About US$0.07 per draft, at fal.ai prices in December 2026. The draft you approve is the final file, so six drafts cost about US$0.42."],
         // Launch wording, shown only when a person can pay. /llms.txt says the same; keep the two alike.
         ...(PAID_PLANS_OPEN
           ? [
