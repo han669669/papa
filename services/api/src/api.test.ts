@@ -1434,6 +1434,69 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const labelCreative = (await store.listCreatives(orgA.id, createdBatch.batch.id))[0];
     expect(labelCreative?.qaStatus).toBe("pass");
     expect(labelCreative?.qaDefects.find((d) => d.code === "LABEL_UNCHECKED")?.severity).toBe("warning");
+    expect(labelCreative?.qaDefects.find((d) => d.code === "LABEL_UNCHECKED")?.message).toContain("No label words are saved");
+    expect(labelActions).not.toContain("read_label_s3");
+
+    // With label words saved, Papa reads the label. Wrong words make it render once more (owner: "Hide it and make it
+    // again"); wrong words again fail the draft.
+    await store.updateProduct(orgA.id, "user-a", prodA.id, { labelText: "Cold Brew Coffee\nSmooth and Bold\nSingle Origin Beans" });
+    const runWithLabelReads = async (verdicts: Array<Record<string, unknown>>) => {
+      let renders = 0;
+      const reads: Array<Record<string, unknown>> = [];
+      const job = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id)) as RenderJobRecord;
+      await processRenderMessage(
+        {
+          store,
+          falClient: {
+            async renderFourByFive() {
+              renders += 1;
+              return { imageUrl: "https://cdn.example.test/draft.png", stage: "draft", width: 1817, height: 2272 };
+            },
+          },
+          async uploadMedia() {},
+          async readMedia() {
+            return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
+          },
+          async fetchImageBytes() {
+            return { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" };
+          },
+          async invokePixels(payload) {
+            if (payload.action === "read_label_s3") {
+              reads.push(payload);
+              return verdicts[Math.min(reads.length, verdicts.length) - 1]!;
+            }
+            if (payload.action === "check_product_lock_s3") return { ok: true, passes_product_lock: true };
+            return { ok: true, placeable: true };
+          },
+        },
+        { orgId: orgA.id, jobId: job.id, creativeId: createdBatch.draft.id },
+      );
+      const creative = (await store.listCreatives(orgA.id, createdBatch.batch.id))[0];
+      return { renders, reads, creative };
+    };
+    const mismatch = { ok: true, verdict: "mismatch", read: 2, total: 8, respelled: [["coffee", "cofee"], ["smooth", "smoth"]], at_end: [] };
+    const passing = { ok: true, verdict: "pass", read: 8, total: 8, respelled: [], at_end: [] };
+
+    const fixed = await runWithLabelReads([mismatch, passing]);
+    expect(fixed.renders).toBe(2);
+    expect(fixed.reads).toHaveLength(2);
+    expect(fixed.reads[0]?.label_text).toBe("Cold Brew Coffee\nSmooth and Bold\nSingle Origin Beans");
+    expect(fixed.creative?.qaStatus).toBe("pass");
+    expect(fixed.creative?.qaDefects.map((d) => d.code)).not.toContain("LABEL_TEXT_MISMATCH");
+    expect(fixed.creative?.qaDefects.map((d) => d.code)).not.toContain("LABEL_UNCHECKED");
+
+    const failed = await runWithLabelReads([mismatch, mismatch]);
+    expect(failed.renders).toBe(2);
+    expect(failed.creative?.qaStatus).toBe("fail");
+    const wrongWords = failed.creative?.qaDefects.find((d) => d.code === "LABEL_TEXT_MISMATCH");
+    expect(wrongWords?.severity).toBe("critical");
+    expect(wrongWords?.message).toContain('"cofee" for "coffee"');
+
+    const partly = await runWithLabelReads([{ ok: true, verdict: "partial", read: 5, total: 8, respelled: [], at_end: [] }]);
+    expect(partly.renders).toBe(1);
+    expect(partly.creative?.qaStatus).toBe("pass");
+    expect(partly.creative?.qaDefects.find((d) => d.code === "LABEL_PARTLY_READ")?.message).toContain("5 of 8");
+    await store.updateProduct(orgA.id, "user-a", prodA.id, { labelText: "" });
 
     // A read that throws after the claim must fail the job, not leave it "running".
     const brokenJob = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id)) as RenderJobRecord;

@@ -14,6 +14,7 @@ import io
 import itertools
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -343,6 +344,7 @@ TOOLS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools")
 if TOOLS_DIR not in sys.path:
     sys.path.insert(0, TOOLS_DIR)
 import headline as headline_tool  # noqa: E402
+import label_read as label_read_tool  # noqa: E402
 import photo_finish as photo_finish_tool  # noqa: E402
 
 # House layout (creative-playbook 7.6): the logo centred at the top, the words in the plain band under it, in the
@@ -698,6 +700,7 @@ def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any
         "photo_finish_s3",
         "verify_reference_s3",
         "check_product_lock_s3",
+        "read_label_s3",
         "compose_s3",
     ):
         import boto3
@@ -732,6 +735,17 @@ def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any
                 _safe_s3_download(s3, bucket, ref_key, ref_path)
                 res = check_product_lock_proportions(src, ref_path)
                 return {**res, "key": key, "reference_key": ref_key}
+
+            if action == "read_label_s3":
+                # Customer text, used only as the words to compare with. Never a command line argument.
+                label_text = event.get("label_text")
+                if not isinstance(label_text, str) or len(label_text) > 1500:
+                    raise Refused("label_text must be a string of at most 1500 characters.")
+                try:
+                    res = label_read_tool.read_label(src, label_text)
+                except (OSError, subprocess.SubprocessError) as exc:
+                    return {"ok": False, "key": key, "error": f"The label could not be read: {type(exc).__name__}."}
+                return {"ok": True, **res, "key": key}
 
             if action == "check_headline_contrast":
                 raw_rgb = event.get("text_rgb")

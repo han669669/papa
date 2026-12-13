@@ -53,6 +53,63 @@ async function productText(deps: RenderWorkerDeps, orgId: string, brandId: strin
   return { productName: found?.name.replace(/\s+/g, " ").trim() || "the product in the photo", labelText: found?.labelText ?? null };
 }
 
+/** Renders made for one draft at most: the first, and one more when Papa reads wrong words on its label. */
+const LABEL_ATTEMPTS = 2;
+
+/** Words of the label read result, cut to the normalised letters Papa compares (tools/label_read.py). */
+function wordPairs(value: unknown): string {
+  if (!Array.isArray(value)) return "";
+  return value
+    .slice(0, 4)
+    .flatMap((pair) => (Array.isArray(pair) && pair.length === 2 ? [`"${String(pair[1]).slice(0, 24)}" for "${String(pair[0]).slice(0, 24)}"`] : []))
+    .join(", ");
+}
+
+/**
+ * What the label read means for the draft (docs/plans/2026-12-05-engine-port.md, Nano Banana 3 port, step 4).
+ * Wrong words after the second render are critical. A label Papa could not read in full, or could not check,
+ * is a warning: a person checks it at full size.
+ */
+export function labelDefects(labelText: string | null, label: Record<string, unknown> | null, photoLabel: string): QaDefect[] {
+  return labelVerdict(labelText, label, photoLabel).map((d) => ({ ...d, message: d.message.slice(0, 300) }));
+}
+
+function labelVerdict(labelText: string | null, label: Record<string, unknown> | null, photoLabel: string): QaDefect[] {
+  const byEye = `Check every word on "${photoLabel}" against its photo at full size.`;
+  if (!labelText) {
+    return [{ code: "LABEL_UNCHECKED", severity: "warning", message: `No label words are saved on this product, so Papa could not read the label. ${byEye}` }];
+  }
+  if (!label || label.ok !== true) {
+    return [{ code: "LABEL_UNCHECKED", severity: "warning", message: `Papa could not read the label this time. ${byEye}` }];
+  }
+  const read = Number(label.read) || 0;
+  const total = Number(label.total) || 0;
+  switch (label.verdict) {
+    case "pass":
+      return [];
+    case "mismatch": {
+      const pairs = wordPairs(label.respelled) || wordPairs(label.at_end);
+      return [
+        {
+          code: "LABEL_TEXT_MISMATCH",
+          severity: "critical",
+          message: `The label has wrong words after ${LABEL_ATTEMPTS} renders${pairs ? `: Papa read ${pairs}` : ""}.`,
+        },
+      ];
+    }
+    case "too_few":
+      return [
+        {
+          code: "LABEL_UNCHECKED",
+          severity: "warning",
+          message: `The saved label words are too few to check: Papa needs 3 words of 4 letters or more. ${byEye}`,
+        },
+      ];
+    default:
+      return [{ code: "LABEL_PARTLY_READ", severity: "warning", message: `Papa read ${read} of ${total} label words. ${byEye}` }];
+  }
+}
+
 export async function processRenderMessage(
   deps: RenderWorkerDeps,
   msg: RenderQueueMessage,
@@ -142,25 +199,34 @@ export async function processRenderMessage(
       }
     }
     // House recipe: a draft starts from the verified product photo, which the model is asked to copy exactly.
+    const product = await productText(deps, msg.orgId, record.batch.brandId, record.batch.productId);
     const prompt = buildDraftPrompt({
       treatment: record.creative.treatment,
       look: brief.look,
-      ...(await productText(deps, msg.orgId, record.batch.brandId, record.batch.productId)),
+      ...product,
       scene: brief.scene,
       copy: isHeadline ? [brief.headline, brief.subline] : [],
     });
     const reference = await deps.readMedia(productLockRef.mediaKey);
-    // The model draws the product from the photo; Papa never pastes or repairs it (owner, 12-12-2026).
-    const rendered = await deps.falClient.renderFourByFive(falKey, {
-      prompt,
-      systemPrompt: RENDER_SYSTEM_PROMPT,
-      stage: record.creative.stage,
-      productImage: `data:${reference.contentType};base64,${Buffer.from(reference.bytes).toString("base64")}`,
-    });
-    const { bytes, contentType } = await deps.fetchImageBytes(rendered.imageUrl);
-    await deps.uploadMedia(rawKey, bytes, contentType);
-    await deps.invokePixels({ action: "verify_s3_4x5", key: rawKey });
-    await deps.invokePixels({ action: "photo_finish_s3", key: rawKey, output_key: finishedKey });
+    const productImage = `data:${reference.contentType};base64,${Buffer.from(reference.bytes).toString("base64")}`;
+    // The model draws the product from the photo; Papa never pastes or repairs it (owner, 12-12-2026). Papa reads the
+    // label's words by code. A label with wrong words is made once more, then fails (owner: "Hide it and make it again").
+    let label: Record<string, unknown> | null = null;
+    for (let attempt = 1; attempt <= LABEL_ATTEMPTS; attempt += 1) {
+      const rendered = await deps.falClient.renderFourByFive(falKey, {
+        prompt,
+        systemPrompt: RENDER_SYSTEM_PROMPT,
+        stage: record.creative.stage,
+        productImage,
+      });
+      const { bytes, contentType } = await deps.fetchImageBytes(rendered.imageUrl);
+      await deps.uploadMedia(rawKey, bytes, contentType);
+      await deps.invokePixels({ action: "verify_s3_4x5", key: rawKey });
+      await deps.invokePixels({ action: "photo_finish_s3", key: rawKey, output_key: finishedKey });
+      if (!product.labelText) break;
+      label = await deps.invokePixels({ action: "read_label_s3", key: finishedKey, label_text: product.labelText });
+      if (label.verdict !== "mismatch") break;
+    }
 
     // Copy and logo are placed by code. The model never draws them.
     // This product's logo first, then a brand-wide logo. Never another product's logo: the ad gets none
@@ -192,12 +258,7 @@ export async function processRenderMessage(
     if (isHeadline && composed.copy_exact !== true && !defects.some((d) => d.severity === "critical")) {
       defects.push({ code: "COPY_MISMATCH", severity: "critical", message: "The text on the ad does not match your words." });
     }
-    // Until Papa reads the label's words by code, a person checks them (docs/plans/2026-12-05-engine-port.md, Nano Banana 3 port, step 4).
-    defects.push({
-      code: "LABEL_UNCHECKED",
-      severity: "warning",
-      message: `Papa does not yet read the label's words. Check every word on "${productLockRef.label}" against its photo at full size.`,
-    });
+    defects.push(...labelDefects(product.labelText, label, productLockRef.label));
     if (!logoRef) {
       defects.push({ code: "LOGO_MISSING", severity: "warning", message: "No verified logo is saved for this brand, so none was placed." });
     }
