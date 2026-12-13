@@ -140,7 +140,7 @@ function AccountDialog({ action, config, token, onClose, onSignOut, onEmail }: {
       if (reason === "sole_owner") {
         setSent(false);
         setConfirmation("");
-        setError("You are the only Owner of a workspace. Add another Owner or delete that workspace first.");
+        setError("You are the only Owner of a workspace. In People, choose Transfer ownership or delete the workspace first.");
       } else if (reason === "email_code_wrong") setError("Check the six digits or ask for a new code.");
       else if (reason === "rate_limited") setError("Too many codes. Try again in an hour.");
       else if (reason === "mail_failed") setError("We could not send the code. Try again.");

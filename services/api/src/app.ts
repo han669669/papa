@@ -46,6 +46,7 @@ import {
   EmailCodeRequiredError,
   hashActCode,
   hashOwnerResetCode,
+  hashTransferCode,
   hashDeviceToken,
   newDeviceToken,
   TRUSTED_DEVICE_MAX,
@@ -73,7 +74,7 @@ import { handleMcpMessage, mcpTarget } from "./mcp/server.js";
 import { reviewMailFailure, type ReviewNotice } from "./review-mail.js";
 import type { InviteMailer, MfaMailer } from "./providers/mail.js";
 import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
-import { AccountDeletedError, DELETED_LIST_MAX, mayResetMemberMfa, SlugConflictError, withMcpActor, type DeletableKind, type PapaStore } from "./store/repository.js";
+import { AccountDeletedError, DELETED_LIST_MAX, eligibleForOwnership, mayResetMemberMfa, SlugConflictError, withMcpActor, type DeletableKind, type PapaStore } from "./store/repository.js";
 import { deletionCodeHash, finishAccountRemoval, type AccountRemoval } from "./auth/account.js";
 import {
   BROWSER_LINK_SECONDS,
@@ -1331,7 +1332,7 @@ export function createApp(config: AppConfig) {
   class AppAlreadyOff extends Error {}
   const USER_SUB_RE = /^[\w.:-]{1,128}$/;
   const INVITE_TOKEN_RE = /^papa_inv_[A-Za-z0-9_-]{32}$/;
-  const lastOwner = { error: "last_owner", message: "A workspace needs one Owner. Make another person an Owner first." };
+  const lastOwner = { error: "last_owner", message: "A workspace needs one Owner. In People, choose Transfer ownership first." };
 
   app.get("/v1/orgs/:orgId/members", async (c) => {
     const user = await requireUser(c.req.header("authorization"));
@@ -1460,6 +1461,57 @@ export function createApp(config: AppConfig) {
       }
       console.error("owner_reset_failed");
       return c.json({ error: "reset_failed" }, 502);
+    }
+  });
+
+  app.post("/v1/orgs/:orgId/transfer-ownership", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const actor = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!actor || actor.role !== "owner") return c.json({ error: "forbidden" }, 403);
+    const body = await c.req.json<{ action?: unknown; targetUserSub?: unknown; code?: unknown; confirmation?: unknown }>().catch(() => null);
+    const targetSub = body?.targetUserSub;
+    if (typeof targetSub !== "string" || !USER_SUB_RE.test(targetSub)) return c.json({ error: "invalid_request" }, 400);
+    const { hasMfa, mfaRecovery, sendMfaMail } = config;
+    if (!store || !hasMfa || !mfaRecovery || !sendMfaMail) return c.json({ error: "service_unavailable" }, 503);
+    const { orgId } = actor;
+    const hash = (code: string) => hashTransferCode(user.sub, orgId, targetSub, code);
+    try {
+      if (await hasMfa(user.sub)) await requireRecoveryCodes(config, user.sub);
+      if (body?.action === "send_code") {
+        const target = await store.getMembership(orgId, targetSub);
+        if (!target || !eligibleForOwnership(target, user.sub)) return c.json({ error: "forbidden" }, 403);
+        const org = (await store.listUserOrgs(user.sub)).find((o) => o.id === orgId && o.role === "owner");
+        if (!org) return c.json({ error: "forbidden" }, 403);
+        const to = await mfaRecovery.findEmail(user.sub, { verifiedOnly: true });
+        if (!to) return c.json({ error: "email_unverified" }, 403);
+        const code = newInboxCode();
+        if (!(await store.issueMfaInboxCode(user.sub, hash(code)))) return c.json({ error: "rate_limited" }, 429);
+        const sent = await sendMfaMail({ kind: "transfer_code", to, code, targetEmail: target.email, workspaceName: org.name });
+        if (!sent) return c.json({ error: "mail_failed" }, 502);
+        return c.json({ sent: true });
+      }
+      if (body?.action !== "transfer" || body.confirmation !== "TRANSFER") return c.json({ error: "confirmation_required" }, 400);
+      // Spend the proof even if a concurrent change prevents the handover.
+      if (typeof body.code !== "string" || !/^\d{6}$/.test(body.code) || !(await store.useMfaInboxCode(user.sub, hash(body.code)))) {
+        return c.json({ error: "email_code_wrong" }, 403);
+      }
+      const workspaceName = await store.transferOwnership(orgId, user.sub, targetSub);
+      if (workspaceName === null) return c.json({ error: "forbidden" }, 403);
+
+      // Both notices are independent. A lookup or delivery failure cannot undo a committed transfer.
+      const notify = async (sub: string, role: "owner" | "admin") => {
+        const to = await mfaRecovery.findEmail(sub, { verifiedOnly: true });
+        return to ? sendMfaMail({ kind: "ownership_transferred", to, workspaceName, role }) : false;
+      };
+      const sent = await Promise.allSettled([notify(targetSub, "owner"), notify(user.sub, "admin")]);
+      const emailsSent = sent.every((result) => result.status === "fulfilled" && result.value);
+      if (!emailsSent) console.error("ownership_transfer_notice_failed");
+      return c.json({ ok: true, emailsSent });
+    } catch (err) {
+      if (err instanceof RecoveryCodesRequiredError || err instanceof AccountDeletedError) throw err;
+      console.error("ownership_transfer_failed");
+      return c.json({ error: body?.action === "send_code" ? "mail_failed" : "transfer_failed" }, 502);
     }
   });
 

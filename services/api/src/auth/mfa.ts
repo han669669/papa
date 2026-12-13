@@ -77,7 +77,7 @@ export interface MfaRecovery {
   /** End all sign-ins without changing the person's password. */
   signOutEverywhere(userSub: string): Promise<void>;
   /** The person's sign-in address, or null when they have none. */
-  findEmail(userSub: string): Promise<string | null>;
+  findEmail(userSub: string, options?: { verifiedOnly: boolean }): Promise<string | null>;
   /**
    * For a person whose password a stranger may hold: ends every sign-in and makes the old password useless
    * until the person sets a new one with a code from their inbox. False when every sign-in is ended but the
@@ -111,8 +111,9 @@ export function createCognitoMfaRecovery(opts: { region: string; userPoolId: str
         }),
       );
     },
-    async findEmail(userSub) {
+    async findEmail(userSub, options) {
       const user = await client.send(new AdminGetUserCommand({ UserPoolId: opts.userPoolId, Username: userSub }));
+      if (options?.verifiedOnly && !user.UserAttributes?.some((a) => a.Name === "email_verified" && a.Value === "true")) return null;
       return user.UserAttributes?.find((a) => a.Name === "email")?.Value ?? null;
     },
     async lockOutStrangers(userSub) {
@@ -166,6 +167,10 @@ export function hashActCode(userSub: string, code: string): string {
 /** One approval covers exactly one person in one workspace, even on an already trusted device. */
 export function hashOwnerResetCode(ownerSub: string, orgId: string, targetSub: string, code: string): string {
   return createHash("sha256").update(JSON.stringify(["owner-reset", ownerSub, orgId, targetSub, code])).digest("hex");
+}
+
+export function hashTransferCode(ownerSub: string, orgId: string, targetSub: string, code: string): string {
+  return createHash("sha256").update(JSON.stringify(["transfer-ownership", ownerSub, orgId, targetSub, code])).digest("hex");
 }
 
 /** A proved device is remembered this long, and a person keeps at most this many. */

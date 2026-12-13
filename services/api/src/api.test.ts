@@ -3132,8 +3132,8 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     // The workspace keeps one Owner.
     expect((await call("DELETE", `${base}/members/user-owner`, "owner-token")).status).toBe(409);
     expect((await call("PATCH", `${base}/members/user-owner`, "owner-token", { role: "admin" })).status).toBe(409);
-    expect((await call("PATCH", `${base}/members/user-admin`, "owner-token", { role: "owner" })).status).toBe(200);
-    expect((await call("PATCH", `${base}/members/user-owner`, "owner-token", { role: "admin" })).status).toBe(200);
+    expect((await call("PATCH", `${base}/members/user-admin`, "owner-token", { role: "owner" })).status).toBe(403);
+    expect(await store.transferOwnership(org.id, "user-owner", "user-admin")).toBe("Team Studio");
 
     // A removed person is out at once. A person may leave.
     expect((await call("DELETE", `${base}/members/user-member`, "owner-token")).status).toBe(200);
@@ -3144,7 +3144,8 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
 
     // A link ends after 7 days, and nobody joins through it.
     people["late-token"] = { sub: "user-late", email: "late@example.test" };
-    const lateLink = await invite("owner-token", "late@example.test", "member");
+    const lateLink = await invite("admin-token", "late@example.test", "member");
+    expect(lateLink.status).toBe(201);
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       vi.setSystemTime(Date.now() + 7 * 24 * 3600_000 + 1000);
