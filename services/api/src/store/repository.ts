@@ -442,14 +442,15 @@ export function forClientReview<T extends FinalSource & { approvalState: string 
   return withoutEarlierFinals(list).filter((c) => c.approvalState !== "rejected");
 }
 
-/**
- * The list without the earlier finals of a draft: where a draft has several finals, only the one of its
- * newest round stays. Drafts, and a final with no known draft, stay.
- */
 /** How many printed lines a label text holds. The audit keeps the count, not the customer's words. */
 export function labelLineCount(text: string | null): number {
   return text ? text.split(/\r?\n/).filter((l) => l.trim()).length : 0;
 }
+
+/**
+ * The list without the earlier finals of a draft: where a draft has several finals, only the one of its
+ * newest round stays. Drafts, and a final with no known draft, stay.
+ */
 
 export function withoutEarlierFinals<T extends FinalSource>(list: T[]): T[] {
   return list.filter(
@@ -1706,7 +1707,7 @@ export class MemoryPapaStore implements PapaStore {
     };
     this.products.push(rec);
     this.enqueueOutbox(orgId, "product", rec.id, "upsert", productSearchPayload(rec));
-    this.logAudit(orgId, "product.create", "product", rec.id, "ok", { actorSub, brandId: input.brandId });
+    this.logAudit(orgId, "product.create", "product", rec.id, "ok", { actorSub, brandId: input.brandId, labelLines: labelLineCount(rec.labelText) });
     return rec;
   }
 
@@ -3908,7 +3909,7 @@ export class PgPapaStore implements PapaStore {
         targetType: "product",
         targetId: row!.id,
         outcome: "ok",
-        metadata: { actorSub, brandId: input.brandId },
+        metadata: { actorSub, brandId: input.brandId, labelLines: labelLineCount(row!.labelText) },
       });
       return { ...row!, createdAt: row!.createdAt.toISOString() };
     });
