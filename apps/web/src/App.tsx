@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent, useCallback } from "react";
 import {
   APPROVAL_REFUSALS,
+  ACCENT_COLOUR_MISSING,
+  AccentColourSchema,
+  copyForReview,
+  matchingAccentWord,
+  type CopyCase,
   briefCounts,
   canPromoteToFinal,
   inStudioFilter,
@@ -36,6 +41,7 @@ import {
   WifiOff,
 } from "lucide-react";
 import { Dropdown } from "@/components/Dropdown";
+import { CopyReview, IdeaCopy, type IdeaWords } from "@/components/IdeaCopy";
 import { Badge } from "@/components/ui/badge";
 import { Banner, BannerDescription, BannerTitle } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -147,7 +153,10 @@ interface CreativeItem {
   /** The ad's own revised scene and words. A field that is null uses the idea, then the brief. */
   refined?: { scene: string | null; headline: string | null; subline: string | null };
   /** The scene and words of the draft's idea, when its brief has ideas. */
-  idea?: { scene: string | null; headline: string | null; subline: string | null };
+  idea?: {
+    scene: string | null; headline: string | null; subline: string | null;
+    headlineCase?: CopyCase; sublineCase?: CopyCase; accentWord?: string; accentColour?: string | null;
+  };
   apcaLc?: number;
   /** On a final: the draft it was made from, and that draft's refinement round at that moment. */
   sourceDraftId?: string | null;
@@ -163,6 +172,7 @@ interface BrandItem {
   slug: string;
   /** A Google Fonts family for the words on the ads. None: the house font. */
   fontFamily?: string | null;
+  accentColour?: string | null;
 }
 
 interface ProductItem {
@@ -258,7 +268,11 @@ function refinedOf(c: RefinedCreative) {
     ...(c.mediaKey !== undefined ? { hasImage: Boolean(c.mediaKey), mediaKey: c.mediaKey } : {}),
     spare: isSpareDraft(c),
     refined: { scene: c.refinedScene, headline: c.refinedHeadline, subline: c.refinedSubline },
-    idea: { scene: c.ideaScene ?? null, headline: c.ideaHeadline ?? null, subline: c.ideaSubline ?? null },
+    idea: {
+      scene: c.ideaScene ?? null, headline: c.ideaHeadline ?? null, subline: c.ideaSubline ?? null,
+      headlineCase: c.ideaHeadlineCase, sublineCase: c.ideaSublineCase,
+      accentWord: c.ideaAccentWord ?? undefined, accentColour: c.ideaAccentColour,
+    },
     variantLabel: draftLabel(c),
   };
 }
@@ -456,6 +470,7 @@ export function App() {
   const [batchPreset, setBatchPreset] = useState<"focused" | "standard" | "expanded">("standard");
   const [batchLook, setBatchLook] = useState<Look>("warm_studio");
   const [batchScene, setBatchScene] = useState("");
+  const [ideaWords, setIdeaWords] = useState<IdeaWords[]>([]);
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   // The points asked on the ads opened in this visit, and the "ask for changes" form of the open ad.
   const [changeRequests, setChangeRequests] = useState<ChangeRequest[]>([]);
@@ -706,6 +721,7 @@ export function App() {
   ]);
   const [refLabel, setRefLabel] = useState("");
   const [fontDraft, setFontDraft] = useState("");
+  const [colourDraft, setColourDraft] = useState("");
   const [labelProductId, setLabelProductId] = useState("");
   const [labelDraft, setLabelDraft] = useState("");
   // One label save at a time: an earlier answer must not overwrite a newer save or newer typing.
@@ -1284,6 +1300,7 @@ export function App() {
     setParallelKeyInput("");
     setFalKeyInput("");
     setBatchTitle("");
+    setIdeaWords([]);
     setBatchProductId("");
     setBatches([]);
     setCampaigns([]);
@@ -1325,6 +1342,30 @@ export function App() {
 
   async function createCreative(title: string) {
     const sid = authSessionRef.current;
+    const count = DRAFT_COUNT[batchPreset];
+    const scene = batchScene.trim();
+    const prompt = scene || (batchTreatment === "headline"
+      ? "The product stands alone as the hero, closed and new"
+      : `One bold idea for ${title}, with the product as the hero`);
+    const ideas = batchTreatment === "headline" ? Array.from({ length: count / DRAFTS_PER_IDEA }, (_, index) => {
+      const words = ideaWords[index];
+      return {
+        scene: prompt,
+        headline: words?.headline?.trim() || undefined,
+        subline: words?.subline?.trim() || undefined,
+        headlineCase: words?.headlineCase ?? "auto",
+        sublineCase: words?.sublineCase ?? "auto",
+        accentWord: words?.accentWord?.trim() || undefined,
+      };
+    }) : undefined;
+    if (ideas?.some((idea) => idea.accentWord && !selectedBrand?.accentColour)) {
+      setAuthStatusNote(ACCENT_COLOUR_MISSING);
+      return;
+    }
+    if (ideas?.some((idea) => idea.accentWord && !matchingAccentWord(idea.headline ?? title, idea.accentWord))) {
+      setAuthStatusNote("Choose one word from the headline, including its punctuation.");
+      return;
+    }
     if (liveConfig && accessToken && activeOrgId) {
       const activeBrandProducts = products.filter((p) => p.brandId === activeBrandId);
       const targetProduct =
@@ -1339,7 +1380,6 @@ export function App() {
         (c) => c.id === batchCampaign && c.productId === targetProduct.id && c.status === "active",
       )?.id;
       // Checked before the campaign is saved, so a refused brief leaves nothing behind.
-      const scene = batchScene.trim();
       if (scene && scene.length < 10) {
         setAuthStatusNote("Say a little more about the scene: 10 characters or more. Or leave it empty.");
         return;
@@ -1390,15 +1430,10 @@ export function App() {
           treatment: batchTreatment,
           title,
           ...(campaignId ? { campaignId } : {}),
-          ...(batchTreatment === "headline" ? { headline: title } : {}),
+          ...(ideas ? { headline: title, ideas } : {}),
           look: batchLook,
-          draftCount: DRAFT_COUNT[batchPreset],
-          // The scene in plain words. The server's house recipe adds the product, the look and the fixed rules.
-          prompt:
-            scene ||
-            (batchTreatment === "headline"
-              ? "The product stands alone as the hero, closed and new"
-              : `One bold idea for ${title}, with the product as the hero`),
+          draftCount: count,
+          prompt,
         });
         if (authSessionRef.current !== sid) return;
         // The first draft goes alone: what stops it (no key, no product photo) stops them all, and is said once.
@@ -1441,6 +1476,7 @@ export function App() {
           ...prev,
         ]);
         setBatchTitle("");
+        setIdeaWords([]);
         setBatchScene("");
         setShowNewDraft(false);
         pushAudit("batch.create", title);
@@ -1454,11 +1490,11 @@ export function App() {
           setAuthStatusNote("That campaign is archived. Pick another campaign, or none.");
           return;
         }
-        setAuthStatusNote("Couldn't save the brief. Try again.");
+        setAuthStatusNote(err instanceof ApiRequestError && err.code === "accent_colour_missing"
+          ? ACCENT_COLOUR_MISSING : "Couldn't save the brief. Try again.");
         return;
       }
     }
-    const count = DRAFT_COUNT[batchPreset];
     const selectedProduct = brandProducts.find((p) => p.id === batchProductId) ?? brandProducts[0];
     if (!selectedProduct) {
       setAuthStatusNote("Add a product in Brands first.");
@@ -1475,17 +1511,17 @@ export function App() {
     const items: CreativeItem[] = Array.from({ length: count }, (_, idx) => {
       const dirIdx = Math.floor(idx / 2);
       const dirLabel = directionLabels[dirIdx % directionLabels.length];
+      const idea = ideas?.[dirIdx];
+      const review = copyForReview({ headline: idea?.headline ?? title, subline: idea?.subline }, idea?.headlineCase, idea?.sublineCase);
       return {
         id: `c-${now}-${idx + 1}`,
         brandId: activeBrandId || undefined,
         productName: selectedProduct?.name,
         directionIndex: dirIdx,
-        title,
+        title: idea ? review.headline : title,
         variantLabel: `Idea ${dirIdx + 1}, draft ${(idx % 2) + 1}`,
-        subtitle:
-          batchTreatment === "wild"
-            ? `${dirLabel}.`
-            : undefined,
+        subtitle: idea ? review.subline : `${dirLabel}.`,
+        idea: idea && { ...idea, headline: idea.headline ?? title, subline: idea.subline ?? null, accentColour: selectedBrand?.accentColour },
         treatment: batchTreatment,
         stage: "draft",
         width: OUTPUT_TARGETS.draft.width,
@@ -1498,6 +1534,7 @@ export function App() {
     });
     setCreatives((prev) => [...items, ...prev]);
     setBatchTitle("");
+    setIdeaWords([]);
     setShowNewDraft(false);
     if (liveConfig) {
       setAuthStatusNote(
@@ -1743,6 +1780,16 @@ export function App() {
   }
 
   const activeBrandFont = brands.find((b) => b.id === activeBrandId)?.fontFamily ?? "";
+  const activeBrandColour = brands.find((b) => b.id === activeBrandId)?.accentColour ?? "";
+  useEffect(() => {
+    setColourDraft(activeBrandColour);
+    if (!activeBrandColour) {
+      setIdeaWords((prev) => prev.map((words) => ({ ...words, accentWord: undefined })));
+    }
+  }, [activeBrandId, activeBrandColour]);
+  useEffect(() => {
+    setIdeaWords([]);
+  }, [activeBrandId]);
   useEffect(() => {
     setFontDraft(activeBrandFont);
   }, [activeBrandId, activeBrandFont]);
@@ -1797,7 +1844,7 @@ export function App() {
       const sid = authSessionRef.current;
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
-        await api.updateBrandFont(activeOrgId, targetBrandId, fontFamily);
+        await api.updateBrand(activeOrgId, targetBrandId, { fontFamily });
         if (authSessionRef.current !== sid) return;
       } catch {
         if (authSessionRef.current === sid) setAuthStatusNote("The font was not saved. Try again.");
@@ -1806,6 +1853,29 @@ export function App() {
     }
     setBrands((prev) => prev.map((b) => (b.id === targetBrandId ? { ...b, fontFamily } : b)));
     setAuthStatusNote(fontFamily ? `Font saved: ${fontFamily}.` : "Font cleared. Ads use the house font.");
+  }
+
+  async function handleSaveColour(e: FormEvent) {
+    e.preventDefault();
+    const accentColour = colourDraft.trim() || null;
+    if (accentColour && !AccentColourSchema.safeParse(accentColour).success) {
+      setAuthStatusNote("Use a hex colour such as #AF3100.");
+      return;
+    }
+    const targetBrandId = selectedBrand?.id;
+    if (!targetBrandId) return;
+    if (liveConfig && accessToken && activeOrgId) {
+      const sid = authSessionRef.current;
+      try {
+        await new PapaApiClient(liveConfig.apiUrl, accessToken).updateBrand(activeOrgId, targetBrandId, { accentColour });
+        if (authSessionRef.current !== sid) return;
+      } catch {
+        if (authSessionRef.current === sid) setAuthStatusNote("The colour was not saved. Try again.");
+        return;
+      }
+    }
+    setBrands((prev) => prev.map((b) => (b.id === targetBrandId ? { ...b, accentColour } : b)));
+    setAuthStatusNote(accentColour ? "Accent colour saved." : "Accent colour cleared.");
   }
 
   async function handleAddVisualRef(e: FormEvent) {
@@ -3266,15 +3336,18 @@ export function App() {
                   </div>
                 )}
 
-                <form onSubmit={(e) => void handleCreateCreative(e)} className="mt-4 space-y-4">
+                <form onSubmit={(e) => void handleCreateCreative(e)} className="mt-4 min-w-0 space-y-4">
                   <div className="space-y-1.5">
                     <Label htmlFor="batch-title">
-                      {batchTreatment === "headline" ? "Headline (exact words)" : "Brief name"}
+                      {batchTreatment === "headline" ? "Headline for idea 1" : "Brief name"}
                     </Label>
                     <Input
                       id="batch-title"
+                      className="max-sm:min-h-11"
                       dir="auto"
                       value={batchTitle}
+                      minLength={2}
+                      maxLength={batchTreatment === "headline" ? 120 : undefined}
                       onChange={(e) => setBatchTitle(e.target.value)}
                       placeholder={batchTreatment === "headline" ? "Steeped 18 hours. Never bitter." : "Cold brew, summer"}
                       required
@@ -3407,6 +3480,21 @@ export function App() {
                       )}
                     </div>
                   )}
+
+                  {batchTreatment === "headline" && Array.from({ length: DRAFT_COUNT[batchPreset] / DRAFTS_PER_IDEA }, (_, index) => (
+                    <IdeaCopy
+                      key={index}
+                      number={index + 1}
+                      headline={batchTitle}
+                      colour={selectedBrand?.accentColour}
+                      value={ideaWords[index] ?? {}}
+                      onChange={(words) => setIdeaWords((prev) => {
+                        const next = [...prev];
+                        next[index] = words;
+                        return next;
+                      })}
+                    />
+                  ))}
 
                   <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
                     <Button
@@ -3879,6 +3967,21 @@ export function App() {
                           <Button type="submit" variant="secondary" size="default" className="shrink-0">
                             Save
                           </Button>
+                        </form>
+                      </div>
+
+                      <div className="mt-4 min-w-0 space-y-3 rounded-[20px] bg-secondary p-5">
+                        <Label htmlFor="brand-colour" className="text-[17px] font-medium">Accent colour</Label>
+                        <p className="text-xs text-muted-foreground">
+                          Use a hex colour for a word in a headline. Leave it empty to clear it for new briefs.
+                        </p>
+                        <form onSubmit={(e) => void handleSaveColour(e)} className="flex min-w-0 items-center gap-2">
+                          <Input id="brand-colour" className="min-w-0 flex-1 max-sm:min-h-11" value={colourDraft}
+                            onChange={(e) => setColourDraft(e.target.value)} placeholder="#AF3100" pattern="#[0-9a-fA-F]{6}" />
+                          {AccentColourSchema.safeParse(colourDraft).success && (
+                            <span className="size-5 shrink-0 rounded-full border" style={{ backgroundColor: colourDraft }} />
+                          )}
+                          <Button type="submit" variant="secondary" size="default" className="shrink-0 max-sm:min-h-11">Save</Button>
                         </form>
                       </div>
 
@@ -4868,6 +4971,10 @@ export function App() {
                                 Subline
                               </Label>
                               <Input id="refine-subline" value={refineSubline} onChange={(event) => setRefineSubline(event.target.value)} maxLength={200} />
+                              <CopyReview
+                                words={{ ...c.idea, headline: refineHeadline, subline: refineSubline }}
+                                colour={c.idea?.accentColour}
+                              />
                             </>
                           )}
                           {open.length > 0 && (

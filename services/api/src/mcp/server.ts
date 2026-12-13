@@ -1,6 +1,8 @@
 import { z } from "zod";
 import {
   AddBrandFactInputSchema,
+  ACCENT_COLOUR_MISSING,
+  CopyCaseSchema,
   APPROVAL_REFUSALS,
   briefCounts,
   inStudioFilter,
@@ -153,6 +155,7 @@ const MCP_TOOLS = [
         name: { type: "string" },
         slug: { type: "string" },
         fontFamily: { type: "string", description: "The brand's font, a Google Fonts family name such as DM Sans." },
+        accentColour: { type: "string", pattern: "^#[0-9a-fA-F]{6}$", description: "The brand's headline accent colour, such as #AF3100." },
       },
       required: ["name", "slug"],
       additionalProperties: false,
@@ -161,11 +164,15 @@ const MCP_TOOLS = [
   {
     name: "brand_update",
     description:
-      "Set the brand's font for the words on its ads: a Google Fonts family name as Google Fonts shows it, such as DM Sans. Read the font from the brand's own site. null clears it, and the ads use the house font.",
+      "Set the brand's Google Fonts family or headline accent colour. Read them from the brand's site. Send null to clear a field.",
     inputSchema: {
       type: "object",
-      properties: { brandId: { type: "string" }, fontFamily: { type: ["string", "null"] } },
-      required: ["brandId", "fontFamily"],
+      properties: {
+        brandId: { type: "string" },
+        fontFamily: { type: ["string", "null"] },
+        accentColour: { type: ["string", "null"], pattern: "^#[0-9a-fA-F]{6}$" },
+      },
+      required: ["brandId"],
       additionalProperties: false,
     },
   },
@@ -311,6 +318,9 @@ const MCP_TOOLS = [
               scene: { type: "string", description: "This idea's scene (headline) or concept (wild) in plain words, 10 characters or more." },
               headline: { type: "string" },
               subline: { type: "string" },
+              headlineCase: { type: "string", enum: CopyCaseSchema.options, default: "auto", description: "Auto uses capitals." },
+              sublineCase: { type: "string", enum: CopyCaseSchema.options, default: "auto", description: "Auto keeps the case as typed." },
+              accentWord: { type: "string", description: "One headline word including punctuation. The brand needs an accentColour." },
               look: { type: "string", enum: ["warm_studio", "colour_block", "real_surface", "phone_photo", "top_down"], description: "This idea's own look. With none, the brief's look." },
             },
             required: ["scene"],
@@ -813,7 +823,7 @@ export async function handleMcpMessage(
       if (isReadOnly) return toolError(id, "forbidden", "Agent grant is read-only.");
       const brandId = typeof args.brandId === "string" ? args.brandId : "";
       if (!UUID_RE.test(brandId)) return toolError(id, "invalid_arguments", "brandId must be a valid UUID.");
-      const parsed = UpdateBrandInputSchema.safeParse({ fontFamily: args.fontFamily });
+      const parsed = UpdateBrandInputSchema.safeParse(args);
       if (!parsed.success) return toolError(id, "invalid_arguments", issueText(parsed.error.issues[0]));
       const brand = await ctx.store.updateBrand(ctx.orgId, ctx.actorSub, brandId, parsed.data);
       if (!brand) return toolError(id, "invalid_arguments", "Brand not found.");
@@ -884,6 +894,7 @@ export async function handleMcpMessage(
         return toolError(id, "invalid_arguments", "A headline has a character or a word that cannot be placed.");
       }
       const created = await ctx.store.createBatch(ctx.orgId, ctx.actorSub, parsed.data);
+      if (created === "accent_colour_missing") return toolError(id, "invalid_arguments", ACCENT_COLOUR_MISSING);
       if (!created) return toolError(id, "invalid_arguments", "Brand or product not found in active organisation.");
       if (created === "campaign_not_found") {
         return toolError(id, "invalid_arguments", "Campaign not found. It must be an active campaign for the same brand and product.");

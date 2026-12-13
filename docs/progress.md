@@ -2,7 +2,7 @@
 
 Read this after `AGENTS.md`. It is the one place that says where Papa. stands: every agent and every person who joins reads it first. Dates are day-month-year.
 
-Last update: 13-12-2026.
+Last update: 14-12-2026.
 
 ## How to keep this file
 
@@ -39,7 +39,7 @@ Open, in this order:
 6. "Next" item 2, part 2 (a key link from the AI): send the owner a short plan first.
 7. The rows under "In work" that wait for a check on a11-dev (PRs #163, #164, #181, #183): check each and move it.
 8. Done: live on a11-dev (PR #192, Devin, 13-12-2026; the live test with images on 13-12-2026 passed 75 of 76, and the one failure was the new bot check step's own request; with that step corrected the live test passed 65 of 65 without images the same day; no live test step makes a logo that cannot be placed, so only the unit test covers the defect itself). `LOGO_NOT_PLACED` is a critical defect, so an ad whose logo could not be placed cannot go on (owner, 13-12-2026): `services/pixels/handler.py` (both places), its tests, the MCP house rules, and row 4 of `docs/promise-ledger.md`.
-9. Headline style chosen per idea (owner, 13-12-2026): add `headlineCase`, `sublineCase` (each `auto`, `upper` or `as_typed`) and an optional accent word to each idea in `batch_create` and the app's brief; pass them to the pixel step (`headline.py` already has `--case` and `--sub-case`, each `asis` or `upper`, and `--accent` with `--accent-color`; map `upper` to `upper`, `as_typed` to `asis`, and `auto` to `upper` for the headline and `asis` for the subline; an accent word needs a colour, and brands have no accent colour field yet, so add one (or offer no accent until it exists); `services/pixels/handler.py` today always sends `--case upper` and never the others); show the words in their final case at the copy review; add the rule for the art director to the MCP house rules. Default `auto`: capitals for the headline, the subline as typed. No change to the site's words.
+9. Headline style per idea (owner, 13-12-2026). In review, not live. Each HEADLINE idea in the app and `batch_create` takes `headlineCase` and `sublineCase`. Choose `upper` for capitals or `as_typed` to keep the case. The default `auto` keeps the headline in capitals and the subline as typed. Copy review shows the final case. The art director chooses before review. An optional `accentWord` colours each match of one headline word, including punctuation, in any case. Save `accentColour` (such as `#AF3100`) on the brand first, in Brands under Photos or with `brand_create` or `brand_update`. The brief is refused if the word or colour is missing when requested. Both drafts keep the colour saved at creation. A revised headline without that word has no accent.
 
 ## The road to production, and after
 

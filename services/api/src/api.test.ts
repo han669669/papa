@@ -1,4 +1,4 @@
-import { ChangeCategorySchema, CreateBatchInputSchema } from "@papa/domain";
+import { ChangeCategorySchema, copyForReview, CreateBatchInputSchema } from "@papa/domain";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -2268,7 +2268,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect([crossed.status, crossed.body.error]).toEqual([404, "not_found"]);
     // Words the font cannot place are refused before the round is used.
     const unplaceable = await refine(draft.id, { headline: "Brewed ### slow." });
-    expect([unplaceable.status, unplaceable.body.error, refusedWords]).toEqual([400, "copy_not_placeable", ["Brewed ### slow."]]);
+    expect([unplaceable.status, unplaceable.body.error, refusedWords]).toEqual([400, "copy_not_placeable", ["BREWED ### SLOW."]]);
     expect((await call("GET", `${base}/creatives/${draft.id}/media?version=oldest`, "a")).status).toBe(400);
     expect(await read(draft.id)).toMatchObject({ refinementRound: 0, refinedHeadline: null, mediaKey: before });
 
@@ -2519,7 +2519,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     checkedWords.length = 0;
     const bad = await post({ ...headline, ideas: [idea(1), { ...idea(2), headline: "Bad ### words" }, idea(3)] });
     expect(bad.body.error).toBe("copy_not_placeable");
-    expect(checkedWords).toContain("Bad ### words");
+    expect(checkedWords).toContain("BAD ### WORDS");
     expect((await store.listBatches(org.id)).length).toBe(briefsBefore);
     // A check that cannot run asks for a new try and saves nothing. An ad with no words is not checked at all.
     pixelsDown = true;
@@ -2533,8 +2533,20 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
 
     // 4. and 5.
     enqueued.length = 0;
-    const ideas = [idea(1), { ...idea(2), headline: "Brewed slow.", subline: "No bitterness." }, idea(3), idea(4), idea(5)];
+    const styled = { ...idea(2), headline: "Brewed slow.", subline: "No bitterness.", headlineCase: "as_typed", sublineCase: "upper", accentWord: "Slow." };
+    for (const change of [{ headlineCase: "lower" }, { sublineCase: "asis" }, { accentWord: "slow" }, { accentWord: "Brewed slow." }, { accentWord: "" }]) {
+      expect((await post({ ...headline, ideas: [{ ...styled, ...change }] })).body.error).toBe("invalid_request");
+    }
+    expect((await post({ ...wild, ideas: [styled] })).status).toBe(400);
+    expect((await post({ ...headline, ideas: [styled] })).body.error).toBe("accent_colour_missing");
+    expect((await store.listBatches(org.id)).some((b) => b.title === headline.title)).toBe(false);
+    const patch = (accentColour: string | null) => call("PATCH", `${base}/brands/${brand.id}`, "a", { accentColour });
+    expect((await patch("#123")).status).toBe(400);
+    expect((await patch("#AF3100")).status).toBe(200);
+    const ideas = [idea(1), styled, idea(3), idea(4), idea(5)];
     const ten = await post({ ...headline, ideas });
+    expect(checkedWords).toContain("Brewed slow.");
+    expect((await patch(null)).status).toBe(200);
     expect(ten.status).toBe(201);
     expect(ten.body.drafts.map((d) => [d.draftNumber, d.ideaIndex])).toEqual([[1, 0], [2, 0], [3, 1], [4, 1], [5, 2], [6, 2], [7, 3], [8, 3], [9, 4], [10, 4]]);
     expect(enqueued).toHaveLength(0);
@@ -2569,7 +2581,10 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     await processRenderMessage(worker, enqueued.shift()!);
     expect(prompts[0]).toContain("Idea 2: the bottle in its own place");
     expect(prompts[0]).not.toContain("A bottle on wet black stone");
-    expect(composed[0]).toMatchObject({ headline: "Brewed slow.", subline: "No bitterness." });
+    expect(composed[0]).toMatchObject({
+      headline: "Brewed slow.", subline: "No bitterness.", headline_case: "as_typed", subline_case: "upper",
+      accent_word: "Slow.", accent_colour: "#AF3100",
+    });
     expect((await read(third.id)).mediaKey).toBeTruthy();
     // The other 9 have no image and no job.
     const rest = (await store.listCreatives(org.id)).filter((c) => c.batchId === ten.body.batch.id && c.id !== third.id);
@@ -2580,7 +2595,8 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     await call("POST", `${base}/creatives/${first.id}/render`, "a");
     await processRenderMessage(worker, enqueued.shift()!);
     expect(prompts[1]).toContain("Idea 1: the bottle in its own place");
-    expect(composed[1]).toMatchObject({ headline: "Steeped 18 hours.", subline: "Poured over ice." });
+    expect(composed[1]).toMatchObject({ headline: "Steeped 18 hours.", subline: "Poured over ice.", headline_case: "auto", subline_case: "auto" });
+    expect(composed[1]).not.toHaveProperty("accent_word");
 
     // 6.
     const fifth = ten.body.drafts[4]!;
@@ -2606,6 +2622,15 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     };
     const rulesVersion = (await tool("rules_get", {})).data!.rulesVersion;
     const aiBrief = { ...headline, title: "From an AI", ideas: [idea(1), idea(2), idea(3)], rulesVersion };
+    const accented = { ...aiBrief, ideas: [{ ...idea(1), headlineCase: "upper", sublineCase: "as_typed", accentWord: "steeped" }] };
+    expect((await tool("batch_create", accented)).error?.code).toBe("invalid_arguments");
+    await tool("brand_update", { brandId: brand.id, fontFamily: "DM Sans" });
+    await tool("brand_update", { brandId: brand.id, accentColour: "#191B19" });
+    expect((await store.listBrands(org.id))[0]).toMatchObject({ fontFamily: "DM Sans", accentColour: "#191B19" });
+    const pair = (await tool("batch_create", accented)).data!.drafts;
+    for (const draft of pair) {
+      expect(draft).toMatchObject({ ideaHeadlineCase: "upper", ideaSublineCase: "as_typed", ideaAccentWord: "steeped", ideaAccentColour: "#191B19" });
+    }
     expect((await tool("batch_create", aiBrief, "read_only")).error?.code).toBe("forbidden");
     expect((await tool("batch_create", { ...aiBrief, ideas: [idea(1), idea(2)] })).error?.code).toBe("invalid_arguments");
     expect((await tool("batch_create", { ...aiBrief, ideas: [{ ...idea(1), headline: "Bad ### words" }] })).error?.code).toBe("invalid_arguments");
@@ -2619,6 +2644,15 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const migration = readFileSync(new URL("./db/migrations/0019_drafts_per_brief.sql", import.meta.url), "utf8");
     expect(migration).toContain("ADD COLUMN IF NOT EXISTS draft_number integer");
     expect(migration).toContain("CHECK (draft_number IS NULL OR draft_number BETWEEN 1 AND 10)");
+  });
+
+  it("shows the exact case at copy review for old briefs and each idea", () => {
+    const words = { headline: "Café today.", subline: "No sugar." };
+    expect(copyForReview(words)).toEqual({ headline: "CAFÉ TODAY.", subline: "No sugar." });
+    expect(copyForReview(words, "auto", "auto")).toEqual(copyForReview(words));
+    expect(copyForReview(words, "upper", "upper")).toEqual({ headline: "CAFÉ TODAY.", subline: "NO SUGAR." });
+    expect(copyForReview(words, "as_typed", "as_typed")).toEqual(words);
+    expect(copyForReview(words, "as_typed", "upper")).toEqual({ headline: "Café today.", subline: "NO SUGAR." });
   });
 
   it("emails the invite, keeps the link when mail fails, and limits invites a day", async () => {

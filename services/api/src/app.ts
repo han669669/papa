@@ -4,6 +4,7 @@ import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import {
   AddBrandFactInputSchema,
+  ACCENT_COLOUR_MISSING,
   APPROVAL_REFUSALS,
   canEditWorkspaceEntities,
   canManageRole,
@@ -1094,6 +1095,7 @@ export function createApp(config: AppConfig) {
       );
     }
     const created = await store!.createBatch(member.orgId, user.sub, parsed.data);
+    if (created === "accent_colour_missing") return c.json({ error: created, message: ACCENT_COLOUR_MISSING }, 400);
     if (!created) return c.json({ error: "product_not_found" }, 404);
     if (created === "campaign_not_found") {
       return c.json(
