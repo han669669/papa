@@ -469,8 +469,8 @@ def object_top(path: str) -> float | None:
 # STRIPS columns, and each one's free height is measured. A side column holds the words where the band above the
 # product is too short (Phase 4: product tops at 25% to 34% of the height left no band for a 5% headline).
 STRIPS = 40
-COLUMN_MIN_WIDTH = 0.30  # x the width
-COLUMN_MAX_WIDTH = 0.55  # wider than this is the band's job
+COLUMN_MIN_WIDTH = 0.25  # the words' width, x the picture width, after the gap to the product
+COLUMN_MAX_WIDTH = 0.50  # wider than this is the band's job
 COLUMN_MIN_HEIGHT = 0.25  # x the height, under the logo
 COLUMN_BOTTOM = 0.60
 COLUMN_GAP = 0.05  # between the words and the product, x the width (0.03 let a headline touch a dropper cap)
@@ -508,9 +508,9 @@ def side_columns(tops: list[float]) -> list[tuple[str, float, float, float, floa
     found = []
     for side in ("left", "right"):
         best = None
-        for k in range(math.ceil((MARGIN + COLUMN_MIN_WIDTH) * STRIPS), STRIPS):
+        for k in range(math.ceil((MARGIN + COLUMN_MIN_WIDTH + COLUMN_GAP) * STRIPS), STRIPS):
             x0, x1 = (MARGIN, k / STRIPS) if side == "left" else (1 - k / STRIPS, 1 - MARGIN)
-            if not COLUMN_MIN_WIDTH <= x1 - x0 <= COLUMN_MAX_WIDTH:
+            if not COLUMN_MIN_WIDTH <= x1 - x0 - COLUMN_GAP <= COLUMN_MAX_WIDTH:
                 continue
             free = _free_over(tops, x0, x1)
             if free - 0.04 - WORDS_TOP >= COLUMN_MIN_HEIGHT:

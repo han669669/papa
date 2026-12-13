@@ -100,10 +100,37 @@ export function stripCopy(text: string, copy: (string | null | undefined)[]): st
 
 const sentence = (text: string) => (text === "" || /[.!?]$/.test(text) ? text : `${text}.`);
 
+/**
+ * The label's printed lines, in reading order (Papa's test, 12-12-2026: with the lines quoted, 3 of 3 labels were
+ * exact at 2K). Each line keeps every printed character and space inside it; only the ends of a line and blank lines
+ * go. The schema caps the whole text at 1500 characters.
+ */
+export function labelLines(labelText: string | null | undefined): string[] {
+  if (!labelText) return [];
+  return labelText
+    .normalize("NFC")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(0, 30);
+}
+
+function labelSentence(labelText: string | null | undefined): string {
+  const lines = labelLines(labelText);
+  if (!lines.length) return "";
+  // Customer text: each line is a JSON string, so a printed quote mark stays exact and cannot end the quote.
+  return (
+    ` The front label reads, line by line in reading order: ${lines.map((l) => JSON.stringify(l)).join(", ")}.` +
+    " Copy every line exactly as written, letter by letter; never add, drop, move or respell a word."
+  );
+}
+
 export interface DraftInput {
   treatment: Treatment;
   look: Look | null | undefined;
   productName: string;
+  /** The front label's printed lines, in reading order (engine-port step 2). Untrusted text, quoted as data. */
+  labelText?: string | null;
   /** The customer's brief: the scene (HEADLINE) or the concept (WILD). Untrusted text. */
   scene: string;
   /** The approved headline and subline, cut out of the scene. */
@@ -114,9 +141,11 @@ export interface DraftInput {
 export function buildDraftPrompt(input: DraftInput): string {
   const look = lookOf(input.look);
   const scene = sentence(stripCopy(input.scene, input.copy));
+  // Nano Banana 3 prompting (engine-port §8.2): give image 1 its role, and quote every label line.
   const product =
-    `Image 1 is the exact product: ${input.productName.trim()}. ` +
-    "Keep its label, its print, its cap or closure and its pack material exactly as in the photo, at its real proportions.";
+    `Image 1 is the product photo: ${input.productName.trim()}. Copy only the product from it, at its real proportions, ` +
+    "with its label, its print, its cap or closure and its pack material exactly as in the photo. Do not copy image 1's background or its light." +
+    labelSentence(input.labelText);
   if (input.treatment === "wild") {
     return [
       `${opener(look)} for a static social ad with no words. ${product}`,

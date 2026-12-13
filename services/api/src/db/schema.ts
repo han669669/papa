@@ -72,6 +72,8 @@ export const brandProducts = pgTable("brand_products", {
   slug: text("slug").notNull(),
   productUrl: text("product_url"),
   summary: text("summary").notNull().default(""),
+  // The front label's printed lines, in reading order: see 0033_product_label_text.sql.
+  labelText: text("label_text"),
   status: text("status").notNull().default("active"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   // Set while the row is deleted and kept for 30 days: see 0017_item_recovery.sql.

@@ -490,6 +490,8 @@ def main(argv=None):
         sys.exit("--gap must be 0 or more and --sub-ratio more than 0")
     if not (math.isfinite(a.leading) and 0.8 <= a.leading <= 2):
         sys.exit("--leading must be from 0.8 to 2")
+    if not MAX_LINES <= a.max_lines <= MAX_COLUMN_LINES:
+        sys.exit(f"--max-lines must be from {MAX_LINES} to {MAX_COLUMN_LINES}")
     if a.case == "upper":
         a.headline = a.headline.upper()
     if a.sub_case == "upper":
@@ -527,8 +529,6 @@ def main(argv=None):
     bx0, by0, bw, bh = x0 * W, y0 * H, (x1 - x0) * W, (y1 - y0) * H
     draw = ImageDraw.Draw(im)
     caps = a.case == "upper"
-    if not MAX_LINES <= a.max_lines <= MAX_COLUMN_LINES:
-        sys.exit(f"--max-lines must be from {MAX_LINES} to {MAX_COLUMN_LINES}")
     fit = layout(draw, head_path, sub_path, a.headline, a.subline, bw, bh, a.wght, a.sub_wght, a.sub_ratio, a.gap, a.leading, caps, a.max_lines)
     if fit is None:
         sys.exit(f"the words do not fit the area {a.area} in at most {a.max_lines} headline lines and 2 subline lines; make the area larger or the copy shorter")
