@@ -2951,7 +2951,7 @@ try {
     expect(signUp.status === 405 && signUp.headers.get("x-amzn-waf-action") === "captcha", `the sign-up page -> ${signUp.status} ${signUp.headers.get("x-amzn-waf-action") ?? "no puzzle"}`);
     // A request that does not ask for HTML gets no puzzle page, and no form either (seen on a11-dev: 204, no body).
     const bare = await page("/signup");
-    expect(bare.status !== 200 && !(await bare.text()).includes("<form"), `the sign-up page, asked for without HTML -> ${bare.status}`);
+    expect(bare.status !== 200 && !bare.headers.get("x-amzn-waf-action") && !(await bare.text()).includes("<form"), `the sign-up page, asked for without HTML -> ${bare.status}`);
     const signIn = await page("/login", { accept: "text/html" });
     expect(signIn.status === 200 && !signIn.headers.get("x-amzn-waf-action"), `the sign-in page -> ${signIn.status} ${signIn.headers.get("x-amzn-waf-action") ?? ""}`);
     return { signUp: signUp.status, bare: bare.status, signIn: signIn.status };
