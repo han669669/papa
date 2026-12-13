@@ -100,6 +100,8 @@ export function createSesReviewMailer(options: { region: string; fromAddress: st
 
 /** Mail about a person's authenticator app. `link` is the "This was not me" link. */
 export type MfaMail =
+  | { kind: "owner_reset_code"; to: string; code: string; targetEmail: string }
+  | { kind: "owner_reset"; to: string; ownerEmail: string; workspaceName: string }
   | { kind: "inbox_code"; to: string; code: string; link: string }
   | { kind: "app_added"; to: string; link: string }
   | { kind: "undo_link"; to: string; link: string }
@@ -109,6 +111,22 @@ export type MfaMail =
 export type MfaMailer = (mail: MfaMail) => Promise<boolean>;
 
 export function renderMfaMail(mail: MfaMail): { subject: string; text: string; html: string } {
+  if (mail.kind === "owner_reset_code" || mail.kind === "owner_reset") {
+    const subject = mail.kind === "owner_reset_code" ? "Confirm a sign-in app reset on Papa." : "An Owner reset your sign-in app on Papa.";
+    const lines = mail.kind === "owner_reset_code"
+      ? [
+          `Your Papa. code is ${mail.code}. It works for 10 minutes.`,
+          `Use it only to reset the sign-in app for ${oneLine(mail.targetEmail, 320)}. Never share this code.`,
+          "If you did not ask for this, change your password now.",
+        ]
+      : [
+          `${oneLine(mail.ownerEmail, 320)}, an Owner of “${reviewText(mail.workspaceName)}”, reset your sign-in app.`,
+          "Papa. signed you out on all devices and cancelled your recovery codes.",
+          "Sign in with your password. In Settings, set up your authenticator app again and save your new recovery codes.",
+          "If you did not ask for this, change your password now and contact han@heypapa.pro.",
+        ];
+    return { subject, text: lines.join("\n\n"), html: lines.map((line) => `<p>${escapeHtml(line)}</p>`).join("") };
+  }
   if (mail.kind === "act_code") {
     const lines = [
       `Your Papa. code is ${mail.code}. It works for 10 minutes.`,
@@ -321,7 +339,7 @@ export function createSesPlanMailer(options: { region: string; fromAddress: stri
 
 export function createSesMfaMailer(options: { region: string; fromAddress: string; configurationSet: string }): MfaMailer {
   const send = createSesSender(options);
-  return async (mail) => send(mail.to, renderMfaMail(mail), "mfa_mail_failed");
+  return async (mail) => send(mail.to, renderMfaMail(mail), mail.kind.startsWith("owner_reset") ? undefined : "mfa_mail_failed");
 }
 
 export function createSesInviteMailer(options: { region: string; fromAddress: string; configurationSet: string }): InviteMailer {

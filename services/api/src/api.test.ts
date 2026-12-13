@@ -3492,6 +3492,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
           findUserSub: async () => "owner",
           switchOff: async (sub) => void settings.delete(sub),
           findEmail: async () => null,
+          signOutEverywhere: async () => undefined,
           lockOutStrangers: async () => true,
         },
       });
@@ -3553,6 +3554,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
         findUserSub: async (email) => Object.entries(emails).find(([, e]) => e === email)?.[0] ?? null,
         switchOff: async () => undefined,
         findEmail: async (sub) => emails[sub] ?? null,
+        signOutEverywhere: async () => undefined,
         lockOutStrangers: async () => true,
       },
       sendMfaMail: async (mail) => {
@@ -3690,6 +3692,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
         findUserSub: async (email) => Object.entries(emails).find(([, e]) => e === email)?.[0] ?? null,
         switchOff: async (sub) => void on.delete(sub),
         findEmail: async (sub) => emails[sub] ?? null,
+        signOutEverywhere: async () => undefined,
         lockOutStrangers: async (sub) => {
           lockedOut.push(sub);
           return true;
@@ -3715,7 +3718,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       if (mail.kind !== "inbox_code") throw new Error("the last mail has no code");
       return mail.code;
     };
-    const tokenOf = (mail: MfaMail) => (mail.kind === "act_code" ? "" : mail.link.split("#")[1]!);
+    const tokenOf = (mail: MfaMail) => ("link" in mail ? mail.link.split("#")[1]! : "");
     const storeKey = () => app.request(`/v1/orgs/${org.id}/byok/fal`, { method: "PUT", headers: { authorization: "Bearer owner", "content-type": "application/json" }, body: "{}" });
 
     // 1. No code, a wrong code: no recovery codes, so the sensitive acts stay shut.
@@ -3846,6 +3849,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
           on.delete(sub);
         },
         findEmail: async () => null,
+        signOutEverywhere: async () => undefined,
         lockOutStrangers: async () => true,
       },
     });

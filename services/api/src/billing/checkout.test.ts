@@ -87,6 +87,7 @@ async function setup(options: { off?: boolean; mfa?: boolean; saveFails?: boolea
       findUserSub: async () => null,
       switchOff: async () => undefined,
       findEmail: async () => "owner@example.test",
+      signOutEverywhere: async () => undefined,
       lockOutStrangers: async () => true,
     },
     sendMfaMail: async (mail) => {

@@ -306,6 +306,15 @@ export interface InviteRecord {
 }
 
 export type MemberChange = MembershipRecord | "last_owner" | "forbidden" | null;
+
+/** Both rows must come from the active workspace, including at the point of reset. */
+export function mayResetMemberMfa(
+  actor: { userSub: string; role: string; status: string } | null | undefined,
+  target: { userSub: string; role: string; status: string } | null | undefined,
+) {
+  return actor?.status === "active" && actor.role === "owner" && target?.status === "active"
+    && actor.userSub !== target.userSub && (target.role === "owner" || target.role === "admin");
+}
 export type InviteAcceptance = { orgId: string; role: AssignableRole } | "email_mismatch" | "already_member" | null;
 
 const INVITE_TTL_MS = 7 * 24 * 3600_000;
@@ -1257,6 +1266,8 @@ export interface PapaStore {
   failRenderJob(orgId: string, jobId: string, creativeId: string, reason: string): Promise<void>;
 
   listMembers(orgId: string): Promise<MembershipRecord[]>;
+  /** Returns the workspace name for the notice, or null if permission was refused. */
+  resetMemberMfa(orgId: string, actorSub: string, targetSub: string, reset: () => Promise<void>): Promise<string | null>;
   /** Look up the active team at delivery time, after a client decision commits. */
   getReviewMailTeam(orgId: string): Promise<ReviewMailTeam | null>;
   /** Refuses with "last_owner" when the change would leave the workspace with no Owner. */
@@ -2481,6 +2492,19 @@ export class MemoryPapaStore implements PapaStore {
       target.role === "owner" &&
       this.memberships.filter((m) => m.orgId === orgId && m.status === "active" && m.role === "owner").length === 1
     );
+  }
+
+  async resetMemberMfa(orgId: string, actorSub: string, targetSub: string, reset: () => Promise<void>): Promise<string | null> {
+    const org = this.orgs.get(orgId);
+    const member = (sub: string) => this.memberships.find((m) => m.orgId === orgId && m.userSub === sub && m.status === "active");
+    if (!org || this.closedOrgs.has(orgId) || !mayResetMemberMfa(member(actorSub), member(targetSub))) return null;
+    await reset();
+    this.recoveryCodes.delete(targetSub);
+    this.inboxCodes.delete(targetSub);
+    this.undoLinks.delete(targetSub);
+    this.devices.delete(targetSub);
+    this.logAudit(orgId, "mfa.owner_reset", "member", targetSub, "ok", { actorSub });
+    return org.name;
   }
 
   /** The roles are read again at the moment of the change, so a check made earlier in the request cannot go stale. */
@@ -5384,6 +5408,34 @@ export class PgPapaStore implements PapaStore {
         .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.status, "active"), eq(organisations.status, "active")))
         .orderBy(orgMemberships.createdAt);
       return rows[0] ? reviewMailTeam(rows[0].workspaceName, rows) : null;
+    });
+  }
+
+  async resetMemberMfa(orgId: string, actorSub: string, targetSub: string, reset: () => Promise<void>): Promise<string | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      // Hold the workspace and both roles through the provider calls. A removal or demotion must wait.
+      const rows = await tx
+        .select({ member: orgMemberships, name: organisations.name })
+        .from(orgMemberships)
+        .innerJoin(organisations, eq(organisations.id, orgMemberships.orgId))
+        .where(and(eq(orgMemberships.orgId, orgId), eq(organisations.status, "active"),
+          eq(orgMemberships.status, "active"), inArray(orgMemberships.userSub, [actorSub, targetSub])))
+        .for("share");
+      const actor = rows.find((r) => r.member.userSub === actorSub);
+      const target = rows.find((r) => r.member.userSub === targetSub);
+      if (!actor || !mayResetMemberMfa(actor.member, target?.member)) return null;
+
+      // Cognito and recovery data belong to the person. Serialise resets even across their workspaces.
+      await tx.execute(sql`SELECT set_config('app.user_sub', ${targetSub}, true)`);
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`mfa-inbox:${targetSub}`}, 0))`);
+      await tx.delete(mfaRecoveryCodes).where(eq(mfaRecoveryCodes.userSub, targetSub));
+      await tx.delete(mfaInboxCodes).where(eq(mfaInboxCodes.userSub, targetSub));
+      await tx.delete(mfaUndoLinks).where(eq(mfaUndoLinks.userSub, targetSub));
+      await tx.delete(trustedDevices).where(eq(trustedDevices.userSub, targetSub));
+      await insertAudit(tx, { orgId, action: "mfa.owner_reset", targetType: "member", targetId: targetSub, outcome: "ok", metadata: { actorSub } });
+      // Stage all writes first. A provider failure rolls back the cleanup and the success event.
+      await reset();
+      return actor.name;
     });
   }
 

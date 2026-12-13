@@ -74,6 +74,8 @@ export interface MfaRecovery {
   findUserSub(email: string): Promise<string | null>;
   /** Switches the person's authenticator app off. Their password stays as it is. */
   switchOff(userSub: string): Promise<void>;
+  /** End all sign-ins without changing the person's password. */
+  signOutEverywhere(userSub: string): Promise<void>;
   /** The person's sign-in address, or null when they have none. */
   findEmail(userSub: string): Promise<string | null>;
   /**
@@ -86,7 +88,11 @@ export interface MfaRecovery {
 
 export function createCognitoMfaRecovery(opts: { region: string; userPoolId: string }): MfaRecovery {
   const client = new CognitoIdentityProviderClient({ region: opts.region });
+  async function signOutEverywhere(userSub: string) {
+    await client.send(new AdminUserGlobalSignOutCommand({ UserPoolId: opts.userPoolId, Username: userSub }));
+  }
   return {
+    signOutEverywhere,
     async findUserSub(email) {
       try {
         const user = await client.send(new AdminGetUserCommand({ UserPoolId: opts.userPoolId, Username: email }));
@@ -121,7 +127,7 @@ export function createCognitoMfaRecovery(opts: { region: string; userPoolId: str
         console.error("mfa_password_reset_refused", err.name);
         asked = false;
       }
-      await client.send(new AdminUserGlobalSignOutCommand({ UserPoolId: opts.userPoolId, Username: userSub }));
+      await signOutEverywhere(userSub);
       return asked;
     },
   };
@@ -155,6 +161,11 @@ export function hashInboxCode(userSub: string, code: string): string {
 /** The stored form of a code for a sensitive act. It never matches the code of an authenticator set-up. */
 export function hashActCode(userSub: string, code: string): string {
   return createHash("sha256").update(`act:${userSub}:${code.replace(/\D/g, "")}`).digest("hex");
+}
+
+/** One approval covers exactly one person in one workspace, even on an already trusted device. */
+export function hashOwnerResetCode(ownerSub: string, orgId: string, targetSub: string, code: string): string {
+  return createHash("sha256").update(JSON.stringify(["owner-reset", ownerSub, orgId, targetSub, code])).digest("hex");
 }
 
 /** A proved device is remembered this long, and a person keeps at most this many. */
