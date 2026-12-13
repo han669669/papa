@@ -131,6 +131,8 @@ interface CreativeItem {
   approvalNote?: string | null;
   /** The reasons a person gave when they rejected this draft. */
   rejectKinds?: string[];
+  /** Why the last image failed, in plain words. Only on a failed ad. */
+  failureReason?: string | null;
   /** When the ad was made: a draft made since the last visit has a "New" mark. */
   createdAt?: string;
   /** How many refinement rounds the ad has had, and whether the image before the round is kept. */
@@ -945,6 +947,7 @@ export function App() {
               approvalState: c.approvalState,
               approvalNote: c.approvalNote,
               rejectKinds: c.rejectKinds,
+              failureReason: c.failureReason,
               createdAt: c.createdAt,
               ...refinedOf(c),
             })),
@@ -1541,6 +1544,7 @@ export function App() {
           approvalState: c.approvalState,
           approvalNote: c.approvalNote,
           rejectKinds: c.rejectKinds,
+          failureReason: c.failureReason,
           createdAt: c.createdAt,
           ...refinedOf(c),
         })),
@@ -4722,6 +4726,9 @@ export function App() {
                             </span>
                           </li>
                         ))}
+                        {c.productionState === "failed" && c.failureReason && (
+                          <li className="whitespace-pre-wrap break-words px-3.5 py-2.5 text-muted-foreground">{c.failureReason}</li>
+                        )}
                         {((c.approvalState === "changes_requested" && !asked.some((r) => r.note === c.approvalNote)) || c.approvalState === "rejected") && c.approvalNote && (
                           <li dir="auto" className="whitespace-pre-wrap break-words px-3.5 py-2.5 text-muted-foreground">
                             {c.approvalNote}

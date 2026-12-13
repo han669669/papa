@@ -206,6 +206,8 @@ export const creatives = pgTable("creatives", {
   approvalNote: text("approval_note"),
   // The reason chips of a rejection (RejectKind values); empty unless approval_state is rejected.
   rejectKinds: jsonb("reject_kinds").$type<string[]>().notNull().default([]),
+  // The plain reason of the last failed render; null unless production_state is failed.
+  failureReason: text("failure_reason"),
   qaStatus: text("qa_status").notNull().default("pending"),
   qaDefects: jsonb("qa_defects")
     .$type<Array<{ code: string; severity: string; message: string }>>()
