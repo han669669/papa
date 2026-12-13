@@ -856,7 +856,7 @@ export async function handleMcpMessage(
     const planReadOnly = ctx.planGap === "ended" || ctx.planGap === "disputed";
     if (ctx.planGap && !NO_PLAN_READS.has(name) && !(planReadOnly && HOLD_FREE.has(name))) {
       // A client is told nothing about money.
-      if (planReadOnly && ctx.actorRole === "client_reviewer") return toolError(id, "forbidden", VIEW_ONLY_MESSAGE);
+      if (ctx.actorRole === "client_reviewer") return toolError(id, "forbidden", VIEW_ONLY_MESSAGE);
       return toolError(id, "forbidden", ctx.planGap === "disputed" ? DISPUTE_MESSAGE : NO_PLAN_MESSAGE);
     }
     // The grant belongs to the app. A Member's current selection belongs to the person.
@@ -865,6 +865,30 @@ export async function handleMcpMessage(
       return toolError(id, "forbidden", "This workspace is unavailable.");
     }
     const selection = selectedBrands(member);
+    // A reviewer grant never opens Studio reads, previous versions or any decision tool.
+    if (member.role === "client_reviewer") {
+      if (name === "brands_list") {
+        const brands = await ctx.store.listBrands(ctx.orgId, selection ?? []);
+        return textResult(id, { brands: brands.map(({ id, name }) => ({ id, name })) });
+      }
+      if (name !== "creatives_list" && name !== "creative_media_url") {
+        return toolError(id, "forbidden", "This action is unavailable.");
+      }
+      const ads = await ctx.store.listReviewAds(ctx.orgId, selection ?? []);
+      if (name === "creatives_list") {
+        const creatives = ads.filter((ad) => args.batchId === undefined || args.batchId === ad.batchId)
+          .map(({ id, brandId, batchId, briefTitle, stage, approvalState }) => ({ id, brandId, batchId, briefTitle, stage, approvalState }));
+        return textResult(id, { creatives });
+      }
+      const ad = ads.find((item) => item.id === args.creativeId);
+      if (!ad || (args.version !== undefined && args.version !== "current")) {
+        return toolError(id, "forbidden", "This image is unavailable.");
+      }
+      const storage = ctx.production?.exportStorage;
+      if (!storage) return toolError(id, "unavailable", "Image storage is unavailable.");
+      const url = await storage.presignDownload(ad.mediaKey, AGENT_LINK_SECONDS);
+      return textResult(id, { url, mediaKey: ad.mediaKey, expiresInSeconds: AGENT_LINK_SECONDS });
+    }
     const ref = brandRefOf(args);
     if (selection && (!NO_PLAN_READS.has(name) || name === "creative_media_url")) {
       if (name === "brand_create" || !ref || !await ctx.store.allowsBrandRefs(ctx.orgId, selection, ref)) {

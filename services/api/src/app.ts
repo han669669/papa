@@ -11,6 +11,7 @@ import {
   APPROVAL_REFUSALS,
   canEditWorkspaceEntities,
   canManageRole,
+  canChangeRole,
   canManageSecretsAndGrants,
   roleRequiresMfa,
   type OrgRole,
@@ -75,7 +76,7 @@ import { handleMcpMessage, mcpTarget } from "./mcp/server.js";
 import { reviewMailFailure, type ReviewNotice } from "./review-mail.js";
 import type { InviteMailer, MfaMailer } from "./providers/mail.js";
 import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
-import { AccountDeletedError, DELETED_LIST_MAX, eligibleForOwnership, mayResetMemberMfa, SlugConflictError, selectedBrands, campaignForMember, type MembershipRecord, withMcpActor, type DeletableKind, type PapaStore } from "./store/repository.js";
+import { AccountDeletedError, DELETED_LIST_MAX, eligibleForOwnership, mayResetMemberMfa, SlugConflictError, imageVersion, selectedBrands, campaignForMember, type MembershipRecord, withMcpActor, type DeletableKind, type PapaStore } from "./store/repository.js";
 import { deletionCodeHash, finishAccountRemoval, type AccountRemoval } from "./auth/account.js";
 import {
   BROWSER_LINK_SECONDS,
@@ -209,7 +210,7 @@ function buildVerifier(config: AppConfig): TokenVerifier {
 }
 
 /** How a role reads in an invite email. */
-const ROLE_LABELS: Record<string, string> = { owner: "an Owner", admin: "an Admin", member: "a Member" };
+const ROLE_LABELS: Record<string, string> = { owner: "an Owner", admin: "an Admin", member: "a Member", client_reviewer: "a Client reviewer" };
 
 /** An access token carries no email. The sign-in service is the only authority on which email the person has proved. */
 function buildEmailResolver(config: AppConfig): (accessToken: string) => Promise<string | null> {
@@ -455,10 +456,15 @@ export function createApp(config: AppConfig) {
     return verified;
   }
 
-  async function requireOrgMember(orgId: string, userSub: string) {
+  async function workspaceMember(orgId: string, userSub: string) {
     if (!store || !UUID_RE.test(orgId)) return null;
-    const membership = await store.getMembership(orgId, userSub);
-    return membership;
+    return store.getMembership(orgId, userSub);
+  }
+
+  // Workspace routes are for the team by default. Only the client-safe routes opt into reviewer access.
+  async function requireOrgMember(orgId: string, userSub: string) {
+    const member = await workspaceMember(orgId, userSub);
+    return member && canEditWorkspaceEntities(member.role) ? member : null;
   }
 
   /**
@@ -472,13 +478,6 @@ export function createApp(config: AppConfig) {
     // No app: this device must be one the person proved with a code from their inbox, in the last 30 days.
     const tokenHash = hashDeviceToken(userSub, device);
     if (!store || !tokenHash || !(await store.hasTrustedDevice(userSub, tokenHash))) throw new EmailCodeRequiredError();
-  }
-
-  /** True when the lock is on and this workspace never had a plan. The free plan from Papa. is read first. */
-  async function hasNoPlan(orgId: string): Promise<boolean> {
-    if (!config.billingLock || !config.billing || !store) return false;
-    const [billing, house] = await Promise.all([store.getOrgBilling(orgId), store.getHousePlan(orgId)]);
-    return hasNoPlanYet(billing, house);
   }
 
   /**
@@ -507,17 +506,17 @@ export function createApp(config: AppConfig) {
     if (open || (first === "billing" && rest.length === 2 && (rest[1] === "checkout" || rest[1] === "portal"))) return next();
     // A person who is not signed in or not in the workspace gets the route's own refusal.
     const user = await requireUser(c.req.header("authorization"));
-    const member = user ? await requireOrgMember(orgId, user.sub) : null;
+    const member = user ? await workspaceMember(orgId, user.sub) : null;
     const gap = member ? await planGap(member.orgId) : null;
     if (!member || !gap) return next();
+    // A client is told nothing about money.
+    if (member.role === "client_reviewer") return c.json({ error: "view_only", message: VIEW_ONLY_MESSAGE }, 403);
     if (gap === "none") return c.json({ error: "plan_required", message: NO_PLAN_MESSAGE }, 402);
     // Taking something away (a delete, or a review link switched off), and a download: an export, which
     // changes nothing of the work.
     const download = c.req.method === "POST" && first === "exports" && rest.length === 1;
     const linkOff = c.req.method === "POST" && first === "shares" && rest.length === 3 && rest[2] === "revoke";
     if (c.req.method === "DELETE" || download || linkOff) return next();
-    // A client is told nothing about money.
-    if (member.role === "client_reviewer") return c.json({ error: "view_only", message: VIEW_ONLY_MESSAGE }, 403);
     return gap === "disputed" ? c.json({ error: "payment_disputed", message: DISPUTE_MESSAGE }, 402) : c.json({ error: "plan_ended", message: NO_PLAN_MESSAGE }, 402);
   });
 
@@ -605,7 +604,10 @@ export function createApp(config: AppConfig) {
       });
     }
     // `closed`: the workspaces this Owner deleted in the last 30 days, which can still be opened again.
-    return c.json({ orgs: await store.listUserOrgs(user.sub), closed: await store.listClosedOrgs(user.sub), accountEmail: accountEmail ?? undefined });
+    const orgs = (await store.listUserOrgs(user.sub)).map((org) => org.role === "client_reviewer"
+      ? { id: org.id, name: org.name, slug: org.slug, role: org.role }
+      : org);
+    return c.json({ orgs, closed: await store.listClosedOrgs(user.sub), accountEmail: accountEmail ?? undefined });
   });
 
   // The inbox proof needs the mail, the person's address and the address of the web app. See `sendMfaMail`.
@@ -861,11 +863,19 @@ export function createApp(config: AppConfig) {
     }
   });
 
+  async function reviewBrands(member: MembershipRecord) {
+    const brands = await store!.listBrands(member.orgId, selectedBrands(member) ?? []);
+    return brands.map(({ id, name }) => ({ id, name }));
+  }
+
   app.get("/v1/orgs/:orgId/brands", async (c) => {
     const user = await requireUser(c.req.header("authorization"));
     if (!user) return c.json({ error: "unauthorized" }, 401);
-    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    const member = await workspaceMember(c.req.param("orgId"), user.sub);
     if (!member) return c.json({ error: "forbidden" }, 403);
+    if (member.role === "client_reviewer") {
+      return c.json({ allBrands: false, brands: await reviewBrands(member) });
+    }
     return c.json({ allBrands: selectedBrands(member) === undefined, brands: await store!.listBrands(member.orgId, selectedBrands(member)) });
   });
 
@@ -1260,10 +1270,6 @@ export function createApp(config: AppConfig) {
     if (!UUID_RE.test(creativeId)) return c.json({ error: "invalid_creative_id" }, 400);
     const parsed = SetApprovalInputSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
-    // A rejection, and a move back to review, are the team's: a client reviewer approves or asks for changes.
-    if (parsed.data.approvalState === "rejected" || parsed.data.approvalState === "pending") {
-      if (!canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden", message: "Only the team can reject a draft or move it back to review." }, 403);
-    }
     const creative = await store!.setCreativeApproval(member.orgId, user.sub, creativeId, parsed.data);
     if (!creative) return c.json({ error: "not_found" }, 404);
     if (creative === "stale") {
@@ -1376,7 +1382,7 @@ export function createApp(config: AppConfig) {
       email: m.email,
       role: m.role,
       isYou: m.userSub === user.sub,
-      ...(m.role === "member" && canManageSecretsAndGrants(member.role)
+      ...((m.role === "member" || m.role === "client_reviewer") && canManageSecretsAndGrants(member.role)
         ? { allBrands: selectedBrands(m) === undefined, brandIds: selectedBrands(m) ?? [] } : {}),
     }));
     const invites = canManageSecretsAndGrants(member.role) ? await store!.listInvites(member.orgId) : [];
@@ -1583,7 +1589,7 @@ export function createApp(config: AppConfig) {
     const target = await store!.getMembership(member.orgId, targetSub);
     if (!target) return c.json({ error: "not_found" }, 404);
     // The actor must outrank both the role the person has and the role they would get.
-    if (!canManageRole(member.role, target.role) || !canManageRole(member.role, parsed.data.role)) {
+    if (!canChangeRole(member.role, target.role, parsed.data.role)) {
       return c.json({ error: "forbidden" }, 403);
     }
     const changed = await store!.setMemberRole(member.orgId, user.sub, targetSub, parsed.data.role);
@@ -1717,12 +1723,66 @@ export function createApp(config: AppConfig) {
     return c.json({ error: "link_not_kept", message: "This link was made before links could be copied again. Make a new link." }, 409);
   });
 
+  // Only hand off after commit. Delivery checks each recipient's current brand access.
+  async function notifyTeam(orgId: string, batchId: string, briefTitle: string, input: z.infer<typeof ShareDecisionInputSchema>, shareLabel?: string) {
+    if (!config.enqueueReviewMail) return reviewMailFailure("unconfigured");
+    const { decision, changes, note } = input;
+    try {
+      await config.enqueueReviewMail({
+        orgId, batchId, briefTitle, decision,
+        ...(shareLabel ? { shareLabel } : {}),
+        ...(decision === "changes_requested" ? { changes, note } : {}),
+      });
+    } catch {
+      reviewMailFailure("queue");
+    }
+  }
+
+  app.get("/v1/orgs/:orgId/review", async (c) => {
+    c.header("Cache-Control", "no-store");
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await workspaceMember(c.req.param("orgId"), user.sub);
+    if (member?.role !== "client_reviewer") return c.json({ error: "forbidden" }, 403);
+    const [brands, ads, gap] = await Promise.all([
+      reviewBrands(member), store!.listReviewAds(member.orgId, selectedBrands(member) ?? []), planGap(member.orgId),
+    ]);
+    const storage = config.exportStorage;
+    if (ads.length && !storage) return c.json({ error: "service_unavailable" }, 503);
+    const creatives = await Promise.all(ads.map(async ({ mediaKey, ...ad }) => ({
+      ...ad,
+      canApprove: !gap && ad.canApprove,
+      imageUrl: await storage!.presignDownload(mediaKey, BROWSER_LINK_SECONDS),
+      imageVersion: imageVersion(mediaKey),
+    })));
+    return c.json({ brands, creatives });
+  });
+
+  app.post("/v1/orgs/:orgId/review/:creativeId/decision", async (c) => {
+    c.header("Cache-Control", "no-store");
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await workspaceMember(c.req.param("orgId"), user.sub);
+    if (member?.role !== "client_reviewer") return c.json({ error: "forbidden" }, 403);
+    const id = c.req.param("creativeId");
+    if (!UUID_RE.test(id)) return c.json({ error: "not_found" }, 404);
+    const parsed = ShareDecisionInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid_request" }, 400);
+    const input = parsed.data;
+    if (input.decision === "changes_requested" && !input.note && !input.changes?.length) {
+      return c.json({ error: "invalid_request", message: "Say what needs to change." }, 400);
+    }
+    const ad = await store!.decideReview(member.orgId, user.sub, id, input, Boolean(config.billingLock && config.billing));
+    if (!ad) return c.json({ error: "not_found" }, 404);
+    if (ad === "stale") return c.json({ error: "stale_image", message: "This image changed. Look at the new one, then decide." }, 409);
+    if (ad === "view_only") return c.json({ error: "view_only", message: VIEW_ONLY_MESSAGE }, 403);
+    await notifyTeam(member.orgId, ad.batchId, ad.briefTitle, input);
+    return c.json({ creative: { id, approvalState: ad.approvalState } });
+  });
+
   // Public revocable client review endpoint — returns only client-safe fields (no prompts, secrets, or emails).
   // The client review link. The token is the only credential, so each answer holds the least it can.
   const shareToken = (raw: string | undefined) => (raw && raw.length >= 16 && raw.length <= 128 ? raw : null);
-  // The client names the image they saw by this value. The storage key itself never leaves the server.
-  const imageVersion = (mediaKey: string) => createHash("sha256").update(mediaKey).digest("hex").slice(0, 32);
-
   /** True when the workspace of the link is read-only: its plan ended. */
   async function shareIsViewOnly(token: string): Promise<boolean> {
     const orgId = await store!.getShareOrgId(token);
@@ -1783,24 +1843,7 @@ export function createApp(config: AppConfig) {
     if (!creative) return c.json({ error: "not_found" }, 404);
     if (creative === "stale") return stale();
     if (creative === "view_only") return viewOnly();
-    // The transaction has committed. The client waits only for the hand-off, never for the team lookup or SES.
-    if (config.enqueueReviewMail) {
-      const { decision, changes, note } = parsed.data;
-      try {
-        await config.enqueueReviewMail({
-          orgId: creative.orgId,
-          batchId: view.batch.id,
-          briefTitle: view.batch.title,
-          shareLabel: view.label,
-          decision,
-          ...(decision === "changes_requested" ? { changes, note } : {}),
-        });
-      } catch {
-        reviewMailFailure("queue");
-      }
-    } else {
-      reviewMailFailure("unconfigured");
-    }
+    await notifyTeam(creative.orgId, view.batch.id, view.batch.title, parsed.data, view.label);
     return c.json({ creative: { id: creative.id, approvalState: creative.approvalState } });
   });
 
@@ -1844,10 +1887,6 @@ export function createApp(config: AppConfig) {
     if (!user) return c.json({ error: "unauthorized" }, 401);
     const member = await requireOrgMember(c.req.param("orgId"), user.sub);
     if (!member) return c.json({ error: "forbidden" }, 403);
-    // A client reviewer never sees the plan. In a locked workspace they are told only that it is locked.
-    if (member.role === "client_reviewer") {
-      return (await hasNoPlan(member.orgId)) ? c.json({ error: "plan_required", message: NO_PLAN_MESSAGE }, 402) : c.json({ error: "forbidden" }, 403);
-    }
     const [billing, house, hadHouse, used, paused, making] = await Promise.all([
       store!.getOrgBilling(member.orgId),
       store!.getHousePlan(member.orgId),

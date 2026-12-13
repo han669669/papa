@@ -13,7 +13,7 @@ import { MemoryPapaStore, PgPapaStore, type CreatedBatch, type RenderJobRecord }
 const region = "ap-southeast-2";
 const link = "https://app.example.test";
 const remaining = () => 25_000;
-const notice: ReviewNotice = { orgId: randomUUID(), briefTitle: "Summer launch", shareLabel: "Retail team", decision: "approved" };
+const notice = { orgId: randomUUID(), briefTitle: "Summer launch", shareLabel: "Retail team", decision: "approved" } satisfies ReviewNotice;
 const ses = { region, fromAddress: "han@heypapa.pro", configurationSet: "mail" };
 
 afterEach(() => vi.restoreAllMocks());

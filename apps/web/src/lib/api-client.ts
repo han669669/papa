@@ -1,4 +1,4 @@
-import type { ApprovalState, BriefIdea, CampaignStatus, ChangeCategory, ChangePoint, ChangeRequestStatus, CopyCase, Look, ProductionState, QaStatus, RejectKind, TargetMarket, Treatment, UpdateBrandInput } from "@papa/domain";
+import type { ShareDecisionInput, OrgRole, ApprovalState, BriefIdea, CampaignStatus, ChangeCategory, ChangePoint, ChangeRequestStatus, CopyCase, Look, ProductionState, QaStatus, RejectKind, TargetMarket, Treatment, UpdateBrandInput } from "@papa/domain";
 import type { BrandRoom, BriefRoom, ChangePreview, HousePlan, PlanState, PlanTarget } from "./plan-summary.js";
 
 export interface AuditEvent {
@@ -319,7 +319,18 @@ export class ApiRequestError extends Error {
 }
 
 export type BrandSelection = { allBrands: boolean; brandIds: string[] };
-export type MemberRole = "owner" | "admin" | "member";
+export type MemberRole = OrgRole;
+export type ReviewAd = {
+  id: string;
+  batchId: string;
+  brandId: string;
+  briefTitle: string;
+  stage: "draft" | "final";
+  approvalState: ApprovalState;
+  imageVersion: string;
+  imageUrl: string;
+  canApprove: boolean;
+};
 
 /** An invite link is /invite/<token>. The token waits here through sign-in, in this tab only. */
 const INVITE_KEY = "papa_invite_token";
@@ -442,6 +453,16 @@ export class PapaApiClient {
     private readonly accessToken: string,
   ) {}
 
+  review(orgId: string) {
+    return this.request<{ brands: { id: string; name: string }[]; creatives: ReviewAd[] }>(`/v1/orgs/${orgId}/review`);
+  }
+
+  decideReview(orgId: string, creativeId: string, decision: ShareDecisionInput) {
+    return this.request<{ creative: Pick<ReviewAd, "id" | "approvalState"> }>(`/v1/orgs/${orgId}/review/${creativeId}/decision`, {
+      method: "POST", body: JSON.stringify(decision),
+    });
+  }
+
   /** The plan of a workspace and its state, or null when it has none. */
   getBilling(orgId: string) {
     return this.request<{ billing: PlanState | null; house: HousePlan | null; locked: boolean; readOnly?: boolean; disputed?: boolean; trial: boolean; brands?: BrandRoom; briefs: BriefRoom }>(`/v1/orgs/${orgId}/billing`);
@@ -533,7 +554,7 @@ export class PapaApiClient {
   listOrgs() {
     return this.request<{
       accountEmail?: string;
-      orgs: Array<{ id: string; name: string; slug: string; role: string }>;
+      orgs: Array<{ id: string; name: string; slug: string; role: MemberRole }>;
       closed?: Array<{ id: string; name: string; slug: string; removeAfter: string }>;
     }>("/v1/orgs");
   }
@@ -567,7 +588,7 @@ export class PapaApiClient {
   }
 
   createOrg(name: string, slug: string) {
-    return this.request<{ org: { id: string; name: string; slug: string; role: string } }>("/v1/orgs", {
+    return this.request<{ org: { id: string; name: string; slug: string; role: MemberRole } }>("/v1/orgs", {
       method: "POST",
       body: JSON.stringify({ name, slug }),
     });
@@ -965,9 +986,9 @@ export class PapaApiClient {
 
   listMembers(orgId: string) {
     return this.request<{
-      members: Array<Partial<BrandSelection> & { userSub: string; email: string; role: MemberRole | "client_reviewer"; isYou: boolean }>;
+      members: Array<Partial<BrandSelection> & { userSub: string; email: string; role: MemberRole; isYou: boolean }>;
       invites: Array<{ id: string; email: string; role: MemberRole; expiresAt: string }>;
-      yourRole: MemberRole | "client_reviewer";
+      yourRole: MemberRole;
     }>(`/v1/orgs/${orgId}/members`);
   }
 

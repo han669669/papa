@@ -11,6 +11,8 @@ import {
   matchingAccentWord,
   type CopyCase,
   briefCounts,
+  canManageRole,
+  canChangeRole,
   canPromoteToFinal,
   inStudioFilter,
   waitsForDecision,
@@ -45,6 +47,7 @@ import {
   WifiOff,
 } from "lucide-react";
 import { activityItem, activityActor, localActivityItem, memberName, type AuditItem } from "@/lib/activity";
+import { ClientReview } from "@/components/ClientReview";
 import { Dropdown } from "@/components/Dropdown";
 import { BrandAdRules } from "@/components/BrandAdRules";
 import { ResetSignInApp } from "@/components/ResetSignInApp";
@@ -220,14 +223,8 @@ interface GrantItem {
   status: "active" | "revoked";
 }
 
-/** A person in the list can also hold the client reviewer role, which nobody gives out here. */
-type ListedRole = MemberRole | "client_reviewer";
-const ROLE_LABELS: Record<ListedRole, string> = { owner: "Owner", admin: "Admin", member: "Member", client_reviewer: "Client reviewer" };
+const ROLE_LABELS: Record<MemberRole, string> = { owner: "Owner", admin: "Admin", member: "Member", client_reviewer: "Client reviewer" };
 
-/** An Admin manages Members only. Only an Owner manages Admins and Owners. The server enforces the same rule. */
-function canManage(yours: string, theirs: ListedRole): boolean {
-  return yours === "owner" || (yours === "admin" && theirs === "member");
-}
 
 /** Says why a change to people or invites was refused, from the API's error code. */
 function memberNote(err: unknown, fallback: string): string {
@@ -665,13 +662,13 @@ export function App() {
       ? "You have an invite. Sign in or sign up with the invited email address to join."
       : null,
   );
-  const [members, setMembers] = useState<Array<Partial<BrandSelection> & { userSub: string; email: string; role: ListedRole; isYou: boolean }>>(() =>
+  const [members, setMembers] = useState<Array<Partial<BrandSelection> & { userSub: string; email: string; role: MemberRole; isYou: boolean }>>(() =>
     // The demo has no server, so it shows one person: you, as the Owner.
     liveConfig ? [] : [{ userSub: "demo-owner", email: "demo@users.invalid", role: "owner", isYou: true }],
   );
   const [invites, setInvites] = useState<Array<{ id: string; email: string; role: MemberRole; link?: string; emailSent?: boolean }>>([]);
   // Signed in, the role is the least one until the server names it.
-  const [yourRole, setYourRole] = useState<string>(liveConfig ? "member" : "owner");
+  const [yourRole, setYourRole] = useState<MemberRole>(liveConfig ? "member" : "owner");
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<MemberRole>("member");
   const authSessionRef = useRef(0);
@@ -867,22 +864,23 @@ export function App() {
         if (isStale()) return;
         setWorkspaces(workspaceChoices(created ? [created.org] : orgs));
         rememberOrgId(firstOrgId);
-        // The lock is the server's: this only picks the screen. With no answer the workspace opens, and each change is still refused.
-        // A client reviewer is never shown the plan: for them a locked workspace answers `plan_required`.
+        const roleNow = created ? "owner" : orgs.find((o) => o.id === firstOrgId)?.role;
+        if (roleNow) setYourRole(roleNow);
+        if (roleNow === "client_reviewer") {
+          setActiveOrgId(firstOrgId);
+          return;
+        }
+        // The lock is the server's: this only picks the screen.
         const plan = await api.getBilling(firstOrgId).catch((err) => (err instanceof ApiRequestError && err.code === "plan_required" ? { locked: true, trial: false } : null));
         if (isStale()) return;
         if (plan?.locked) {
-          const role = created ? "owner" : orgs.find((o) => o.id === firstOrgId)?.role;
-          setNoPlan({ isOwner: role === "owner", trial: plan.trial });
+          setNoPlan({ isOwner: roleNow === "owner", trial: plan.trial });
           setActiveOrgId(firstOrgId);
           return;
         }
         // Read-only is the server's too: this only says so once, before a change is refused.
         if (plan && "readOnly" in plan && plan.readOnly) setAuthStatusNote(plan.disputed ? DISPUTE_NOTE : READ_ONLY_NOTE);
         setActiveOrgId(firstOrgId);
-        // The role comes with the list of workspaces, so the first screen is right before the people load.
-        const roleNow = created ? "owner" : orgs.find((o) => o.id === firstOrgId)?.role;
-        if (roleNow) setYourRole(roleNow);
         setActiveOrgSlug(orgs.find((o) => o.id === firstOrgId)?.slug ?? created?.org.slug ?? null);
         const [
           brandRes,
@@ -2472,7 +2470,7 @@ export function App() {
   }
 
   // After your own role drops, an earlier choice may be one you can no longer give. Fall back to Member.
-  const shownInviteRole: MemberRole = canManage(yourRole, inviteRole) ? inviteRole : "member";
+  const shownInviteRole: MemberRole = canManageRole(yourRole, inviteRole) ? inviteRole : "member";
 
   const signedInManager = Boolean(liveConfig && accessToken && (yourRole === "owner" || yourRole === "admin"));
   const mayEditItems = yourRole === "owner" || yourRole === "admin" || yourRole === "member";
@@ -2693,7 +2691,7 @@ export function App() {
         return;
       }
     }
-    setMembers((prev) => prev.map((m) => (m.userSub === userSub && m.role !== role ? { ...m, role, allBrands: true, brandIds: [] } : m)));
+    setMembers((prev) => prev.map((m) => (m.userSub === userSub && m.role !== role ? { ...m, role, allBrands: role !== "client_reviewer", brandIds: [] } : m)));
     if (members.find((m) => m.userSub === userSub)?.isYou) setYourRole(role);
     pushAudit("member.role", ROLE_LABELS[role]);
   }
@@ -3058,6 +3056,31 @@ export function App() {
       }} />
   );
 
+  const workspacePicker = accessToken && activeOrgId && workspaces.length > 1 && (
+    <div className="order-2 flex w-full min-w-0 items-center gap-2 text-[13px] xl:order-none xl:w-80">
+      <label htmlFor="active-workspace" className="centred-label">Workspace</label>
+      <Dropdown
+        dark
+        id="active-workspace"
+        ariaLabel="Workspace"
+        value={activeOrgId}
+        onChange={switchWorkspace}
+        options={workspaces.map((org) => ({ value: org.id, label: org.name }))}
+        triggerClassName="min-h-11 rounded-full"
+        showFullOptions
+      />
+    </div>
+  );
+
+  if (firstLoad) return <main className="p-6" role="status">Loading workspace…</main>;
+
+  if (liveConfig && accessToken && activeOrgId && yourRole === "client_reviewer") {
+    return (
+      <ClientReview key={activeOrgId} orgId={activeOrgId} apiUrl={liveConfig.apiUrl} accessToken={accessToken}
+        workspacePicker={workspacePicker} account={account} openAccount={Boolean(accountAction)} onSignOut={handleSignOut} />
+    );
+  }
+
   if (liveConfig && accessToken && activeOrgId && noPlan) {
     return (
       <StartPlan
@@ -3143,21 +3166,7 @@ export function App() {
             )}
           </div>
 
-          {accessToken && activeOrgId && workspaces.length > 1 && (
-            <div className="order-2 flex w-full min-w-0 items-center gap-2 text-[13px] xl:order-none xl:w-80">
-              <label htmlFor="active-workspace" className="centred-label">Workspace</label>
-              <Dropdown
-                dark
-                id="active-workspace"
-                ariaLabel="Workspace"
-                value={activeOrgId}
-                onChange={switchWorkspace}
-                options={workspaces.map((org) => ({ value: org.id, label: org.name }))}
-                triggerClassName="min-h-11 rounded-full"
-                showFullOptions
-              />
-            </div>
-          )}
+          {workspacePicker}
 
           <nav
             className={`order-3 flex w-full items-center justify-between rounded-full bg-[rgba(38,38,35,0.8)] p-1 ${
@@ -3250,18 +3259,13 @@ export function App() {
         )}
 
         {/* STUDIO TAB */}
-        {firstLoad && (
-          <p className="py-24 text-center text-sm text-muted-foreground" role="status">
-            Loading your workspace
-          </p>
-        )}
-        {!firstLoad && noAssignedBrands && tab !== "settings" && (
+        {noAssignedBrands && tab !== "settings" && (
           <section role="status" className="space-y-3 py-16 text-center">
             <h1 className="text-[28px] font-medium">{allBrands === null ? "Could not load brands" : "No brands assigned"}</h1>
             <p>{allBrands === null ? "Reload the page to try again." : "Ask an Owner or Admin to choose your brands in People."}</p>
           </section>
         )}
-        {!firstLoad && !noAssignedBrands && tab === "studio" && (
+        {!noAssignedBrands && tab === "studio" && (
           <section aria-label="Creative Studio" className="space-y-6">
             {/* Next step: the one thing to do now */}
             <div className="flex flex-col gap-6 pb-2 lg:flex-row lg:items-end lg:justify-between">
@@ -3739,7 +3743,7 @@ export function App() {
         )}
 
         {/* BRANDS TAB */}
-        {!firstLoad && !noAssignedBrands && tab === "brands" && (
+        {!noAssignedBrands && tab === "brands" && (
           <section aria-label="Brand, products and facts" className="space-y-6">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
               <div>
@@ -4307,7 +4311,7 @@ export function App() {
         )}
 
         {/* SHARES TAB */}
-        {!firstLoad && !noAssignedBrands && tab === "shares" && (
+        {!noAssignedBrands && tab === "shares" && (
           <section aria-label="Client Shares and Exports" className="space-y-6">
             <div>
               <p className="text-[14px] text-muted-foreground">
@@ -4500,7 +4504,7 @@ export function App() {
         )}
 
         {/* SETTINGS TAB */}
-        {!firstLoad && tab === "settings" && (
+        {tab === "settings" && (
           <section aria-label="Workspace Settings" className="space-y-6">
             <div>
               <p className="text-[14px] text-muted-foreground">
@@ -4764,11 +4768,11 @@ export function App() {
                 <h2 className="text-[17px] font-medium tracking-[-0.01em]">People</h2>
                 <p className="text-[13px] text-muted-foreground">
                   No fee per person. Papa. emails the invite. Its link works once, for that email address only, for 7 days.
-                  {signedInManager && " Members start with all brands. You can choose their brands once they join."}
+                  {signedInManager && " Members start with all brands. Client reviewers start with none. Choose their brands here after they join."}
                 </p>
               </div>
 
-              {canManage(yourRole, "member") && (
+              {canManageRole(yourRole, "member") && (
                 <form onSubmit={(e) => void handleInvite(e)} className="flex min-w-0 flex-col gap-2 sm:flex-row">
                   <Input
                     type="email"
@@ -4778,19 +4782,20 @@ export function App() {
                     placeholder="Their work email"
                     autoComplete="off"
                     required
-                    className="min-w-0 flex-1"
+                    className="min-h-11 min-w-0 flex-1"
                   />
                   <Dropdown
                     ariaLabel="Role"
                     value={shownInviteRole}
                     onChange={(v) => setInviteRole(v as MemberRole)}
-                    options={(["member", "admin", "owner"] as const)
-                      .filter((r) => canManage(yourRole, r))
+                    showFullOptions
+                    options={(["member", "client_reviewer", "admin", "owner"] as const)
+                      .filter((r) => canManageRole(yourRole, r))
                       .map((r) => ({ value: r, label: ROLE_LABELS[r] }))}
-                    className="w-40 shrink-0"
+                    className="w-full shrink-0 sm:w-48"
                     triggerClassName="h-11 rounded-full"
                   />
-                  <Button type="submit" variant="primary" size="default" leadingIcon={Link2}>
+                  <Button type="submit" variant="primary" size="default" className="min-h-11" leadingIcon={Link2}>
                     Send invite
                   </Button>
                 </form>
@@ -4804,27 +4809,22 @@ export function App() {
                       {m.isYou && <span className="font-normal text-muted-foreground"> (you)</span>}
                     </p>
                     <div className="flex max-w-full flex-wrap items-center gap-1.5">
-                      {m.role !== "owner" && canManage(yourRole, m.role) ? (
+                      {m.role !== "owner" && canChangeRole(yourRole, m.role, m.role) ? (
                         <Dropdown
                           ariaLabel={`Role of ${memberName(m.email)}`}
                           showFullOptions
                           value={m.role}
                           onChange={(v) => void handleSetRole(m.userSub, v as MemberRole)}
-                          options={[
-                            ...(m.role === "client_reviewer"
-                              ? [{ value: "client_reviewer", label: ROLE_LABELS.client_reviewer, disabled: true }]
-                              : []),
-                            ...(["member", "admin"] as const)
-                              .filter((r) => canManage(yourRole, r))
-                              .map((r) => ({ value: r, label: ROLE_LABELS[r] })),
-                          ]}
-                          className="w-36 shrink-0 sm:w-40"
+                          options={(["member", "client_reviewer", "admin"] as const)
+                            .filter((r) => canChangeRole(yourRole, m.role, r))
+                            .map((r) => ({ value: r, label: ROLE_LABELS[r] }))}
+                          className="w-48 shrink-0"
                           triggerClassName="h-11 rounded-full"
                         />
                       ) : (
                         <span className="px-1 text-[13px] text-muted-foreground">{ROLE_LABELS[m.role]}</span>
                       )}
-                      {m.role === "member" && signedInManager && allBrands && liveConfig && accessToken && activeOrgId && (
+                      {(m.role === "member" || m.role === "client_reviewer") && signedInManager && allBrands && liveConfig && accessToken && activeOrgId && (
                         <MemberBrands
                           api={new PapaApiClient(liveConfig.apiUrl, accessToken)}
                           orgId={activeOrgId}
@@ -4845,7 +4845,7 @@ export function App() {
                           onReset={() => void loadActivity()}
                         />
                       )}
-                      {(m.isYou || canManage(yourRole, m.role)) && (
+                      {(m.isYou || canManageRole(yourRole, m.role)) && (
                         <Button
                           variant="destructive"
                           size="compact"
@@ -4879,12 +4879,12 @@ export function App() {
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
                       {i.link && (
-                        <Button variant="secondary" size="compact" onClick={() => handleCopy(i.id, i.link!)}>
+                        <Button variant="secondary" size="compact" className="min-h-11" onClick={() => handleCopy(i.id, i.link!)}>
                           {copiedId === i.id ? "Copied" : "Copy link"}
                         </Button>
                       )}
-                      {canManage(yourRole, i.role) && (
-                        <Button variant="destructive" size="compact" onClick={() => void handleRevokeInvite(i.id)}>
+                      {canManageRole(yourRole, i.role) && (
+                        <Button variant="destructive" size="compact" className="min-h-11" onClick={() => void handleRevokeInvite(i.id)}>
                           Switch off
                         </Button>
                       )}

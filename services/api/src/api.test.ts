@@ -515,10 +515,10 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     await store.claimRenderJob(org.id, firstJob.id);
     await store.completeRenderJob(org.id, firstJob.id, draft.id, "media/launch-hero.png", [], "pass");
 
-    // Client reviewer CAN approve a draft, but low APCA contrast (<40) still blocks final promotion
+    // The team can approve a draft, but low APCA contrast (<40) still blocks final promotion
     const approveRes = await app.request(`https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/approval`, {
       method: "POST",
-      headers: { "content-type": "application/json", authorization: "Bearer reviewer-web" },
+      headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
       body: JSON.stringify({ approvalState: "approved", note: "Love the composition", reviewedMediaKey: "media/launch-hero.png" }),
     });
     expect(approveRes.status).toBe(200);
@@ -3098,7 +3098,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const ownerInvite = await invite("owner-token", "z@example.test", "admin");
     expect(await store.revokeInvite(org.id, "user-admin", ownerInvite.body.invite!.id)).toBe("forbidden");
 
-    // An Admin manages Members only: a client reviewer does not become a Member through an Admin.
+    // A client reviewer does not become a Member through an Admin.
     await store.addMembershipForTest({ orgId: org.id, userSub: "user-viewer", email: "viewer@example.test", role: "client_reviewer", status: "active" });
     expect((await call("PATCH", `${base}/members/user-viewer`, "admin-token", { role: "member" })).status).toBe(403);
     expect((await call("PATCH", `${base}/members/user-viewer`, "owner-token", { role: "member" })).status).toBe(200);
