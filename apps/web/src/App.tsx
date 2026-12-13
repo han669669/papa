@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent, useCallback } from "react";
 import {
   APPROVAL_REFUSALS,
+  briefCounts,
   canPromoteToFinal,
+  inStudioFilter,
+  waitsForDecision,
   OUTPUT_TARGETS,
   type ApprovalState,
   type ChangeCategory,
@@ -11,6 +14,8 @@ import {
   type ProviderName,
   type QaStatus,
   type RejectKind,
+  type StudioFilter,
+  type StudioItem,
   type TargetMarket,
   type Treatment,
   aiAppName,
@@ -89,7 +94,6 @@ import {
 const SITE_URL = ((import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_PAPA_SITE_URL ?? "").trim() || "https://heypapa.pro";
 
 type TabId = "studio" | "brands" | "shares" | "settings";
-type StudioFilter = "all" | "ready" | "approved" | "finals";
 
 interface ShareItem {
   id: string;
@@ -127,6 +131,8 @@ interface CreativeItem {
   approvalNote?: string | null;
   /** The reasons a person gave when they rejected this draft. */
   rejectKinds?: string[];
+  /** When the ad was made: a draft made since the last visit has a "New" mark. */
+  createdAt?: string;
   /** How many refinement rounds the ad has had, and whether the image before the round is kept. */
   refinementRound?: number;
   hasPrevious?: boolean;
@@ -420,7 +426,12 @@ export function App() {
   // True until the first read of the person's workspace ends, well or not.
   const [firstLoad, setFirstLoad] = useState(STARTS_SIGNED_IN);
   const [tab, setTab] = useState<TabId>("studio");
-  const [studioFilter, setStudioFilter] = useState<StudioFilter>("all");
+  // The Studio opens on what waits for a person (Reject plan, PR C).
+  const [studioFilter, setStudioFilter] = useState<StudioFilter>("ready");
+  // Briefs whose drafts are all decided fold into one "Done" row; a tap opens one.
+  const [openDoneBriefs, setOpenDoneBriefs] = useState<string[]>([]);
+  // When this browser last opened the Studio of this workspace: a draft made after it has a "New" mark.
+  const [seenBefore, setSeenBefore] = useState<number | null>(null);
   const [creatives, setCreatives] = useState<CreativeItem[]>(STARTS_SIGNED_IN ? [] : DEMO_CREATIVES);
   const [batchTitle, setBatchTitle] = useState("");
   const [batchTreatment, setBatchTreatment] = useState<Treatment>("wild");
@@ -555,6 +566,19 @@ export function App() {
   const [liveConfig] = useState(() => readLiveAuthConfig());
   const [accessToken, setAccessToken] = useState<string | null>(() => getStoredAccessToken());
   const [activeOrgId, setActiveOrgId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!activeOrgId) return;
+    const key = `papa.studio.seen.${activeOrgId}`;
+    let before: number | null = null;
+    try {
+      const kept = Number(window.localStorage.getItem(key));
+      before = Number.isFinite(kept) && kept > 0 ? kept : null;
+      window.localStorage.setItem(key, String(Date.now()));
+    } catch {
+      before = null;
+    }
+    setSeenBefore(before);
+  }, [activeOrgId]);
   const [activeOrgSlug, setActiveOrgSlug] = useState<string | null>(null);
   const [closedOrgs, setClosedOrgs] = useState<ClosedOrg[]>([]);
   /** Set for a workspace that never had a plan: it shows one screen, "Start your 30 days free". */
@@ -921,6 +945,7 @@ export function App() {
               approvalState: c.approvalState,
               approvalNote: c.approvalNote,
               rejectKinds: c.rejectKinds,
+              createdAt: c.createdAt,
               ...refinedOf(c),
             })),
           );
@@ -1516,6 +1541,7 @@ export function App() {
           approvalState: c.approvalState,
           approvalNote: c.approvalNote,
           rejectKinds: c.rejectKinds,
+          createdAt: c.createdAt,
           ...refinedOf(c),
         })),
       );
@@ -2512,26 +2538,37 @@ export function App() {
   const brandCreatives = creatives.filter(
     (item) => !selectedBrand || !item.brandId || item.brandId === selectedBrand.id,
   );
-  const isNeedsDecision = (item: CreativeItem) =>
-    item.approvalState === "pending" &&
-    (!isLiveConnected ||
-      ((item.productionState === "review_ready" || item.productionState === "completed") && item.hasImage !== false));
-
-  const filteredCreatives = brandCreatives.filter((item) => {
-    if (studioFilter === "ready") return isNeedsDecision(item);
-    if (studioFilter === "approved") return item.approvalState === "approved";
-    if (studioFilter === "finals") return item.stage === "final";
-    return true;
+  // The demo has no images or renders to wait for; signed in, the workspace's own states decide.
+  const studioItemOf = (item: CreativeItem): StudioItem => ({
+    stage: item.stage,
+    productionState: isLiveConnected ? item.productionState : "completed",
+    qaStatus: item.qaStatus,
+    approvalState: item.approvalState,
+    hasImage: !isLiveConnected || item.hasImage !== false,
   });
+  const isNeedsDecision = (item: CreativeItem) => waitsForDecision(studioItemOf(item));
+
+  const filteredCreatives = brandCreatives.filter((item) => inStudioFilter(studioItemOf(item), studioFilter));
+  // In "All ads", a brief whose drafts are all decided shows as one row until it is opened.
+  const doneBriefs = new Map<string, ReturnType<typeof briefCounts>>();
+  if (studioFilter === "all") {
+    for (const batchId of new Set(brandCreatives.map((c) => c.batchId).filter((b): b is string => Boolean(b)))) {
+      const counts = briefCounts(brandCreatives.filter((c) => c.batchId === batchId).map(studioItemOf));
+      if (counts.done && !openDoneBriefs.includes(batchId)) doneBriefs.set(batchId, counts);
+    }
+  }
+  const shownCreatives = filteredCreatives.filter((item) => !item.batchId || !doneBriefs.has(item.batchId));
+  const isNewItem = (item: CreativeItem) =>
+    seenBefore !== null && item.stage === "draft" && Boolean(item.createdAt) && Date.parse(item.createdAt!) > seenBefore;
 
   // In the open ad, a swipe or an arrow key moves to the next ad in the list.
-  const lightboxIndex = filteredCreatives.findIndex((item) => item.id === lightboxCreativeId);
+  const lightboxIndex = shownCreatives.findIndex((item) => item.id === lightboxCreativeId);
   // A decision can remove the open ad from the filtered list. Its last place still says which ads are next to it.
   const lastLightboxIndex = useRef(0);
   if (lightboxIndex >= 0) lastLightboxIndex.current = lightboxIndex;
   const stepLightbox = (step: number) => {
     const from = lightboxIndex >= 0 ? lightboxIndex + step : lastLightboxIndex.current + (step > 0 ? 0 : -1);
-    const next = filteredCreatives[from];
+    const next = shownCreatives[from];
     if (next) void handleOpenLightbox(next.id);
   };
   const swipeStart = useRef<{ x: number; y: number } | null>(null);
@@ -3003,15 +3040,18 @@ export function App() {
             )}
 
             {/* Stages: overview first, then filter */}
-            {brandCreatives.length > 0 && <div role="group" aria-label="Show ads by stage" className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {brandCreatives.length > 0 && <div role="group" aria-label="Show ads by stage" className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
               {(
                 [
-                  ["all", "All ads", brandCreatives.length],
-                  ["ready", "To review", pendingDecisionCount],
-                  ["approved", "Approved", brandCreatives.filter((c) => c.approvalState === "approved").length],
-                  ["finals", "Finals", brandCreatives.filter((c) => c.stage === "final").length],
+                  ["ready", "To review"],
+                  ["approved", "Approved"],
+                  ["finals", "Finals"],
+                  ["rejected", "Rejected"],
+                  ["failed", "Failed check"],
+                  ["all", "All ads"],
                 ] as const
-              ).map(([id, label, count]) => {
+              ).map(([id, label]) => {
+                const count = brandCreatives.filter((c) => inStudioFilter(studioItemOf(c), id)).length;
                 const on = studioFilter === id;
                 return (
                   <button
@@ -3034,10 +3074,10 @@ export function App() {
             {filteredCreatives.length === 0 ? (
               <div className="rounded-[20px] bg-secondary px-6 py-24 text-center">
                 <p className="text-[15px] font-medium text-foreground">
-                  {brandCreatives.length === 0 ? "No ads yet" : "No ads at this stage"}
+                  {brandCreatives.length === 0 ? "No ads yet" : studioFilter === "ready" ? "Nothing waits for you" : "No ads at this stage"}
                 </p>
                 <p className="mt-1 text-[13px] text-muted-foreground">
-                  {brandCreatives.length === 0 ? (setupOpen ? "Finish the setup above, then start a brief." : "Start a brief to make your first drafts.") : "Pick another stage above."}
+                  {brandCreatives.length === 0 ? (setupOpen ? "Finish the setup above, then start a brief." : "Start a brief to make your first drafts.") : studioFilter === "ready" ? "Nothing needs a decision right now." : "Pick another stage above."}
                 </p>
                 {!setupOpen && brandCreatives.length > 0 && (
                   <div className="mt-5 flex justify-center">
@@ -3049,7 +3089,30 @@ export function App() {
               </div>
             ) : (
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                {filteredCreatives.map((item) => {
+                {[...doneBriefs].map(([batchId, counts]) => {
+                  const title = brandCreatives.find((c) => c.batchId === batchId)?.title ?? "Brief";
+                  const parts = [
+                    counts.approved ? `${counts.approved} approved` : "",
+                    counts.changesRequested ? `${counts.changesRequested} changes asked` : "",
+                    counts.rejected ? `${counts.rejected} rejected` : "",
+                  ].filter(Boolean);
+                  return (
+                    <button
+                      key={`done-${batchId}`}
+                      type="button"
+                      aria-expanded={false}
+                      onClick={() => setOpenDoneBriefs((prev) => [...prev, batchId])}
+                      className="col-span-full flex min-h-11 min-w-0 items-center justify-between gap-3 rounded-[20px] bg-secondary px-5 py-3 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F7A7E]"
+                    >
+                      <span className="min-w-0">
+                        <span dir="auto" className="block truncate text-[14px] font-medium text-foreground">{title}</span>
+                        <span className="block text-[12px] text-muted-foreground">Done: {parts.join(", ")}</span>
+                      </span>
+                      <span className="shrink-0 text-[13px] text-muted-foreground">Show</span>
+                    </button>
+                  );
+                })}
+                {shownCreatives.map((item) => {
                   // A draft the workspace says has no image shows none, even if an older link is still held.
                   const previewUrl =
                     !brokenMedia[item.id] && item.hasImage !== false ? mediaUrls[item.id] : undefined;
@@ -3135,8 +3198,13 @@ export function App() {
                           >
                             {item.title}
                           </h3>
-                          {item.variantLabel && (
-                            <p className="mt-0.5 text-[12px] text-muted-foreground">{item.variantLabel}</p>
+                          {(item.variantLabel || isNewItem(item)) && (
+                            <p className="mt-0.5 text-[12px] text-muted-foreground">
+                              {item.variantLabel}
+                              {isNewItem(item) && (
+                                <span className="font-medium text-[#1F7A7E]">{item.variantLabel ? " · New" : "New"}</span>
+                              )}
+                            </p>
                           )}
                         </div>
                         <Badge
