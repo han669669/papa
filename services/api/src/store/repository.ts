@@ -58,6 +58,7 @@ import { BRIEFS_AT_A_TIME, BrandLimitError, BriefLimitError, brandLimitOf, type 
 import { planHasEnded } from "../billing/lock.js";
 import { READ_ONLY_FIRST_MAIL_DAY, READ_ONLY_KEEP_DAYS, READ_ONLY_LAST_MAIL_DAY, READ_ONLY_NOTICE_DAYS, readOnlyDeleteDay, readOnlyKeepAct, type ReadOnlyClock } from "../billing/keep.js";
 import {
+  accountDeletions,
   agentGrants,
   auditEvents,
   campaigns,
@@ -919,6 +920,8 @@ function generateShareToken(): string {
 /** Thrown inside a delete so the transaction keeps nothing: an image of one of the ads is being made. */
 class ItemBusyError extends Error {}
 
+export class AccountDeletedError extends Error {}
+
 export class SlugConflictError extends Error {
   constructor(slug: string) {
     super(`Organisation slug already exists: ${slug}`);
@@ -1097,6 +1100,12 @@ function refineAudit(actorSub: string, jobId: string, input: RefineCreativeInput
 export interface PapaStore {
   getMembership(orgId: string, userSub: string): Promise<MembershipRecord | null>;
   listUserOrgs(userSub: string): Promise<OrgRecord[]>;
+  /** Only the verified address read from Cognito can replace a membership email. */
+  syncAccountEmail(userSub: string, readVerified: () => Promise<string | null>): Promise<string | null>;
+  /** Removes access and queues Cognito deletion in one transaction. False means a sole active Owner. */
+  beginAccountDeletion(userSub: string): Promise<boolean>;
+  pendingAccountDeletions(): Promise<string[]>;
+  finishAccountDeletion(userSub: string): Promise<void>;
   /** Replaces all recovery codes of the person with these hashes. */
   replaceMfaRecoveryCodes(userSub: string, codeHashes: string[]): Promise<void>;
   /** How many codes the person can still use. */
@@ -1570,6 +1579,11 @@ export class MemoryPapaStore implements PapaStore {
   /** The deleted brands, products and ads, each with the rows it took out of the lists. */
   private bins = new Map<string, MemoryBin>();
   private memberships: MembershipRecord[] = [];
+  private accountDeletions = new Map<string, number | null>();
+
+  private requireAccount(userSub: string) {
+    if (this.accountDeletions.has(userSub)) throw new AccountDeletedError();
+  }
   /** Per removed person: the invites that existed at the removal. None of them can bring the person back. */
   private barredInvites = new Map<string, Set<string>>();
   private invitesList: Array<InviteRecord & { tokenHash: string; invitedBy: string }> = [];
@@ -1597,6 +1611,7 @@ export class MemoryPapaStore implements PapaStore {
   private undoLinks = new Map<string, Map<string, number>>();
 
   async issueMfaInboxCode(userSub: string, codeHash: string): Promise<boolean> {
+    this.requireAccount(userSub);
     const now = Date.now();
     const old = this.inboxCodes.get(userSub);
     const inWindow = old !== undefined && old.windowStart > now - MFA_RECOVERY_WINDOW_MS;
@@ -1629,6 +1644,7 @@ export class MemoryPapaStore implements PapaStore {
   }
 
   async addMfaUndoLink(userSub: string, tokenHash: string, ttlMs: number): Promise<void> {
+    this.requireAccount(userSub);
     const now = Date.now();
     const links = new Map([...(this.undoLinks.get(userSub) ?? [])].filter(([, until]) => until > now));
     links.set(tokenHash, now + ttlMs);
@@ -1640,6 +1656,7 @@ export class MemoryPapaStore implements PapaStore {
   private devices = new Map<string, Map<string, number>>();
 
   async addTrustedDevice(userSub: string, tokenHash: string, ttlMs: number, max: number): Promise<void> {
+    this.requireAccount(userSub);
     const now = Date.now();
     const live = [...(this.devices.get(userSub) ?? [])].filter(([, until]) => until > now);
     live.push([tokenHash, now + ttlMs]);
@@ -1677,6 +1694,7 @@ export class MemoryPapaStore implements PapaStore {
   }
 
   async replaceMfaRecoveryCodes(userSub: string, codeHashes: string[]): Promise<void> {
+    this.requireAccount(userSub);
     this.recoveryCodes.set(userSub, new Map(codeHashes.map((h) => [h, false])));
     for (const org of await this.listUserOrgs(userSub)) this.logAudit(org.id, "mfa.recovery_codes_made", "member", userSub, "ok", { actorSub: userSub });
   }
@@ -1744,7 +1762,51 @@ export class MemoryPapaStore implements PapaStore {
     return out;
   }
 
+  async syncAccountEmail(userSub: string, readVerified: () => Promise<string | null>) {
+    this.requireAccount(userSub);
+    const email = await readVerified();
+    if (!email) return null;
+    for (const member of this.memberships) {
+      if (member.userSub === userSub && member.status === "active") member.email = email;
+    }
+    return email;
+  }
+
+  async beginAccountDeletion(userSub: string): Promise<boolean> {
+    const ids = this.memberships.filter((m) => m.userSub === userSub && m.status === "active").map((m) => m.orgId).sort();
+    const remove = async (index: number): Promise<boolean> => {
+      const id = ids[index];
+      if (id) return this.underBillingLock(id, () => remove(index + 1));
+      this.requireAccount(userSub);
+      // No awaits after the final check. Include any workspace joined while waiting for a lock.
+      const mine = this.memberships.filter((m) => m.userSub === userSub && m.status === "active");
+      if (mine.some((m) => !this.closedOrgs.has(m.orgId) && this.isLastOwner(m.orgId, m))) return false;
+      for (const member of mine) {
+        this.deactivateMember(member);
+        this.logAudit(member.orgId, "member.remove", "member", userSub, "ok", { actorSub: userSub, role: member.role, accountDeleted: true });
+      }
+      this.clearSignInData(userSub);
+      this.accountDeletions.set(userSub, null);
+      return true;
+    };
+    return remove(0);
+  }
+
+  async pendingAccountDeletions() {
+    const pending: string[] = [];
+    for (const [sub, completed] of this.accountDeletions) {
+      if (completed === null) pending.push(sub);
+      else if (completed < Date.now() - 86_400_000) this.accountDeletions.delete(sub);
+    }
+    return pending.slice(0, 50);
+  }
+
+  async finishAccountDeletion(userSub: string) {
+    if (this.accountDeletions.get(userSub) === null) this.accountDeletions.set(userSub, Date.now());
+  }
+
   async createOrg(ownerSub: string, ownerEmail: string, input: CreateOrgInput): Promise<OrgRecord> {
+    this.requireAccount(ownerSub);
     for (const existing of this.orgs.values()) {
       if (existing.slug === input.slug) {
         throw new SlugConflictError(input.slug);
@@ -2500,13 +2562,27 @@ export class MemoryPapaStore implements PapaStore {
       const member = (sub: string) => this.memberships.find((m) => m.orgId === orgId && m.userSub === sub && m.status === "active");
       if (!org || this.closedOrgs.has(orgId) || !mayResetMemberMfa(member(actorSub), member(targetSub))) return null;
       await reset();
-      this.recoveryCodes.delete(targetSub);
-      this.inboxCodes.delete(targetSub);
-      this.undoLinks.delete(targetSub);
-      this.devices.delete(targetSub);
+      this.clearSignInData(targetSub);
       this.logAudit(orgId, "mfa.owner_reset", "member", targetSub, "ok", { actorSub });
       return org.name;
     });
+  }
+
+  private clearSignInData(sub: string) {
+    this.recoveryCodes.delete(sub);
+    this.inboxCodes.delete(sub);
+    this.undoLinks.delete(sub);
+    this.devices.delete(sub);
+  }
+
+  private deactivateMember(target: MembershipRecord) {
+    const { orgId, userSub } = target;
+    target.status = "removed";
+    this.barredInvites.set(`${orgId}:${userSub}`, new Set(this.invitesList.filter((i) => i.orgId === orgId).map((i) => i.id)));
+    for (const i of this.invitesList) {
+      const theirs = i.email === target.email.toLowerCase() || i.invitedBy === userSub;
+      if (i.orgId === orgId && theirs && i.status === "pending") i.status = "revoked";
+    }
   }
 
   /** The roles are read again at the moment of the change, so a check made earlier in the request cannot go stale. */
@@ -2536,13 +2612,7 @@ export class MemoryPapaStore implements PapaStore {
       if (!target) return null;
       if (!this.mayChange(orgId, actorSub, target)) return "forbidden";
       if (this.isLastOwner(orgId, target)) return "last_owner";
-      target.status = "removed";
-      this.barredInvites.set(`${orgId}:${targetSub}`, new Set(this.invitesList.filter((i) => i.orgId === orgId).map((i) => i.id)));
-      // An open invite for this person, or one this person made, would let them back in with no new decision.
-      for (const i of this.invitesList) {
-        const theirs = i.email === target.email.toLowerCase() || i.invitedBy === targetSub;
-        if (i.orgId === orgId && theirs && i.status === "pending") i.status = "revoked";
-      }
+      this.deactivateMember(target);
       this.logAudit(orgId, "member.remove", "member", targetSub, "ok", { actorSub, role: target.role });
       return { ...target };
     });
@@ -2599,6 +2669,7 @@ export class MemoryPapaStore implements PapaStore {
   }
 
   async acceptInvite(rawToken: string, userSub: string, verifiedEmail: string): Promise<InviteAcceptance> {
+    this.requireAccount(userSub);
     const hash = hashShareToken(rawToken);
     const invite = this.invitesList.find(
       (i) => !this.closedOrgs.has(i.orgId) && i.tokenHash === hash && i.status === "pending" && new Date(i.expiresAt).getTime() > Date.now(),
@@ -3684,7 +3755,7 @@ export class PgPapaStore implements PapaStore {
 
   async replaceMfaRecoveryCodes(userSub: string, codeHashes: string[]): Promise<void> {
     await this.db.transaction(async (tx) => {
-      await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
+      await this.lockAccount(tx, userSub);
       await tx.delete(mfaRecoveryCodes).where(eq(mfaRecoveryCodes.userSub, userSub));
       if (codeHashes.length > 0) await tx.insert(mfaRecoveryCodes).values(codeHashes.map((codeHash) => ({ userSub, codeHash })));
       await this.auditInEachOrg(tx, userSub, "mfa.recovery_codes_made");
@@ -3733,7 +3804,7 @@ export class PgPapaStore implements PapaStore {
 
   async addTrustedDevice(userSub: string, tokenHash: string, ttlMs: number, max: number): Promise<void> {
     await this.db.transaction(async (tx) => {
-      await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
+      await this.lockAccount(tx, userSub);
       await tx.insert(trustedDevices).values({ userSub, tokenHash, expiresAt: new Date(Date.now() + ttlMs) });
       // Ended devices go, and so do the oldest past the limit.
       await tx.execute(sql`
@@ -3773,7 +3844,7 @@ export class PgPapaStore implements PapaStore {
     run: (tx: Parameters<Parameters<PapaDb["transaction"]>[0]>[0], row: typeof mfaInboxCodes.$inferSelect | undefined) => Promise<T>,
   ): Promise<T> {
     return this.db.transaction(async (tx) => {
-      await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
+      await this.lockAccount(tx, userSub);
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`mfa-inbox:${userSub}`}, 0))`);
       const [row] = await tx.select().from(mfaInboxCodes).where(eq(mfaInboxCodes.userSub, userSub)).limit(1);
       return run(tx, row);
@@ -3824,7 +3895,7 @@ export class PgPapaStore implements PapaStore {
 
   async addMfaUndoLink(userSub: string, tokenHash: string, ttlMs: number): Promise<void> {
     await this.db.transaction(async (tx) => {
-      await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
+      await this.lockAccount(tx, userSub);
       await tx.delete(mfaUndoLinks).where(and(eq(mfaUndoLinks.userSub, userSub), lt(mfaUndoLinks.expiresAt, new Date())));
       await tx.insert(mfaUndoLinks).values({ userSub, tokenHash, expiresAt: new Date(Date.now() + ttlMs) });
     });
@@ -3922,9 +3993,92 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
+  /** Serialise creation of memberships and personal sign-in data with self-deletion.
+   * An already issued token may still pass local JWT checks after global sign-out. */
+  private async lockAccount(tx: Tx, userSub: string) {
+    await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`account:${userSub}`}, 0))`);
+    const [removed] = await tx.select().from(accountDeletions).where(eq(accountDeletions.userSub, userSub));
+    if (removed) throw new AccountDeletedError();
+  }
+
+  async beginAccountDeletion(userSub: string): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      await this.lockAccount(tx, userSub);
+      // Discover only this person's workspaces. Lock them in a fixed order, including
+      // closed ones: a restore must not race the last Owner's departure.
+      const mine = await tx.select({ orgId: orgMemberships.orgId }).from(orgMemberships)
+        .where(and(eq(orgMemberships.userSub, userSub), eq(orgMemberships.status, "active")))
+        .orderBy(orgMemberships.orgId);
+      const removals: (typeof orgMemberships.$inferSelect)[] = [];
+      for (const { orgId } of mine) {
+        await tx.execute(sql`SELECT set_config('app.org_id', ${orgId}, true)`);
+        const [org] = await tx.select({ status: organisations.status }).from(organisations)
+          .where(eq(organisations.id, orgId)).for("update");
+        if (!org) continue;
+        const members = await tx.select().from(orgMemberships)
+          .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.status, "active"),
+            or(eq(orgMemberships.role, "owner"), eq(orgMemberships.userSub, userSub))))
+          .orderBy(orgMemberships.userSub).for("update");
+        const me = members.find((m) => m.userSub === userSub);
+        if (!me) continue;
+        if (org.status === "active" && me.role === "owner" && members.length === 1) return false;
+        removals.push(me);
+      }
+      for (const member of removals) {
+        const { orgId, role } = member;
+        await tx.execute(sql`SELECT set_config('app.org_id', ${orgId}, true)`);
+        await tx.update(orgMemberships).set({ status: "removed", removedAt: new Date() })
+          .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.userSub, userSub)));
+        await this.revokeMemberInvites(tx, member);
+        await insertAudit(tx, { orgId, action: "member.remove", targetType: "member", targetId: userSub,
+          outcome: "ok", metadata: { actorSub: userSub, role, accountDeleted: true } });
+      }
+      await this.clearSignInData(tx, userSub);
+      await tx.insert(accountDeletions).values({ userSub });
+      return true;
+    });
+  }
+
+  async pendingAccountDeletions() {
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.account_purge', 'on', true)`);
+      await tx.delete(accountDeletions).where(sql`${accountDeletions.completedAt} < now() - interval '1 day'`);
+      const pending = await tx.select({ sub: accountDeletions.userSub }).from(accountDeletions)
+        .where(isNull(accountDeletions.completedAt)).orderBy(accountDeletions.requestedAt).limit(50);
+      return pending.map((row) => row.sub);
+    });
+  }
+
+  async finishAccountDeletion(userSub: string) {
+    await this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
+      await tx.update(accountDeletions).set({ completedAt: new Date() })
+        .where(and(eq(accountDeletions.userSub, userSub), isNull(accountDeletions.completedAt)));
+    });
+  }
+
+  async syncAccountEmail(userSub: string, readVerified: () => Promise<string | null>) {
+    return this.db.transaction(async (tx) => {
+      await this.lockAccount(tx, userSub);
+      const email = await readVerified();
+      if (!email) return null;
+      const memberships = await tx.select({ orgId: orgMemberships.orgId }).from(orgMemberships)
+        .where(and(eq(orgMemberships.userSub, userSub), eq(orgMemberships.status, "active"), sql`${orgMemberships.email} <> ${email}`))
+        .orderBy(orgMemberships.orgId);
+      for (const { orgId } of memberships) {
+        await tx.execute(sql`SELECT set_config('app.org_id', ${orgId}, true)`);
+        await tx.update(orgMemberships).set({ email })
+          .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.userSub, userSub), eq(orgMemberships.status, "active")));
+      }
+      return email;
+    });
+  }
+
   async createOrg(ownerSub: string, ownerEmail: string, input: CreateOrgInput): Promise<OrgRecord> {
     const orgId = randomUUID();
     return withTenantTx(this.db, orgId, async (tx) => {
+      await this.lockAccount(tx, ownerSub);
       const [org] = await tx
         .insert(organisations)
         .values({ id: orgId, name: input.name, slug: input.slug, planTier: "byok" })
@@ -5419,6 +5573,31 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
+  private async clearSignInData(tx: Tx, userSub: string) {
+    // Cognito and recovery data belong to the person. Serialise resets even across their workspaces.
+    await tx.execute(sql`SELECT set_config('app.user_sub', ${userSub}, true)`);
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`mfa-inbox:${userSub}`}, 0))`);
+    await tx.delete(mfaRecoveryCodes).where(eq(mfaRecoveryCodes.userSub, userSub));
+    await tx.delete(mfaInboxCodes).where(eq(mfaInboxCodes.userSub, userSub));
+    await tx.delete(mfaUndoLinks).where(eq(mfaUndoLinks.userSub, userSub));
+    await tx.delete(trustedDevices).where(eq(trustedDevices.userSub, userSub));
+  }
+
+  private async revokeMemberInvites(tx: Tx, target: typeof orgMemberships.$inferSelect) {
+    const { orgId, userSub } = target;
+    // An open invite for this person, or one this person made, would let them back in with no new decision.
+    await tx
+      .update(orgInvites)
+      .set({ status: "revoked" })
+      .where(
+        and(
+          eq(orgInvites.orgId, orgId),
+          or(eq(orgInvites.email, target.email.toLowerCase()), eq(orgInvites.invitedBy, userSub)),
+          eq(orgInvites.status, "pending"),
+        ),
+      );
+  }
+
   async resetMemberMfa(orgId: string, actorSub: string, targetSub: string, reset: () => Promise<void>): Promise<string | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
       // Hold the workspace and both roles through the provider calls. A removal or demotion must wait.
@@ -5433,13 +5612,7 @@ export class PgPapaStore implements PapaStore {
       const target = rows.find((r) => r.member.userSub === targetSub);
       if (!actor || !mayResetMemberMfa(actor.member, target?.member)) return null;
 
-      // Cognito and recovery data belong to the person. Serialise resets even across their workspaces.
-      await tx.execute(sql`SELECT set_config('app.user_sub', ${targetSub}, true)`);
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`mfa-inbox:${targetSub}`}, 0))`);
-      await tx.delete(mfaRecoveryCodes).where(eq(mfaRecoveryCodes.userSub, targetSub));
-      await tx.delete(mfaInboxCodes).where(eq(mfaInboxCodes.userSub, targetSub));
-      await tx.delete(mfaUndoLinks).where(eq(mfaUndoLinks.userSub, targetSub));
-      await tx.delete(trustedDevices).where(eq(trustedDevices.userSub, targetSub));
+      await this.clearSignInData(tx, targetSub);
       await insertAudit(tx, { orgId, action: "mfa.owner_reset", targetType: "member", targetId: targetSub, outcome: "ok", metadata: { actorSub } });
       // Stage all writes first. A provider failure rolls back the cleanup and the success event.
       await reset();
@@ -5492,17 +5665,7 @@ export class PgPapaStore implements PapaStore {
         .returning();
       if (!row) return null;
       if (change.status === "removed") {
-        // An open invite for this person, or one this person made, would let them back in with no new decision.
-        await tx
-          .update(orgInvites)
-          .set({ status: "revoked" })
-          .where(
-            and(
-              eq(orgInvites.orgId, orgId),
-              or(eq(orgInvites.email, target.email.toLowerCase()), eq(orgInvites.invitedBy, targetSub)),
-              eq(orgInvites.status, "pending"),
-            ),
-          );
+        await this.revokeMemberInvites(tx, target);
       }
       const { action, metadata } = audit(target);
       await insertAudit(tx, { orgId, action, targetType: "member", targetId: targetSub, outcome: "ok", metadata });
@@ -5624,6 +5787,7 @@ export class PgPapaStore implements PapaStore {
   async acceptInvite(rawToken: string, userSub: string, verifiedEmail: string): Promise<InviteAcceptance> {
     const tokenHash = hashShareToken(rawToken);
     return this.db.transaction(async (tx) => {
+      await this.lockAccount(tx, userSub);
       // The token lets this transaction see one pending invite. It gives no other reach.
       await tx.execute(sql`SELECT set_config('app.invite_token_hash', ${tokenHash}, true)`);
       const [invite] = await tx.select().from(orgInvites).where(eq(orgInvites.tokenHash, tokenHash)).limit(1);

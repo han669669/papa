@@ -74,6 +74,7 @@ export function ClosedWorkspaceRow(props: {
 
 /** The screen of a person whose only workspace is deleted: restore it, remove it now, or start a new one. */
 export function ClosedWorkspace(props: {
+  account: React.ReactNode;
   orgs: ClosedOrg[];
   onRestore: (org: ClosedOrg) => Promise<void>;
   onRemove: (org: ClosedOrg) => Promise<void>;
@@ -122,6 +123,7 @@ export function ClosedWorkspace(props: {
               </p>
             )}
           </div>
+          <div className="mt-8">{props.account}</div>
         </main>
       </div>
     </div>

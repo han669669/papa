@@ -74,6 +74,7 @@ import { StartPlan } from "@/components/StartPlan";
 import { firstSteps } from "./lib/first-steps.js";
 import { ConnectApp } from "@/components/ConnectApp";
 import { clearMfaSetupAsked, MfaSetup, mfaSetupAsked } from "@/components/MfaSetup";
+import { AccountSettings, returningToAccount } from "@/components/AccountSettings";
 import { ChangeKindPicker, changeKindLabel, changePoints } from "@/components/ChangeKinds";
 import { RejectKindPicker, rejectKindLabel } from "@/components/RejectKinds";
 import { Logo } from "@/components/Logo";
@@ -471,7 +472,8 @@ const STARTS_SIGNED_IN = Boolean(readLiveAuthConfig() && (getStoredAccessToken()
 export function App() {
   // True until the first read of the person's workspace ends, well or not.
   const [firstLoad, setFirstLoad] = useState(STARTS_SIGNED_IN);
-  const [tab, setTab] = useState<TabId>("studio");
+  const [accountAction, setAccountAction] = useState(returningToAccount);
+  const [tab, setTab] = useState<TabId>(accountAction ? "settings" : "studio");
   // The Studio opens on what waits for a person (Reject plan, PR C).
   const [studioFilter, setStudioFilter] = useState<StudioFilter>("ready");
   // Briefs whose drafts are all decided fold into one "Done" row; a tap opens one.
@@ -663,6 +665,7 @@ export function App() {
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<MemberRole>("member");
   const authSessionRef = useRef(0);
+  const signInCallback = useRef<Promise<string | null> | null>(null);
   // The person asked to turn the authenticator app on, in Settings. Nothing else asks for it. A set-up that left
   // for the sign-in service comes back to it.
   const [needsMfa, setNeedsMfa] = useState(mfaSetupAsked);
@@ -807,7 +810,10 @@ export function App() {
     };
     void (async () => {
       try {
-        const token = await completeCognitoPkceCallback(liveConfig);
+        // Strict Mode can restart this effect after the one-use callback has cleared
+        // the URL but before the new Account permissions arrive. Share that exchange.
+        signInCallback.current ??= completeCognitoPkceCallback(liveConfig);
+        const token = await signInCallback.current;
         if (cancelled || authSessionRef.current !== sessionId) return;
         setAccessToken(token);
         if (!token) {
@@ -1070,7 +1076,10 @@ export function App() {
           showDemo();
         }
       } finally {
-        if (!cancelled) setFirstLoad(false);
+        if (!cancelled) {
+          signInCallback.current = null;
+          setFirstLoad(false);
+        }
       }
     })();
     return () => {
@@ -3007,9 +3016,16 @@ export function App() {
     );
   }
 
+  const account = liveConfig && accessToken && !firstLoad && (
+    <AccountSettings config={liveConfig} accessToken={accessToken} email={members.find((m) => m.isYou)?.email}
+      initialAction={accountAction} onResume={() => setAccountAction(null)} onSignOut={handleSignOut}
+      onEmail={(email) => setMembers((people) => people.map((m) => m.isYou ? { ...m, email } : m))} />
+  );
+
   if (liveConfig && accessToken && activeOrgId && noPlan) {
     return (
       <StartPlan
+        account={account}
         config={liveConfig}
         accessToken={accessToken}
         orgId={activeOrgId}
@@ -3032,6 +3048,7 @@ export function App() {
   if (liveConfig && accessToken && !activeOrgId && closedOrgs.length > 0) {
     return (
       <ClosedWorkspace
+        account={account}
         orgs={closedOrgs}
         onRestore={handleRestoreWorkspace}
         onRemove={handleRemoveWorkspace}
@@ -4443,6 +4460,7 @@ export function App() {
               </p>
             </div>
 
+            {account}
             {liveConfig && accessToken && activeOrgId && mayEditItems && (
               <PlanAndBilling config={liveConfig} accessToken={accessToken} orgId={activeOrgId} isOwner={yourRole === "owner"} />
             )}

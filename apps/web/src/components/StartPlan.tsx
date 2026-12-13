@@ -19,6 +19,7 @@ export function checkoutRefusal(err: unknown): string {
  * else of the workspace shows until Stripe's message brings the plan. A person who is not the Owner cannot buy.
  */
 export function StartPlan(props: {
+  account: React.ReactNode;
   config: LiveAuthConfig;
   accessToken: string;
   orgId: string;
@@ -110,6 +111,7 @@ export function StartPlan(props: {
               </div>
             </div>
           )}
+          <div className="mt-8">{props.account}</div>
         </main>
       </div>
     </div>

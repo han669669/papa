@@ -327,6 +327,8 @@ export class PapaStack extends Stack {
       featurePlan: cognito.FeaturePlan.ESSENTIALS,
       selfSignUpEnabled: props.signUpOpen ?? true,
       signInAliases: { email: true },
+      // Only a verified replacement may take over sign-in and password recovery.
+      keepOriginal: { email: true },
       signInCaseSensitive: false,
       passwordPolicy: {
         minLength: 12,

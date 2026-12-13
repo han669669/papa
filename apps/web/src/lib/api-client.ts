@@ -119,6 +119,7 @@ export function signInMark(token: string): string {
 
 /** Lets the signed-in person change their own sign-in settings. The authenticator app set-up needs it. */
 export const SIGN_IN_SETTINGS_SCOPE = "aws.cognito.signin.user.admin";
+export const ACCOUNT_RETURN_KEY = "papa.account.return";
 
 const TOKEN_STORAGE_KEY = "papa.auth.access_token";
 const PKCE_VERIFIER_KEY = "papa.auth.pkce_verifier";
@@ -201,6 +202,7 @@ export function clearStoredAccessToken(): void {
     sessionStorage.removeItem(TOKEN_STORAGE_KEY);
     sessionStorage.removeItem(PKCE_VERIFIER_KEY);
     sessionStorage.removeItem(PKCE_STATE_KEY);
+    sessionStorage.removeItem(ACCOUNT_RETURN_KEY);
   } catch {
     // Ignore storage errors in restricted contexts.
   }
@@ -214,26 +216,28 @@ export function endCognitoSession(config: LiveAuthConfig): void {
 }
 
 /**
- * Starts the sign-in. `forSignInSettings` asks for one more permission, used only by the authenticator app
- * set-up: an everyday token must not be able to change the person's sign-in.
+ * Starts the sign-in. `forSignInSettings` asks for one more permission, used by the authenticator app
+ * and Account: an everyday token must not be able to change the person's sign-in.
  */
-export async function startCognitoPkceLogin(config: LiveAuthConfig, opts: { forSignInSettings?: boolean } = {}): Promise<void> {
+export async function startCognitoPkceLogin(config: LiveAuthConfig, opts: { forSignInSettings?: boolean; forAccount?: boolean } = {}): Promise<void> {
   const verifier = generateRandomUrlSafe(32);
   const state = generateRandomUrlSafe(16);
   const challenge = await sha256Base64Url(verifier);
   sessionStorage.setItem(PKCE_VERIFIER_KEY, verifier);
   sessionStorage.setItem(PKCE_STATE_KEY, state);
+  if (!opts.forAccount) sessionStorage.removeItem(ACCOUNT_RETURN_KEY);
 
   const redirectUri = `${window.location.origin}/auth/callback`;
   const params = new URLSearchParams({
     response_type: "code",
     client_id: config.clientId,
     redirect_uri: redirectUri,
-    scope: opts.forSignInSettings ? `openid email papa/org ${SIGN_IN_SETTINGS_SCOPE}` : "openid email papa/org",
+    scope: opts.forSignInSettings || opts.forAccount ? `openid email papa/org ${SIGN_IN_SETTINGS_SCOPE}` : "openid email papa/org",
     state,
     code_challenge: challenge,
     code_challenge_method: "S256",
   });
+  if (opts.forAccount) params.set("prompt", "login");
   window.location.assign(`${config.cognitoDomain}/oauth2/authorize?${params.toString()}`);
 }
 
@@ -956,6 +960,24 @@ export class PapaApiClient {
 
   revokeInvite(orgId: string, inviteId: string) {
     return this.request<{ invite: { id: string } }>(`/v1/orgs/${orgId}/invites/${inviteId}`, { method: "DELETE" });
+  }
+
+  syncAccountEmail() {
+    return this.request<{ email: string }>("/v1/account/email", { method: "POST" });
+  }
+
+  requestDeletionCode() {
+    return this.request<{ sent: true }>("/v1/account/delete", {
+      method: "POST", body: JSON.stringify({ action: "send_code" }),
+    });
+  }
+
+  async deleteAccount(code: string, confirmation: string) {
+    const result = await this.request<{ ok: true; removalPending?: boolean }>("/v1/account/delete", {
+      method: "POST", body: JSON.stringify({ action: "delete", code, confirmation }),
+    });
+    keepDeviceToken(null);
+    return result;
   }
 
   requestResetCode(orgId: string, userSub: string) {

@@ -12,6 +12,12 @@ export const organisations = pgTable("organisations", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
+export const accountDeletions = pgTable("account_deletions", {
+  userSub: text("user_sub").primaryKey(),
+  requestedAt: timestamp("requested_at", { withTimezone: true }).defaultNow().notNull(),
+  completedAt: timestamp("completed_at", { withTimezone: true }),
+});
+
 export const orgMemberships = pgTable(
   "org_memberships",
   {

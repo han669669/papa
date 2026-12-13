@@ -100,6 +100,7 @@ export function createSesReviewMailer(options: { region: string; fromAddress: st
 
 /** Mail about a person's authenticator app. `link` is the "This was not me" link. */
 export type MfaMail =
+  | { kind: "delete_account"; to: string; code: string }
   | { kind: "owner_reset_code"; to: string; code: string; targetEmail: string }
   | { kind: "owner_reset"; to: string; ownerEmail: string; workspaceName: string }
   | { kind: "inbox_code"; to: string; code: string; link: string }
@@ -127,14 +128,16 @@ export function renderMfaMail(mail: MfaMail): { subject: string; text: string; h
         ];
     return { subject, text: lines.join("\n\n"), html: lines.map((line) => `<p>${escapeHtml(line)}</p>`).join("") };
   }
-  if (mail.kind === "act_code") {
+  if (mail.kind === "act_code" || mail.kind === "delete_account") {
     const lines = [
       `Your Papa. code is ${mail.code}. It works for 10 minutes.`,
-      "Somebody signed in to your Papa. account on a new device and wants to change keys, AI apps or people, or delete the workspace.",
+      mail.kind === "delete_account"
+        ? "Use this code only to delete your own Papa. account and leave all your workspaces. Never share it."
+        : "Somebody signed in to your Papa. account on a new device and wants to change keys, AI apps or people, or delete the workspace.",
     ];
     const quiet = 'Not you? Do not share the code. Set a new password with "Forgot your password?" on the sign-in page. That also makes every device ask for a new code.';
     return {
-      subject: `${mail.code} is your Papa. code`,
+      subject: mail.kind === "delete_account" ? "Confirm deletion of your Papa. account" : `${mail.code} is your Papa. code`,
       text: [...lines, "", quiet].join("\n"),
       html: [
         '<div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;font-size:16px;line-height:1.5;color:#191B19">',

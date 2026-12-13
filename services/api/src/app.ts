@@ -73,7 +73,8 @@ import { handleMcpMessage } from "./mcp/server.js";
 import { reviewMailFailure, type ReviewNotice } from "./review-mail.js";
 import type { InviteMailer, MfaMailer } from "./providers/mail.js";
 import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
-import { DELETED_LIST_MAX, mayResetMemberMfa, SlugConflictError, withMcpActor, type DeletableKind, type PapaStore } from "./store/repository.js";
+import { AccountDeletedError, DELETED_LIST_MAX, mayResetMemberMfa, SlugConflictError, withMcpActor, type DeletableKind, type PapaStore } from "./store/repository.js";
+import { deletionCodeHash, finishAccountRemoval, type AccountRemoval } from "./auth/account.js";
 import {
   BROWSER_LINK_SECONDS,
   createExport,
@@ -148,6 +149,7 @@ export interface AppConfig {
   hasMfa?: MfaChecker;
   /** Lets a person with a recovery code switch a lost authenticator app off. */
   mfaRecovery?: MfaRecovery;
+  accountRemoval?: AccountRemoval;
   /**
    * The sign-in layer for AI apps. With it, the connector names Papa. as its sign-in service. Without it (a local
    * run) the connector names the sign-in service itself.
@@ -318,6 +320,7 @@ export function createApp(config: AppConfig) {
   const failure = (f: Failure) => ({ error: f.error, ...(f.message ? { message: f.message } : {}) });
 
   app.onError((err, c) => {
+    if (err instanceof AccountDeletedError) return c.json({ error: "unauthorized" }, 401);
     if (err instanceof EmailCodeRequiredError) return c.json({ error: "email_code_required", message: err.message }, 403);
     if (err instanceof RecoveryCodesRequiredError) return c.json({ error: "recovery_codes_required", message: err.message }, 403);
     if (err instanceof HTTPException) return err.getResponse();
@@ -554,10 +557,72 @@ export function createApp(config: AppConfig) {
     return c.json({ error: hold === "over" ? "brands_over_limit" : "brand_paused", message: BRAND_HOLD_MESSAGE[hold] }, 409);
   });
 
+  // The browser confirms the new address directly with Cognito. Never take an email from the request body.
+  app.post("/v1/account/email", async (c) => {
+    const auth = c.req.header("authorization");
+    const user = await requireUser(auth);
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    if (!store) return c.json({ error: "service_unavailable" }, 503);
+    try {
+      const email = await store.syncAccountEmail(user.sub, () => resolveVerifiedEmail(extractBearerToken(auth)!));
+      if (!email) return c.json({ error: "email_unverified" }, 409);
+      return c.json({ email });
+    } catch {
+      return c.json({ error: "email_sync_failed" }, 503);
+    }
+  });
+
+  app.post("/v1/account/delete", async (c) => {
+    const auth = c.req.header("authorization");
+    const user = await requireUser(auth);
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const { sendMfaMail, accountRemoval } = config;
+    if (!store || !accountRemoval || !sendMfaMail) return c.json({ error: "service_unavailable" }, 503);
+    const body = await c.req.json<{ action?: unknown; code?: unknown; confirmation?: unknown }>().catch(() => null);
+    try {
+      const to = await resolveVerifiedEmail(extractBearerToken(auth)!);
+      if (!to) return c.json({ error: "email_unverified" }, 403);
+      if (body?.action === "send_code") {
+        const code = newInboxCode();
+        if (!(await store.issueMfaInboxCode(user.sub, deletionCodeHash(user.sub, to, code)))) {
+          return c.json({ error: "rate_limited" }, 429);
+        }
+        if (!(await sendMfaMail({ kind: "delete_account", to, code }))) return c.json({ error: "mail_failed" }, 502);
+        return c.json({ sent: true });
+      }
+      if (body?.action !== "delete" || body.confirmation !== "DELETE") return c.json({ error: "confirmation_required" }, 400);
+      if (typeof body.code !== "string" || !/^\d{6}$/.test(body.code)
+        || !(await store.useMfaInboxCode(user.sub, deletionCodeHash(user.sub, to, body.code)))) {
+        return c.json({ error: "email_code_wrong" }, 403);
+      }
+      if (!(await store.beginAccountDeletion(user.sub))) return c.json({ error: "sole_owner" }, 409);
+    } catch (err) {
+      if (err instanceof AccountDeletedError) return c.json({ error: "unauthorized" }, 401);
+      console.error("account_removal_failed");
+      return c.json({ error: "account_removal_failed" }, 502);
+    }
+    config.hasMfa?.forget?.(user.sub);
+    try {
+      await finishAccountRemoval(store, accountRemoval, user.sub);
+      return c.json({ ok: true });
+    } catch {
+      console.error("account_removal_pending");
+      return c.json({ ok: true, removalPending: true }, 202);
+    }
+  });
+
   app.get("/v1/orgs", async (c) => {
     const user = await requireUser(c.req.header("authorization"));
     if (!user) return c.json({ error: "unauthorized" }, 401);
     if (!store) return c.json({ error: "service_unavailable" }, 503);
+    // Repair a lost response or a tab closing between Cognito verification and the membership update.
+    if (config.cognitoDomainUrl || config.resolveVerifiedEmail) {
+      const token = extractBearerToken(c.req.header("authorization"))!;
+      await store.syncAccountEmail(user.sub, () => resolveVerifiedEmail(token)).catch((err) => {
+        if (err instanceof AccountDeletedError) throw err;
+        console.error("account_email_sync_failed");
+      });
+    }
     // `closed`: the workspaces this Owner deleted in the last 30 days, which can still be opened again.
     return c.json({ orgs: await store.listUserOrgs(user.sub), closed: await store.listClosedOrgs(user.sub) });
   });
