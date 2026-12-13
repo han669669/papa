@@ -2626,6 +2626,7 @@ export class MemoryPapaStore implements PapaStore {
 
   async setMemberRole(orgId: string, actorSub: string, targetSub: string, role: AssignableRole): Promise<MemberChange> {
     return this.underBillingLock(orgId, async () => {
+      if (this.closedOrgs.has(orgId)) return "forbidden";
       const target = this.memberships.find((m) => m.orgId === orgId && m.userSub === targetSub && m.status === "active");
       if (!target) return null;
       if (!this.mayChange(orgId, actorSub, target, role)) return "forbidden";
@@ -2641,6 +2642,7 @@ export class MemoryPapaStore implements PapaStore {
 
   async removeMember(orgId: string, actorSub: string, targetSub: string): Promise<MemberChange> {
     return this.underBillingLock(orgId, async () => {
+      if (this.closedOrgs.has(orgId)) return "forbidden";
       const target = this.memberships.find((m) => m.orgId === orgId && m.userSub === targetSub && m.status === "active");
       if (!target) return null;
       if (!this.mayChange(orgId, actorSub, target)) return "forbidden";
@@ -5666,13 +5668,14 @@ export class PgPapaStore implements PapaStore {
         .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.userSub, targetSub), eq(orgMemberships.status, "active")))
         .for("update");
       if (!target || !eligibleForOwnership(target, actorSub)) return null;
-      if (target.role !== "owner") {
+      const from = target.role;
+      if (from !== "owner") {
         await tx.update(orgMemberships).set({ role: "owner" }).where(eq(orgMemberships.id, target.id));
       }
       await tx.update(orgMemberships).set({ role: "admin" })
         .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.userSub, actorSub)));
       await insertAudit(tx, { orgId, action: "member.ownership_transferred", targetType: "member",
-        targetId: targetSub, outcome: "ok", metadata: { actorSub, from: target.role } });
+        targetId: targetSub, outcome: "ok", metadata: { actorSub, from } });
       return org.name;
     });
   }

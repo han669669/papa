@@ -157,6 +157,13 @@ describe("Transfer ownership", () => {
     expect(f.sendMfaMail).toHaveBeenCalledTimes(1);
   });
 
+  it("refuses role changes and removals once the workspace closes", async () => {
+    const { store, org } = await setup();
+    expect((await store.closeOrg(org.id, "old", org.slug)).ok).toBe(true);
+    expect(await store.setMemberRole(org.id, "old", "admin", "member")).toBe("forbidden");
+    expect(await store.removeMember(org.id, "old", "admin")).toBe("forbidden");
+  });
+
   it("keeps Owner changes out of ordinary role edits", async () => {
     const f = await setup();
     expect(await f.store.setMemberRole(f.org.id, "old", "second", "admin")).toBe("forbidden");

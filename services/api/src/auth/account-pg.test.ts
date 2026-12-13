@@ -126,6 +126,8 @@ it("commits ownership and Activity together under RLS and serialises competing h
     expect((await store.getMembership(other.id, "old"))?.role).toBe("owner");
     expect((await store.closeOrg(org.id, winner, org.slug)).ok).toBe(true);
     expect(await store.transferOwnership(org.id, winner, "old")).toBeNull();
+    expect(await store.setMemberRole(org.id, winner, "old", "member")).toBe("forbidden");
+    expect(await store.removeMember(org.id, winner, "old")).toBe("forbidden");
     expect(await events()).toHaveLength(1);
     expect((await pg.query("SELECT * FROM org_memberships")).rows).toEqual([]);
   }), 30_000);
