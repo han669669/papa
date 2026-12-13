@@ -2944,6 +2944,16 @@ try {
   });
 } finally {
   await browser.close();
+  await step("sign-up: the sign-up page asks for a puzzle first, and the sign-in page does not", async () => {
+    const page = (path) => fetch(`${COGNITO}${path}?${new URLSearchParams({ client_id: outputs.WebClientId, response_type: "code", scope: "openid", redirect_uri: `${outputs.WebUrl}/auth/callback` })}`, { redirect: "manual" });
+    // The firewall answers 405 with its own header before the sign-in service sees the request.
+    const signUp = await page("/signup");
+    expect(signUp.status === 405 && signUp.headers.get("x-amzn-waf-action") === "captcha", `the sign-up page -> ${signUp.status} ${signUp.headers.get("x-amzn-waf-action") ?? "no puzzle"}`);
+    const signIn = await page("/login");
+    expect(signIn.status === 200 && !signIn.headers.get("x-amzn-waf-action"), `the sign-in page -> ${signIn.status} ${signIn.headers.get("x-amzn-waf-action") ?? ""}`);
+    return { signUp: signUp.status, signIn: signIn.status };
+  });
+
   await step("sign-up: an account never confirmed is kept by the daily run while it is new, is removed when the run is asked for it by name, and a confirmed account is not", async () => {
     const fn = outputs.ApiFunctionName;
     const fnArn = aws("lambda", "get-function-configuration", "--function-name", fn).FunctionArn;
