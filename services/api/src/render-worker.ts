@@ -6,7 +6,7 @@ import { createDataApiDb } from "./db/rls.js";
 import { createFalClient, FalContentRefusedError, FalKeyRefusedError, type FalClient } from "./providers/fal.js";
 import { buildDraftPrompt, RENDER_SYSTEM_PROMPT } from "./recipe/house.js";
 import { createAwsKmsVault } from "./security/kms-vault.js";
-import { briefOf, CopyExcludedError, copyOf, finalIsOfCurrentDraft, PgPapaStore, sourceForFinal, type PapaStore } from "./store/repository.js";
+import { briefOf, copyOf, finalIsOfCurrentDraft, PgPapaStore, RenderRefusedError, sourceForFinal, type PapaStore } from "./store/repository.js";
 
 const MAX_IMAGE_BYTES = 12_000_000;
 
@@ -161,7 +161,7 @@ export async function processRenderMessage(
         await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, "The draft of this final has no image. Make the draft's image first.");
         return;
       }
-      const placedCopy = draft.treatment === "headline" ? { brandId: record.batch.brandId, ...copyOf(draft, record.batch) } : undefined;
+      const placedCopy = draft.treatment === "headline" ? copyOf(draft, record.batch) : undefined;
       if (placedCopy && copyIsExcluded(record.brand.excludedPhrases, placedCopy.headline, placedCopy.subline)) {
         await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, COPY_EXCLUDED);
         return;
@@ -175,7 +175,7 @@ export async function processRenderMessage(
         finalKey,
         draft.qaDefects,
         deriveQaStatus(draft.qaDefects),
-        placedCopy,
+        placedCopy ? { brandId: record.batch.brandId, copy: placedCopy } : undefined,
       );
       if (deps.deleteMedia && replacedKey && replacedKey !== finalKey && replacedKey !== keptKey) {
         await deps.deleteMedia(replacedKey).catch(() => {});
@@ -265,9 +265,9 @@ export async function processRenderMessage(
 
     // The brand can change during a slow image call. Check again before placing copy or a saved logo.
     const latest = await deps.store.getCreativeWithBatch(msg.orgId, msg.creativeId);
-    if (!latest) throw new Error("The ad was removed during rendering.");
+    if (!latest) throw new RenderRefusedError("The ad was removed during rendering.");
     if (isHeadline && copyIsExcluded(latest.brand.excludedPhrases, words.headline, words.subline)) {
-      throw new CopyExcludedError();
+      throw new RenderRefusedError(COPY_EXCLUDED);
     }
     const { noLogo } = latest.brand;
     const logos = noLogo ? [] : (await deps.store.listVisualReferences(msg.orgId, record.batch.brandId)).filter(
@@ -337,7 +337,7 @@ export async function processRenderMessage(
       finalKey,
       defects,
       deriveQaStatus(defects),
-      isHeadline ? { brandId: record.batch.brandId, ...words } : undefined,
+      { brandId: record.batch.brandId, noLogo, copy: isHeadline ? words : undefined },
     );
     // A new render replaces the image, so the old object must not stay in storage.
     // The image from before a refinement round is the one exception: it is kept to compare.
@@ -349,8 +349,8 @@ export async function processRenderMessage(
     if (deps.deleteMedia) {
       await Promise.all([rawKey, finishedKey, finalKey].map((key) => deps.deleteMedia!(key).catch(() => {})));
     }
-    if (err instanceof CopyExcludedError) {
-      await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, COPY_EXCLUDED);
+    if (err instanceof RenderRefusedError) {
+      await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, err.message);
       return;
     }
     const reason =

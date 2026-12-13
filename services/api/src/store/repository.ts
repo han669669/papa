@@ -575,8 +575,30 @@ export function sourceForFinal(final: CreativeRecord, drafts: CreativeRecord[]) 
   ));
 }
 
-type PlacedCopy = ReturnType<typeof copyOf> & { brandId: string };
-export class CopyExcludedError extends Error {}
+type PromotionResult =
+  | { ok: true; finalCreative: CreativeRecord }
+  | { ok: false; reason: string; code?: "copy_excluded" };
+
+const EXCLUDED_PROMOTION = { ok: false, code: "copy_excluded", reason: COPY_EXCLUDED } as const;
+
+// A final copies a previously approved image. Only a new draft places a logo.
+type RenderRules = {
+  brandId: string;
+  noLogo?: boolean;
+  copy?: ReturnType<typeof copyOf>;
+};
+
+export class RenderRefusedError extends Error {}
+
+function checkRenderRules(brand: Pick<BrandRecord, "noLogo" | "excludedPhrases"> | undefined, rules: RenderRules) {
+  if (!brand) throw new RenderRefusedError("The brand was removed during rendering.");
+  if (rules.noLogo !== undefined && brand.noLogo !== rules.noLogo) {
+    throw new RenderRefusedError("The brand's logo setting changed. Make the draft again.");
+  }
+  if (rules.copy && copyIsExcluded(brand.excludedPhrases, rules.copy.headline, rules.copy.subline)) {
+    throw new RenderRefusedError(COPY_EXCLUDED);
+  }
+}
 
 /** The scene and words an ad is made from: its own revised ones first, then its idea, then the brief. */
 export function briefOf(
@@ -1190,7 +1212,7 @@ export interface PapaStore {
     orgId: string,
     actorSub: string,
     creativeId: string,
-  ): Promise<{ ok: true; finalCreative: CreativeRecord } | { ok: false; reason: string }>;
+  ): Promise<PromotionResult>;
 
   /** Newest first. With no filter, every change request of the workspace. */
   listChangeRequests(orgId: string, filter?: ChangeRequestFilter): Promise<ChangeRequestRecord[]>;
@@ -1229,7 +1251,7 @@ export interface PapaStore {
     mediaKey: string,
     qaDefects: QaDefect[],
     qaStatus: QaStatus,
-    placedCopy?: PlacedCopy,
+    rules?: RenderRules,
     // Answers the image kept from before a refinement round, read in the same step, so the caller never deletes it.
   ): Promise<{ previousMediaKey: string | null }>;
   failRenderJob(orgId: string, jobId: string, creativeId: string, reason: string): Promise<void>;
@@ -2256,7 +2278,7 @@ export class MemoryPapaStore implements PapaStore {
     orgId: string,
     actorSub: string,
     creativeId: string,
-  ): Promise<{ ok: true; finalCreative: CreativeRecord } | { ok: false; reason: string }> {
+  ): Promise<PromotionResult> {
     const record = await this.getCreativeWithBatch(orgId, creativeId);
     if (!record) return { ok: false, reason: "Creative not found in active organisation." };
     const { creative: source, batch, brand } = record;
@@ -2267,7 +2289,7 @@ export class MemoryPapaStore implements PapaStore {
     if (existingFinal) return { ok: false, reason: FINAL_EXISTS };
     if (source.treatment === "headline") {
       const words = copyOf(source, batch);
-      if (copyIsExcluded(brand.excludedPhrases, words.headline, words.subline)) return { ok: false, reason: COPY_EXCLUDED };
+      if (copyIsExcluded(brand.excludedPhrases, words.headline, words.subline)) return EXCLUDED_PROMOTION;
     }
     // A final is made from the image a person approved: no image, no final.
     if (!source.mediaKey) return { ok: false, reason: NO_IMAGE_FOR_FINAL };
@@ -2408,11 +2430,11 @@ export class MemoryPapaStore implements PapaStore {
     mediaKey: string,
     qaDefects: QaDefect[],
     qaStatus: QaStatus,
-    placedCopy?: PlacedCopy,
+    rules?: RenderRules,
   ): Promise<{ previousMediaKey: string | null }> {
-    if (placedCopy) {
-      const brand = this.brands.find((b) => b.orgId === orgId && b.id === placedCopy.brandId);
-      if (!brand || copyIsExcluded(brand.excludedPhrases, placedCopy.headline, placedCopy.subline)) throw new CopyExcludedError();
+    if (rules) {
+      const brand = this.brands.find((b) => b.orgId === orgId && b.id === rules.brandId);
+      checkRenderRules(brand, rules);
     }
     const job = this.jobsList.find((j) => j.orgId === orgId && j.id === jobId);
     if (job) job.status = "completed";
@@ -4921,7 +4943,7 @@ export class PgPapaStore implements PapaStore {
     orgId: string,
     actorSub: string,
     creativeId: string,
-  ): Promise<{ ok: true; finalCreative: CreativeRecord } | { ok: false; reason: string }> {
+  ): Promise<PromotionResult> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const [source] = await tx
         .select()
@@ -4955,7 +4977,7 @@ export class PgPapaStore implements PapaStore {
           .for("share", { of: brands });
         if (!row) return { ok: false, reason: "Creative not found in active organisation." };
         const words = copyOf(source, row);
-        if (copyIsExcluded(row.excludedPhrases, words.headline, words.subline)) return { ok: false, reason: COPY_EXCLUDED };
+        if (copyIsExcluded(row.excludedPhrases, words.headline, words.subline)) return EXCLUDED_PROMOTION;
       }
 
       if (!source.mediaKey) return { ok: false, reason: NO_IMAGE_FOR_FINAL };
@@ -5278,15 +5300,15 @@ export class PgPapaStore implements PapaStore {
     mediaKey: string,
     qaDefects: QaDefect[],
     qaStatus: QaStatus,
-    placedCopy?: PlacedCopy,
+    rules?: RenderRules,
   ): Promise<{ previousMediaKey: string | null }> {
     return withTenantTx(this.db, orgId, async (tx) => {
       // Keep a rule change from slipping between the last check and publishing the image.
-      if (placedCopy) {
-        const [brand] = await tx.select({ excludedPhrases: brands.excludedPhrases }).from(brands)
-          .where(and(eq(brands.orgId, orgId), eq(brands.id, placedCopy.brandId)))
+      if (rules) {
+        const [brand] = await tx.select({ noLogo: brands.noLogo, excludedPhrases: brands.excludedPhrases }).from(brands)
+          .where(and(eq(brands.orgId, orgId), eq(brands.id, rules.brandId)))
           .for("share");
-        if (!brand || copyIsExcluded(brand.excludedPhrases, placedCopy.headline, placedCopy.subline)) throw new CopyExcludedError();
+        checkRenderRules(brand, rules);
       }
       const now = new Date();
       await tx

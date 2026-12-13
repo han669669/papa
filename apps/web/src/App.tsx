@@ -296,6 +296,10 @@ function creativeCopy(
 const briefsOf = (batches: Array<{ id: string } & Brief>): Record<string, Brief> =>
   Object.fromEntries(batches.map((b) => [b.id, { prompt: b.prompt, headline: b.headline, subline: b.subline }]));
 
+function isMakingImage(state: ProductionState) {
+  return state === "queued" || state === "generating" || state === "pixel_processing" || state === "qa";
+}
+
 function renderBlockerNote(err: unknown): string {
   const code = err instanceof ApiRequestError ? err.code : undefined;
   if (code === "refinement_used") return "This draft has had its round. Make its final first; then it can be changed once more.";
@@ -3337,10 +3341,13 @@ export function App() {
                   const previewUrl =
                     !brokenMedia[item.id] && item.hasImage !== false ? mediaUrls[item.id] : undefined;
                   const noImage = isLiveConnected && item.hasImage === false;
+                  const copying = item.stage === "final" && isMakingImage(item.productionState);
                   // A person's no comes first: a rejected draft says so, with or without an image.
                   const statusInfo =
                     item.stage === "draft" && item.approvalState === "rejected"
                       ? { label: "Rejected", color: "gray" as const }
+                      : copying
+                      ? { label: "Copying", color: "blue" as const }
                       : noImage && item.qaStatus !== "fail"
                       ? { label: item.spare ? "Spare" : "No image", color: "gray" as const }
                       : item.stage === "final"
@@ -3378,7 +3385,9 @@ export function App() {
                               {TREATMENT_LABEL[item.treatment]} · {item.stage}
                             </span>
                             <p className="text-[14px] font-medium">
-                              {item.hasImage
+                              {copying
+                                ? "Copying the file"
+                                : item.hasImage
                                 ? brokenMedia[item.id]
                                   ? "Image did not load"
                                   : "Loading image"
@@ -3387,7 +3396,9 @@ export function App() {
                                   : "No image yet"}
                             </p>
                             <p className="text-[12px] text-[#B5B2AA]">
-                              {item.hasImage
+                              {copying
+                                ? "Tap Refresh to check."
+                                : item.hasImage
                                 ? brokenMedia[item.id]
                                   ? "Open it to try again."
                                   : "One moment."
@@ -4896,10 +4907,16 @@ export function App() {
                       <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-medium uppercase tracking-[0.08em]">
                         {TREATMENT_LABEL[lightboxCreative.treatment]} · {lightboxCreative.stage}
                       </span>
-                      <p className="text-[15px] font-medium">No image yet</p>
-                      <p className="text-[12px] text-[#B5B2AA]">
-                        Make the image, or wait for it to finish. Then approve.
-                      </p>
+                      {lightboxCreative.stage === "final" ? (
+                        <p className="text-[15px] font-medium">
+                          {isMakingImage(lightboxCreative.productionState) ? "Copying the file" : "No preview available"}
+                        </p>
+                      ) : (
+                        <>
+                          <p className="text-[15px] font-medium">No image yet</p>
+                          <p className="text-[12px] text-[#B5B2AA]">Make the image, or wait for it to finish. Then approve.</p>
+                        </>
+                      )}
                     </div>
                   ) : (
                     <SyntheticAdPreview
@@ -4940,10 +4957,11 @@ export function App() {
 
                   {(() => {
                     const c = lightboxCreative;
-                    const making = c.productionState === "queued" || c.productionState === "generating" || c.productionState === "pixel_processing" || c.productionState === "qa";
-                    const imageLabel = c.productionState === "review_ready" || c.productionState === "completed" ? "Ready" : making ? "Being made" : c.productionState === "failed" ? "Failed. Make it again." : "Not made yet";
+                    const making = isMakingImage(c.productionState);
+                    const ready = c.hasImage !== false && (c.productionState === "review_ready" || c.productionState === "completed");
+                    const imageLabel = ready ? "Ready" : making ? "Being made" : c.productionState === "failed" ? "Failed. Make it again." : "Not made yet";
                     const rows: Array<[string, string, boolean | null]> = [
-                      ["Image", imageLabel, c.productionState === "review_ready" || c.productionState === "completed" ? true : c.productionState === "failed" ? false : null],
+                      ["Image", imageLabel, ready ? true : c.productionState === "failed" ? false : null],
                       ["Checks", c.qaStatus === "pass" ? "Passed" : c.qaStatus === "fail" ? "Failed" : "Not run yet", c.qaStatus === "pass" ? true : c.qaStatus === "fail" ? false : null],
                       ["Text is easy to read", c.apcaLc ? `${c.apcaLc >= 40 ? "Yes" : "No"} (contrast ${Math.round(c.apcaLc)})` : "Not measured", c.apcaLc ? c.apcaLc >= 40 : null],
                       ["Decision", c.approvalState === "approved" ? "Approved" : c.approvalState === "changes_requested" ? "Changes asked" : c.approvalState === "rejected" ? "Rejected" : "Waiting for you", c.approvalState === "approved" ? true : c.approvalState === "changes_requested" || c.approvalState === "rejected" ? false : null],
@@ -5040,7 +5058,7 @@ export function App() {
                   {(() => {
                     const c = lightboxCreative;
                     const hasImage = !isLiveConnected || (Boolean(mediaUrls[c.id]) && !brokenMedia[c.id]);
-                    const making = c.productionState === "queued" || c.productionState === "generating";
+                    const making = isMakingImage(c.productionState);
                     const canFinal = c.stage === "draft" && !hasFinal(c) && canPromoteToFinal(c);
                     // One round. After that, only an image that was made final can be changed: a change after a final.
                     const canRefine = c.stage === "draft" && hasImage && !making && ((c.refinementRound ?? 0) < 1 || hasFinal(c));
@@ -5173,10 +5191,12 @@ export function App() {
                       );
                     }
                     if (isLiveConnected && !hasImage) {
+                      const finalNote = making ? "Copying the draft you chose. Tap Refresh in Studio to check." : "The final uses the draft you chose.";
+                      const draftNote = making ? "The image is being made. It appears here when it is ready." : "Make the image first. Then you can approve it.";
                       return (
                         <>
                           <p className="text-[13px] text-muted-foreground">
-                            {making ? "The image is being made. It appears here when it is ready." : "Make the image first. Then you can approve it."}
+                            {c.stage === "final" ? finalNote : draftNote}
                           </p>
                           {remake}
                         </>

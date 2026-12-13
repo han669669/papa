@@ -4172,15 +4172,46 @@ describe("brand ad rules", () => {
     expect(compose.mock.calls[1]![0]).toHaveProperty("logo_key");
     expect((await read(second)).qaStatus).toBe("fail");
 
+    // A logo setting changed during composition must prevent publication for either treatment.
+    const { draft: logoDraft } = await (await call("/batches", { ...brief, treatment })).json() as CreatedBatch;
+    expect((await render(logoDraft)).status).toBe(202);
+    const remove = vi.fn(async () => {});
+    await processRenderMessage({
+      ...worker, deleteMedia: remove,
+      invokePixels: async (payload) => {
+        if (payload.action === "compose_s3") await patch({ noLogo: true });
+        return worker.invokePixels(payload);
+      },
+    }, jobs.shift()!, { rethrowOnError: true });
+    expect((await read(logoDraft)).failureReason).toContain("logo setting changed");
+    expect((await read(logoDraft)).mediaKey).toBeNull();
+    expect(remove).toHaveBeenCalledWith(compose.mock.calls.at(-1)![0].output_key);
+
+    const { draft: removed } = await (await call("/batches", { ...brief, treatment })).json() as CreatedBatch;
+    expect((await render(removed)).status).toBe(202);
+    const lookup = vi.spyOn(store, "getCreativeWithBatch");
+    remove.mockClear();
+    await processRenderMessage({
+      ...worker, deleteMedia: remove,
+      fetchImageBytes: async () => {
+        lookup.mockResolvedValueOnce(null);
+        return image();
+      },
+    }, jobs.shift()!, { rethrowOnError: true });
+    lookup.mockRestore();
+    expect((await read(removed)).failureReason).toBe("The ad was removed during rendering.");
+    expect(remove).toHaveBeenCalled();
+
     if (treatment === "headline") {
       await patch({ excludedPhrases: ["instant"] });
       const revision = await call("/creatives/" + first.id + "/refine", { subline: "Instant" });
       expect(await revision.json()).toMatchObject({ error: "copy_excluded" });
       expect((await read(first)).refinementRound).toBe(0);
+      worker.falClient.renderFourByFive.mockClear();
       expect((await render(first)).status).toBe(202);
       await patch({ excludedPhrases: ["cold brew"] });
       await processRenderMessage(worker, jobs.shift()!);
-      expect(worker.falClient.renderFourByFive).toHaveBeenCalledTimes(2);
+      expect(worker.falClient.renderFourByFive).not.toHaveBeenCalled();
       expect((await read(first)).failureReason).toContain("excludes");
       expect(await (await render(first)).json()).toMatchObject({ error: "copy_excluded" });
       expect(jobs).toHaveLength(0);

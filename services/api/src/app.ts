@@ -1239,7 +1239,7 @@ export function createApp(config: AppConfig) {
     const creativeId = c.req.param("creativeId");
     if (!UUID_RE.test(creativeId)) return c.json({ error: "invalid_creative_id" }, 400);
     const result = await store!.promoteToFinal(member.orgId, user.sub, creativeId);
-    if (!result.ok && result.reason === COPY_EXCLUDED) return c.json({ error: "copy_excluded", message: COPY_EXCLUDED }, 400);
+    if (!result.ok && result.code === "copy_excluded") return c.json({ error: "copy_excluded", message: COPY_EXCLUDED }, 400);
     if (!result.ok) return c.json({ error: "final_promotion_blocked", message: result.reason }, 409);
     return c.json({ creative: result.finalCreative }, 201);
   });
