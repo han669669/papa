@@ -3,7 +3,7 @@ import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { deriveQaStatus, QaDefectSchema, type QaDefect } from "@papa/domain";
 import { createDataApiDb } from "./db/rls.js";
-import { createFalClient, FalKeyRefusedError, type FalClient } from "./providers/fal.js";
+import { createFalClient, FalContentRefusedError, FalKeyRefusedError, type FalClient } from "./providers/fal.js";
 import { buildDraftPrompt, RENDER_SYSTEM_PROMPT } from "./recipe/house.js";
 import { createAwsKmsVault } from "./security/kms-vault.js";
 import { briefOf, finalIsOfCurrentDraft, PgPapaStore, type PapaStore } from "./store/repository.js";
@@ -326,11 +326,20 @@ export async function processRenderMessage(
     if (deps.deleteMedia) {
       await Promise.all([rawKey, finishedKey, finalKey].map((key) => deps.deleteMedia!(key).catch(() => {})));
     }
-    await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, "Creative render pipeline failed.");
+    const reason =
+      err instanceof FalContentRefusedError
+        ? "The image model's content check refused this brief's words. Nothing was charged. Reword the scene, then make the image again."
+        : "Creative render pipeline failed.";
+    await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, reason);
     // A key that fal.ai refuses is the workspace's to put right. The job is marked failed above; the run does not
     // fail, so no alarm calls the operator for it.
     if (err instanceof FalKeyRefusedError) {
       console.log("fal_key_refused");
+      return;
+    }
+    // A refused brief is the writer's to reword, like a refused key: no alarm for the operator.
+    if (err instanceof FalContentRefusedError) {
+      console.log("fal_content_refused");
       return;
     }
     if (options?.rethrowOnError) {

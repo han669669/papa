@@ -10,7 +10,7 @@ import { createApp, type VerifiedToken } from "./app.js";
 import { withTenantTx, type PapaDb } from "./db/rls.js";
 import { handleMcpMessage } from "./mcp/server.js";
 import { processRenderMessage } from "./render-worker.js";
-import { FalKeyRefusedError } from "./providers/fal.js";
+import { FalContentRefusedError, FalKeyRefusedError } from "./providers/fal.js";
 import { stripCopy } from "./recipe/house.js";
 import { buildSearchDocId, processSearchOutboxForOrg, sanitizeSearchDocument } from "./search-indexer.js";
 import { createTestEnvelopeVault, maskKeyHint } from "./security/kms-vault.js";
@@ -1568,6 +1568,38 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     expect(refusals).toBe(1);
     expect(await store.claimRenderJob(orgA.id, refusedJob.id)).toBe(false);
     expect((await store.listCreatives(orgA.id, createdBatch.batch.id))[0]?.productionState).toBe("failed");
+
+    // A brief that fal.ai's content check refuses also fails the job and not the run, with a reason the writer can act on.
+    const moderatedJob = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id)) as RenderJobRecord;
+    await expect(
+      processRenderMessage(
+        {
+          store,
+          falClient: {
+            async renderFourByFive() {
+              throw new FalContentRefusedError();
+            },
+          },
+          async uploadMedia() {},
+          async readMedia() {
+            return { bytes: new Uint8Array([1]), contentType: "image/png" };
+          },
+          async fetchImageBytes() {
+            return { bytes: new Uint8Array(), contentType: "image/png" };
+          },
+          async invokePixels() {
+            return {};
+          },
+        },
+        { orgId: orgA.id, jobId: moderatedJob.id, creativeId: createdBatch.draft.id },
+        { rethrowOnError: true },
+      ),
+    ).resolves.toBeUndefined();
+    expect((await store.listCreatives(orgA.id, createdBatch.batch.id))[0]?.productionState).toBe("failed");
+    const refusedAudit = (await store.listAuditEvents(orgA.id, 500)).find(
+      (e) => e.action === "creative.render_failed" && (e.metadata as { jobId?: string }).jobId === moderatedJob.id,
+    );
+    expect((refusedAudit?.metadata as { reason?: string }).reason).toContain("content check refused this brief's words");
 
     // Deletion propagates to S3 and search_outbox delete
     const delRefRes = await app.request(

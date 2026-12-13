@@ -72,10 +72,13 @@ const SCENE_LIGHT =
 // D2: food the model draws reads as AI with crumbs, smears or pulled-apart slices.
 const FOOD = "If food shows, it looks like real photographed food: clean cut faces, no crumbs anywhere.";
 const NO_WORDS = "No words, letters or numbers anywhere in the picture except the product's own print.";
-// The logo and the words are set in code after the render, in the top of the picture.
+// The logo and the words are set in code after the render, in the top of the picture. Never say so to the model:
+// Nano Banana 3's content check refused every render whose prompt asked for room for "a logo added later" or "words
+// added later" next to the system prompt's "copy every printed word exactly" (HTTP 422, content_policy_violation,
+// a11-dev, 13-12-2026). Ask only for plain, empty backdrop.
 const ROOM_HEADLINE =
-  "Leave the top band of the picture plain for a logo added later, and leave the upper part of the picture, from 15% to 42% of the height, as plain, even backdrop for words added later. The top of the product and of every object sits below 45% of the height.";
-const ROOM_WILD = "Leave the top band of the picture plain for a logo added later.";
+  "Keep the upper part of the picture, from the top edge down to 42% of the height, as plain, even, empty backdrop. The top of the product and of every object sits below 45% of the height.";
+const ROOM_WILD = "Keep a plain, empty strip of backdrop along the top edge of the picture.";
 
 /**
  * Approved copy is placed by code. It must never reach the image model, even when a brief repeats it.
@@ -171,5 +174,5 @@ export function buildDraftPrompt(input: DraftInput): string {
 export const RENDER_SYSTEM_PROMPT =
   "You make photographs for static 4:5 paid-social product ads. The product in every image is the real product from the reference photo: " +
   "copy its shape, proportions, materials, colours and every printed word exactly, and never invent, move or respell any text on it. " +
-  "Add no other text, letters, numbers, logos or watermarks anywhere in the picture. " +
+  "Add no other text, letters or numbers anywhere in the picture. " +
   "The picture must look like a real camera photograph, never a 3D render or an illustration.";
