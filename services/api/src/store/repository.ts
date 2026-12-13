@@ -2,7 +2,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { and, asc, desc, eq, gt, ilike, inArray, isNull, isNotNull, gte, lt, or, sql } from "drizzle-orm";
 import {
+  canEditWorkspaceEntities,
   canPromoteToFinal,
+  CreateInviteInputSchema,
   deriveQaStatus,
   OUTPUT_TARGETS,
   type AddBrandFactInput,
@@ -272,6 +274,22 @@ export interface MembershipRecord {
   email: string;
   role: OrgRole;
   status: string;
+}
+
+export interface ReviewMailTeam {
+  workspaceName: string;
+  recipients: string[];
+}
+
+/** Use the same address rules as invites. A person with two memberships gets one copy. */
+function reviewMailTeam(workspaceName: string, members: Array<{ role: string; email: string }>): ReviewMailTeam {
+  const recipients = new Set<string>();
+  for (const member of members) {
+    if (!canEditWorkspaceEntities(member.role as OrgRole)) continue;
+    const email = CreateInviteInputSchema.shape.email.safeParse(member.email);
+    if (email.success) recipients.add(email.data);
+  }
+  return { workspaceName, recipients: [...recipients] };
 }
 
 export interface InviteRecord {
@@ -1178,6 +1196,8 @@ export interface PapaStore {
   failRenderJob(orgId: string, jobId: string, creativeId: string, reason: string): Promise<void>;
 
   listMembers(orgId: string): Promise<MembershipRecord[]>;
+  /** Look up the active team at delivery time, after a client decision commits. */
+  getReviewMailTeam(orgId: string): Promise<ReviewMailTeam | null>;
   /** Refuses with "last_owner" when the change would leave the workspace with no Owner. */
   setMemberRole(orgId: string, actorSub: string, targetSub: string, role: AssignableRole): Promise<MemberChange>;
   removeMember(orgId: string, actorSub: string, targetSub: string): Promise<MemberChange>;
@@ -2367,6 +2387,12 @@ export class MemoryPapaStore implements PapaStore {
 
   async listMembers(orgId: string): Promise<MembershipRecord[]> {
     return this.memberships.filter((m) => m.orgId === orgId && m.status === "active").map((m) => ({ ...m }));
+  }
+
+  async getReviewMailTeam(orgId: string): Promise<ReviewMailTeam | null> {
+    const org = this.orgs.get(orgId);
+    if (!org || this.closedOrgs.has(orgId)) return null;
+    return reviewMailTeam(org.name, await this.listMembers(orgId));
   }
 
   private isLastOwner(orgId: string, target: MembershipRecord): boolean {
@@ -5233,6 +5259,18 @@ export class PgPapaStore implements PapaStore {
         .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.status, "active")))
         .orderBy(orgMemberships.createdAt);
       return rows.map((r) => ({ orgId: r.orgId, userSub: r.userSub, email: r.email, role: r.role as OrgRole, status: r.status }));
+    });
+  }
+
+  async getReviewMailTeam(orgId: string): Promise<ReviewMailTeam | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const rows = await tx
+        .select({ workspaceName: organisations.name, email: orgMemberships.email, role: orgMemberships.role })
+        .from(orgMemberships)
+        .innerJoin(organisations, eq(organisations.id, orgMemberships.orgId))
+        .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.status, "active"), eq(organisations.status, "active")))
+        .orderBy(orgMemberships.createdAt);
+      return rows[0] ? reviewMailTeam(rows[0].workspaceName, rows) : null;
     });
   }
 

@@ -4,6 +4,7 @@ import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
 import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { handle } from "hono/aws-lambda";
+import { createReviewQueue, reviewMailEvent, reviewMailFailure, sendReviewMail } from "./review-mail.js";
 import { createApp } from "./app.js";
 import { isRemovalEvent, removeExpiredDeletedItems, removeExpiredOrgs } from "./org-removal.js";
 import { createCognitoMfaChecker, createCognitoMfaRecovery } from "./auth/mfa.js";
@@ -16,7 +17,7 @@ import { createSecretReader } from "./billing/secrets.js";
 import { createStripeDisputeReader, createStripeSubscriptionLister, createStripeSubscriptionReader, createStripeTrialEnder } from "./billing/stripe.js";
 import { checkPlans, isPlanCheckEvent } from "./billing/plan-check.js";
 import { createCognitoUnconfirmedAccounts, isUnconfirmedRemovalEvent, removeUnconfirmedAccounts } from "./auth/unconfirmed.js";
-import { createSesFirstDraftsMailer, createSesInviteMailer, createSesMfaMailer, createSesPlanMailer, createSesReadOnlyMailer } from "./providers/mail.js";
+import { createSesFirstDraftsMailer, createSesInviteMailer, createSesMfaMailer, createSesPlanMailer, createSesReadOnlyMailer, createSesReviewMailer } from "./providers/mail.js";
 import { isTrialMailEvent, sendFirstDraftsMails } from "./billing/trial-mail.js";
 import { isReadOnlyKeepEvent, keepReadOnlyWorkspaces } from "./billing/keep.js";
 import { isPlanMailEvent, owePlanDateMails, sendPlanMails } from "./billing/plan-mail.js";
@@ -71,7 +72,14 @@ const planMails =
         sendPlanMails({ store, send: createSesPlanMailer({ region, fromAddress: mailFromAddress, configurationSet: mailConfigurationSet }), webAppUrl, budgetMs })
     : undefined;
 
+const reviewMailer =
+  mailFromAddress && mailConfigurationSet && webAppUrl
+    ? createSesReviewMailer({ region, fromAddress: mailFromAddress, configurationSet: mailConfigurationSet })
+    : undefined;
+const functionName = process.env.AWS_LAMBDA_FUNCTION_NAME;
+
 const config: Parameters<typeof createApp>[0] = {
+  enqueueReviewMail: reviewMailer && functionName ? createReviewQueue(region, functionName) : undefined,
   stage: process.env.PAPA_STAGE ?? "dev",
   region,
   cognitoIssuer: process.env.COGNITO_ISSUER,
@@ -246,6 +254,15 @@ const app = createApp(config);
 const http = handle(app);
 
 export const handler: typeof http = async (event, context) => {
+  const review = reviewMailEvent(event);
+  if (review) {
+    if (store && reviewMailer && webAppUrl) {
+      await sendReviewMail(review, store, reviewMailer, webAppUrl, () => context?.getRemainingTimeInMillis() ?? 0);
+    } else {
+      reviewMailFailure("unconfigured");
+    }
+    return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
+  }
   if (isPlanMailEvent(event)) {
     if (!planMails) throw new Error("No database or no mail is set for the emails about a plan.");
     // First the emails by date that are owed by now, then all that are owed go out.
