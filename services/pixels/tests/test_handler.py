@@ -64,6 +64,33 @@ class TestPixelsHandler(unittest.TestCase):
                 Image.new("RGB", (1000, 1000)).save(src)
                 handler.house_finish(src, one)
 
+    def test_idea_copy_style(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src, dst = (os.path.join(td, n) for n in ("src.png", "dst.png"))
+            Image.new("RGB", (1024, 1280), (240, 236, 228)).save(src)
+            for style, head, sub in [("auto", "upper", "asis"), ("as_typed", "asis", "asis"), ("upper", "upper", "upper")]:
+                with self.subTest(style=style), mock.patch.object(handler, "_run_tool", wraps=handler._run_tool) as run:
+                    result = handler.house_compose(src, dst, "Lunch, sorted.", "Oats and dates.",
+                                                  headline_case=style, subline_case=style,
+                                                  accent_word="lunch,", accent_colour="#902010")
+                    self.assertTrue(result["copy_exact"])
+                    args = run.call_args.args[1]
+                    self.assertEqual(args[args.index("--case") + 1], head)
+                    self.assertEqual(args[args.index("--sub-case") + 1], sub)
+                    with Image.open(dst) as out:
+                        self.assertTrue(np.any(np.all(np.asarray(out.convert("RGB")) == (144, 32, 16), axis=2)))
+            for word, accent in [("Café", "Cafe\u0301"), ("Cafe\u0301", "Café")]:
+                with self.subTest(word=word), mock.patch.object(handler, "_run_tool", wraps=handler._run_tool) as run:
+                    result = handler.house_compose(src, dst, f"{word} time", accent_word=accent, accent_colour="#902010")
+                    self.assertTrue(result["copy_exact"])
+                    self.assertIn(f"--accent={word.upper()}", run.call_args.args[1])
+            for invalid in ({"accent_word": "Lunch,"}, {"accent_word": "Lunch,", "accent_colour": "red"},
+                            {"headline_case": "lower"}, {"subline_case": "asis"},
+                            {"accent_word": "Lunch", "accent_colour": "#902010"},
+                            {"accent_word": "Lunch, sorted.", "accent_colour": "#902010"}):
+                with self.subTest(invalid=invalid), self.assertRaises(handler.Refused):
+                    handler.house_compose(src, dst, "Lunch, sorted.", **invalid)
+
     def test_house_compose_sets_logo_and_words_or_reports_why_not(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             src, dst, logo = (os.path.join(td, n) for n in ("src.png", "dst.png", "logo.jpg"))

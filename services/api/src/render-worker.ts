@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
-import { deriveQaStatus, QaDefectSchema, type QaDefect } from "@papa/domain";
+import { ACCENT_COLOUR_MISSING, copyForReview, deriveQaStatus, matchingAccentWord, QaDefectSchema, type QaDefect } from "@papa/domain";
 import { createDataApiDb } from "./db/rls.js";
 import { createFalClient, FalContentRefusedError, FalKeyRefusedError, type FalClient } from "./providers/fal.js";
 import { buildDraftPrompt, RENDER_SYSTEM_PROMPT } from "./recipe/house.js";
@@ -196,12 +196,20 @@ export async function processRenderMessage(
     const isHeadline = record.creative.treatment === "headline";
     // The ad's own revised scene and words, from its refinement round, come before the brief.
     const brief = briefOf(record.creative, record.batch);
+    const { ideaHeadlineCase, ideaSublineCase, ideaAccentWord, ideaAccentColour } = record.creative;
+    const words = copyForReview(brief, ideaHeadlineCase, ideaSublineCase);
+    // A refinement can remove the accented word. Never colour a replacement by position.
+    const accent = ideaAccentWord && matchingAccentWord(words.headline, ideaAccentWord);
     if (isHeadline) {
+      if (accent && !ideaAccentColour) {
+        await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, ACCENT_COLOUR_MISSING);
+        return;
+      }
       // Ask before the paid call: a headline the font cannot draw or fit would waste the scene.
       const copy = await deps.invokePixels({
         action: "check_copy",
-        headline: brief.headline,
-        ...(brief.subline ? { subline: brief.subline } : {}),
+        headline: words.headline,
+        ...(words.subline ? { subline: words.subline } : {}),
       });
       if (copy.placeable !== true) {
         await deps.store.failRenderJob(
@@ -263,7 +271,11 @@ export async function processRenderMessage(
       action: "compose_s3",
       key: finishedKey,
       output_key: finalKey,
-      ...(isHeadline ? { headline: brief.headline, subline: brief.subline || undefined } : {}),
+      ...(isHeadline ? {
+        headline: brief.headline, subline: brief.subline || undefined,
+        headline_case: ideaHeadlineCase ?? "auto", subline_case: ideaSublineCase ?? "auto",
+        ...(accent ? { accent_word: ideaAccentWord, accent_colour: ideaAccentColour } : {}),
+      } : {}),
       ...(fontFamily ? { font_family: fontFamily } : {}),
       ...(logoRef?.mediaKey ? { logo_key: logoRef.mediaKey } : {}),
     });

@@ -1,4 +1,4 @@
-import type { ApprovalState, CampaignStatus, ChangeCategory, ChangePoint, ChangeRequestStatus, Look, ProductionState, QaStatus, RejectKind, TargetMarket, Treatment } from "@papa/domain";
+import type { ApprovalState, BriefIdea, CampaignStatus, ChangeCategory, ChangePoint, ChangeRequestStatus, CopyCase, Look, ProductionState, QaStatus, RejectKind, TargetMarket, Treatment, UpdateBrandInput } from "@papa/domain";
 import type { BrandRoom, BriefRoom, ChangePreview, HousePlan, PlanState, PlanTarget } from "./plan-summary.js";
 
 /** What a refinement round leaves on an ad, and for a final, the draft and the round it was made from. */
@@ -16,6 +16,10 @@ export interface RefinedCreative {
   ideaScene?: string | null;
   ideaHeadline?: string | null;
   ideaSubline?: string | null;
+  ideaHeadlineCase?: CopyCase;
+  ideaSublineCase?: CopyCase;
+  ideaAccentWord?: string | null;
+  ideaAccentColour?: string | null;
   /** The image's key. None: the draft has no image yet (a spare, or one not rendered). */
   mediaKey?: string | null;
 }
@@ -534,15 +538,15 @@ export class PapaApiClient {
   }
 
   listBrands(orgId: string) {
-    return this.request<{ brands: Array<{ id: string; name: string; slug: string; fontFamily?: string | null; pausedAt?: string | null }> }>(
+    return this.request<{ brands: Array<{ id: string; name: string; slug: string; fontFamily?: string | null; accentColour?: string | null; pausedAt?: string | null }> }>(
       `/v1/orgs/${orgId}/brands`,
     );
   }
 
-  updateBrandFont(orgId: string, brandId: string, fontFamily: string | null) {
-    return this.request<{ brand: { id: string; name: string; slug: string; fontFamily: string | null } }>(
+  updateBrand(orgId: string, brandId: string, input: UpdateBrandInput) {
+    return this.request<{ brand: { id: string; name: string; slug: string; fontFamily: string | null; accentColour: string | null } }>(
       `/v1/orgs/${orgId}/brands/${brandId}`,
-      { method: "PATCH", body: JSON.stringify({ fontFamily }) },
+      { method: "PATCH", body: JSON.stringify(input) },
     );
   }
 
@@ -645,6 +649,7 @@ export class PapaApiClient {
       treatment: Treatment;
       title: string;
       headline?: string;
+      ideas?: BriefIdea[];
       prompt: string;
       look?: Look;
       campaignId?: string;

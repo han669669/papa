@@ -1,3 +1,4 @@
+import type { CopyCase } from "@papa/domain";
 import { boolean, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 export const organisations = pgTable("organisations", {
@@ -52,6 +53,7 @@ export const brands = pgTable("brands", {
   name: text("name").notNull(),
   slug: text("slug").notNull(),
   fontFamily: text("font_family"),
+  accentColour: text("accent_colour"),
   status: text("status").notNull().default("active"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   // Set while the row is deleted and kept for 30 days: see 0017_item_recovery.sql.
@@ -225,6 +227,10 @@ export const creatives = pgTable("creatives", {
   ideaScene: text("idea_scene"),
   ideaHeadline: text("idea_headline"),
   ideaSubline: text("idea_subline"),
+  ideaHeadlineCase: text("idea_headline_case").$type<CopyCase>().notNull().default("auto"),
+  ideaSublineCase: text("idea_subline_case").$type<CopyCase>().notNull().default("auto"),
+  ideaAccentWord: text("idea_accent_word"),
+  ideaAccentColour: text("idea_accent_colour"),
   ideaLook: text("idea_look"),
   // On a final only: the draft it was made from, and that draft's refinement round at that moment.
   sourceDraftId: uuid("source_draft_id"),

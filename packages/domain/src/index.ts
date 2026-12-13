@@ -68,16 +68,23 @@ export const FontFamilySchema = z
   .min(2)
   .max(60);
 
+export const AccentColourSchema = z.string().trim().regex(/^#[0-9a-fA-F]{6}$/, "Use a hex colour such as #AF3100.");
+export const ACCENT_COLOUR_MISSING = "Save an accent colour in Brands or leave the accent word empty.";
+
 export const CreateBrandInputSchema = z.object({
   name: z.string().trim().min(2).max(120),
   slug: SlugSchema,
   fontFamily: FontFamilySchema.optional(),
+  accentColour: AccentColourSchema.optional(),
 });
 export type CreateBrandInput = z.infer<typeof CreateBrandInputSchema>;
 
-/** null clears the font: the ads use the house font again. */
+/** An omitted field stays as it is. null clears it. */
 export const UpdateBrandInputSchema = z.object({
-  fontFamily: FontFamilySchema.nullable(),
+  fontFamily: FontFamilySchema.nullish(),
+  accentColour: AccentColourSchema.nullish(),
+}).refine((v) => v.fontFamily !== undefined || v.accentColour !== undefined, {
+  message: "Give a font or an accent colour to change.",
 });
 export type UpdateBrandInput = z.infer<typeof UpdateBrandInputSchema>;
 
@@ -224,6 +231,29 @@ export const DRAFT_COUNTS = [2, 6, 10] as const;
 export const DRAFTS_PER_IDEA = 2;
 export const IDEA_COUNTS = DRAFT_COUNTS.map((n) => n / DRAFTS_PER_IDEA);
 
+export const CopyCaseSchema = z.enum(["auto", "upper", "as_typed"]);
+export type CopyCase = z.infer<typeof CopyCaseSchema>;
+
+/** The words to review and check for fit. Keep the original spelling for edits. */
+export function copyForReview(
+  words: { headline?: string | null; subline?: string | null },
+  headlineCase: CopyCase = "auto",
+  sublineCase: CopyCase = "auto",
+) {
+  const headline = words.headline ?? "";
+  const subline = words.subline ?? "";
+  return {
+    headline: headlineCase === "as_typed" ? headline : headline.toUpperCase(),
+    subline: sublineCase === "upper" ? subline.toUpperCase() : subline,
+  };
+}
+
+/** headline.py matches a whole word, including punctuation, on either side of a line break. */
+export function matchingAccentWord(headline: string, word: string): string | undefined {
+  const target = word.normalize("NFC").toUpperCase();
+  return headline.normalize("NFC").split(/[\s|]+/).find((token) => token.toUpperCase() === target);
+}
+
 /**
  * One idea of a brief: its own scene and look, and for an ad with a headline, its own words. A person or their AI
  * writes it. The text is untrusted, as the brief is.
@@ -232,6 +262,9 @@ export const BriefIdeaSchema = z.object({
   scene: z.string().trim().min(10).max(2000),
   headline: RevisedHeadlineSchema.optional(),
   subline: placeableCopy(200).optional(),
+  headlineCase: CopyCaseSchema.optional(),
+  sublineCase: CopyCaseSchema.optional(),
+  accentWord: placeableCopy(120).refine((word) => /^[^\s|]+$/.test(word), "Give one headline word.").optional(),
   /** This idea's own look. With none, the brief's look is used. */
   look: LookSchema.optional(),
 });
@@ -263,6 +296,15 @@ export const CreateBatchInputSchema = z
         message: "HEADLINE batches require non-empty headline copy (at least 2 characters).",
       });
     }
+    val.ideas?.forEach((idea, index) => {
+      if (idea.accentWord && (val.treatment !== "headline" || !matchingAccentWord(idea.headline ?? val.headline ?? "", idea.accentWord))) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["ideas", index, "accentWord"],
+          message: "Choose one word from this headline, including its punctuation.",
+        });
+      }
+    });
     if (val.ideas && !IDEA_COUNTS.includes(val.ideas.length)) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["ideas"], message: "Give 1, 3 or 5 ideas." });
     }

@@ -1,5 +1,6 @@
 // Production steps that the web routes and the MCP tools both run. One place, so the two cannot drift.
 import { randomUUID } from "node:crypto";
+import { copyForReview } from "@papa/domain";
 import type { CreateBatchInput, CreateExportInput, CreateVisualReferenceInput, ImportVisualReferenceInput, RefineCreativeInput } from "@papa/domain";
 import type { ExportStorage } from "../app.js";
 import { BriefLimitError, briefLimitMessage } from "../billing/limits.js";
@@ -37,8 +38,8 @@ type Result<T> = ({ ok: true } & T) | Failure;
 const UPLOAD_SECONDS = 300;
 
 /**
- * "ok" when every headline and subline a brief can place fits the font: the brief's own, and each idea's
- * with the brief's words where the idea has none. An ad with no headline (wild) places no words, so nothing is checked.
+ * Check each distinct pair in its final case, with the brief's words where the idea has none.
+ * An ad with no headline (wild) places no words, so nothing is checked.
  * "unavailable" when the check itself could not run.
  */
 export async function briefCopyIsPlaceable(
@@ -47,10 +48,12 @@ export async function briefCopyIsPlaceable(
 ): Promise<"ok" | "not_placeable" | "unavailable"> {
   if (input.treatment !== "headline") return "ok";
   const pairs = new Map<string, [string, string | undefined]>();
-  for (const words of [input, ...(input.ideas ?? [])]) {
-    const headline = words.headline ?? input.headline;
-    const subline = words.subline ?? input.subline;
-    if (headline) pairs.set(`${headline}\n${subline ?? ""}`, [headline, subline]);
+  for (const idea of input.ideas ?? [undefined]) {
+    const { headline, subline } = copyForReview(
+      { headline: idea?.headline ?? input.headline, subline: idea?.subline ?? input.subline },
+      idea?.headlineCase, idea?.sublineCase,
+    );
+    if (headline) pairs.set(`${headline}\n${subline}`, [headline, subline || undefined]);
   }
   try {
     const answers = await Promise.all([...pairs.values()].map(([headline, subline]) => check(headline, subline)));
@@ -135,9 +138,9 @@ export async function refineCreative(
   }
   // Ask before the round is used: words the font cannot draw or fit would waste it.
   if (deps.invokePixels && (input.headline !== undefined || input.subline !== undefined)) {
-    const words = briefOf(
-      { ...target.creative, ...refinedWords(input) },
-      target.batch,
+    const words = copyForReview(
+      briefOf({ ...target.creative, ...refinedWords(input) }, target.batch),
+      target.creative.ideaHeadlineCase, target.creative.ideaSublineCase,
     );
     if (words.headline) {
       let copy: Record<string, unknown>;

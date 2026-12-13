@@ -431,7 +431,7 @@ def brand_fonts(family: str | None, headline: str, subline: str | None) -> tuple
                 return path if _file_draws(path, text) else None
         return None
 
-    head = first(HEAD_WEIGHTS, headline + headline.upper())  # the house style sets the headline in capitals
+    head = first(HEAD_WEIGHTS, headline)
     sub = first(SUB_WEIGHTS, subline) if head and subline else head
     if head and sub:
         return head, sub, None
@@ -524,6 +524,14 @@ def side_columns(tops: list[float]) -> list[tuple[str, float, float, float, floa
     return sorted(found, key=lambda c: c[1] - c[2])
 
 
+def _copy_case(value: str, default: str) -> str:
+    if value not in ("auto", "upper", "as_typed"):
+        raise Refused("Choose auto, upper or as_typed.")
+    if value == "auto":
+        return default
+    return "upper" if value == "upper" else "asis"
+
+
 def house_compose(
     src_path: str,
     dst_path: str,
@@ -531,6 +539,11 @@ def house_compose(
     subline: str | None = None,
     logo_path: str | None = None,
     font_family: str | None = None,
+    *,
+    headline_case: str = "auto",
+    subline_case: str = "auto",
+    accent_word: str | None = None,
+    accent_colour: str | None = None,
 ) -> dict[str, Any]:
     """Sets the logo and the approved words with tools/headline.py. Its refusals become QA defects, never a silent pass."""
     width, height = verify_four_by_five(src_path)
@@ -544,15 +557,35 @@ def house_compose(
         png = os.path.join(td, "logo.png")
         logo_args = ["--logo", png, "--logo-width", str(_logo_png(logo_path, png, width, height)), "--logo-top", str(LOGO_TOP)]
 
+    head_case = _copy_case(headline_case, "upper")
+    sub_case = _copy_case(subline_case, "asis")
+    if accent_word is not None:
+        if not isinstance(accent_word, str) or not re.fullmatch(r"[^\s|]+", accent_word) or not headline:
+            raise Refused("Choose one headline word.")
+        if not isinstance(accent_colour, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", accent_colour):
+            raise Refused("An accent word needs a six-digit brand colour.")
     if headline:
-        head_font, sub_font, font_note = brand_fonts(font_family, headline, subline)
+        placed_head = headline.upper() if head_case == "upper" else headline
+        placed_sub = subline.upper() if subline and sub_case == "upper" else subline
+        head_font, sub_font, font_note = brand_fonts(font_family, placed_head, placed_sub)
         if font_note:
             result["defects"].append(font_note)
         base = ["--in", src_path, "--out", dst_path, "--font", head_font, "--sub-font", sub_font,
-                "--cache", os.path.join(td, "fonts"), "--headline", headline, "--wght", "800", "--sub-wght", "600",
-                "--case", "upper", "--leading", "1.0", "--min-head", str(MIN_HEAD)]
+                "--cache", os.path.join(td, "fonts"), f"--headline={headline}", "--wght", "800", "--sub-wght", "600",
+                "--case", head_case, "--sub-case", sub_case, "--leading", "1.0" if head_case == "upper" else "1.05",
+                "--min-head", str(MIN_HEAD)]
         if subline:
-            base += ["--subline", subline]
+            base.append(f"--subline={subline}")
+        if accent_word and accent_colour:
+            # Pass the spelling that will be drawn, including punctuation. A leading dash is part of the word.
+            target = unicodedata.normalize("NFC", accent_word).upper()
+            matches = [
+                word for word in placed_head.replace("|", " ").split()
+                if unicodedata.normalize("NFC", word).upper() == target
+            ]
+            if not matches:
+                raise Refused("Choose a word in the headline, including its punctuation.")
+            base += [f"--accent={matches[0]}", "--accent-color", accent_colour]
         # The house band first: the words centred under the logo, above the highest object.
         band = ["--align", "center"]
         top = object_top(src_path)
@@ -839,7 +872,11 @@ def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any
                     logo_path = os.path.join(td, "logo.img")
                     _safe_s3_download(s3, bucket, logo_key, logo_path)
                 dst = os.path.join(td, "dst.png")
-                res = house_compose(src, dst, event.get("headline"), event.get("subline"), logo_path, event.get("font_family"))
+                res = house_compose(
+                    src, dst, event.get("headline"), event.get("subline"), logo_path, event.get("font_family"),
+                    headline_case=event.get("headline_case", "auto"), subline_case=event.get("subline_case", "auto"),
+                    accent_word=event.get("accent_word"), accent_colour=event.get("accent_colour"),
+                )
                 s3.upload_file(dst, bucket, out_key, ExtraArgs={"ContentType": "image/png"})
                 return {**res, "key": key, "output_key": out_key}
 

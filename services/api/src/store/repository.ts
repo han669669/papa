@@ -8,6 +8,7 @@ import {
   type ApprovalState,
   type CreateAgentGrantInput,
   type CreateBatchInput,
+  type CopyCase,
   plannedDrafts,
   type PlannedDraft,
   type CreateCampaignInput,
@@ -296,6 +297,7 @@ export interface BrandRecord {
   slug: string;
   /** A Google Fonts family for the words on the ads; null uses the house font. */
   fontFamily: string | null;
+  accentColour: string | null;
   status: string;
   createdAt: string;
   /** Set while the brand is paused: kept whole, nothing new is made in it, and it does not count against the plan. */
@@ -428,6 +430,10 @@ export interface CreativeRecord {
   ideaScene: string | null;
   ideaHeadline: string | null;
   ideaSubline: string | null;
+  ideaHeadlineCase: CopyCase;
+  ideaSublineCase: CopyCase;
+  ideaAccentWord: string | null;
+  ideaAccentColour: string | null;
   /** A Look. Kept as text, as the database holds it. */
   ideaLook: string | null;
   /** On a final only: the draft it was made from, and that draft's refinement round at that moment. */
@@ -513,7 +519,12 @@ export function briefOf(
   };
 }
 
-const NOT_REFINED = { refinedScene: null, refinedHeadline: null, refinedSubline: null, refinementRound: 0, previousMediaKey: null, draftNumber: null, ideaIndex: null, ideaScene: null, ideaHeadline: null, ideaSubline: null, ideaLook: null, sourceDraftId: null, sourceRound: null, sourceMediaKey: null };
+const NOT_REFINED = {
+  refinedScene: null, refinedHeadline: null, refinedSubline: null, refinementRound: 0, previousMediaKey: null,
+  draftNumber: null, ideaIndex: null, ideaScene: null, ideaHeadline: null, ideaSubline: null, ideaLook: null,
+  ideaHeadlineCase: "auto", ideaSublineCase: "auto", ideaAccentWord: null, ideaAccentColour: null,
+  sourceDraftId: null, sourceRound: null, sourceMediaKey: null,
+} as const;
 
 const RENDER_STUCK_AFTER_MS = 15 * 60 * 1000;
 
@@ -659,6 +670,7 @@ function brandOut(row: typeof brands.$inferSelect): BrandRecord {
     name: row.name,
     slug: row.slug,
     fontFamily: row.fontFamily,
+    accentColour: row.accentColour,
     status: row.status,
     createdAt: row.createdAt.toISOString(),
     pausedAt: row.pausedAt ? row.pausedAt.toISOString() : null,
@@ -905,13 +917,17 @@ function refineRefusal(
 }
 
 /** What a new draft keeps of its place in the brief: its number, and its idea with that idea's scene and words. */
-function ideaFields(planned: PlannedDraft) {
+function ideaFields(planned: PlannedDraft, accentColour: string | null) {
   return {
     draftNumber: planned.draftNumber,
     ideaIndex: planned.ideaIndex,
     ideaScene: planned.idea?.scene ?? null,
     ideaHeadline: planned.idea?.headline ?? null,
     ideaSubline: planned.idea?.subline ?? null,
+    ideaHeadlineCase: planned.idea?.headlineCase ?? "auto",
+    ideaSublineCase: planned.idea?.sublineCase ?? "auto",
+    ideaAccentWord: planned.idea?.accentWord ?? null,
+    ideaAccentColour: planned.idea?.accentWord ? accentColour : null,
     ideaLook: planned.idea?.look ?? null,
   };
 }
@@ -1059,7 +1075,7 @@ export interface PapaStore {
     orgId: string,
     actorSub: string,
     input: CreateBatchInput,
-  ): Promise<CreatedBatch | null | "campaign_not_found">;
+  ): Promise<CreatedBatch | null | "campaign_not_found" | "accent_colour_missing">;
   listCreatives(orgId: string, batchId?: string): Promise<CreativeRecord[]>;
   recordQaResult(
     orgId: string,
@@ -1701,6 +1717,7 @@ export class MemoryPapaStore implements PapaStore {
       name: input.name,
       slug: input.slug,
       fontFamily: input.fontFamily ?? null,
+      accentColour: input.accentColour ?? null,
       status: "active",
       createdAt: new Date().toISOString(),
       pausedAt: null,
@@ -1714,8 +1731,9 @@ export class MemoryPapaStore implements PapaStore {
   async updateBrand(orgId: string, actorSub: string, brandId: string, input: UpdateBrandInput): Promise<BrandRecord | null> {
     const rec = this.brands.find((b) => b.orgId === orgId && b.id === brandId);
     if (!rec) return null;
-    rec.fontFamily = input.fontFamily;
-    this.logAudit(orgId, "brand.update", "brand", rec.id, "ok", { actorSub, fontFamily: rec.fontFamily });
+    if (input.fontFamily !== undefined) rec.fontFamily = input.fontFamily;
+    if (input.accentColour !== undefined) rec.accentColour = input.accentColour;
+    this.logAudit(orgId, "brand.update", "brand", rec.id, "ok", { actorSub, fontFamily: rec.fontFamily, accentColour: rec.accentColour });
     return rec;
   }
 
@@ -1914,11 +1932,13 @@ export class MemoryPapaStore implements PapaStore {
     orgId: string,
     actorSub: string,
     input: CreateBatchInput,
-  ): Promise<CreatedBatch | null | "campaign_not_found"> {
+  ): Promise<CreatedBatch | null | "campaign_not_found" | "accent_colour_missing"> {
     const product = this.products.find(
       (p) => p.orgId === orgId && p.id === input.productId && p.brandId === input.brandId,
     );
     if (!product) return null;
+    const accentColour = this.brands.find((b) => b.orgId === orgId && b.id === input.brandId)?.accentColour ?? null;
+    if (!accentColour && input.ideas?.some((idea) => idea.accentWord)) return "accent_colour_missing";
     if (
       input.campaignId &&
       !this.campaignsList.some(
@@ -1978,7 +1998,7 @@ export class MemoryPapaStore implements PapaStore {
       qaStatus: "pending",
       qaDefects: [],
       ...NOT_REFINED,
-      ...ideaFields(planned),
+      ...ideaFields(planned, accentColour),
       createdAt: now,
       updatedAt: now,
     }));
@@ -3871,7 +3891,7 @@ export class PgPapaStore implements PapaStore {
       if (room.limit !== null && room.used >= room.limit) throw new BrandLimitError(room.limit);
       const [row] = await tx
         .insert(brands)
-        .values({ orgId, name: input.name, slug: input.slug, fontFamily: input.fontFamily ?? null })
+        .values({ orgId, name: input.name, slug: input.slug, fontFamily: input.fontFamily ?? null, accentColour: input.accentColour ?? null })
         .returning();
       await tx.insert(searchOutbox).values({
         orgId,
@@ -3894,9 +3914,12 @@ export class PgPapaStore implements PapaStore {
 
   async updateBrand(orgId: string, actorSub: string, brandId: string, input: UpdateBrandInput): Promise<BrandRecord | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
+      const patch: UpdateBrandInput = {};
+      if (input.fontFamily !== undefined) patch.fontFamily = input.fontFamily;
+      if (input.accentColour !== undefined) patch.accentColour = input.accentColour;
       const [row] = await tx
         .update(brands)
-        .set({ fontFamily: input.fontFamily })
+        .set(patch)
         .where(and(eq(brands.orgId, orgId), eq(brands.id, brandId)))
         .returning();
       if (!row) return null;
@@ -3906,7 +3929,7 @@ export class PgPapaStore implements PapaStore {
         targetType: "brand",
         targetId: row.id,
         outcome: "ok",
-        metadata: { actorSub, fontFamily: row.fontFamily },
+        metadata: { actorSub, fontFamily: row.fontFamily, accentColour: row.accentColour },
       });
       return brandOut(row);
     });
@@ -4365,11 +4388,12 @@ export class PgPapaStore implements PapaStore {
     orgId: string,
     actorSub: string,
     input: CreateBatchInput,
-  ): Promise<CreatedBatch | null | "campaign_not_found"> {
+  ): Promise<CreatedBatch | null | "campaign_not_found" | "accent_colour_missing"> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const prod = await tx
-        .select({ id: brandProducts.id })
+        .select({ accentColour: brands.accentColour })
         .from(brandProducts)
+        .innerJoin(brands, and(eq(brands.id, brandProducts.brandId), eq(brands.orgId, brandProducts.orgId)))
         .where(
           and(
             eq(brandProducts.orgId, orgId),
@@ -4379,7 +4403,9 @@ export class PgPapaStore implements PapaStore {
         )
         .limit(1)
         .for("share");
-      if (prod.length === 0) return null;
+      if (!prod[0]) return null;
+      const { accentColour } = prod[0];
+      if (!accentColour && input.ideas?.some((idea) => idea.accentWord)) return "accent_colour_missing";
 
       if (input.campaignId) {
         // FOR SHARE: the campaign cannot be archived between this check and the insert.
@@ -4450,7 +4476,7 @@ export class PgPapaStore implements PapaStore {
             approvalState: "pending",
             qaStatus: "pending",
             qaDefects: [],
-            ...ideaFields(planned),
+            ...ideaFields(planned, accentColour),
           })),
         )
         .returning();
