@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { and, asc, desc, eq, gt, ilike, inArray, isNull, isNotNull, gte, lt, or, sql } from "drizzle-orm";
 import {
@@ -352,6 +353,23 @@ export const AUDIT_KEEP_MONTHS = 12;
 /** One daily clean-up removes at most 500 entries a transaction, 40 times; the rest waits for the next day. */
 const AUDIT_PRUNE_BATCH = 500;
 const AUDIT_PRUNE_ROUNDS = 40;
+
+// One tool call can write several events through different services. Keep its verified
+// identity scoped to this request, never on the shared store or in tool arguments.
+const mcpActor = new AsyncLocalStorage<{ actorSub: string; aiAppName: string }>();
+
+export function withMcpActor<T>(actorSub: string, aiAppName: string, run: () => Promise<T>): Promise<T> {
+  return mcpActor.run({ actorSub, aiAppName }, run);
+}
+
+function auditMetadata(metadata: Record<string, unknown> = {}) {
+  const actor = mcpActor.getStore();
+  return actor ? { ...metadata, ...actor } : metadata;
+}
+
+async function insertAudit(tx: Tx, event: typeof auditEvents.$inferInsert) {
+  await tx.insert(auditEvents).values({ ...event, metadata: auditMetadata(event.metadata) });
+}
 
 export interface AuditEventRecord {
   id: string;
@@ -876,7 +894,7 @@ async function insertChangeRequests(
       actor,
     })),
   );
-  await tx.insert(auditEvents).values({
+  await insertAudit(tx, {
     orgId: creative.orgId,
     action: "change_request.create",
     targetType: "creative",
@@ -1329,6 +1347,7 @@ export interface PapaStore {
   listAuditEvents(orgId: string, limit?: number): Promise<AuditEventRecord[]>;
   /** Writes "Signed in" to Activity of each workspace the person is in. */
   recordSignIn(userSub: string): Promise<void>;
+  recordResearchRequest(orgId: string, actorSub: string): Promise<void>;
   /** Writes "Export downloaded" to Activity: a download link for this export was handed out. */
   recordExportDownload(orgId: string, exportId: string, actorSub: string, via: "workspace" | "ai_app"): Promise<void>;
   /** Removes Activity entries older than 12 months, in every workspace. Answers how many went. */
@@ -1585,7 +1604,7 @@ export class MemoryPapaStore implements PapaStore {
       targetType,
       targetId,
       outcome,
-      metadata,
+      metadata: auditMetadata(metadata),
       createdAt: new Date().toISOString(),
     });
   }
@@ -3252,6 +3271,10 @@ export class MemoryPapaStore implements PapaStore {
     for (const org of await this.listUserOrgs(userSub)) this.logAudit(org.id, "auth.sign_in", "member", userSub, "ok", { actorSub: userSub });
   }
 
+  async recordResearchRequest(orgId: string, actorSub: string): Promise<void> {
+    this.logAudit(orgId, "research.request", "provider", "parallel", "ok", { actorSub });
+  }
+
   async recordExportDownload(orgId: string, exportId: string, actorSub: string, via: "workspace" | "ai_app"): Promise<void> {
     this.logAudit(orgId, "export.download", "export_request", exportId, "ok", { actorSub, via });
   }
@@ -3467,7 +3490,7 @@ export class PgPapaStore implements PapaStore {
       .where(and(eq(orgMemberships.userSub, userSub), eq(orgMemberships.status, "active")));
     for (const { orgId } of orgs) {
       await tx.execute(sql`SELECT set_config('app.org_id', ${orgId}, true)`);
-      await tx.insert(auditEvents).values({ orgId, action, targetType: "member", targetId: userSub, outcome: "ok", metadata: { actorSub: userSub } });
+      await insertAudit(tx, { orgId, action, targetType: "member", targetId: userSub, outcome: "ok", metadata: { actorSub: userSub } });
     }
   }
 
@@ -3724,7 +3747,7 @@ export class PgPapaStore implements PapaStore {
         email: ownerEmail,
         role: "owner",
       });
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "org.create",
         targetType: "organisation",
@@ -3872,7 +3895,7 @@ export class PgPapaStore implements PapaStore {
         const pause = !open.has(b.id) && b.pausedAt === null;
         if (!resume && !pause) continue;
         await tx.update(brands).set({ pausedAt: pause ? new Date() : null }).where(and(eq(brands.orgId, orgId), eq(brands.id, b.id)));
-        await tx.insert(auditEvents).values({
+        await insertAudit(tx, {
           orgId,
           action: pause ? "brand.pause" : "brand.resume",
           targetType: "brand",
@@ -3900,7 +3923,7 @@ export class PgPapaStore implements PapaStore {
         operation: "upsert",
         payload: brandSearchPayload(row!),
       });
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "brand.create",
         targetType: "brand",
@@ -3923,7 +3946,7 @@ export class PgPapaStore implements PapaStore {
         .where(and(eq(brands.orgId, orgId), eq(brands.id, brandId)))
         .returning();
       if (!row) return null;
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "brand.update",
         targetType: "brand",
@@ -3973,7 +3996,7 @@ export class PgPapaStore implements PapaStore {
         operation: "upsert",
         payload: productSearchPayload(row!),
       });
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "product.create",
         targetType: "product",
@@ -3994,7 +4017,7 @@ export class PgPapaStore implements PapaStore {
         .where(and(eq(brandProducts.orgId, orgId), eq(brandProducts.id, productId)))
         .returning();
       if (!row) return null;
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "product.update",
         targetType: "product",
@@ -4055,7 +4078,7 @@ export class PgPapaStore implements PapaStore {
         operation: "upsert",
         payload: factSearchPayload(row!),
       });
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "brand_fact.add",
         targetType: "brand_fact",
@@ -4116,7 +4139,7 @@ export class PgPapaStore implements PapaStore {
             updatedAt: now,
           },
         });
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "byok.store",
         targetType: "provider_credential",
@@ -4140,7 +4163,7 @@ export class PgPapaStore implements PapaStore {
         .where(and(eq(providerCredentials.orgId, orgId), eq(providerCredentials.provider, provider)))
         .returning({ id: providerCredentials.id });
       if (deleted.length > 0) {
-        await tx.insert(auditEvents).values({
+        await insertAudit(tx, {
           orgId,
           action: "byok.delete",
           targetType: "provider_credential",
@@ -4193,7 +4216,7 @@ export class PgPapaStore implements PapaStore {
         .insert(agentGrants)
         .values({ orgId, clientIdUrl: input.clientIdUrl, scopeMode: input.scopeMode, status: "active" })
         .returning();
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "agent_grant.create",
         targetType: "agent_grant",
@@ -4228,14 +4251,14 @@ export class PgPapaStore implements PapaStore {
           .where(and(eq(agentGrants.orgId, orgId), eq(agentGrants.id, g.id), eq(agentGrants.status, "active")))
           .returning({ id: agentGrants.id });
         if (gone.length === 0) continue;
-        await tx.insert(auditEvents).values({ orgId, action: "agent_grant.revoke", targetType: "agent_grant", targetId: g.id, outcome: "ok", metadata: { actorSub } });
+        await insertAudit(tx, { orgId, action: "agent_grant.revoke", targetType: "agent_grant", targetId: g.id, outcome: "ok", metadata: { actorSub } });
       }
       if (kept) return { grant: { ...kept, createdAt: kept.createdAt.toISOString(), revokedAt: null }, created: false };
       const [row] = await tx
         .insert(agentGrants)
         .values({ orgId, clientIdUrl: input.clientIdUrl, scopeMode: input.scopeMode, status: "active" })
         .returning();
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "agent_grant.create",
         targetType: "agent_grant",
@@ -4256,7 +4279,7 @@ export class PgPapaStore implements PapaStore {
         .where(and(eq(agentGrants.orgId, orgId), eq(agentGrants.id, grantId), eq(agentGrants.status, "active")))
         .returning({ id: agentGrants.id });
       if (updated.length > 0) {
-        await tx.insert(auditEvents).values({
+        await insertAudit(tx, {
           orgId,
           action: "agent_grant.revoke",
           targetType: "agent_grant",
@@ -4346,7 +4369,7 @@ export class PgPapaStore implements PapaStore {
           .limit(1);
         return again ? campaignOf(again) : "campaign_id_taken";
       }
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "campaign.create",
         targetType: "campaign",
@@ -4372,7 +4395,7 @@ export class PgPapaStore implements PapaStore {
         .where(and(eq(campaigns.orgId, orgId), eq(campaigns.id, campaignId)))
         .returning();
       if (!row) return null;
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "campaign.update",
         targetType: "campaign",
@@ -4500,7 +4523,7 @@ export class PgPapaStore implements PapaStore {
       const first = drafts[0];
       if (!first) throw new Error("Failed to insert draft creative.");
 
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "batch.create",
         targetType: "creative_batch",
@@ -4588,7 +4611,7 @@ export class PgPapaStore implements PapaStore {
         .returning();
       if (!updated) return null;
 
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "creative.qa",
         targetType: "creative",
@@ -4677,7 +4700,7 @@ export class PgPapaStore implements PapaStore {
       if (!updated) return "stale";
 
       const audit = approvalAudit(input, actorSub, held.approvalState === "rejected");
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: audit.action,
         targetType: "creative",
@@ -4742,7 +4765,7 @@ export class PgPapaStore implements PapaStore {
         .where(and(eq(changeRequests.orgId, orgId), eq(changeRequests.id, changeRequestId)))
         .returning();
       if (!row) return null;
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "change_request.resolve",
         targetType: "change_request",
@@ -4818,7 +4841,7 @@ export class PgPapaStore implements PapaStore {
         .returning();
       if (!finalRow) throw new Error("Failed to insert final creative.");
 
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "creative.promote_final",
         targetType: "creative",
@@ -4957,7 +4980,7 @@ export class PgPapaStore implements PapaStore {
         .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)))
         .returning();
       if (!updated) throw new Error("Failed to update the refined creative.");
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "creative.refine",
         targetType: "creative",
@@ -5052,7 +5075,7 @@ export class PgPapaStore implements PapaStore {
         .update(creatives)
         .set({ productionState: "queued", failureReason: null, updatedAt: new Date() })
         .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)));
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "creative.render_queued",
         targetType: "creative",
@@ -5119,7 +5142,7 @@ export class PgPapaStore implements PapaStore {
         })
         .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)))
         .returning({ previousMediaKey: creatives.previousMediaKey });
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "creative.render_completed",
         targetType: "creative",
@@ -5142,7 +5165,7 @@ export class PgPapaStore implements PapaStore {
         .update(creatives)
         .set({ productionState: "failed", failureReason: reason, updatedAt: now })
         .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)));
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "creative.render_failed",
         targetType: "creative",
@@ -5222,7 +5245,7 @@ export class PgPapaStore implements PapaStore {
           );
       }
       const { action, metadata } = audit(target);
-      await tx.insert(auditEvents).values({ orgId, action, targetType: "member", targetId: targetSub, outcome: "ok", metadata });
+      await insertAudit(tx, { orgId, action, targetType: "member", targetId: targetSub, outcome: "ok", metadata });
       return { orgId: row.orgId, userSub: row.userSub, email: row.email, role: row.role as OrgRole, status: row.status };
     });
   }
@@ -5302,7 +5325,7 @@ export class PgPapaStore implements PapaStore {
         })
         .returning();
       if (!row) throw new Error("Failed to insert invite.");
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "invite.create",
         targetType: "invite",
@@ -5326,7 +5349,7 @@ export class PgPapaStore implements PapaStore {
       if (!actorRole || !canManageRole(actorRole, pending.role as OrgRole)) return "forbidden";
       const [row] = await tx.update(orgInvites).set({ status: "revoked" }).where(eq(orgInvites.id, pending.id)).returning();
       if (!row) return null;
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "invite.revoke",
         targetType: "invite",
@@ -5376,7 +5399,7 @@ export class PgPapaStore implements PapaStore {
           .insert(orgMemberships)
           .values({ orgId: invite.orgId, userSub, email: invite.email, role: invite.role, status: "active" });
       }
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId: invite.orgId,
         action: "invite.accept",
         targetType: "member",
@@ -5447,7 +5470,7 @@ export class PgPapaStore implements PapaStore {
         })
         .returning();
       if (!row) throw new Error("Failed to insert share link.");
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "share.create",
         targetType: "share_link",
@@ -5482,7 +5505,7 @@ export class PgPapaStore implements PapaStore {
         .where(and(eq(shareLinks.orgId, orgId), eq(shareLinks.id, shareId)))
         .returning();
       if (!row) return null;
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "share.revoke",
         targetType: "share_link",
@@ -5519,7 +5542,7 @@ export class PgPapaStore implements PapaStore {
       if (!row.tokenEnvelope) return { ok: false as const, reason: "not_kept" as const };
       // Decrypted first, so a KMS failure records no successful copy.
       const rawToken = await this.vault.decrypt(orgId, `share_link:${row.id}`, row.tokenEnvelope);
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "share.copy",
         targetType: "share_link",
@@ -5647,7 +5670,7 @@ export class PgPapaStore implements PapaStore {
         const [exists] = await tx.select({ id: creatives.id }).from(creatives).where(inShare);
         return exists ? "stale" : null;
       }
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId: share.orgId,
         action: "creative.approval",
         targetType: "creative",
@@ -5837,7 +5860,7 @@ export class PgPapaStore implements PapaStore {
         })
         .returning();
       if (!row) throw new Error("Failed to insert export request.");
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "export.create",
         targetType: "export_request",
@@ -5861,7 +5884,7 @@ export class PgPapaStore implements PapaStore {
   async deleteExport(orgId: string, exportId: string): Promise<void> {
     await withTenantTx(this.db, orgId, async (tx) => {
       await tx.delete(exportRequests).where(and(eq(exportRequests.orgId, orgId), eq(exportRequests.id, exportId)));
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "export.create",
         targetType: "export_request",
@@ -6270,7 +6293,7 @@ export class PgPapaStore implements PapaStore {
         await tx.update(organisations).set({ status: "closed", closedAt: at, closedBy: null }).where(eq(organisations.id, orgId));
         await tx.delete(providerCredentials).where(eq(providerCredentials.orgId, orgId));
         await set(none);
-        await tx.insert(auditEvents).values({ orgId, action: "org.close", targetType: "organisation", targetId: orgId, outcome: "ok", metadata: { reason: "plan_ended" } });
+        await insertAudit(tx, { orgId, action: "org.close", targetType: "organisation", targetId: orgId, outcome: "ok", metadata: { reason: "plan_ended" } });
         return { kind: "deleted" };
       }
       return null;
@@ -6366,7 +6389,7 @@ export class PgPapaStore implements PapaStore {
       await tx.update(orgBilling).set({ readOnlySince: null, readOnlySubscriptionId: null, readOnlyFirstMailAt: null, readOnlyLastMailAt: null }).where(eq(orgBilling.orgId, orgId));
       // A key for a workspace nobody can open is only a risk. A restored workspace asks for its keys again.
       await tx.delete(providerCredentials).where(eq(providerCredentials.orgId, orgId));
-      await tx.insert(auditEvents).values({ orgId, action: "org.close", targetType: "organisation", targetId: orgId, outcome: "ok", metadata: { actorSub } });
+      await insertAudit(tx, { orgId, action: "org.close", targetType: "organisation", targetId: orgId, outcome: "ok", metadata: { actorSub } });
       return { ok: true, removeAfter: new Date(closedAt.getTime() + ORG_KEEP_MS).toISOString() };
     });
   }
@@ -6418,7 +6441,7 @@ export class PgPapaStore implements PapaStore {
         .where(and(eq(organisations.id, orgId), sql`${organisations.closedAt} > now() - make_interval(days => ${ORG_KEEP_DAYS}::int)`))
         .returning({ id: organisations.id });
       if (opened.length === 0) return false;
-      await tx.insert(auditEvents).values({ orgId, action: "org.restore", targetType: "organisation", targetId: orgId, outcome: "ok", metadata: { actorSub } });
+      await insertAudit(tx, { orgId, action: "org.restore", targetType: "organisation", targetId: orgId, outcome: "ok", metadata: { actorSub } });
       return true;
     });
   }
@@ -6592,7 +6615,7 @@ export class PgPapaStore implements PapaStore {
         ].map((entry) => ({ ...entry, orgId, operation: "delete", payload: {} }));
         if (gone.length > 0) await tx.insert(searchOutbox).values(gone);
       }
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: `${kind}.delete`,
         targetType: kind,
@@ -6712,7 +6735,7 @@ export class PgPapaStore implements PapaStore {
           })),
       ].map((entry) => ({ ...entry, orgId, operation: "upsert" }));
       if (found.length > 0) await tx.insert(searchOutbox).values(found);
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: `${bin.kind}.restore`,
         targetType: bin.kind,
@@ -6813,9 +6836,15 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
+  async recordResearchRequest(orgId: string, actorSub: string): Promise<void> {
+    await withTenantTx(this.db, orgId, async (tx) => {
+      await insertAudit(tx, { orgId, action: "research.request", targetType: "provider", targetId: "parallel", outcome: "ok", metadata: { actorSub } });
+    });
+  }
+
   async recordExportDownload(orgId: string, exportId: string, actorSub: string, via: "workspace" | "ai_app"): Promise<void> {
     await withTenantTx(this.db, orgId, async (tx) => {
-      await tx.insert(auditEvents).values({ orgId, action: "export.download", targetType: "export_request", targetId: exportId, outcome: "ok", metadata: { actorSub, via } });
+      await insertAudit(tx, { orgId, action: "export.download", targetType: "export_request", targetId: exportId, outcome: "ok", metadata: { actorSub, via } });
     });
   }
 
@@ -6920,7 +6949,7 @@ export class PgPapaStore implements PapaStore {
         })
         .returning();
       if (!row) throw new Error("Failed to insert visual reference.");
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "visual_reference.create",
         targetType: "visual_reference",
@@ -6974,7 +7003,7 @@ export class PgPapaStore implements PapaStore {
           payload: visualRefSearchPayload(record),
         });
       }
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "visual_reference.verify",
         targetType: "visual_reference",
@@ -7004,7 +7033,7 @@ export class PgPapaStore implements PapaStore {
         operation: "delete",
         payload: {},
       });
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "visual_reference.delete",
         targetType: "visual_reference",
@@ -7126,7 +7155,7 @@ export class PgPapaStore implements PapaStore {
       if (entries.length > 0) {
         await tx.insert(searchOutbox).values(entries);
       }
-      await tx.insert(auditEvents).values({
+      await insertAudit(tx, {
         orgId,
         action: "search.reconcile",
         targetType: "search_outbox",
