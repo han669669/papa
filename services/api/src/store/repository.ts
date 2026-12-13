@@ -922,7 +922,8 @@ class ItemBusyError extends Error {}
 
 export class AccountDeletedError extends Error {}
 
-// A slower Cognito response must never undo a newer sync. The next load can try again.
+// A changed address or a membership added during the lookup may be newer than the Cognito response.
+// If either disagrees, fail the whole sync. The form can retry and the next workspace load tries again.
 function emailChanges<T extends { orgId: string; email: string }>(before: Map<string, string>, current: T[], email: string) {
   const changes = current.filter((member) => member.email !== email);
   if (changes.some((member) => before.get(member.orgId) !== member.email)) throw new Error("account_email_changed");

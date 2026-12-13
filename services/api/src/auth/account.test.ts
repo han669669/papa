@@ -69,6 +69,25 @@ describe("Verified account email", () => {
     expect((await f.store.getMembership(f.a.id, "me"))?.email).toBe("new@example.test");
   });
 
+  it("retries all memberships on next load if a workspace joins with a different address during lookup", async () => {
+    const f = await setup();
+    f.resolveVerifiedEmail.mockImplementationOnce(async () => {
+      await f.store.addMembershipForTest({
+        orgId: f.outside.id, userSub: "me", email: "old@example.test", role: "member", status: "active",
+      });
+      return "new@example.test";
+    });
+    expect((await f.post({}, "email")).status).toBe(503);
+    for (const org of [f.a, f.b, f.outside]) {
+      expect((await f.store.getMembership(org.id, "me"))?.email).toBe("old@example.test");
+    }
+    const res = await f.app.request("/v1/orgs", { headers: { authorization: "Bearer web" } });
+    expect(res.status).toBe(200);
+    for (const org of [f.a, f.b, f.outside]) {
+      expect((await f.store.getMembership(org.id, "me"))?.email).toBe("new@example.test");
+    }
+  });
+
   it.each(["delete", "email"])("only allows signed-in web requests for %s", async (path) => {
     const f = await setup();
     expect((await f.app.request("/v1/account/" + path, { method: "POST" })).status).toBe(401);
