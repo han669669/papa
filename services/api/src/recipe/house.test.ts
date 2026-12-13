@@ -1,4 +1,4 @@
-import { LookSchema } from "@papa/domain";
+import { LookSchema, SetApprovalInputSchema } from "@papa/domain";
 import { describe, expect, it } from "vitest";
 import { processRenderMessage, type RenderWorkerDeps } from "../render-worker.js";
 import { queueRender, type ProductionDeps } from "../services/production.js";
@@ -197,10 +197,73 @@ describe("client review link", () => {
     const held = (store as unknown as { creativesList: { id: string; mediaKey: string | null; qaStatus: string }[] }).creativesList.find((c) => c.id === draft!.id)!;
     held.mediaKey = "media/draft.png";
     held.qaStatus = "pass";
-    await store.setCreativeApproval(org.id, "user-a", draft!.id, { approvalState: "rejected", note: "Looks AI-made." });
+    await store.setCreativeApproval(org.id, "user-a", draft!.id, { approvalState: "rejected", note: "Looks AI-made.", reviewedMediaKey: "media/draft.png" });
     const link = (await store.createShareLink(org.id, "user-a", { batchId: batch.id, label: "Client", canApprove: true, expiresInHours: 72 }))!;
     const answer = await store.setCreativeApprovalByShare(link.rawToken, draft!.id, { approvalState: "approved", reviewedMediaKey: "media/draft.png" });
     expect(answer).toBeNull();
     expect((await store.listCreatives(org.id, batch.id))[0]!.approvalState).toBe("rejected");
+  });
+});
+
+describe("reject a draft", () => {
+  async function oneDraft() {
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const org = await store.createOrg("user-a", "a@example.test", { name: "Tenant A", slug: "tenant-a" });
+    const brand = await store.createBrand(org.id, "user-a", { name: "Oaty", slug: "oaty" });
+    const product = (await store.createProduct(org.id, "user-a", { brandId: brand.id, name: "Oat bar", slug: "oat-bar", summary: "" }))!;
+    const { batch } = (await store.createBatch(org.id, "user-a", {
+      brandId: brand.id,
+      productId: product.id,
+      treatment: "wild",
+      title: "Giant bar",
+      prompt: "A giant oat bar",
+      look: "colour_block",
+      verifiedFactIds: [],
+      draftCount: 1,
+    })) as CreatedBatch;
+    const [draft] = await store.listCreatives(org.id, batch.id);
+    const held = (store as unknown as { creativesList: { id: string; mediaKey: string | null; qaStatus: string }[] }).creativesList.find((c) => c.id === draft!.id)!;
+    held.mediaKey = "media/draft.png";
+    held.qaStatus = "pass";
+    return { store, org, batch, id: draft!.id };
+  }
+
+  it("keeps the reasons once each, logs who rejected with the chips and not the note, and a move back clears them", async () => {
+    const { store, org, id } = await oneDraft();
+    const no = await store.setCreativeApproval(org.id, "user-a", id, {
+      approvalState: "rejected",
+      note: "The cap is wrong.",
+      reviewedMediaKey: "media/draft.png",
+      rejectKinds: ["label", "ai_look", "label"],
+    });
+    expect(no).toMatchObject({ approvalState: "rejected", approvalNote: "The cap is wrong.", rejectKinds: ["label", "ai_look"] });
+    const [event] = await store.listAuditEvents(org.id, 1);
+    expect(event).toMatchObject({ action: "creative.rejected", targetId: id, outcome: "rejected", metadata: { actorSub: "user-a", kinds: ["label", "ai_look"] } });
+    expect(JSON.stringify(event!.metadata)).not.toContain("cap");
+    const back = await store.setCreativeApproval(org.id, "user-a", id, { approvalState: "pending", reviewedMediaKey: "media/draft.png" });
+    expect(back).toMatchObject({ approvalState: "pending", approvalNote: null, rejectKinds: [] });
+  });
+
+  it("refuses a rejection or a move back on an image the person did not see", async () => {
+    const { store, org, id } = await oneDraft();
+    expect(await store.setCreativeApproval(org.id, "user-a", id, { approvalState: "rejected" })).toBe("stale");
+    expect(await store.setCreativeApproval(org.id, "user-a", id, { approvalState: "rejected", reviewedMediaKey: "media/old.png" })).toBe("stale");
+    expect(await store.setCreativeApproval(org.id, "user-a", id, { approvalState: "pending" })).toBe("stale");
+  });
+
+  it("never rejects a draft that has a final, or the final itself", async () => {
+    const { store, org, id } = await oneDraft();
+    await store.setCreativeApproval(org.id, "user-a", id, { approvalState: "approved", reviewedMediaKey: "media/draft.png" });
+    const made = await store.promoteToFinal(org.id, "user-a", id);
+    expect(made.ok).toBe(true);
+    if (!made.ok) return;
+    expect(await store.setCreativeApproval(org.id, "user-a", id, { approvalState: "rejected", reviewedMediaKey: "media/draft.png" })).toBe("has_final");
+    expect(await store.setCreativeApproval(org.id, "user-a", made.finalCreative.id, { approvalState: "rejected" })).toBe("is_final");
+  });
+
+  it("takes reason chips only with a rejection", () => {
+    expect(SetApprovalInputSchema.safeParse({ approvalState: "approved", rejectKinds: ["label"] }).success).toBe(false);
+    expect(SetApprovalInputSchema.safeParse({ approvalState: "rejected", rejectKinds: ["label", "other"] }).success).toBe(true);
+    expect(SetApprovalInputSchema.safeParse({ approvalState: "rejected", rejectKinds: ["bad"] }).success).toBe(false);
   });
 });

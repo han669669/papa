@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, useCallback } from "react";
 import {
+  APPROVAL_REFUSALS,
   canPromoteToFinal,
   OUTPUT_TARGETS,
   type ApprovalState,
@@ -9,6 +10,7 @@ import {
   type Look,
   type ProviderName,
   type QaStatus,
+  type RejectKind,
   type TargetMarket,
   type Treatment,
   aiAppName,
@@ -55,6 +57,7 @@ import { firstSteps } from "./lib/first-steps.js";
 import { ConnectApp } from "@/components/ConnectApp";
 import { clearMfaSetupAsked, MfaSetup, mfaSetupAsked } from "@/components/MfaSetup";
 import { ChangeKindPicker, changeKindLabel, changePoints } from "@/components/ChangeKinds";
+import { RejectKindPicker, rejectKindLabel } from "@/components/RejectKinds";
 import { Logo } from "@/components/Logo";
 import {
   clearStoredAccessToken,
@@ -122,6 +125,8 @@ interface CreativeItem {
   approvalState: ApprovalState;
   /** What the reviewer asked to change. */
   approvalNote?: string | null;
+  /** The reasons a person gave when they rejected this draft. */
+  rejectKinds?: string[];
   /** How many refinement rounds the ad has had, and whether the image before the round is kept. */
   refinementRound?: number;
   hasPrevious?: boolean;
@@ -309,6 +314,7 @@ const ACTIVITY_LABELS: Record<string, string> = {
   "creative.approved": "Approved",
   "creative.changes_requested": "Changes asked",
   "creative.approval": "Decision saved",
+  "creative.rejected": "Draft rejected",
   "creative.refine": "Refinement round started",
   "change_request.create": "Change points saved",
   "change_request.resolve": "Change point marked",
@@ -438,6 +444,9 @@ export function App() {
   // The points asked on the ads opened in this visit, and the "ask for changes" form of the open ad.
   const [changeRequests, setChangeRequests] = useState<ChangeRequest[]>([]);
   const [askingFor, setAskingFor] = useState<string | null>(null);
+  // A draft just rejected: its optional reasons, and Undo for 8 seconds (then "Move back to review").
+  const [justRejected, setJustRejected] = useState<{ id: string; kinds: RejectKind[]; undo: boolean } | null>(null);
+  const [confirmRejectFor, setConfirmRejectFor] = useState<string | null>(null);
   const [askKinds, setAskKinds] = useState<ChangeCategory[]>([]);
   const [askNote, setAskNote] = useState("");
   const [askBusy, setAskBusy] = useState(false);
@@ -456,6 +465,14 @@ export function App() {
   const [showPrevious, setShowPrevious] = useState(false);
   const [previousUrls, setPreviousUrls] = useState<Record<string, string>>({});
   const askInFlight = useRef(false);
+  const justRejectedId = justRejected?.undo ? justRejected.id : null;
+  useEffect(() => {
+    if (!justRejectedId) return;
+    const timer = window.setTimeout(() => {
+      setJustRejected((prev) => (prev && prev.id === justRejectedId ? { ...prev, undo: false } : prev));
+    }, 8000);
+    return () => window.clearTimeout(timer);
+  }, [justRejectedId]);
   const briefInFlight = useRef(false);
   const campaignAttempt = useRef<{ key: string; id: string } | null>(null);
   // "" is no campaign, NEW_CAMPAIGN makes one with the brief, any other value is a campaign id.
@@ -891,6 +908,7 @@ export function App() {
               qaStatus: c.qaStatus,
               approvalState: c.approvalState,
               approvalNote: c.approvalNote,
+              rejectKinds: c.rejectKinds,
               ...refinedOf(c),
             })),
           );
@@ -1485,6 +1503,7 @@ export function App() {
           qaStatus: c.qaStatus,
           approvalState: c.approvalState,
           approvalNote: c.approvalNote,
+          rejectKinds: c.rejectKinds,
           ...refinedOf(c),
         })),
       );
@@ -1547,17 +1566,27 @@ export function App() {
     id: string,
     approvalState: ApprovalState,
     ask?: { kinds: ChangeCategory[]; note: string },
+    rejectKinds: RejectKind[] = [],
   ): Promise<boolean> {
     const note = ask?.note.trim() ?? "";
     const changes = ask ? changePoints(ask.kinds, note) : [];
+    const reasons = approvalState === "rejected" ? rejectKinds : [];
+    const auditAction =
+      approvalState === "approved"
+        ? "creative.approved"
+        : approvalState === "rejected"
+          ? "creative.rejected"
+          : approvalState === "pending"
+            ? "creative.approval"
+            : "creative.changes_requested";
     const sid = authSessionRef.current;
     if (liveConfig && accessToken && activeOrgId) {
-      if (approvalState === "pending") return false;
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         const res = await api.setApproval(activeOrgId, id, approvalState, shownMediaKeysRef.current[id], {
           ...(note ? { note } : {}),
           ...(changes.length ? { changes } : {}),
+          ...(reasons.length ? { rejectKinds: reasons } : {}),
         });
         if (authSessionRef.current !== sid) return false;
         if (changes.length) void loadChangeRequests(id);
@@ -1570,15 +1599,18 @@ export function App() {
                   qaStatus: res.creative.qaStatus,
                   approvalState: res.creative.approvalState,
                   approvalNote: res.creative.approvalNote,
+                  rejectKinds: res.creative.rejectKinds ?? [],
                 }
               : c,
           ),
         );
-        pushAudit(approvalState === "approved" ? "creative.approved" : "creative.changes_requested", draftTitle(id));
+        pushAudit(auditAction, draftTitle(id));
         return authSessionRef.current === sid;
       } catch (err) {
         if (authSessionRef.current === sid) {
-          if (err instanceof ApiRequestError && err.status === 409) {
+          if (err instanceof ApiRequestError && (err.code === "has_final" || err.code === "is_final")) {
+            setAuthStatusNote(APPROVAL_REFUSALS[err.code]);
+          } else if (err instanceof ApiRequestError && err.status === 409) {
             setAuthStatusNote("This image changed. Look at the new one, then decide.");
             void handleOpenLightbox(id);
           } else {
@@ -1588,7 +1620,7 @@ export function App() {
         return false;
       }
     }
-    setCreatives((prev) => prev.map((c) => (c.id === id ? { ...c, approvalState, approvalNote: note || null } : c)));
+    setCreatives((prev) => prev.map((c) => (c.id === id ? { ...c, approvalState, approvalNote: note || null, rejectKinds: reasons } : c)));
     const askedAt = new Date().toISOString();
     setChangeRequests((prev) => [
       ...changes.map((point, i) => ({
@@ -1603,7 +1635,7 @@ export function App() {
       })),
       ...prev,
     ]);
-    pushAudit(approvalState === "approved" ? "creative.approved" : "creative.changes_requested", draftTitle(id));
+    pushAudit(auditAction, draftTitle(id));
     return true;
   }
 
@@ -2558,6 +2590,58 @@ export function App() {
     const next = brandCreatives.find((c) => c.id !== id && isNeedsDecision(c));
     if (next) void handleOpenLightbox(next.id);
     else setLightboxCreativeId(null);
+  }
+
+  /** One tap rejects: the reasons and Undo follow, and both may be skipped. */
+  async function rejectDraft(id: string) {
+    if (askInFlight.current) return;
+    askInFlight.current = true;
+    setAskBusy(true);
+    let saved = false;
+    try {
+      saved = await handleSetApproval(id, "rejected");
+    } finally {
+      askInFlight.current = false;
+      setAskBusy(false);
+    }
+    setConfirmRejectFor(null);
+    if (saved) setJustRejected({ id, kinds: [], undo: true });
+  }
+
+  /** Save the reasons, if any were picked, then go to the next draft that waits for a decision. */
+  async function finishReject(id: string, kinds: RejectKind[]) {
+    if (askInFlight.current) return;
+    if (kinds.length) {
+      askInFlight.current = true;
+      setAskBusy(true);
+      let saved = false;
+      try {
+        saved = await handleSetApproval(id, "rejected", undefined, kinds);
+      } finally {
+        askInFlight.current = false;
+        setAskBusy(false);
+      }
+      if (!saved) return;
+    }
+    setJustRejected(null);
+    const next = brandCreatives.find((c) => c.id !== id && isNeedsDecision(c));
+    if (next) void handleOpenLightbox(next.id);
+    else setLightboxCreativeId(null);
+  }
+
+  /** Undo a rejection, or move a rejected draft back to review later. */
+  async function moveBackToReview(id: string) {
+    if (askInFlight.current) return;
+    askInFlight.current = true;
+    setAskBusy(true);
+    let saved = false;
+    try {
+      saved = await handleSetApproval(id, "pending");
+    } finally {
+      askInFlight.current = false;
+      setAskBusy(false);
+    }
+    if (saved) setJustRejected(null);
   }
 
   // The screen waits while the workspace loads (a first workspace is made by then), so no sample data shows before it.
@@ -4728,6 +4812,44 @@ export function App() {
                         </>
                       );
                     }
+                    if (justRejected?.id === c.id && c.approvalState === "rejected") {
+                      const kinds = justRejected.kinds;
+                      return (
+                        <>
+                          <p className="text-[13px] text-muted-foreground">Rejected. It stays here for learning and leaves your review. Why? (optional)</p>
+                          <RejectKindPicker
+                            value={kinds}
+                            disabled={askBusy}
+                            onChange={(next) => setJustRejected((prev) => (prev && prev.id === c.id ? { ...prev, kinds: next } : prev))}
+                          />
+                          <div className={`grid gap-2 ${justRejected.undo ? "grid-cols-2" : "grid-cols-1"}`}>
+                            {justRejected.undo && (
+                              <Button type="button" variant="secondary" size="default" className="max-sm:h-11" disabled={askBusy} onClick={() => void moveBackToReview(c.id)}>
+                                Undo
+                              </Button>
+                            )}
+                            <Button type="button" variant="primary" size="default" className="max-sm:h-11" disabled={askBusy} onClick={() => void finishReject(c.id, kinds)}>
+                              {kinds.length ? "Save and next" : "Next"}
+                            </Button>
+                          </div>
+                        </>
+                      );
+                    }
+                    if (c.approvalState === "rejected" && c.stage === "draft") {
+                      return (
+                        <>
+                          <p className="text-[13px] text-muted-foreground">
+                            Rejected{c.rejectKinds?.length ? `: ${c.rejectKinds.map(rejectKindLabel).join(", ")}` : ""}. It stays here for learning.
+                          </p>
+                          {mayEditItems && (
+                            <Button variant="secondary" size="default" className="w-full max-sm:h-11" disabled={askBusy} onClick={() => void moveBackToReview(c.id)}>
+                              Move back to review
+                            </Button>
+                          )}
+                          {remake}
+                        </>
+                      );
+                    }
                     if (c.approvalState === "approved" && c.stage === "draft") {
                       return (
                         <>
@@ -4742,6 +4864,24 @@ export function App() {
                           <Button variant="ghost" size="default" className="w-full" onClick={() => setAskingFor(c.id)}>
                             Ask for changes instead
                           </Button>
+                          {mayEditItems &&
+                            (confirmRejectFor === c.id ? (
+                              <div className="space-y-2">
+                                <p className="text-[13px] text-muted-foreground">It was approved. Reject it?</p>
+                                <div className="grid grid-cols-2 gap-2">
+                                  <Button type="button" variant="secondary" size="default" className="max-sm:h-11" onClick={() => setConfirmRejectFor(null)}>
+                                    Keep it
+                                  </Button>
+                                  <Button type="button" variant="primary" size="default" className="max-sm:h-11" disabled={askBusy} onClick={() => void rejectDraft(c.id)}>
+                                    Reject
+                                  </Button>
+                                </div>
+                              </div>
+                            ) : (
+                              <Button variant="ghost" size="default" className="w-full max-sm:h-11" onClick={() => setConfirmRejectFor(c.id)}>
+                                Reject instead
+                              </Button>
+                            ))}
                           {remake}
                         </>
                       );
@@ -4752,13 +4892,18 @@ export function App() {
                           <p className="text-[13px] text-muted-foreground">It failed a check. Look closely before you approve.</p>
                         )}
                         <div className="grid grid-cols-2 gap-2">
-                          <Button variant="primary" size="default" leadingIcon={CheckCircle2} onClick={() => void decide(c.id, "approved")}>
+                          <Button variant="primary" size="default" className="max-sm:h-11" leadingIcon={CheckCircle2} onClick={() => void decide(c.id, "approved")}>
                             Approve
                           </Button>
-                          <Button variant="secondary" size="default" onClick={() => setAskingFor(c.id)}>
+                          <Button variant="secondary" size="default" className="max-sm:h-11" onClick={() => setAskingFor(c.id)}>
                             Ask for changes
                           </Button>
                         </div>
+                        {mayEditItems && c.stage === "draft" && (
+                          <Button variant="ghost" size="default" className="w-full max-sm:h-11" disabled={askBusy} onClick={() => void rejectDraft(c.id)}>
+                            Reject
+                          </Button>
+                        )}
                         {remake}
                       </>
                     );

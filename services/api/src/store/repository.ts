@@ -407,6 +407,8 @@ export interface CreativeRecord {
   productionState: ProductionState;
   approvalState: ApprovalState;
   approvalNote: string | null;
+  /** The reason chips of a rejection (RejectKind values). Empty unless approvalState is rejected. */
+  rejectKinds?: string[];
   qaStatus: QaStatus;
   qaDefects: QaDefect[];
   /** The revised scene and words of this one ad, from its refinement round. Null means: use the brief. */
@@ -433,6 +435,32 @@ export interface CreativeRecord {
   sourceMediaKey: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/**
+ * Why a decision was not saved. stale: the image changed, or a render runs. has_final: a draft with a final
+ * cannot be rejected. is_final: a final cannot be rejected (ask for changes on it, or delete it).
+ */
+export type ApprovalRefusal = "stale" | "has_final" | "is_final";
+
+/**
+ * An approval, a rejection and a move back to review must name the image the person saw, so two people who
+ * decide at once cannot turn down an image one of them never saw. An Ask for changes keeps its own rule.
+ */
+function decisionNeedsSeenImage(state: SetApprovalInput["approvalState"]): boolean {
+  return state !== "changes_requested";
+}
+
+/** The reason chips saved with a decision: each once, in the order given, and only on a rejection. */
+function rejectKindsOf(input: SetApprovalInput): string[] {
+  return input.approvalState === "rejected" ? [...new Set(input.rejectKinds ?? [])] : [];
+}
+
+/** Activity for a decision. A rejection names its chips and who rejected; never the note. */
+function approvalAudit(input: SetApprovalInput, actorSub: string) {
+  return input.approvalState === "rejected"
+    ? { action: "creative.rejected", metadata: { actorSub, kinds: rejectKindsOf(input) } }
+    : { action: "creative.approval", metadata: { actorSub } };
 }
 
 type FinalSource = { stage: string; sourceDraftId: string | null; sourceRound: number | null };
@@ -903,6 +931,7 @@ function refinedFields(creative: { mediaKey: string | null; refinementRound: num
     previousMediaKey: creative.mediaKey,
     approvalState: "pending" as const,
     approvalNote: null,
+    rejectKinds: [],
   };
 }
 
@@ -1038,7 +1067,7 @@ export interface PapaStore {
     actorSub: string,
     creativeId: string,
     input: SetApprovalInput,
-  ): Promise<CreativeRecord | "stale" | null>;
+  ): Promise<CreativeRecord | ApprovalRefusal | null>;
   promoteToFinal(
     orgId: string,
     actorSub: string,
@@ -2003,17 +2032,26 @@ export class MemoryPapaStore implements PapaStore {
     actorSub: string,
     creativeId: string,
     input: SetApprovalInput,
-  ): Promise<CreativeRecord | "stale" | null> {
+  ): Promise<CreativeRecord | ApprovalRefusal | null> {
     const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
     if (!creative) return null;
-    if (input.approvalState === "approved" && creative.mediaKey && creative.mediaKey !== input.reviewedMediaKey) return "stale";
+    if (decisionNeedsSeenImage(input.approvalState) && creative.mediaKey && creative.mediaKey !== input.reviewedMediaKey) return "stale";
     // A new image is being made and will replace this one. A decision now would be on an image that goes away.
     if (renderIsRunning(creative.productionState, creative.updatedAt)) return "stale";
     if (pointsAreStale(input, creative.mediaKey)) return "stale";
+    if (input.approvalState === "rejected") {
+      if (creative.stage === "final") return "is_final";
+      const final = this.creativesList.some(
+        (c) => c.orgId === orgId && c.stage === "final" && c.sourceDraftId === creative.id && c.sourceRound === creative.refinementRound,
+      );
+      if (final) return "has_final";
+    }
     creative.approvalState = input.approvalState;
     creative.approvalNote = input.note ?? null;
+    creative.rejectKinds = rejectKindsOf(input);
     creative.updatedAt = new Date().toISOString();
-    this.logAudit(orgId, "creative.approval", "creative", creativeId, input.approvalState, { actorSub });
+    const audit = approvalAudit(input, actorSub);
+    this.logAudit(orgId, audit.action, "creative", creativeId, input.approvalState, audit.metadata);
     this.addChangeRequests(creative, pointsOf(input), "workspace", actorSub, input.reviewedMediaKey ?? null);
     return creative;
   }
@@ -2234,6 +2272,7 @@ export class MemoryPapaStore implements PapaStore {
       creative.productionState = "review_ready";
       creative.approvalState = "pending";
       creative.approvalNote = null;
+      creative.rejectKinds = [];
       creative.qaDefects = qaDefects;
       creative.qaStatus = qaStatus;
       creative.updatedAt = new Date().toISOString();
@@ -4545,18 +4584,29 @@ export class PgPapaStore implements PapaStore {
     actorSub: string,
     creativeId: string,
     input: SetApprovalInput,
-  ): Promise<CreativeRecord | "stale" | null> {
+  ): Promise<CreativeRecord | ApprovalRefusal | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
+      const rejecting = input.approvalState === "rejected";
       const [updated] = await tx
         .update(creatives)
-        .set({ approvalState: input.approvalState, approvalNote: input.note ?? null, updatedAt: new Date() })
+        .set({
+          approvalState: input.approvalState,
+          approvalNote: input.note ?? null,
+          rejectKinds: rejectKindsOf(input),
+          updatedAt: new Date(),
+        })
         .where(
           and(
             eq(creatives.orgId, orgId),
             eq(creatives.id, creativeId),
-            // The check and the write are one statement, so a render that lands in between cannot be approved unseen.
-            input.approvalState === "approved"
+            // The check and the write are one statement, so a render that lands in between cannot be decided unseen.
+            decisionNeedsSeenImage(input.approvalState)
               ? sql`(${creatives.mediaKey} IS NULL OR ${creatives.mediaKey} = ${input.reviewedMediaKey ?? ""})`
+              : undefined,
+            // A final, and a draft that has a final for its current image, are never rejected.
+            rejecting ? eq(creatives.stage, "draft") : undefined,
+            rejecting
+              ? sql`NOT EXISTS (SELECT 1 FROM creatives f WHERE f.org_id = ${orgId} AND f.stage = 'final' AND f.source_draft_id = ${creatives.id} AND f.source_round = ${creatives.refinementRound})`
               : undefined,
             // A new image is being made and will replace this one: no decision lands meanwhile.
             NO_RENDER_RUNNING,
@@ -4569,19 +4619,36 @@ export class PgPapaStore implements PapaStore {
         .returning();
       if (!updated) {
         const [exists] = await tx
-          .select({ id: creatives.id })
+          .select({ id: creatives.id, stage: creatives.stage, refinementRound: creatives.refinementRound })
           .from(creatives)
           .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)));
-        return exists ? "stale" : null;
+        if (!exists) return null;
+        if (rejecting && exists.stage === "final") return "is_final";
+        if (rejecting) {
+          const [final] = await tx
+            .select({ id: creatives.id })
+            .from(creatives)
+            .where(
+              and(
+                eq(creatives.orgId, orgId),
+                eq(creatives.stage, "final"),
+                eq(creatives.sourceDraftId, creativeId),
+                eq(creatives.sourceRound, exists.refinementRound),
+              ),
+            );
+          if (final) return "has_final";
+        }
+        return "stale";
       }
 
+      const audit = approvalAudit(input, actorSub);
       await tx.insert(auditEvents).values({
         orgId,
-        action: "creative.approval",
+        action: audit.action,
         targetType: "creative",
         targetId: creativeId,
         outcome: input.approvalState,
-        metadata: { actorSub },
+        metadata: audit.metadata,
       });
       await insertChangeRequests(tx, updated, pointsOf(input), "workspace", actorSub, input.reviewedMediaKey ?? null);
 
@@ -5009,6 +5076,7 @@ export class PgPapaStore implements PapaStore {
           productionState: "review_ready",
           approvalState: "pending",
           approvalNote: null,
+          rejectKinds: [],
           qaDefects,
           qaStatus,
           updatedAt: now,

@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import {
   AddBrandFactInputSchema,
+  APPROVAL_REFUSALS,
   canEditWorkspaceEntities,
   canManageSecretsAndGrants,
   CreateBatchInputSchema,
@@ -331,7 +332,7 @@ const MCP_TOOLS = [
   {
     name: "creative_set_approval",
     description:
-      "Set human approval state independently from production state. To approve a rendered creative, pass reviewedMediaKey: the mediaKey of the image that was reviewed. With changes_requested, pass changes: one point per kind of change, each saved as a change request. Pass reviewedMediaKey with them too, so each point names the image it is about.",
+      "Set human approval state independently from production state. To approve, reject or move back to review (pending) a rendered creative, pass reviewedMediaKey: the mediaKey of the image that was reviewed. Reject only on the person's word: rejected keeps the draft and its reason for learning, and takes it out of their review; pass rejectKinds with the reasons they gave, and their exact words in note. A final, and a draft that has a final, cannot be rejected. With changes_requested, pass changes: one point per kind of change, each saved as a change request. Pass reviewedMediaKey with them too, so each point names the image it is about.",
     inputSchema: {
       type: "object",
       properties: {
@@ -339,6 +340,12 @@ const MCP_TOOLS = [
         approvalState: { type: "string", enum: ["pending", "approved", "rejected", "changes_requested"] },
         note: { type: "string" },
         reviewedMediaKey: { type: "string" },
+        rejectKinds: {
+          type: "array",
+          maxItems: 6,
+          description: "Only with rejected. The person's reasons: label (label wrong), ai_look (looks AI-made), weak_idea, words, product_shape (product size or shape), other.",
+          items: { type: "string", enum: ["label", "ai_look", "weak_idea", "words", "product_shape", "other"] },
+        },
         changes: {
           type: "array",
           maxItems: 8,
@@ -883,6 +890,7 @@ export async function handleMcpMessage(
         note: args.note,
         reviewedMediaKey: args.reviewedMediaKey,
         changes: args.changes,
+        rejectKinds: args.rejectKinds,
       });
       if (!parsed.success) return toolError(id, "invalid_arguments", issueText(parsed.error.issues[0]));
       const creative = await ctx.store.setCreativeApproval(ctx.orgId, ctx.actorSub, creativeId, parsed.data);
@@ -890,6 +898,7 @@ export async function handleMcpMessage(
       if (creative === "stale") {
         return toolError(id, "refused", "The image changed or reviewedMediaKey is missing. Read the creative again, look at the image, then decide with its mediaKey.");
       }
+      if (creative === "has_final" || creative === "is_final") return toolError(id, "refused", APPROVAL_REFUSALS[creative]);
       return textResult(id, { creative });
     }
     if (name === "change_requests_list") {
