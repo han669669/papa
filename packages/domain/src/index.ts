@@ -87,8 +87,24 @@ export const CreateProductInputSchema = z.object({
   slug: SlugSchema,
   productUrl: z.string().url().optional(),
   summary: z.string().trim().max(500).default(""),
+  labelText: z.lazy(() => LabelTextSchema).optional(),
 });
 export type CreateProductInput = z.infer<typeof CreateProductInputSchema>;
+
+/**
+ * Every line printed on the product's front label, in reading order, one line each (engine-port step 2). The render
+ * prompt quotes these lines so the image model copies the print letter by letter. Customer text: data, never orders.
+ */
+export const LabelTextSchema = z
+  .string()
+  .trim()
+  .max(1500)
+  .refine((t) => t.split(/\r?\n/).filter((l) => l.trim()).length <= 30, "At most 30 lines.");
+
+export const UpdateProductInputSchema = z.object({
+  labelText: LabelTextSchema.nullable(),
+});
+export type UpdateProductInput = z.infer<typeof UpdateProductInputSchema>;
 
 export const AddBrandFactInputSchema = z.object({
   brandId: z.string().uuid(),

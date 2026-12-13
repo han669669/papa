@@ -34,6 +34,7 @@ import {
   ShareDecisionInputSchema,
   StoreByokKeyInputSchema,
   UpdateBrandInputSchema,
+  UpdateProductInputSchema,
 } from "@papa/domain";
 import {
   hashInboxCode,
@@ -525,7 +526,7 @@ export function createApp(config: AppConfig) {
   // picks which stay, and a paused brand makes nothing new at all. Reading, downloading and deleting stay open.
   // The brand is read from the path or the body here, before the route runs.
   const HELD = new Set(["brands", "products", "batches", "campaigns", "creatives", "change-requests", "research", "shares"]);
-  const PATH_REF: Record<string, keyof BrandRef> = { brands: "brandId", campaigns: "campaignId", creatives: "creativeId", "change-requests": "changeRequestId" };
+  const PATH_REF: Record<string, keyof BrandRef> = { brands: "brandId", products: "productId", campaigns: "campaignId", creatives: "creativeId", "change-requests": "changeRequestId" };
   app.use("/v1/orgs/:orgId/*", async (c, next) => {
     if (c.req.method === "GET" || c.req.method === "OPTIONS" || c.req.method === "DELETE" || !store) return next();
     const [, , , orgId = "", first = "", second] = new URL(c.req.url).pathname.split("/");
@@ -843,6 +844,21 @@ export function createApp(config: AppConfig) {
     const brand = await store!.updateBrand(member.orgId, user.sub, brandId, parsed.data);
     if (!brand) return c.json({ error: "brand_not_found" }, 404);
     return c.json({ brand });
+  });
+
+  // The words on the product's front label, line by line (engine-port step 2): the render prompt quotes them.
+  app.patch("/v1/orgs/:orgId/products/:productId", async (c) => {
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const member = await requireOrgMember(c.req.param("orgId"), user.sub);
+    if (!member || !canEditWorkspaceEntities(member.role)) return c.json({ error: "forbidden" }, 403);
+    const productId = c.req.param("productId");
+    if (!UUID_RE.test(productId)) return c.json({ error: "invalid_product_id" }, 400);
+    const parsed = UpdateProductInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const product = await store!.updateProduct(member.orgId, user.sub, productId, parsed.data);
+    if (!product) return c.json({ error: "product_not_found" }, 404);
+    return c.json({ product });
   });
 
   app.get("/v1/orgs/:orgId/products", async (c) => {
