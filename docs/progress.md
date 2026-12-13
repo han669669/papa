@@ -19,6 +19,26 @@ Papa. is a public, self-serve workspace for agencies and in-house teams that mak
 
 What the marketing site says must be true in the signed-in product (owner, 08-12-2026). Where it is not, build it or correct the line.
 
+## Hand-over (Claude Code, 13-12-2026)
+
+Claude Code stops here. Any agent picks up the open work below; Devin keeps billing (Stripe, plans, `scripts/house-plan.mjs`, briefs at a time, the cost lines on Pricing and `/llms.txt`). Each item keeps its own row in the sections below; this list only says where to start. Do not redo or undo merged work: read the row first. Owner's standing instruction (12-12-2026): run the planned work end to end without asking at each step, keep this file current, and bring only what needs him to "Needs the owner".
+
+What changed since 11-12-2026, in short:
+- Engine v1 (WILD) and engine v2 (HEADLINE) now render with Nano Banana 3 on fal.ai: 2K (1817 x 2272), 4:5, minimal thinking. The draft a person picks is the final; there is no second render. The label is no longer pasted or repaired; the pixel step reads it by OCR (Tesseract) and fails a draft with a wrong word. Port steps 1 to 6 are merged: PRs #173, #176, #177, #178, #179, #180, #182. Contract: `docs/plans/2026-12-05-engine-port.md` section 8.
+- The first real Nano Banana 3 draft through Papa. passed its checks on a11-dev (13-12-2026). Google's filter refused the old render prompt; PR #184 rewrote it ("Add no other text, letters or numbers anywhere in the picture"; adding "or logos" is refused again, see the known gap). PR #185 saves the reason a render failed on the ad.
+- Reject plan done: PRs #174, #181, #183 (team-only Reject with an optional reason and Undo, over MCP too; the Studio opens on "To review").
+- `docs/promise-ledger.md` lists each site claim against what the product does. Keep it current with this file.
+- fal.ai spend on engine tests: about US$3.24 of the owner's US$10 cap. The cap stands for the runs below; ask before going past it.
+
+Open, in this order:
+1. PR #186 (this file and the ledger) and PR #187 (`visual_reference_import`, setup from a product link): merge each when CI and cubic are clean (0 open threads on the newest commit). After #187 deploys, import The Ordinary's packshot and logo over MCP in the owner's a11-dev workspace, check both are verified, then move "Next" item 2's setup part to "Done and live".
+2. After each a11-dev deploy, run the live test. From a cloud container only the short run works (`PAPA_E2E_SHORT=yes`) until Devin's Data API fix of `house-plan.mjs`.
+3. Product 1 (The Ordinary Niacinamide 10% + Zinc 1%) full run under the merged method: save the label words on the product (`product_update`), then research, idea burst, critic, the owner's copy review, drafts, the owner's draft review. Nothing reaches the owner before every label word is checked at full size.
+4. Product 2 (Twinings English Breakfast, 80 bags, a flat printed box), after the owner's review of product 1. The owner approved both products on 11-12-2026.
+5. The rest of the claims check: the rows of `docs/promise-ledger.md` marked "Not checked" or "Partly", and the journey at 320, 390, 768, 1024 and 1440 px in Chromium, WebKit and Firefox.
+6. "Next" item 2, part 2 (a key link from the AI): send the owner a short plan first.
+7. The rows under "In work" that wait for a check on a11-dev (PRs #163, #164, #181, #183): check each and move it.
+
 ## In work
 
 | Item | State |
@@ -66,9 +86,16 @@ Decisions still open:
 - Before paid plans open: read the words of "Plan and billing" in Settings (with the change of plan and its refusals, step 5c) and of the page after Checkout, and say yes or change them. They are in `apps/web/src/lib/plan-summary.ts`, `apps/web/src/components/PlanAndBilling.tsx`, `apps/web/src/BillingReturnPage.tsx` and, for the screen "Start your 30 days free" (step 6b), `apps/web/src/components/StartPlan.tsx`. Nobody sees them while buying from the app is closed. The owner was told on 09-12-2026.
 - The Activity clean-up uses the main database sign-in. A sign-in of its own is safer; decide it in the whole-codebase review.
 
+- Headline case: the house display style sets the headline in capitals, but the site says "We never change them" (your words). Keep capitals and say so on the site, or keep the customer's own case.
+- A logo that cannot be placed gives only a `LOGO_NOT_PLACED` warning and the ad can still go on. Recommended: make it block the ad.
+- A label that the OCR reads only in part: hide such a draft as well, or show it with a warning?
+- The permanent scene rule, after the first full Nano Banana 3 run (the trial rule: one real light effect, a plain set or a real place, no invented props, no too-clean staging).
+
 His clicks or his accounts:
 
 - Connect Papa. inside each real AI app (see "In work").
+- Reconnect the Papa. connector in Claude once, so newer tools (`product_update`, `visual_reference_import`) appear.
+- Review product 1's first full run in the Studio when the agent says it is ready.
 - After the production launch, on the short `heypapa.pro` address: submit Papa. to the Claude Connectors Directory (claude.ai/directory/manage) and to the ChatGPT app directory (OpenAI's developer platform: identity check, and a domain check at `/.well-known/openai-apps-challenge`). Until a listing is reviewed, Claude shows "Anthropic hasn't reviewed this connector" before a tool runs; a person can set the tools to "Always allow" (owner, 11-12-2026).
 - Engine port: nothing now. Superseded on 12-12-2026: product 1 is no longer made again after PR #167; the next run follows §8 of `docs/plans/2026-12-05-engine-port.md` (Nano Banana 3, no label lock), and Claude Code asks the owner to review once its first full run passes the checks.
 - On the day of the production launch, remind the owner of two things he asked to be reminded of (10-12-2026): one real purchase by hand on production with a real card, then cancel in the trial (the live test cannot type a card into Stripe's Checkout page, which asks a robot for a captcha); and a 5-minute look at the site and the app on his own iPhone and Mac. He can make the same purchase on a11-dev with the test card `4242 4242 4242 4242` at any time.
