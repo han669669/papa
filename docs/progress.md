@@ -26,14 +26,14 @@ Claude Code stops here. Any agent picks up the open work below; Devin keeps bill
 What changed since 11-12-2026, in short:
 - Engine v1 (WILD) and engine v2 (HEADLINE) now render with Nano Banana 3 on fal.ai: 2K (1817 x 2272), 4:5, minimal thinking. The draft a person picks is the final; there is no second render. The label is no longer pasted or repaired; the pixel step reads it by OCR (Tesseract) and fails a draft with a wrong word. Port steps 1 to 6 are merged: PRs #173, #176, #177, #178, #179, #180, #182. Contract: `docs/plans/2026-12-05-engine-port.md` section 8.
 - The first real Nano Banana 3 draft through Papa. passed its checks on a11-dev (13-12-2026). Google's filter refused the old render prompt; PR #184 rewrote it ("Add no other text, letters or numbers anywhere in the picture"; adding "or logos" is refused again, see the known gap). PR #185 saves the reason a render failed on the ad.
-- Reject plan done: PRs #174, #181, #183 (team-only Reject with an optional reason and Undo, over MCP too; the Studio opens on "To review").
+- Reject plan merged: PRs #174, #181, #183 (team-only Reject with an optional reason and Undo, over MCP too; the Studio opens on "To review"). Not yet checked on screen on a11-dev; see item 7 below.
 - `docs/promise-ledger.md` lists each site claim against what the product does. Keep it current with this file.
 - fal.ai spend on engine tests: about US$3.24 of the owner's US$10 cap. The cap stands for the runs below; ask before going past it.
 
 Open, in this order:
 1. PR #186 (this file and the ledger) and PR #187 (`visual_reference_import`, setup from a product link): merge each when CI and cubic are clean (0 open threads on the newest commit). After #187 deploys, import The Ordinary's packshot and logo over MCP in the owner's a11-dev workspace, check both are verified, then move "Next" item 2's setup part to "Done and live".
 2. After each a11-dev deploy, run the live test. From a cloud container only the short run works (`PAPA_E2E_SHORT=yes`) until Devin's Data API fix of `house-plan.mjs`.
-3. Product 1 (The Ordinary Niacinamide 10% + Zinc 1%) full run under the merged method: save the label words on the product (`product_update`), then research, idea burst, critic, the owner's copy review, drafts, the owner's draft review. Nothing reaches the owner before every label word is checked at full size.
+3. Product 1 (The Ordinary Niacinamide 10% + Zinc 1%) full run under the merged method: save the label words on the product (`product_update`), then research, idea burst, critic, and the owner's copy review: show the saved label lines there too, correct any word the owner says is misread, and render no draft before the owner's yes. Then the drafts and the owner's draft review. No draft reaches the owner before every label word is checked at full size.
 4. Product 2 (Twinings English Breakfast, 80 bags, a flat printed box), after the owner's review of product 1. The owner approved both products on 11-12-2026.
 5. The rest of the claims check: the rows of `docs/promise-ledger.md` marked "Not checked" or "Partly", and the journey at 320, 390, 768, 1024 and 1440 px in Chromium, WebKit and Firefox.
 6. "Next" item 2, part 2 (a key link from the AI): send the owner a short plan first.
