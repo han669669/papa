@@ -2316,8 +2316,8 @@ try {
       if (STACK !== "PapaDevStack") return { skipped: "a11-dev only" };
       const before = (await get("/billing")).json;
       expect(before.briefs && before.briefs.making === 0, `the plan shows ${JSON.stringify(before.briefs)} before any image`);
-      // The guard is one number for every workspace, well above normal work. Meeting it is proved in the unit tests.
-      expect(before.briefs.limit >= 20, `the fair-use guard is ${before.briefs.limit}`);
+      // The guard is one number for every workspace (`BRIEFS_AT_A_TIME`). Meeting it is proved in the unit tests.
+      expect(before.briefs.limit === 25, `the fair-use guard is ${before.briefs.limit}, not 25`);
       if (!before.billing || before.house) return { skipped: "needs the Stripe steps of this run" };
       const body = { brandId, productId, campaignId, treatment: "wild", prompt: "A dark glass bottle of cold brew coffee on wet black stone." };
       const drafts = [];
