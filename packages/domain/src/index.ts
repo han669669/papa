@@ -446,9 +446,14 @@ export const CreateVisualReferenceInputSchema = z.object({
 export type CreateVisualReferenceInput = z.infer<typeof CreateVisualReferenceInputSchema>;
 
 /** A product photo or logo that Papa fetches itself from a public https page, for an AI app that cannot upload a file. */
-export const ImportVisualReferenceInputSchema = CreateVisualReferenceInputSchema.omit({ contentType: true }).extend({
-  sourceUrl: z.string().trim().url().max(2000),
-});
+export const ImportVisualReferenceInputSchema = CreateVisualReferenceInputSchema.omit({ contentType: true })
+  .extend({
+    sourceUrl: z.string().trim().url().max(2000),
+  })
+  .refine((v) => v.kind !== "product_lock" || Boolean(v.productId), {
+    message: "A product photo (kind product_lock) needs the productId of its product.",
+    path: ["productId"],
+  });
 export type ImportVisualReferenceInput = z.infer<typeof ImportVisualReferenceInputSchema>;
 
 export const SearchEntityTypeSchema = z.enum([

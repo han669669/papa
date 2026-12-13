@@ -258,26 +258,30 @@ export async function importReference(
     contentType: image.contentType,
   });
   if (!reference) return fail(404, "brand_or_product_not_found");
+  // A refused import leaves nothing behind: neither the record nor the file it may have written.
+  const discard = async (id: string, mediaKey: string) => {
+    await deps.store.deleteVisualReference(orgId, actorSub, id).catch(() => {});
+    await storage.deleteMediaKeys([mediaKey]).catch(() => {});
+  };
   try {
     await storage.writeArtifact(reference.mediaKey, image.bytes, image.contentType);
   } catch {
-    await deps.store.deleteVisualReference(orgId, actorSub, reference.id).catch(() => {});
+    await discard(reference.id, reference.mediaKey);
     return fail(503, "media_storage_unavailable", "The image could not be stored just now; please retry.");
   }
   const verified = await verifyReference(deps, orgId, actorSub, reference.id);
   if (!verified.ok) {
-    await deps.store.deleteVisualReference(orgId, actorSub, reference.id).catch(() => {});
+    await discard(reference.id, reference.mediaKey);
     return verified;
   }
   const checked = verified.reference;
   if (checked.status !== "verified") {
-    await deps.store.deleteVisualReference(orgId, actorSub, checked.id).catch(() => {});
+    await discard(checked.id, reference.mediaKey);
     return fail(400, "import_not_an_image", "The file at that address is not a sound PNG, JPEG or WebP image. Ask the person for the file.");
   }
   const minSide = checked.kind === "product_lock" ? IMPORT_MIN_SIDE.product_lock : IMPORT_MIN_SIDE.other;
   if (Math.min(checked.width ?? 0, checked.height ?? 0) < minSide) {
-    const removed = await deps.store.deleteVisualReference(orgId, actorSub, checked.id).catch(() => ({ deleted: false, mediaKey: null }));
-    if (removed.mediaKey) await storage.deleteMediaKeys([removed.mediaKey]).catch(() => {});
+    await discard(checked.id, reference.mediaKey);
     return fail(
       400,
       "import_too_small",

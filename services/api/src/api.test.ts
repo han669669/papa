@@ -1826,6 +1826,8 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
 
     expect((await tool(packshot, ctx("read_only"))).error?.code).toBe("forbidden");
     expect((await tool({ ...packshot, sourceUrl: "not an address" })).error?.code).toBe("invalid_arguments");
+    // A product photo must name its product, or it could serve no product.
+    expect((await tool({ ...packshot, productId: undefined })).error?.code).toBe("invalid_arguments");
     expect(fetched).toEqual([]);
 
     // A good image becomes a verified product photo in one call, with no upload address and no second step.

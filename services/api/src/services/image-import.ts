@@ -116,30 +116,33 @@ export interface ImportFetchOptions {
   maxBytes?: number;
 }
 
-function fetchOnce(url: URL, options: ImportFetchOptions): Promise<{ status: number; location?: string; contentType: string; bytes?: Uint8Array }> {
+function fetchOnce(url: URL, options: ImportFetchOptions, deadline: number): Promise<{ status: number; location?: string; contentType: string; bytes?: Uint8Array }> {
   const maxBytes = options.maxBytes ?? IMPORT_MAX_BYTES;
   return new Promise((resolvePromise, reject) => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return reject(new ImportRefusedError("fetch_failed", "The address did not answer in time."));
     const req = request(
       url,
       {
         method: "GET",
         lookup: safeLookup(options.lookup ?? (dnsLookup as unknown as Lookup)) as never,
         headers: { accept: IMAGE_TYPES.join(", "), "user-agent": "Papa-image-import/1.0" },
-        timeout: TIMEOUT_MS,
+        timeout: remaining,
       },
       (res) => {
         const status = res.statusCode ?? 0;
         const contentType = String(res.headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
         if (status >= 300 && status < 400) {
-          res.resume();
+          // The body of a redirect is never needed: close it at once rather than read it.
+          res.destroy();
           return resolvePromise({ status, location: typeof res.headers.location === "string" ? res.headers.location : undefined, contentType });
         }
         if (status !== 200) {
-          res.resume();
+          res.destroy();
           return reject(new ImportRefusedError("fetch_failed", `The address answered HTTP ${status}.`));
         }
         if (!(IMAGE_TYPES as readonly string[]).includes(contentType)) {
-          res.resume();
+          res.destroy();
           return reject(new ImportRefusedError("not_an_image", "The address does not serve a PNG, JPEG or WebP image."));
         }
         const declared = Number(res.headers["content-length"] ?? 0);
@@ -162,6 +165,9 @@ function fetchOnce(url: URL, options: ImportFetchOptions): Promise<{ status: num
         res.on("error", (err) => reject(new ImportRefusedError("fetch_failed", `The image could not be read: ${err.message}`)));
       },
     );
+    // One whole-fetch deadline: the socket timeout alone restarts each time a byte arrives.
+    const timer = setTimeout(() => req.destroy(new ImportRefusedError("fetch_failed", "The address did not answer in time.")), remaining);
+    req.on("close", () => clearTimeout(timer));
     req.on("timeout", () => req.destroy(new ImportRefusedError("fetch_failed", "The address did not answer in time.")));
     req.on("error", (err) => reject(err instanceof ImportRefusedError ? err : new ImportRefusedError("fetch_failed", `The address could not be reached: ${err.message}`)));
     req.end();
@@ -171,8 +177,9 @@ function fetchOnce(url: URL, options: ImportFetchOptions): Promise<{ status: num
 /** Fetches the image, following at most 3 redirects, each one checked as the first address was. */
 export async function fetchPublicImage(raw: string, options: ImportFetchOptions = {}): Promise<FetchedImage> {
   let url = checkImportUrl(raw);
+  const deadline = Date.now() + TIMEOUT_MS;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const res = await fetchOnce(url, options);
+    const res = await fetchOnce(url, options, deadline);
     if (res.bytes) return { bytes: res.bytes, contentType: res.contentType as ImportImageType, finalUrl: url.toString() };
     if (!res.location) throw new ImportRefusedError("fetch_failed", `The address answered HTTP ${res.status} with no new address.`);
     url = checkImportUrl(new URL(res.location, url).toString());

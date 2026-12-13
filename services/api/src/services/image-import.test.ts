@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { checkImportUrl, fetchPublicImage, ImportRefusedError, isPublicAddress } from "./image-import.js";
 
 describe("image import address guards", () => {
@@ -7,6 +7,15 @@ describe("image import address guards", () => {
     for (const bad of ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fe80::1", "fd00::1", "::ffff:127.0.0.1", "::ffff:169.254.169.254", "::ffff:7f00:1", "not-an-ip"]) {
       expect(isPublicAddress(bad), bad).toBe(false);
     }
+  });
+
+  it("makes no request at all for an address that is not public https", async () => {
+    const lookup = vi.fn();
+    for (const raw of ["http://example.com/a.png", "https://127.0.0.1/a.png", "https://localhost/a.png", "https://example.com:8443/a.png"]) {
+      await expect(fetchPublicImage(raw, { lookup: lookup as never })).rejects.toBeInstanceOf(ImportRefusedError);
+    }
+    // The name lookup is the first step of any connection: it never ran.
+    expect(lookup).not.toHaveBeenCalled();
   });
 
   it("refuses an address that is not public https before any request", () => {

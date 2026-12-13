@@ -584,7 +584,7 @@ const MCP_TOOLS = [
       type: "object",
       properties: {
         brandId: { type: "string" },
-        productId: { type: "string" },
+        productId: { type: "string", description: "Required when kind is product_lock (the default)." },
         kind: { type: "string", enum: ["product_lock", "packaging", "logo", "lifestyle", "other"] },
         label: { type: "string", description: "What it is and where it came from, for example 'Niacinamide 30ml packshot (brand site)'." },
         sourceUrl: { type: "string", description: "The image's own https address." },
