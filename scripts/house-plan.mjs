@@ -72,9 +72,9 @@ function call(payload) {
   const dir = mkdtempSync(path.join(tmpdir(), "house-plan-"));
   const file = path.join(dir, "answer.json");
   try {
-    // The function waits for a paused database by itself, up to about a minute.
+    // The function waits for a paused database by itself, up to about two minutes.
     const meta = JSON.parse(
-      aws("lambda", "invoke", "--function-name", name, "--cli-binary-format", "raw-in-base64-out", "--cli-read-timeout", "150", "--payload", JSON.stringify(payload), file),
+      aws("lambda", "invoke", "--function-name", name, "--cli-binary-format", "raw-in-base64-out", "--cli-read-timeout", "200", "--payload", JSON.stringify(payload), file),
     );
     const answer = JSON.parse(readFileSync(file, "utf8"));
     if (meta.FunctionError) throw new Error(`The house plan function failed: ${answer?.errorMessage ?? meta.FunctionError}`);

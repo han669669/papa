@@ -34,7 +34,8 @@ export async function connectAsOwner(): Promise<pg.Client> {
   const user = process.env.DB_OWNER_USER ?? "postgres";
   const region = process.env.AWS_REGION ?? "ap-southeast-2";
   if (!host) throw new Error("DB_HOST is not set.");
-  // The cluster pauses when idle. The first sign-in can fail while it resumes, so try for about a minute.
+  // The cluster pauses when idle. The first sign-in can fail while it resumes, so try five times: about a minute
+  // when each try is refused at once, up to about two when each one runs into its 15 seconds.
   for (let attempt = 1; ; attempt += 1) {
     const client = new pg.Client({
       host,
@@ -45,6 +46,8 @@ export async function connectAsOwner(): Promise<pg.Client> {
       ssl: { rejectUnauthorized: true },
       connectionTimeoutMillis: 15_000,
     });
+    // A connection the server drops later comes back as a failed query, not as a fault nobody handles.
+    client.on("error", () => {});
     try {
       await client.connect();
       return client;

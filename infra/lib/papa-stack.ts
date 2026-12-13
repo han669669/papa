@@ -1099,13 +1099,6 @@ function handler(event) {
           ],
         }),
       );
-      new triggers.Trigger(this, "MigrateTrigger", {
-        handler: migrateFunction,
-        executeOnHandlerChange: true,
-        executeBefore: [apiFunction, renderWorker, searchIndexer, passwordResetFunction],
-        timeout: Duration.minutes(3),
-      });
-
       // The free "house" plan (scripts/house-plan.mjs). Only the owner of the database may write that table, and
       // the owner signs in with IAM only, from inside AWS. The script calls this function, so it runs from any
       // computer with AWS access to the stack. No other function, route or schedule may invoke it.
@@ -1115,7 +1108,8 @@ function handler(event) {
         runtime: lambda.Runtime.NODEJS_26_X,
         architecture: lambda.Architecture.ARM_64,
         memorySize: 256,
-        timeout: Duration.minutes(2),
+        // The sign-in waits for a paused database, up to about two minutes.
+        timeout: Duration.minutes(3),
         logGroup: new logs.LogGroup(this, "HousePlanLogGroup", { retention: logRetention, removalPolicy }),
         environment: {
           DB_HOST: devDb.endpoint,
@@ -1146,6 +1140,12 @@ function handler(event) {
         }),
       );
       new CfnOutput(this, "HousePlanFunctionName", { value: housePlanFunction.functionName });
+      new triggers.Trigger(this, "MigrateTrigger", {
+        handler: migrateFunction,
+        executeOnHandlerChange: true,
+        executeBefore: [apiFunction, renderWorker, searchIndexer, passwordResetFunction, housePlanFunction],
+        timeout: Duration.minutes(3),
+      });
     }
 
     // CloudFormation puts no stack tag on a distribution. The deploy role may clear only caches with this tag.

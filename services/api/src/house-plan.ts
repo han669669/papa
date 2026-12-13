@@ -44,6 +44,9 @@ export function readRequest(event: unknown): { list: true } | HousePlanRequest |
   const known = ["apply", "remove", "org", "plan", "brands", "name"];
   if (Object.keys(e).some((key) => !known.includes(key))) return { error: "The request has an option that is not known." };
   if (typeof e.org !== "string" || !UUID.test(e.org)) return { error: "org is the id of one workspace." };
+  for (const flag of ["apply", "remove"]) {
+    if (e[flag] !== undefined && typeof e[flag] !== "boolean") return { error: `${flag} is true or false.` };
+  }
   const remove = e.remove === true;
   const apply = e.apply === true;
   const plan = e.plan ?? null;

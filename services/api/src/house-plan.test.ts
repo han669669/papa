@@ -71,24 +71,44 @@ describe("the house plan function reads its request", () => {
     [{ org: ORG, remove: true, plan: "team" }],
     [{ org: ORG, plan: "team", apply: true }],
     [{ org: ORG, plan: "team", name: "" }],
+    [{ org: ORG, plan: "team", apply: "false" }],
+    [{ org: ORG, remove: "true" }],
+    [{ org: ORG, plan: "team", remove: 1 }],
   ])("refuses %j", (event) => {
     expect("error" in readRequest(event)).toBe(true);
   });
 });
 
-/** A database that answers by the first words of a statement and keeps what it was asked. */
-function fake(rows: Record<string, Array<Record<string, unknown>>>) {
+const OTHER = "9a2b7c1d-4e5f-4a6b-8c7d-1e2f3a4b5c6d";
+
+/**
+ * A database that answers by the first words of a statement and by the workspace the statement names, as the
+ * row rules do: a row is seen only under the id that `set_config` gave and that the statement asks for.
+ */
+function fake(rows: Record<string, Record<string, Array<Record<string, unknown>>>>) {
   const asked: Array<{ sql: string; params?: unknown[] }> = [];
+  let setting: unknown = null;
   const db: HousePlanDb = {
     async query(sql, params) {
       asked.push({ sql, params });
+      if (sql === "BEGIN" || sql === "ROLLBACK" || sql === "COMMIT") {
+        setting = null;
+        return { rows: [] };
+      }
+      if (sql.startsWith("SELECT set_config")) {
+        setting = params?.[0];
+        return { rows: [] };
+      }
       const key = Object.keys(rows).find((start) => sql.startsWith(start));
-      return { rows: key ? rows[key]! : [] };
+      if (!key) return { rows: [] };
+      if (rows[key]!["*"]) return { rows: rows[key]!["*"]! };
+      const id = String(params?.[0]);
+      return { rows: id === setting ? (rows[key]![id] ?? []) : [] };
     },
   };
-  return { db, asked, wrote: () => asked.filter((q) => /^(INSERT|UPDATE|DELETE)/.test(q.sql)).map((q) => q.sql.split(" ").slice(0, 3).join(" ")) };
+  return { db, asked, wrote: () => asked.filter((q) => /^(INSERT|UPDATE|DELETE)/.test(q.sql)) };
 }
-const found = { "SELECT name, status FROM organisations": [org], "SELECT count": [{ n: 2 }] };
+const found = { "SELECT name, status FROM organisations": { [ORG]: [org] }, "SELECT count": { [ORG]: [{ n: 2 }] } };
 
 describe("the house plan function changes one workspace", () => {
   it("gives a plan in one transaction, under the workspace's id, with a line in Activity", async () => {
@@ -99,8 +119,21 @@ describe("the house plan function changes one workspace", () => {
     });
     expect(f.asked[0]!.sql).toBe("BEGIN");
     expect(f.asked[1]).toEqual({ sql: "SELECT set_config('app.org_id', $1, true)", params: [ORG] });
-    expect(f.wrote()).toEqual(["INSERT INTO org_house_plan", "UPDATE org_billing SET", "INSERT INTO audit_events"]);
+    const wrote = f.wrote();
+    expect(wrote.map((q) => q.sql.split(" ").slice(0, 3).join(" "))).toEqual(["INSERT INTO org_house_plan", "UPDATE org_billing SET", "INSERT INTO audit_events"]);
+    expect(wrote[0]!.params).toEqual([ORG, "team", 7]);
+    expect(wrote[1]!.sql).toMatch(/WHERE org_id = \$1$/);
+    expect(wrote[1]!.params).toEqual([ORG]);
+    expect(wrote[2]!.params).toEqual([ORG, "billing.house_plan_set", JSON.stringify({ by: "Papa.", plan: "team", brandLimit: 7 })]);
+    // Every statement that names a workspace names this one.
+    expect(f.asked.filter((q) => q.params).every((q) => q.params![0] === ORG)).toBe(true);
     expect(f.asked.at(-1)!.sql).toBe("COMMIT");
+  });
+
+  it("finds no workspace under another id, and writes nothing", async () => {
+    const f = fake(found);
+    expect(await change(f.db, give({ org: OTHER }))).toEqual({ ok: false, lines: [], reason: "No workspace has this id." });
+    expect(f.wrote()).toEqual([]);
   });
 
   it("writes nothing in a dry run, and nothing when a rule says no", async () => {
@@ -114,10 +147,13 @@ describe("the house plan function changes one workspace", () => {
     expect(other.asked.at(-1)!.sql).toBe("ROLLBACK");
   });
 
-  it("ends the plan's row on a removal and keeps it", async () => {
-    const f = fake({ ...found, "SELECT plan, brand_limit FROM org_house_plan": [{ plan: "team", brand_limit: null }] });
+  it("ends the plan's row of this workspace on a removal and keeps it", async () => {
+    const f = fake({ ...found, "SELECT plan, brand_limit FROM org_house_plan": { [ORG]: [{ plan: "team", brand_limit: null }] } });
     expect((await change(f.db, give({ remove: true, plan: null }))).ok).toBe(true);
-    expect(f.wrote()).toEqual(["UPDATE org_house_plan SET", "INSERT INTO audit_events"]);
+    const wrote = f.wrote();
+    expect(wrote[0]).toEqual({ sql: "UPDATE org_house_plan SET ended_at = now() WHERE org_id = $1", params: [ORG] });
+    expect(wrote[1]!.params).toEqual([ORG, "billing.house_plan_removed", JSON.stringify({ by: "Papa.", plan: "team", brandLimit: null })]);
+    expect(wrote).toHaveLength(2);
   });
 
   it("rolls back and throws when the database fails", async () => {
@@ -129,15 +165,16 @@ describe("the house plan function changes one workspace", () => {
 });
 
 describe("the house plan function lists", () => {
-  it("reads each workspace under its own id and counts the plans", async () => {
+  it("reads each workspace under its own id, asks only for a plan that has not ended, and counts", async () => {
     const f = fake({
-      "SELECT id::text": [{ id: ORG, name: "a11 Studio" }, { id: "other", name: "Other" }],
-      "SELECT plan, brand_limit, to_char": [{ plan: "solo", brand_limit: null, since: "2026-12-10" }],
+      "SELECT id::text": { "*": [{ id: ORG, name: "a11 Studio" }, { id: OTHER, name: "Other" }] },
+      "SELECT plan, brand_limit, to_char": { [ORG]: [{ plan: "solo", brand_limit: null, since: "2026-12-10" }] },
     });
     const answer = await list(f.db);
-    expect(answer.lines).toHaveLength(3);
-    expect(answer.lines[0]).toBe(`${ORG}  solo  the plan's own number of brands  since 2026-12-10  "a11 Studio"`);
-    expect(answer.lines[2]).toBe("2 of 2 workspaces have a free plan.");
-    expect(f.asked.filter((q) => q.sql.startsWith("SELECT set_config")).map((q) => q.params)).toEqual([[ORG], ["other"]]);
+    expect(answer.lines).toEqual([`${ORG}  solo  the plan's own number of brands  since 2026-12-10  "a11 Studio"`, "1 of 2 workspaces have a free plan."]);
+    const plans = f.asked.filter((q) => q.sql.startsWith("SELECT plan, brand_limit"));
+    expect(plans.map((q) => q.params)).toEqual([[ORG], [OTHER]]);
+    expect(plans.every((q) => /WHERE org_id = \$1 AND ended_at IS NULL$/.test(q.sql))).toBe(true);
+    expect(f.asked.filter((q) => q.sql.startsWith("SELECT set_config")).map((q) => q.params)).toEqual([[ORG], [OTHER]]);
   });
 });
