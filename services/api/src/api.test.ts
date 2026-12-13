@@ -1,4 +1,4 @@
-import { ChangeCategorySchema, copyForReview, CreateBatchInputSchema } from "@papa/domain";
+import { ChangeCategorySchema, copyForReview, copyIsExcluded, CreateBatchInputSchema } from "@papa/domain";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -2814,6 +2814,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       accent_word: "Slow.", accent_colour: "#AF3100",
     });
     expect((await read(third.id)).mediaKey).toBeTruthy();
+    expect((await read(third.id)).qaDefects).toContainEqual(expect.objectContaining({ code: "LOGO_MISSING", severity: "warning" }));
     // The other 9 have no image and no job.
     const rest = (await store.listCreatives(org.id)).filter((c) => c.batchId === ten.body.batch.id && c.id !== third.id);
     expect(rest).toHaveLength(9);
@@ -4016,5 +4017,225 @@ describe("the Studio's views through MCP", () => {
     expect(await counts()).toMatchObject({ toReview: 0, approved: 1, rejected: 1, done: false });
     failed!.approvalState = "rejected";
     expect(await counts()).toMatchObject({ toReview: 0, approved: 1, rejected: 2, done: true });
+  });
+});
+
+describe("brand ad rules", () => {
+  it("ignores exclusions with no words, even when the copy is empty", () => {
+    expect(copyIsExcluded(["", "!!!"])).toBe(false);
+    expect(copyIsExcluded(["---"], "...", null)).toBe(false);
+    expect(copyIsExcluded(["...", "free"], "Free today")).toBe(true);
+  });
+
+  async function setup() {
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const actorSub = "team";
+    const { id: orgId } = await store.createOrg(actorSub, "team@example.test", { name: "Studio", slug: "studio" });
+    const brand = await store.createBrand(orgId, actorSub, { name: "Cold Brew", slug: "cold-brew" });
+    const brandId = brand.id;
+    const product = (await store.createProduct(orgId, actorSub, { brandId, name: "Bottle", slug: "bottle", summary: "" }))!;
+    const brief = { brandId, productId: product.id, treatment: "headline", title: "Summer", prompt: "A bottle on ice", headline: "Cold brew", subline: "Ready today" };
+    const jobs: Array<{ orgId: string; jobId: string; creativeId: string }> = [];
+    const app = createApp({
+      stage: "test", region: "ap-southeast-2", store,
+      verifyToken: async () => ({ sub: actorSub, scope: "papa/org" }),
+      enqueueRender: async (job) => { jobs.push(job); },
+    });
+    const call = async (path: string, body?: object, method = "POST") => app.request("/v1/orgs/" + orgId + path, {
+      method, headers: { authorization: "Bearer team", "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const patch = (body: object) => call("/brands/" + brandId, body, "PATCH");
+    return { store, actorSub, orgId, brand, brandId, brief, call, patch, jobs };
+  }
+
+  it("shares the brand choice between REST and MCP and checks every idea with its inherited words", async () => {
+    const { store, orgId, actorSub, brand, brandId, brief, call, patch } = await setup();
+    const tool = async (name: string, args: object, scopeMode = "owner_equivalent") => {
+      const res = await handleMcpMessage(
+        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
+        { orgId, actorSub, store, grantId: "grant", scopeMode },
+      );
+      return mcpAnswer<{ rulesVersion: string; rules: string; brands: unknown[] }>(res.body);
+    };
+    const settings = { noLogo: true, excludedPhrases: ["instant results"] };
+    const webBrand = await call("/brands", { name: "Tea", slug: "tea", ...settings });
+    expect(webBrand.status).toBe(201);
+    expect(await webBrand.json()).toMatchObject({ brand: settings });
+    const aiBrand = await tool("brand_create", { name: "Milk", slug: "milk", ...settings });
+    expect(aiBrand.data).toMatchObject({ brand: settings });
+    expect(brand).toMatchObject({ noLogo: false, excludedPhrases: [] });
+    for (const excludedPhrases of [[" "], ["a\nb"], ["x".repeat(201)], Array(51).fill("fast")]) {
+      expect((await patch({ noLogo: true, excludedPhrases })).status).toBe(400);
+    }
+    expect(brand.noLogo).toBe(false);
+    const invalid = { excludedPhrases: ["valid", "—"] };
+    expect(await (await patch(invalid)).json()).toMatchObject({
+      issues: [{ path: ["excludedPhrases", 1], message: expect.stringContaining("word or number") }],
+    });
+    expect((await tool("brand_update", { brandId, ...invalid })).error?.message).toMatch(/excludedPhrases\.1.*word or number/);
+    expect((await patch({ noLogo: true, excludedPhrases: ["  sugar free ", "café", "fast"] })).status).toBe(200);
+    const audit = (await store.listAuditEvents(orgId)).find((event) => event.action === "brand.update");
+    expect(audit?.metadata).toMatchObject({ noLogo: true, excludedPhraseCount: 3 });
+    expect(audit?.metadata).not.toHaveProperty("excludedPhrases");
+    expect((await tool("brands_list", {})).data?.brands).toContainEqual(
+      expect.objectContaining({ id: brandId, noLogo: true, excludedPhrases: ["sugar free", "café", "fast"] }),
+    );
+    const rules = (await tool("rules_get", {})).data!;
+    expect(rules.rules).toContain("excludedPhrases");
+    expect(rules.rules).toContain("noLogo");
+    const { rulesVersion } = rules;
+    const scene = brief.prompt;
+    const ideas = [{ scene }, { scene, headline: "SUGAR-free" }, { scene }];
+    expect(await (await call("/batches", { ...brief, ideas })).json()).toMatchObject({ error: "copy_excluded" });
+    expect((await tool("batch_create", { ...brief, rulesVersion, subline: "CAFE\u0301" })).error?.message).toContain("excludes");
+    expect((await call("/batches", { ...brief, subline: "Free", ideas: [{ scene, headline: "Sugar" }] })).status).toBe(400);
+    expect(await store.listBatches(orgId)).toHaveLength(0);
+    expect((await call("/batches", { ...brief, headline: "Breakfast" })).status).toBe(201);
+    expect((await call("/batches", { ...brief, headline: "Fast", treatment: "wild" })).status).toBe(201);
+    const clear = { brandId, excludedPhrases: [] };
+    expect((await tool("brand_update", clear, "read_only")).error?.code).toBe("forbidden");
+    expect((await tool("brand_update", { ...clear, noLogo: "yes" })).error?.code).toBe("invalid_arguments");
+    expect((await tool("brand_update", clear)).error).toBeUndefined();
+    expect((await store.listAuditEvents(orgId))[0]?.metadata).toMatchObject({ excludedPhraseCount: 0 });
+    expect(brand).toMatchObject({ noLogo: true, excludedPhrases: [] });
+    expect((await call("/batches", { ...brief, ideas })).status).toBe(201);
+  });
+
+  it("checks the source draft's own words at promotion, final queue and file copy", async () => {
+    const { store, orgId, actorSub, brief, call, patch, jobs } = await setup();
+    const ideas = [{ scene: brief.prompt, headline: "Fresh today" }];
+    const { draft } = await (await call("/batches", { ...brief, ideas })).json() as CreatedBatch;
+    const job = await store.queueRenderJob(orgId, actorSub, draft.id);
+    if (!job || typeof job === "string") throw new Error("Expected a draft job");
+    const key = "media/approved.png";
+    await store.completeRenderJob(orgId, job.id, draft.id, key, [], "pass");
+    await store.setCreativeApproval(orgId, actorSub, draft.id, { approvalState: "approved", reviewedMediaKey: key });
+    const exclude = () => patch({ excludedPhrases: ["fresh"] });
+    const allow = () => patch({ excludedPhrases: ["cold brew"] });
+    const promote = () => call("/creatives/" + draft.id + "/promote-final");
+    await exclude();
+    expect(await (await promote()).json()).toMatchObject({ error: "copy_excluded" });
+    await allow();
+    const { creative } = await (await promote()).json() as { creative: CreativeRecord };
+    const render = () => call("/creatives/" + creative.id + "/render");
+    await exclude();
+    expect(await (await render()).json()).toMatchObject({ error: "copy_excluded" });
+    expect(jobs).toHaveLength(0);
+    await allow();
+    expect((await render()).status).toBe(202);
+    await exclude();
+    const readMedia = vi.fn();
+    await processRenderMessage({
+      store, readMedia, uploadMedia: vi.fn(), fetchImageBytes: vi.fn(), invokePixels: vi.fn(),
+      falClient: { renderFourByFive: vi.fn() },
+    }, jobs.shift()!);
+    expect(readMedia).not.toHaveBeenCalled();
+    expect((await store.getCreativeWithBatch(orgId, creative.id))?.creative.failureReason).toContain("excludes");
+  });
+
+  it.each(["wild", "headline"])("honours noLogo on %s, including where a saved logo would fail placement", async (treatment) => {
+    const { store, orgId, actorSub, brandId, brief, call, patch, jobs } = await setup();
+    await store.storeByokKey(orgId, actorSub, { provider: "fal", apiKey: "test-only-placeholder" });
+    for (const kind of ["logo", "product_lock"] as const) {
+      const ref = (await store.createVisualReference(orgId, actorSub, {
+        brandId, productId: brief.productId, kind, label: kind, contentType: "image/png",
+      }))!;
+      await store.verifyVisualReference(orgId, actorSub, ref.id, { width: 1024, height: 1280, aspectRatio: "4:5", status: "verified" });
+    }
+    const { drafts } = await (await call("/batches", { ...brief, treatment })).json() as CreatedBatch;
+    const render = (draft: CreativeRecord) => call("/creatives/" + draft.id + "/render");
+    const read = async (draft: CreativeRecord) => (await store.getCreativeWithBatch(orgId, draft.id))!.creative;
+    const image = async () => ({ bytes: new Uint8Array([137, 80, 78, 71]), contentType: "image/png" });
+    const compose = vi.fn(async (payload: Record<string, unknown>) => ({
+      copy_exact: true,
+      defects: payload.logo_key ? [{ code: "LOGO_NOT_PLACED", severity: "critical", message: "The logo did not fit." }] : [],
+    }));
+    const worker = {
+      store,
+      falClient: { renderFourByFive: vi.fn(async () => ({ imageUrl: "https://example.test/ad.png", width: 1024, height: 1280, stage: "draft" as const })) },
+      fetchImageBytes: image, readMedia: image, uploadMedia: async () => {},
+      invokePixels: async (payload: Record<string, unknown>) => payload.action === "compose_s3"
+        ? compose(payload) : { ok: true, placeable: true, passes_product_lock: true },
+    };
+    const first = drafts[0]!;
+    const second = drafts[1]!;
+    await patch({ noLogo: true });
+    expect((await render(first)).status).toBe(202);
+    await processRenderMessage(worker, jobs.shift()!);
+    expect(compose.mock.calls[0]![0]).not.toHaveProperty("logo_key");
+    expect((await read(first)).qaDefects.map((d) => d.code)).not.toContain("LOGO_MISSING");
+    expect((await read(first)).qaStatus).not.toBe("fail");
+    await patch({ noLogo: false });
+    expect((await render(second)).status).toBe(202);
+    await processRenderMessage(worker, jobs.shift()!);
+    expect(compose.mock.calls[1]![0]).toHaveProperty("logo_key");
+    expect((await read(second)).qaStatus).toBe("fail");
+
+    // A logo setting changed during composition must prevent publication for either treatment.
+    const { draft: logoDraft } = await (await call("/batches", { ...brief, treatment })).json() as CreatedBatch;
+    expect((await render(logoDraft)).status).toBe(202);
+    const remove = vi.fn(async () => {});
+    await processRenderMessage({
+      ...worker, deleteMedia: remove,
+      invokePixels: async (payload) => {
+        if (payload.action === "compose_s3") await patch({ noLogo: true });
+        return worker.invokePixels(payload);
+      },
+    }, jobs.shift()!, { rethrowOnError: true });
+    expect((await read(logoDraft)).failureReason).toContain("logo setting changed");
+    expect((await read(logoDraft)).mediaKey).toBeNull();
+    expect(remove).toHaveBeenCalledWith(compose.mock.calls.at(-1)![0].output_key);
+
+    const { draft: removed } = await (await call("/batches", { ...brief, treatment })).json() as CreatedBatch;
+    expect((await render(removed)).status).toBe(202);
+    const lookup = vi.spyOn(store, "getCreativeWithBatch");
+    remove.mockClear();
+    await processRenderMessage({
+      ...worker, deleteMedia: remove,
+      fetchImageBytes: async () => {
+        lookup.mockResolvedValueOnce(null);
+        return image();
+      },
+    }, jobs.shift()!, { rethrowOnError: true });
+    lookup.mockRestore();
+    expect((await read(removed)).failureReason).toBe("The ad was removed during rendering.");
+    expect(remove).toHaveBeenCalled();
+
+    if (treatment === "headline") {
+      await patch({ excludedPhrases: ["instant"] });
+      const revision = await call("/creatives/" + first.id + "/refine", { subline: "Instant" });
+      expect(await revision.json()).toMatchObject({ error: "copy_excluded" });
+      expect((await read(first)).refinementRound).toBe(0);
+      worker.falClient.renderFourByFive.mockClear();
+      expect((await render(first)).status).toBe(202);
+      await patch({ excludedPhrases: ["cold brew"] });
+      await processRenderMessage(worker, jobs.shift()!);
+      expect(worker.falClient.renderFourByFive).not.toHaveBeenCalled();
+      expect((await read(first)).failureReason).toContain("excludes");
+      expect(await (await render(first)).json()).toMatchObject({ error: "copy_excluded" });
+      expect(jobs).toHaveLength(0);
+
+      // Simulate a rule change during image generation, then one during composition.
+      for (const phase of ["render", "compose"]) {
+        await patch({ excludedPhrases: [] });
+        const { draft } = await (await call("/batches", brief)).json() as CreatedBatch;
+        expect((await render(draft)).status).toBe(202);
+        const deleteMedia = vi.fn(async () => {});
+        compose.mockClear();
+        await processRenderMessage({
+          ...worker, deleteMedia,
+          invokePixels: async (payload) => {
+            const action = phase === "render" ? "photo_finish_s3" : "compose_s3";
+            if (payload.action === action) await patch({ excludedPhrases: ["cold brew"] });
+            return worker.invokePixels(payload);
+          },
+        }, jobs.shift()!, { rethrowOnError: true });
+        expect(compose).toHaveBeenCalledTimes(phase === "render" ? 0 : 1);
+        expect((await read(draft)).failureReason).toContain("excludes");
+        expect((await read(draft)).mediaKey).toBeNull();
+        expect(deleteMedia).toHaveBeenCalled();
+      }
+    }
   });
 });

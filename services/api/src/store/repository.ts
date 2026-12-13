@@ -2,8 +2,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { and, asc, desc, eq, gt, ilike, inArray, isNull, isNotNull, gte, lt, or, sql } from "drizzle-orm";
 import {
+  briefCopyIsExcluded,
   canEditWorkspaceEntities,
   canPromoteToFinal,
+  COPY_EXCLUDED,
+  copyIsExcluded,
   CreateInviteInputSchema,
   deriveQaStatus,
   OUTPUT_TARGETS,
@@ -317,6 +320,8 @@ export interface BrandRecord {
   /** A Google Fonts family for the words on the ads; null uses the house font. */
   fontFamily: string | null;
   accentColour: string | null;
+  noLogo: boolean;
+  excludedPhrases: string[];
   status: string;
   createdAt: string;
   /** Set while the brand is paused: kept whole, nothing new is made in it, and it does not count against the plan. */
@@ -389,6 +394,14 @@ async function insertAudit(tx: Tx, event: typeof auditEvents.$inferInsert) {
   await tx.insert(auditEvents).values({ ...event, metadata: auditMetadata(event.metadata) });
 }
 
+// Keep customer wording out of Activity, including when a replacement list has the same length.
+function brandRuleAudit(input: Pick<UpdateBrandInput, "noLogo" | "excludedPhrases">) {
+  return {
+    ...(input.noLogo !== undefined && { noLogo: input.noLogo }),
+    ...(input.excludedPhrases !== undefined && { excludedPhraseCount: input.excludedPhrases.length }),
+  };
+}
+
 export interface AuditEventRecord {
   id: string;
   orgId: string;
@@ -417,8 +430,13 @@ export interface CreativeBatchRecord {
   createdAt: string;
 }
 
-/** What createBatch answers when the brief is made. */
-/** `drafts` holds every draft in order; `draft` is the first, for callers from before a brief made several. */
+interface CreativeWithBatch {
+  creative: CreativeRecord;
+  batch: CreativeBatchRecord;
+  brand: Pick<BrandRecord, "fontFamily" | "noLogo" | "excludedPhrases">;
+}
+
+/** `drafts` holds every draft in order. `draft` is the first, for callers from before a brief made several. */
 export type CreatedBatch = { batch: CreativeBatchRecord; draft: CreativeRecord; drafts: CreativeRecord[] };
 
 export interface CampaignRecord {
@@ -540,6 +558,48 @@ export function withoutEarlierFinals<T extends FinalSource>(list: T[]): T[] {
 export type RenderRefusal = "busy" | "final_made" | "earlier_final";
 export type RefineRefusal = "not_found" | "not_draft" | "no_image" | "round_used" | "busy" | "no_headline" | "change_request_not_found";
 
+export function copyOf(
+  creative: Pick<CreativeRecord, "refinedHeadline" | "refinedSubline"> & Partial<Pick<CreativeRecord, "ideaHeadline" | "ideaSubline">>,
+  batch: Pick<CreativeBatchRecord, "headline" | "subline">,
+) {
+  return {
+    headline: creative.refinedHeadline ?? creative.ideaHeadline ?? batch.headline,
+    subline: creative.refinedSubline === null ? (creative.ideaSubline ?? batch.subline) : creative.refinedSubline || null,
+  };
+}
+
+// Older finals have no source ID. Use the same approved image for queue checks and the file copy.
+export function sourceForFinal(final: CreativeRecord, drafts: CreativeRecord[]) {
+  return drafts.find((c) => c.stage === "draft" && (
+    final.sourceDraftId ? c.id === final.sourceDraftId : c.approvalState === "approved" && c.mediaKey
+  ));
+}
+
+type PromotionResult =
+  | { ok: true; finalCreative: CreativeRecord }
+  | { ok: false; reason: string; code?: "copy_excluded" };
+
+const EXCLUDED_PROMOTION = { ok: false, code: "copy_excluded", reason: COPY_EXCLUDED } as const;
+
+// A final copies a previously approved image. Only a new draft places a logo.
+type RenderRules = {
+  brandId: string;
+  noLogo?: boolean;
+  copy?: ReturnType<typeof copyOf>;
+};
+
+export class RenderRefusedError extends Error {}
+
+function checkRenderRules(brand: Pick<BrandRecord, "noLogo" | "excludedPhrases"> | undefined, rules: RenderRules) {
+  if (!brand) throw new RenderRefusedError("The brand was removed during rendering.");
+  if (rules.noLogo !== undefined && brand.noLogo !== rules.noLogo) {
+    throw new RenderRefusedError("The brand's logo setting changed. Make the draft again.");
+  }
+  if (rules.copy && copyIsExcluded(brand.excludedPhrases, rules.copy.headline, rules.copy.subline)) {
+    throw new RenderRefusedError(COPY_EXCLUDED);
+  }
+}
+
 /** The scene and words an ad is made from: its own revised ones first, then its idea, then the brief. */
 export function briefOf(
   creative: Pick<CreativeRecord, "refinedScene" | "refinedHeadline" | "refinedSubline"> &
@@ -549,9 +609,7 @@ export function briefOf(
   return {
     look: (creative.ideaLook as Look | null | undefined) ?? batch.look ?? null,
     scene: creative.refinedScene ?? creative.ideaScene ?? batch.prompt,
-    headline: creative.refinedHeadline ?? creative.ideaHeadline ?? batch.headline,
-    subline:
-      creative.refinedSubline === null ? (creative.ideaSubline ?? batch.subline) : creative.refinedSubline || null,
+    ...copyOf(creative, batch),
   };
 }
 
@@ -730,6 +788,8 @@ function brandOut(row: typeof brands.$inferSelect): BrandRecord {
     slug: row.slug,
     fontFamily: row.fontFamily,
     accentColour: row.accentColour,
+    noLogo: row.noLogo,
+    excludedPhrases: row.excludedPhrases,
     status: row.status,
     createdAt: row.createdAt.toISOString(),
     pausedAt: row.pausedAt ? row.pausedAt.toISOString() : null,
@@ -1134,7 +1194,7 @@ export interface PapaStore {
     orgId: string,
     actorSub: string,
     input: CreateBatchInput,
-  ): Promise<CreatedBatch | null | "campaign_not_found" | "accent_colour_missing">;
+  ): Promise<CreatedBatch | null | "campaign_not_found" | "accent_colour_missing" | "copy_excluded">;
   listCreatives(orgId: string, batchId?: string): Promise<CreativeRecord[]>;
   recordQaResult(
     orgId: string,
@@ -1152,7 +1212,7 @@ export interface PapaStore {
     orgId: string,
     actorSub: string,
     creativeId: string,
-  ): Promise<{ ok: true; finalCreative: CreativeRecord } | { ok: false; reason: string }>;
+  ): Promise<PromotionResult>;
 
   /** Newest first. With no filter, every change request of the workspace. */
   listChangeRequests(orgId: string, filter?: ChangeRequestFilter): Promise<ChangeRequestRecord[]>;
@@ -1167,7 +1227,7 @@ export interface PapaStore {
   getCreativeWithBatch(
     orgId: string,
     creativeId: string,
-  ): Promise<{ creative: CreativeRecord; batch: CreativeBatchRecord } | null>;
+  ): Promise<CreativeWithBatch | null>;
   /**
    * "final_made": a draft whose image has a final keeps that image; it is changed by a refinement round.
    * "earlier_final": a final whose draft no longer shows the image it was made from.
@@ -1191,6 +1251,7 @@ export interface PapaStore {
     mediaKey: string,
     qaDefects: QaDefect[],
     qaStatus: QaStatus,
+    rules?: RenderRules,
     // Answers the image kept from before a refinement round, read in the same step, so the caller never deletes it.
   ): Promise<{ previousMediaKey: string | null }>;
   failRenderJob(orgId: string, jobId: string, creativeId: string, reason: string): Promise<void>;
@@ -1782,13 +1843,15 @@ export class MemoryPapaStore implements PapaStore {
       slug: input.slug,
       fontFamily: input.fontFamily ?? null,
       accentColour: input.accentColour ?? null,
+      noLogo: input.noLogo ?? false,
+      excludedPhrases: input.excludedPhrases ?? [],
       status: "active",
       createdAt: new Date().toISOString(),
       pausedAt: null,
     };
     this.brands.push(rec);
     this.enqueueOutbox(orgId, "brand", rec.id, "upsert", brandSearchPayload(rec));
-    this.logAudit(orgId, "brand.create", "brand", rec.id, "ok", { actorSub, slug: rec.slug });
+    this.logAudit(orgId, "brand.create", "brand", rec.id, "ok", { actorSub, slug: rec.slug, ...brandRuleAudit(input) });
     return rec;
   }
 
@@ -1797,7 +1860,11 @@ export class MemoryPapaStore implements PapaStore {
     if (!rec) return null;
     if (input.fontFamily !== undefined) rec.fontFamily = input.fontFamily;
     if (input.accentColour !== undefined) rec.accentColour = input.accentColour;
-    this.logAudit(orgId, "brand.update", "brand", rec.id, "ok", { actorSub, fontFamily: rec.fontFamily, accentColour: rec.accentColour });
+    if (input.noLogo !== undefined) rec.noLogo = input.noLogo;
+    if (input.excludedPhrases !== undefined) rec.excludedPhrases = input.excludedPhrases;
+    this.logAudit(orgId, "brand.update", "brand", rec.id, "ok", {
+      actorSub, fontFamily: rec.fontFamily, accentColour: rec.accentColour, ...brandRuleAudit(input),
+    });
     return rec;
   }
 
@@ -1996,12 +2063,15 @@ export class MemoryPapaStore implements PapaStore {
     orgId: string,
     actorSub: string,
     input: CreateBatchInput,
-  ): Promise<CreatedBatch | null | "campaign_not_found" | "accent_colour_missing"> {
+  ): Promise<CreatedBatch | null | "campaign_not_found" | "accent_colour_missing" | "copy_excluded"> {
     const product = this.products.find(
       (p) => p.orgId === orgId && p.id === input.productId && p.brandId === input.brandId,
     );
     if (!product) return null;
-    const accentColour = this.brands.find((b) => b.orgId === orgId && b.id === input.brandId)?.accentColour ?? null;
+    const brand = this.brands.find((b) => b.orgId === orgId && b.id === input.brandId);
+    if (!brand) return null;
+    if (briefCopyIsExcluded(brand.excludedPhrases, input)) return "copy_excluded";
+    const { accentColour } = brand;
     if (!accentColour && input.ideas?.some((idea) => idea.accentWord)) return "accent_colour_missing";
     if (
       input.campaignId &&
@@ -2208,14 +2278,19 @@ export class MemoryPapaStore implements PapaStore {
     orgId: string,
     actorSub: string,
     creativeId: string,
-  ): Promise<{ ok: true; finalCreative: CreativeRecord } | { ok: false; reason: string }> {
-    const source = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
-    if (!source) return { ok: false, reason: "Creative not found in active organisation." };
+  ): Promise<PromotionResult> {
+    const record = await this.getCreativeWithBatch(orgId, creativeId);
+    if (!record) return { ok: false, reason: "Creative not found in active organisation." };
+    const { creative: source, batch, brand } = record;
     if (source.stage !== "draft") return { ok: false, reason: "Only draft creatives can be promoted to final." };
     const existingFinal = this.creativesList.find(
       (c) => c.orgId === orgId && c.stage === "final" && c.sourceDraftId === source.id && c.sourceRound === source.refinementRound,
     );
     if (existingFinal) return { ok: false, reason: FINAL_EXISTS };
+    if (source.treatment === "headline") {
+      const words = copyOf(source, batch);
+      if (copyIsExcluded(brand.excludedPhrases, words.headline, words.subline)) return EXCLUDED_PROMOTION;
+    }
     // A final is made from the image a person approved: no image, no final.
     if (!source.mediaKey) return { ok: false, reason: NO_IMAGE_FOR_FINAL };
     if (
@@ -2264,12 +2339,13 @@ export class MemoryPapaStore implements PapaStore {
   async getCreativeWithBatch(
     orgId: string,
     creativeId: string,
-  ): Promise<{ creative: CreativeRecord; batch: CreativeBatchRecord } | null> {
+  ): Promise<CreativeWithBatch | null> {
     const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
     if (!creative) return null;
     const batch = this.batches.find((b) => b.orgId === orgId && b.id === creative.batchId);
     if (!batch) return null;
-    return { creative, batch };
+    const brand = this.brands.find((b) => b.orgId === orgId && b.id === batch.brandId);
+    return brand ? { creative, batch, brand } : null;
   }
 
   async queueRenderJob(orgId: string, actorSub: string, creativeId: string): Promise<RenderJobRecord | RenderRefusal | null> {
@@ -2354,7 +2430,12 @@ export class MemoryPapaStore implements PapaStore {
     mediaKey: string,
     qaDefects: QaDefect[],
     qaStatus: QaStatus,
+    rules?: RenderRules,
   ): Promise<{ previousMediaKey: string | null }> {
+    if (rules) {
+      const brand = this.brands.find((b) => b.orgId === orgId && b.id === rules.brandId);
+      checkRenderRules(brand, rules);
+    }
     const job = this.jobsList.find((j) => j.orgId === orgId && j.id === jobId);
     if (job) job.status = "completed";
     const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
@@ -3989,7 +4070,10 @@ export class PgPapaStore implements PapaStore {
       if (room.limit !== null && room.used >= room.limit) throw new BrandLimitError(room.limit);
       const [row] = await tx
         .insert(brands)
-        .values({ orgId, name: input.name, slug: input.slug, fontFamily: input.fontFamily ?? null, accentColour: input.accentColour ?? null })
+        .values({
+          orgId, name: input.name, slug: input.slug, fontFamily: input.fontFamily ?? null,
+          accentColour: input.accentColour ?? null, noLogo: input.noLogo, excludedPhrases: input.excludedPhrases,
+        })
         .returning();
       await tx.insert(searchOutbox).values({
         orgId,
@@ -4004,7 +4088,7 @@ export class PgPapaStore implements PapaStore {
         targetType: "brand",
         targetId: row!.id,
         outcome: "ok",
-        metadata: { actorSub, slug: row!.slug },
+        metadata: { actorSub, slug: row!.slug, ...brandRuleAudit(input) },
       });
       return brandOut(row!);
     });
@@ -4015,6 +4099,8 @@ export class PgPapaStore implements PapaStore {
       const patch: UpdateBrandInput = {};
       if (input.fontFamily !== undefined) patch.fontFamily = input.fontFamily;
       if (input.accentColour !== undefined) patch.accentColour = input.accentColour;
+      if (input.noLogo !== undefined) patch.noLogo = input.noLogo;
+      if (input.excludedPhrases !== undefined) patch.excludedPhrases = input.excludedPhrases;
       const [row] = await tx
         .update(brands)
         .set(patch)
@@ -4027,7 +4113,7 @@ export class PgPapaStore implements PapaStore {
         targetType: "brand",
         targetId: row.id,
         outcome: "ok",
-        metadata: { actorSub, fontFamily: row.fontFamily, accentColour: row.accentColour },
+        metadata: { actorSub, fontFamily: row.fontFamily, accentColour: row.accentColour, ...brandRuleAudit(patch) },
       });
       return brandOut(row);
     });
@@ -4486,10 +4572,10 @@ export class PgPapaStore implements PapaStore {
     orgId: string,
     actorSub: string,
     input: CreateBatchInput,
-  ): Promise<CreatedBatch | null | "campaign_not_found" | "accent_colour_missing"> {
+  ): Promise<CreatedBatch | null | "campaign_not_found" | "accent_colour_missing" | "copy_excluded"> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const prod = await tx
-        .select({ accentColour: brands.accentColour })
+        .select({ accentColour: brands.accentColour, excludedPhrases: brands.excludedPhrases })
         .from(brandProducts)
         .innerJoin(brands, and(eq(brands.id, brandProducts.brandId), eq(brands.orgId, brandProducts.orgId)))
         .where(
@@ -4502,6 +4588,7 @@ export class PgPapaStore implements PapaStore {
         .limit(1)
         .for("share");
       if (!prod[0]) return null;
+      if (briefCopyIsExcluded(prod[0].excludedPhrases, input)) return "copy_excluded";
       const { accentColour } = prod[0];
       if (!accentColour && input.ideas?.some((idea) => idea.accentWord)) return "accent_colour_missing";
 
@@ -4856,7 +4943,7 @@ export class PgPapaStore implements PapaStore {
     orgId: string,
     actorSub: string,
     creativeId: string,
-  ): Promise<{ ok: true; finalCreative: CreativeRecord } | { ok: false; reason: string }> {
+  ): Promise<PromotionResult> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const [source] = await tx
         .select()
@@ -4880,6 +4967,18 @@ export class PgPapaStore implements PapaStore {
         )
         .limit(1);
       if (existingFinals.length > 0) return { ok: false, reason: FINAL_EXISTS };
+
+      if (source.treatment === "headline") {
+        const [row] = await tx
+          .select({ headline: creativeBatches.headline, subline: creativeBatches.subline, excludedPhrases: brands.excludedPhrases })
+          .from(creativeBatches)
+          .innerJoin(brands, and(eq(brands.id, creativeBatches.brandId), eq(brands.orgId, creativeBatches.orgId)))
+          .where(and(eq(creativeBatches.orgId, orgId), eq(creativeBatches.id, source.batchId)))
+          .for("share", { of: brands });
+        if (!row) return { ok: false, reason: "Creative not found in active organisation." };
+        const words = copyOf(source, row);
+        if (copyIsExcluded(row.excludedPhrases, words.headline, words.subline)) return EXCLUDED_PROMOTION;
+      }
 
       if (!source.mediaKey) return { ok: false, reason: NO_IMAGE_FOR_FINAL };
       if (
@@ -4947,7 +5046,7 @@ export class PgPapaStore implements PapaStore {
   async getCreativeWithBatch(
     orgId: string,
     creativeId: string,
-  ): Promise<{ creative: CreativeRecord; batch: CreativeBatchRecord } | null> {
+  ): Promise<CreativeWithBatch | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const [c] = await tx
         .select()
@@ -4955,13 +5054,19 @@ export class PgPapaStore implements PapaStore {
         .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)))
         .limit(1);
       if (!c) return null;
-      const [b] = await tx
-        .select()
+      const [row] = await tx
+        .select({
+          batch: creativeBatches,
+          brand: { fontFamily: brands.fontFamily, noLogo: brands.noLogo, excludedPhrases: brands.excludedPhrases },
+        })
         .from(creativeBatches)
+        .innerJoin(brands, and(eq(brands.id, creativeBatches.brandId), eq(brands.orgId, creativeBatches.orgId)))
         .where(and(eq(creativeBatches.orgId, orgId), eq(creativeBatches.id, c.batchId)))
         .limit(1);
-      if (!b) return null;
+      if (!row) return null;
+      const { batch: b, brand } = row;
       return {
+        brand,
         creative: {
           ...c,
           stage: c.stage as CreativeStage,
@@ -5195,8 +5300,16 @@ export class PgPapaStore implements PapaStore {
     mediaKey: string,
     qaDefects: QaDefect[],
     qaStatus: QaStatus,
+    rules?: RenderRules,
   ): Promise<{ previousMediaKey: string | null }> {
     return withTenantTx(this.db, orgId, async (tx) => {
+      // Keep a rule change from slipping between the last check and publishing the image.
+      if (rules) {
+        const [brand] = await tx.select({ noLogo: brands.noLogo, excludedPhrases: brands.excludedPhrases }).from(brands)
+          .where(and(eq(brands.orgId, orgId), eq(brands.id, rules.brandId)))
+          .for("share");
+        checkRenderRules(brand, rules);
+      }
       const now = new Date();
       await tx
         .update(jobs)

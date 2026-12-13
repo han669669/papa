@@ -41,7 +41,7 @@ export function getStaticPaths() {
         {
           heading: "Run it from your AI",
           body: [
-            "Connect your AI once and do the work for every client from one chat. Each client stays separate.",
+            "Connect your AI once. For each client, you approve any headline and subline, then choose which drafts go on. Each client stays separate.",
           ],
         },
       ],
@@ -51,7 +51,7 @@ export function getStaticPaths() {
       title: "For in-house teams | Papa.",
       eyebrow: "In-house",
       headline: "New ads every week. Always on brand.",
-      lead: "Save your product photo, logo, and facts once. Every new ad starts from them. For brands in food, drink, beauty, and wellness.",
+      lead: "Save your product photo, facts and any logo once. Every new ad starts from them. For brands in food, drink, beauty, and wellness.",
       description: "How in-house growth and creative teams use Papa. for weekly static ads.",
       ctaLabel: "See plans",
       ctaHref: "/pricing",
@@ -63,9 +63,9 @@ export function getStaticPaths() {
           ],
         },
         {
-          heading: "Use the app, or your AI",
+          heading: "Do the work from your AI",
           body: [
-            "Write briefs and copy in the app. Or connect Claude, ChatGPT, Grok Bot, or Devin to help.",
+            "Connect Claude, ChatGPT, Grok Bot or Devin, or work in the app. Either way, you approve any headline and subline, then choose which drafts go on.",
           ],
         },
       ],
@@ -83,10 +83,10 @@ export function getStaticPaths() {
         {
           heading: "What your AI can do",
           body: [
-            "Set up brands and products. Add the facts you can prove. Save your product photo and logo.",
+            "Set up brands and products. Add the facts you can prove. Save your product photo, logo choice and words to leave out.",
             "Run web research. Write briefs and make the images, image only or with your headline.",
-            "Record checks, save your approvals, and make the finals. You decide; your AI saves the decision.",
-            "Download all approved finals at once.",
+            "Record checks and save your approvals. You approve any headline and subline, then choose which drafts go on.",
+            "Download all approved finals at once. Papa. copies the draft you approved straight to the final file.",
             "Make and revoke client review links. Search everything in your workspace.",
             "Your provider keys stay in the app on purpose, so no AI can see them.",
           ],
@@ -111,26 +111,33 @@ export function getStaticPaths() {
       title: "Docs | Papa.",
       eyebrow: "Docs",
       headline: "Get started",
-      lead: "Set up a brand, make your first drafts, and connect an AI if you want one.",
+      lead: "Make your first ads in the app or from your AI.",
       description: "Papa. quick-start guide.",
       ctaLabel: "Try the demo",
       ctaHref: workspaceUrl,
       sections: [
         {
-          heading: "1. Get a brand ready",
+          heading: "1. Add your fal.ai key",
           body: [
-            "Add the brand name and a product. Upload one clear photo of the real product. Add your logo, or say you have none. List anything the ads must not say.",
+            "An Owner or Admin opens Settings in the app, pastes the fal.ai key and taps Save. You pay fal.ai directly for images. Keep the key out of chat.",
           ],
         },
         {
-          heading: "2. Make drafts, then finals",
+          heading: "2. Get a brand ready",
           body: [
-            "In Studio, tap New brief. Pick image only or image with headline. Open each draft and approve the ones you like. Each draft is made at full size, so the one you approve is the file.",
-            "To get a yes from a client, make a review link in Shares and send it. They need no account.",
+            "In Brands, add the brand and a product. Open Photos and upload a clear photo of the real product.",
+            "Add your logo or tick “This brand has no logo”. Under “Words to leave out”, list one word or phrase per line and tap Save. Papa. checks headlines and sublines against this list.",
           ],
         },
         {
-          heading: "3. Get help",
+          heading: "3. Review the words and drafts",
+          body: [
+            "In Studio, tap New brief. Pick Image only or Image with headline. For Image with headline, approve the words before you tap Make drafts. Then open the drafts and choose which ones go on. The draft you approve is the final file.",
+            "Open Share to send your client a review link. They need no account.",
+          ],
+        },
+        {
+          heading: "4. Get help",
           body: [
             "Email han@heypapa.pro. We aim to reply within one Singapore business day about billing, and within two about everything else.",
           ],

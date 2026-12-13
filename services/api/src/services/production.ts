@@ -1,6 +1,6 @@
 // Production steps that the web routes and the MCP tools both run. One place, so the two cannot drift.
 import { randomUUID } from "node:crypto";
-import { copyForReview } from "@papa/domain";
+import { COPY_EXCLUDED, copyForReview, copyIsExcluded } from "@papa/domain";
 import type { CreateBatchInput, CreateExportInput, CreateVisualReferenceInput, ImportVisualReferenceInput, RefineCreativeInput } from "@papa/domain";
 import type { ExportStorage } from "../app.js";
 import { BriefLimitError, briefLimitMessage } from "../billing/limits.js";
@@ -8,7 +8,9 @@ import type { ParallelClient } from "../providers/parallel.js";
 import { fetchPublicImage, ImportRefusedError, type FetchedImage } from "./image-import.js";
 import {
   briefOf,
+  copyOf,
   refinedWords,
+  sourceForFinal,
   type CreativeRecord,
   type ExportRequester,
   type ExportSummary,
@@ -75,6 +77,17 @@ export async function queueRender(
   const { store } = deps;
   const target = await store.getCreativeWithBatch(orgId, creativeId);
   if (!target) return fail(404, "not_found");
+  if (target.creative.treatment === "headline" && target.brand.excludedPhrases.length) {
+    const draft = target.creative.stage === "final"
+      ? sourceForFinal(target.creative, await store.listCreatives(orgId, target.batch.id))
+      : target.creative;
+    if (draft) {
+      const words = copyOf(draft, target.batch);
+      if (copyIsExcluded(target.brand.excludedPhrases, words.headline, words.subline)) {
+        return fail(400, "copy_excluded", COPY_EXCLUDED);
+      }
+    }
+  }
   // A final copies its draft's image with no new render (owner, 12-12-2026), so it needs no fal key or photo.
   if (target.creative.stage !== "final") {
     if (!(await store.getDecryptedByokKey(orgId, "fal"))) {
@@ -137,12 +150,13 @@ export async function refineCreative(
   if (!(await store.getProductLockReference(orgId, target.batch.productId))) {
     return fail(409, "product_photo_missing", "Add and verify a product photo first.");
   }
+  const brief = briefOf({ ...target.creative, ...refinedWords(input) }, target.batch);
+  if (target.creative.treatment === "headline" && copyIsExcluded(target.brand.excludedPhrases, brief.headline, brief.subline)) {
+    return fail(400, "copy_excluded", COPY_EXCLUDED);
+  }
   // Ask before the round is used: words the font cannot draw or fit would waste it.
   if (deps.invokePixels && (input.headline !== undefined || input.subline !== undefined)) {
-    const words = copyForReview(
-      briefOf({ ...target.creative, ...refinedWords(input) }, target.batch),
-      target.creative.ideaHeadlineCase, target.creative.ideaSublineCase,
-    );
+    const words = copyForReview(brief, target.creative.ideaHeadlineCase, target.creative.ideaSublineCase);
     if (words.headline) {
       let copy: Record<string, unknown>;
       try {

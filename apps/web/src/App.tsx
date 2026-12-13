@@ -2,6 +2,10 @@ import { useEffect, useRef, useState, type FormEvent, useCallback } from "react"
 import {
   APPROVAL_REFUSALS,
   ACCENT_COLOUR_MISSING,
+  COPY_EXCLUDED,
+  briefCopyIsExcluded,
+  copyIsExcluded,
+  type UpdateBrandInput,
   AccentColourSchema,
   copyForReview,
   matchingAccentWord,
@@ -42,6 +46,7 @@ import {
 } from "lucide-react";
 import { activityItem, activityActor, localActivityItem, type AuditItem } from "@/lib/activity";
 import { Dropdown } from "@/components/Dropdown";
+import { BrandAdRules } from "@/components/BrandAdRules";
 import { CopyReview, IdeaCopy, type IdeaWords } from "@/components/IdeaCopy";
 import { Badge } from "@/components/ui/badge";
 import { Banner, BannerDescription, BannerTitle } from "@/components/ui/banner";
@@ -174,6 +179,8 @@ interface BrandItem {
   /** A Google Fonts family for the words on the ads. None: the house font. */
   fontFamily?: string | null;
   accentColour?: string | null;
+  noLogo?: boolean;
+  excludedPhrases?: string[];
 }
 
 interface ProductItem {
@@ -289,6 +296,10 @@ function creativeCopy(
 const briefsOf = (batches: Array<{ id: string } & Brief>): Record<string, Brief> =>
   Object.fromEntries(batches.map((b) => [b.id, { prompt: b.prompt, headline: b.headline, subline: b.subline }]));
 
+function isMakingImage(state: ProductionState) {
+  return state === "queued" || state === "generating" || state === "pixel_processing" || state === "qa";
+}
+
 function renderBlockerNote(err: unknown): string {
   const code = err instanceof ApiRequestError ? err.code : undefined;
   if (code === "refinement_used") return "This draft has had its round. Make its final first; then it can be changed once more.";
@@ -296,6 +307,7 @@ function renderBlockerNote(err: unknown): string {
   if (code === "brief_limit") return BRIEF_LIMIT_NOTE;
   if (code === "final_made") return "This image has a final. To change it, change the draft; that makes a new image.";
   if (code === "earlier_final") return "The draft of this final has changed. Make a new final from the draft.";
+  if (code === "copy_excluded") return COPY_EXCLUDED;
   if (code === "copy_not_placeable") return "The headline has a character or a word that cannot be placed. Change it.";
   if (code === "product_photo_missing") return "Add and verify a product photo in Brands, then tap Make image.";
   if (code === "byok_key_missing") return "Add a fal.ai key in Settings, then tap Make image.";
@@ -351,7 +363,7 @@ const ACTIVITY_LABELS: Record<string, string> = {
   "creative.refine": "Refinement round started",
   "change_request.create": "Change points saved",
   "change_request.resolve": "Change point marked",
-  "creative.promote_final": "Full-size ad made",
+  "creative.promote_final": "Draft chosen as final",
   "visual_reference.create": "Photo added",
   "invite.create": "Person invited",
   "invite.revoke": "Invite switched off",
@@ -500,6 +512,19 @@ export function App() {
   // The scene and words of each brief, and the refinement form of the open ad.
   const [briefs, setBriefs] = useState<Record<string, Brief>>({});
   const [refiningFor, setRefiningFor] = useState<string | null>(null);
+  // Keep a refusal beside the action in long, scrollable forms.
+  const [copyBlocked, setCopyBlocked] = useState(false);
+  const copyWarningRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    setCopyBlocked(false);
+  }, [showNewDraft, batchTreatment, refiningFor, lightboxCreativeId]);
+  useEffect(() => {
+    // Leave room below the message for the submit button it pushed down.
+    if (copyBlocked) copyWarningRef.current?.scrollIntoView({ block: "center" });
+  }, [copyBlocked]);
+  const copyWarning = copyBlocked && (
+    <p ref={copyWarningRef} role="alert" className="text-sm text-destructive">{COPY_EXCLUDED}</p>
+  );
   const [refineScene, setRefineScene] = useState("");
   const [refineHeadline, setRefineHeadline] = useState("");
   const [refineSubline, setRefineSubline] = useState("");
@@ -1140,6 +1165,11 @@ export function App() {
     // One round at a time: a second tap must not ask for a second image.
     if (refineInFlight.current || !refineReady(c)) return;
     const changes = refineChanges(c);
+    const phrases = brands.find((brand) => brand.id === c.brandId)?.excludedPhrases ?? [];
+    if (c.treatment === "headline" && copyIsExcluded(phrases, refineHeadline, refineSubline)) {
+      setCopyBlocked(true);
+      return;
+    }
     const live = liveConfig && accessToken && activeOrgId ? new PapaApiClient(liveConfig.apiUrl, accessToken) : null;
     const orgId = activeOrgId;
     const sid = authSessionRef.current;
@@ -1198,7 +1228,8 @@ export function App() {
         setAuthStatusNote("The round is saved, but the image did not start. Tap Make image.");
         return;
       }
-      setAuthStatusNote(renderBlockerNote(err));
+      if (err instanceof ApiRequestError && err.code === "copy_excluded") setCopyBlocked(true);
+      else setAuthStatusNote(renderBlockerNote(err));
     } finally {
       refineInFlight.current = false;
       setRefineBusy(false);
@@ -1373,6 +1404,10 @@ export function App() {
         accentWord: words?.accentWord?.trim() || undefined,
       };
     }) : undefined;
+    if (briefCopyIsExcluded(selectedBrand?.excludedPhrases ?? [], { treatment: batchTreatment, headline: title, ideas })) {
+      setCopyBlocked(true);
+      return;
+    }
     if (ideas?.some((idea) => idea.accentWord && !selectedBrand?.accentColour)) {
       setAuthStatusNote(ACCENT_COLOUR_MISSING);
       return;
@@ -1505,8 +1540,10 @@ export function App() {
           setAuthStatusNote("That campaign is archived. Pick another campaign, or none.");
           return;
         }
-        setAuthStatusNote(err instanceof ApiRequestError && err.code === "accent_colour_missing"
-          ? ACCENT_COLOUR_MISSING : "Couldn't save the brief. Try again.");
+        const code = err instanceof ApiRequestError ? err.code : undefined;
+        if (code === "copy_excluded") setCopyBlocked(true);
+        else if (code === "accent_colour_missing") setAuthStatusNote(ACCENT_COLOUR_MISSING);
+        else setAuthStatusNote("Couldn't save the brief. Try again.");
         return;
       }
     }
@@ -1748,8 +1785,9 @@ export function App() {
         try {
           await api.queueRender(activeOrgId, res.creative.id);
           finalState = "queued";
-        } catch {
-          setAuthStatusNote("Full-size ad added. Tap Make image.");
+        } catch (err) {
+          if (authSessionRef.current !== sid) return;
+          setAuthStatusNote(err instanceof ApiRequestError && err.code === "copy_excluded" ? COPY_EXCLUDED : "Full-size ad added. Tap Make image.");
         }
         if (authSessionRef.current !== sid) return;
         const liveFinal: CreativeItem = {
@@ -1762,7 +1800,10 @@ export function App() {
           qaStatus: res.creative.qaStatus,
           approvalState: res.creative.approvalState,
           approvalNote: res.creative.approvalNote,
-          // The image before a round belongs to the draft, not to its final.
+          // Promotion adds a record. Only the file copy gives the final its own image.
+          hasImage: false,
+          mediaKey: null,
+          spare: false,
           hasPrevious: false,
           sourceDraftId: res.creative.sourceDraftId,
           sourceRound: res.creative.sourceRound,
@@ -1770,9 +1811,9 @@ export function App() {
         setCreatives((prev) => [liveFinal, ...prev]);
         pushAudit("creative.promote_final", item.title);
         return;
-      } catch {
+      } catch (err) {
         if (authSessionRef.current === sid) {
-          setAuthStatusNote("Couldn't make the final. Try again.");
+          setAuthStatusNote(err instanceof ApiRequestError && err.code === "copy_excluded" ? COPY_EXCLUDED : "Couldn't make the final. Try again.");
         }
         return;
       }
@@ -1868,6 +1909,15 @@ export function App() {
     }
     setBrands((prev) => prev.map((b) => (b.id === targetBrandId ? { ...b, fontFamily } : b)));
     setAuthStatusNote(fontFamily ? `Font saved: ${fontFamily}.` : "Font cleared. Ads use the house font.");
+  }
+
+  async function saveBrandRules(brandId: string, change: Pick<UpdateBrandInput, "noLogo" | "excludedPhrases">) {
+    const sid = authSessionRef.current;
+    if (liveConfig && accessToken && activeOrgId) {
+      await new PapaApiClient(liveConfig.apiUrl, accessToken).updateBrand(activeOrgId, brandId, change);
+      if (authSessionRef.current !== sid) return;
+    }
+    setBrands((prev) => prev.map((brand) => brand.id === brandId ? { ...brand, ...change } : brand));
   }
 
   async function handleSaveColour(e: FormEvent) {
@@ -2763,7 +2813,9 @@ export function App() {
     return !draft || (draft.refinementRound ?? 0) !== (c.sourceRound ?? 0);
   };
   const readyForFinal = brandCreatives.filter((c) => c.stage === "draft" && !hasFinal(c) && canPromoteToFinal(c));
-  const shareableFinals = brandCreatives.filter((c) => c.stage === "final" && c.approvalState === "approved" && !isEarlierFinal(c));
+  const shareableFinals = brandCreatives.filter(
+    (c) => c.stage === "final" && c.approvalState === "approved" && c.hasImage !== false && !isEarlierFinal(c),
+  );
   const finalsReadyCount = shareableFinals.length;
   const firstShareableFinal = shareableFinals[0];
   const hasActiveShare = shares.some((sh) => sh.status === "active");
@@ -3288,11 +3340,14 @@ export function App() {
                   // A draft the workspace says has no image shows none, even if an older link is still held.
                   const previewUrl =
                     !brokenMedia[item.id] && item.hasImage !== false ? mediaUrls[item.id] : undefined;
-                  const noImage = isLiveConnected && item.stage === "draft" && item.hasImage === false;
+                  const noImage = isLiveConnected && item.hasImage === false;
+                  const copying = item.stage === "final" && isMakingImage(item.productionState);
                   // A person's no comes first: a rejected draft says so, with or without an image.
                   const statusInfo =
                     item.stage === "draft" && item.approvalState === "rejected"
                       ? { label: "Rejected", color: "gray" as const }
+                      : copying
+                      ? { label: "Copying", color: "blue" as const }
                       : noImage && item.qaStatus !== "fail"
                       ? { label: item.spare ? "Spare" : "No image", color: "gray" as const }
                       : item.stage === "final"
@@ -3330,7 +3385,9 @@ export function App() {
                               {TREATMENT_LABEL[item.treatment]} · {item.stage}
                             </span>
                             <p className="text-[14px] font-medium">
-                              {item.hasImage
+                              {copying
+                                ? "Copying the file"
+                                : item.hasImage
                                 ? brokenMedia[item.id]
                                   ? "Image did not load"
                                   : "Loading image"
@@ -3339,7 +3396,9 @@ export function App() {
                                   : "No image yet"}
                             </p>
                             <p className="text-[12px] text-[#B5B2AA]">
-                              {item.hasImage
+                              {copying
+                                ? "Tap Refresh to check."
+                                : item.hasImage
                                 ? brokenMedia[item.id]
                                   ? "Open it to try again."
                                   : "One moment."
@@ -3415,7 +3474,7 @@ export function App() {
                   </div>
                 )}
 
-                <form onSubmit={(e) => void handleCreateCreative(e)} className="mt-4 min-w-0 space-y-4">
+                <form onSubmit={(e) => void handleCreateCreative(e)} onChange={() => setCopyBlocked(false)} className="mt-4 min-w-0 space-y-4">
                   <div className="space-y-1.5">
                     <Label htmlFor="batch-title">
                       {batchTreatment === "headline" ? "Headline for idea 1" : "Brief name"}
@@ -3486,7 +3545,7 @@ export function App() {
                     <>
                       <p className="text-[12px] text-muted-foreground" data-testid="draft-cost">
                         {DRAFT_COUNT[batchPreset]} drafts cost about US${(DRAFT_COUNT[batchPreset] * DRAFT_COST_USD).toFixed(2)} on
-                        your fal.ai key. Finals are made one by one, when you ask.
+                        your fal.ai key. The draft you approve is the final file.
                       </p>
                       <div className="space-y-1.5">
                         <Label htmlFor="batch-scene">Scene (optional)</Label>
@@ -3575,6 +3634,7 @@ export function App() {
                     />
                   ))}
 
+                  {copyWarning}
                   <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
                     <Button
                       type="button"
@@ -3925,7 +3985,7 @@ export function App() {
                           <div className="min-w-0">
                             <h2 className="text-[17px] font-medium tracking-[-0.01em]">Photos</h2>
                             <p className="text-[12px] text-muted-foreground">
-                              Photos of the real product, and your logo. Every ad starts from them.
+                              {selectedBrand.noLogo ? "This brand skips saved logos on new drafts." : "Add a product photo and a logo if you have one."}
                             </p>
                           </div>
                           <Badge variant="solid" size="compact" color="blue" className="shrink-0">
@@ -4026,6 +4086,8 @@ export function App() {
                           </div>
                         </form>
                       </div>
+
+                      <BrandAdRules key={selectedBrand.id} brand={selectedBrand} onSave={(change) => saveBrandRules(selectedBrand.id, change)} />
 
                       <div className="mt-4 min-w-0 rounded-[20px] bg-secondary p-5 space-y-4">
                         <div className="min-w-0">
@@ -4845,10 +4907,16 @@ export function App() {
                       <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-medium uppercase tracking-[0.08em]">
                         {TREATMENT_LABEL[lightboxCreative.treatment]} · {lightboxCreative.stage}
                       </span>
-                      <p className="text-[15px] font-medium">No image yet</p>
-                      <p className="text-[12px] text-[#B5B2AA]">
-                        Make the image, or wait for it to finish. Then approve.
-                      </p>
+                      {lightboxCreative.stage === "final" ? (
+                        <p className="text-[15px] font-medium">
+                          {isMakingImage(lightboxCreative.productionState) ? "Copying the file" : "No preview available"}
+                        </p>
+                      ) : (
+                        <>
+                          <p className="text-[15px] font-medium">No image yet</p>
+                          <p className="text-[12px] text-[#B5B2AA]">Make the image, or wait for it to finish. Then approve.</p>
+                        </>
+                      )}
                     </div>
                   ) : (
                     <SyntheticAdPreview
@@ -4889,10 +4957,11 @@ export function App() {
 
                   {(() => {
                     const c = lightboxCreative;
-                    const making = c.productionState === "queued" || c.productionState === "generating" || c.productionState === "pixel_processing" || c.productionState === "qa";
-                    const imageLabel = c.productionState === "review_ready" || c.productionState === "completed" ? "Ready" : making ? "Being made" : c.productionState === "failed" ? "Failed. Make it again." : "Not made yet";
+                    const making = isMakingImage(c.productionState);
+                    const ready = c.hasImage !== false && (c.productionState === "review_ready" || c.productionState === "completed");
+                    const imageLabel = ready ? "Ready" : making ? "Being made" : c.productionState === "failed" ? "Failed. Make it again." : "Not made yet";
                     const rows: Array<[string, string, boolean | null]> = [
-                      ["Image", imageLabel, c.productionState === "review_ready" || c.productionState === "completed" ? true : c.productionState === "failed" ? false : null],
+                      ["Image", imageLabel, ready ? true : c.productionState === "failed" ? false : null],
                       ["Checks", c.qaStatus === "pass" ? "Passed" : c.qaStatus === "fail" ? "Failed" : "Not run yet", c.qaStatus === "pass" ? true : c.qaStatus === "fail" ? false : null],
                       ["Text is easy to read", c.apcaLc ? `${c.apcaLc >= 40 ? "Yes" : "No"} (contrast ${Math.round(c.apcaLc)})` : "Not measured", c.apcaLc ? c.apcaLc >= 40 : null],
                       ["Decision", c.approvalState === "approved" ? "Approved" : c.approvalState === "changes_requested" ? "Changes asked" : c.approvalState === "rejected" ? "Rejected" : "Waiting for you", c.approvalState === "approved" ? true : c.approvalState === "changes_requested" || c.approvalState === "rejected" ? false : null],
@@ -4989,7 +5058,7 @@ export function App() {
                   {(() => {
                     const c = lightboxCreative;
                     const hasImage = !isLiveConnected || (Boolean(mediaUrls[c.id]) && !brokenMedia[c.id]);
-                    const making = c.productionState === "queued" || c.productionState === "generating";
+                    const making = isMakingImage(c.productionState);
                     const canFinal = c.stage === "draft" && !hasFinal(c) && canPromoteToFinal(c);
                     // One round. After that, only an image that was made final can be changed: a change after a final.
                     const canRefine = c.stage === "draft" && hasImage && !making && ((c.refinementRound ?? 0) < 1 || hasFinal(c));
@@ -5024,6 +5093,7 @@ export function App() {
                       return (
                         <form
                           className="space-y-2.5"
+                          onChange={() => setCopyBlocked(false)}
                           onSubmit={(event) => {
                             event.preventDefault();
                             void handleRefine(c);
@@ -5074,6 +5144,7 @@ export function App() {
                             </fieldset>
                           )}
                           <p className="text-[12px] text-muted-foreground">One round per draft. The image now is kept to compare.</p>
+                          {copyWarning}
                           <div className="grid grid-cols-2 gap-2">
                             <Button type="button" variant="secondary" size="default" onClick={() => setRefiningFor(null)}>
                               Back
@@ -5120,10 +5191,12 @@ export function App() {
                       );
                     }
                     if (isLiveConnected && !hasImage) {
+                      const finalNote = making ? "Copying the draft you chose. Tap Refresh in Studio to check." : "The final uses the draft you chose.";
+                      const draftNote = making ? "The image is being made. It appears here when it is ready." : "Make the image first. Then you can approve it.";
                       return (
                         <>
                           <p className="text-[13px] text-muted-foreground">
-                            {making ? "The image is being made. It appears here when it is ready." : "Make the image first. Then you can approve it."}
+                            {c.stage === "final" ? finalNote : draftNote}
                           </p>
                           {remake}
                         </>
@@ -5134,7 +5207,7 @@ export function App() {
                         <>
                           <p className="text-[13px] text-muted-foreground">
                             {c.stage !== "final"
-                              ? "The final of this draft is made. Find it under Finals."
+                              ? "You chose this draft. Check the file under Finals."
                               : isEarlierFinal(c)
                                 ? "An earlier final. Its draft was changed and has a newer final. Share and downloads use the newer one."
                                 : "This is a final. Send it to your client, or download it in Share."}
