@@ -85,7 +85,10 @@ export const COPY_EXCLUDED = "The headline or subline uses wording this brand ex
 export function copyIsExcluded(phrases: readonly string[], headline?: string | null, subline?: string | null): boolean {
   if (!phrases.length) return false;
   const words = " " + phraseWords([headline, subline].join(" ")) + " ";
-  return phrases.some((phrase) => words.includes(" " + phraseWords(phrase) + " "));
+  return phrases.some((phrase) => {
+    const needle = phraseWords(phrase);
+    return Boolean(needle) && words.includes(" " + needle + " ");
+  });
 }
 
 const brandAdRules = {

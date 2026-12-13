@@ -1,4 +1,4 @@
-import { ChangeCategorySchema, copyForReview, CreateBatchInputSchema } from "@papa/domain";
+import { ChangeCategorySchema, copyForReview, copyIsExcluded, CreateBatchInputSchema } from "@papa/domain";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -4021,6 +4021,12 @@ describe("the Studio's views through MCP", () => {
 });
 
 describe("brand ad rules", () => {
+  it("ignores exclusions with no words, even when the copy is empty", () => {
+    expect(copyIsExcluded(["", "!!!"])).toBe(false);
+    expect(copyIsExcluded(["---"], "...", null)).toBe(false);
+    expect(copyIsExcluded(["...", "free"], "Free today")).toBe(true);
+  });
+
   async function setup() {
     const store = new MemoryPapaStore(createTestEnvelopeVault());
     const actorSub = "team";
