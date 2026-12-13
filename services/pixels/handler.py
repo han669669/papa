@@ -576,7 +576,7 @@ def house_compose(
                 if ok:
                     result.update({"copy_exact": True, "ink": ink, "logo_placed": with_logo, "layout": name, "report": report.strip()[-300:]})
                     if logo_args and not with_logo:
-                        result["defects"].append(_defect("LOGO_NOT_PLACED", "critical", f"The logo could not sit above the words, so this ad cannot go on: {reasons[0]}"))
+                        result["defects"].append(_defect("LOGO_NOT_PLACED", "critical", f"The logo could not sit above the words, so this ad cannot go on: {next((r for r in reasons if 'logo' in r), reasons[0])}"))
                     return result
                 reasons.append(report)
             if not any("logo" in r for r in reasons):
