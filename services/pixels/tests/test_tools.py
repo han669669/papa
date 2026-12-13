@@ -527,6 +527,16 @@ class Headline(Tmp):
         self.assertLessEqual(ys.max(), 0.5 * 500 + 2)
         self.assertIn("text top 20.0%", msg)
 
+    def test_a_column_may_take_a_fourth_headline_line(self):
+        # A narrow column beside the product (engine-port step 3): 4 lines set the words larger than 3 can.
+        words = ["--font", self.FONT, "--case", "upper", "--headline", "Four weeks, for six dollars.", "--area", "0.07,0.15,0.4,0.6"]
+        _, three = self.run_(*words)
+        _, four = self.run_(*words, "--max-lines", "4")
+        size = lambda msg: int(re.search(r"headline (\d+)px in (\d) line", msg).group(1))
+        self.assertIn("in 4 line(s)", four)
+        self.assertGreater(size(four), size(three))
+        self.assertIn("--max-lines must be from 3 to 4", exit_message(self.run_, *words, "--max-lines", "5"))
+
     def test_the_engine_3_lockup_checks_size_and_clear_space(self):
         # Owner, 18-11-2026: big stacked type, and clear air between the words and the food.
         words = ["--font", self.FONT, "--case", "upper", "--headline", "The only | pie chart | I like.", "--area", "0.07,0.05,0.93,0.45"]

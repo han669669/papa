@@ -84,6 +84,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageStat
 
 FORMATS = ["JPEG", "PNG", "WEBP"]
 MAX_LINES = 3
+MAX_COLUMN_LINES = 4  # a narrow column beside the product (the Examples page: "Thick as butter on toast. Not this." in 4 lines)
 MIN_LC = 40  # APCA lightness contrast that every line of words needs (owner, 26-11-2026), and the logo alone (30-11-2026)
 LOGO_BUSY = 0.15  # the largest share of fine detail behind a logo set alone (engine 1): the busy ice cave top gave 40%
 FOOT_MARGIN = 0.025  # the footnote is small: it may sit closer to the bottom edge than --min-margin (owner, 20-11-2026, the mirror ad)
@@ -189,22 +190,22 @@ def stub(lines):
     return len(lines) > 1 and any(len(re.sub(r"[^\w$]", "", ln)) <= 3 and " " not in ln for ln in lines)
 
 
-def layout(draw, path, sub_path, headline, subline, box_w, box_h, wght, sub_wght, sub_ratio, gap, leading=1.05, caps=False):
+def layout(draw, path, sub_path, headline, subline, box_w, box_h, wght, sub_wght, sub_ratio, gap, leading=1.05, caps=False, max_lines=MAX_LINES):
     """The largest size that fits: (head font, head lines, sub font, sub lines, line height, sub height).
     With caps, the block is measured from the top of the capitals (no space is kept for accents or ascenders).
     A size whose wrap leaves a stub line is skipped when a smaller size avoids it."""
     for avoid_stub in (True, False):
-        fit = _layout(draw, path, sub_path, headline, subline, box_w, box_h, wght, sub_wght, sub_ratio, gap, leading, caps, avoid_stub)
+        fit = _layout(draw, path, sub_path, headline, subline, box_w, box_h, wght, sub_wght, sub_ratio, gap, leading, caps, avoid_stub, max_lines)
         if fit:
             return fit
     return None
 
 
-def _layout(draw, path, sub_path, headline, subline, box_w, box_h, wght, sub_wght, sub_ratio, gap, leading, caps, avoid_stub):
+def _layout(draw, path, sub_path, headline, subline, box_w, box_h, wght, sub_wght, sub_ratio, gap, leading, caps, avoid_stub, max_lines=MAX_LINES):
     for size in range(int(box_h), 7, -1):
         hf = load_font(path, size, wght)
         hl = wrap(draw, headline.split(), hf, box_w)
-        if not hl or len(hl) > MAX_LINES or (avoid_stub and stub(hl)):
+        if not hl or len(hl) > max_lines or (avoid_stub and stub(hl)):
             continue
         lh = int(size * leading)
         first = cap_height(hf, hl[0]) if caps else lh
@@ -452,6 +453,7 @@ def main(argv=None):
     p.add_argument("--case", choices=["asis", "upper"], default="asis", help="upper: the headline in capitals")
     p.add_argument("--sub-case", choices=["asis", "upper"], default="asis", help="upper: the subline in capitals")
     p.add_argument("--leading", type=float, default=1.05, help="step between headline lines, x the font size")
+    p.add_argument("--max-lines", type=int, default=MAX_LINES, help=f"most headline lines (default {MAX_LINES}; a narrow column beside the product may take {MAX_COLUMN_LINES})")
     p.add_argument("--accent", default="", help="headline words set in --accent-color (matched without case)")
     p.add_argument("--accent-color", default="", help="the kit's accent colour, hex")
     p.add_argument("--min-head", type=float, default=0, help="stop when the headline size is under this share of the picture height (engine 3: 0.07)")
@@ -525,9 +527,11 @@ def main(argv=None):
     bx0, by0, bw, bh = x0 * W, y0 * H, (x1 - x0) * W, (y1 - y0) * H
     draw = ImageDraw.Draw(im)
     caps = a.case == "upper"
-    fit = layout(draw, head_path, sub_path, a.headline, a.subline, bw, bh, a.wght, a.sub_wght, a.sub_ratio, a.gap, a.leading, caps)
+    if not MAX_LINES <= a.max_lines <= MAX_COLUMN_LINES:
+        sys.exit(f"--max-lines must be from {MAX_LINES} to {MAX_COLUMN_LINES}")
+    fit = layout(draw, head_path, sub_path, a.headline, a.subline, bw, bh, a.wght, a.sub_wght, a.sub_ratio, a.gap, a.leading, caps, a.max_lines)
     if fit is None:
-        sys.exit(f"the words do not fit the area {a.area} in at most {MAX_LINES} headline lines and 2 subline lines; make the area larger or the copy shorter")
+        sys.exit(f"the words do not fit the area {a.area} in at most {a.max_lines} headline lines and 2 subline lines; make the area larger or the copy shorter")
     hf, hl, sf, sl, lh, sh = fit
     if not (0 <= a.min_head < 1 and 0 <= a.min_clear < 1) or (a.product_top is not None and not 0 < a.product_top <= 1):
         sys.exit("--min-head and --min-clear must be from 0 to less than 1, --product-top more than 0 and at most 1")
