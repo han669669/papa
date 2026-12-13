@@ -555,8 +555,16 @@ export class PapaApiClient {
 
   listProducts(orgId: string) {
     return this.request<{
-      products: Array<{ id: string; brandId: string; name: string; productUrl?: string | null }>;
+      products: Array<{ id: string; brandId: string; name: string; productUrl?: string | null; labelText?: string | null }>;
     }>(`/v1/orgs/${orgId}/products`);
+  }
+
+  /** Saves the words on the product's front label, line by line; null clears them. */
+  updateProductLabel(orgId: string, productId: string, labelText: string | null) {
+    return this.request<{ product: { id: string; labelText: string | null } }>(`/v1/orgs/${orgId}/products/${productId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ labelText }),
+    });
   }
 
   createProduct(orgId: string, brandId: string, name: string, slug: string) {

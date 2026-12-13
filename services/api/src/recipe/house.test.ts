@@ -240,6 +240,10 @@ describe("reject a draft", () => {
     const [event] = await store.listAuditEvents(org.id, 1);
     expect(event).toMatchObject({ action: "creative.rejected", targetId: id, outcome: "rejected", metadata: { actorSub: "user-a", kinds: ["label", "ai_look"] } });
     expect(JSON.stringify(event!.metadata)).not.toContain("cap");
+    // Reasons added afterwards are their own entry: one rejection is logged once.
+    await store.setCreativeApproval(org.id, "user-a", id, { approvalState: "rejected", reviewedMediaKey: "media/draft.png", rejectKinds: ["weak_idea"] });
+    const events = await store.listAuditEvents(org.id, 2);
+    expect(events.map((e) => e.action)).toEqual(["creative.reject_reasons", "creative.rejected"]);
     const back = await store.setCreativeApproval(org.id, "user-a", id, { approvalState: "pending", reviewedMediaKey: "media/draft.png" });
     expect(back).toMatchObject({ approvalState: "pending", approvalNote: null, rejectKinds: [] });
   });

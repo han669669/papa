@@ -456,11 +456,13 @@ function rejectKindsOf(input: SetApprovalInput): string[] {
   return input.approvalState === "rejected" ? [...new Set(input.rejectKinds ?? [])] : [];
 }
 
-/** Activity for a decision. A rejection names its chips and who rejected; never the note. */
-function approvalAudit(input: SetApprovalInput, actorSub: string) {
-  return input.approvalState === "rejected"
-    ? { action: "creative.rejected", metadata: { actorSub, kinds: rejectKindsOf(input) } }
-    : { action: "creative.approval", metadata: { actorSub } };
+/**
+ * Activity for a decision. A rejection names its chips and who rejected; never the note. Reasons added to a draft
+ * that is already rejected are their own entry, so one rejection is logged once.
+ */
+function approvalAudit(input: SetApprovalInput, actorSub: string, wasRejected: boolean) {
+  if (input.approvalState !== "rejected") return { action: "creative.approval", metadata: { actorSub } };
+  return { action: wasRejected ? "creative.reject_reasons" : "creative.rejected", metadata: { actorSub, kinds: rejectKindsOf(input) } };
 }
 
 type FinalSource = { stage: string; sourceDraftId: string | null; sourceRound: number | null };
@@ -2035,10 +2037,8 @@ export class MemoryPapaStore implements PapaStore {
   ): Promise<CreativeRecord | ApprovalRefusal | null> {
     const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
     if (!creative) return null;
+    // The same order of checks as the Postgres store: the seen image, then a final, then a running render.
     if (decisionNeedsSeenImage(input.approvalState) && creative.mediaKey && creative.mediaKey !== input.reviewedMediaKey) return "stale";
-    // A new image is being made and will replace this one. A decision now would be on an image that goes away.
-    if (renderIsRunning(creative.productionState, creative.updatedAt)) return "stale";
-    if (pointsAreStale(input, creative.mediaKey)) return "stale";
     if (input.approvalState === "rejected") {
       if (creative.stage === "final") return "is_final";
       const final = this.creativesList.some(
@@ -2046,11 +2046,15 @@ export class MemoryPapaStore implements PapaStore {
       );
       if (final) return "has_final";
     }
+    // A new image is being made and will replace this one. A decision now would be on an image that goes away.
+    if (renderIsRunning(creative.productionState, creative.updatedAt)) return "stale";
+    if (pointsAreStale(input, creative.mediaKey)) return "stale";
+    const wasRejected = creative.approvalState === "rejected";
     creative.approvalState = input.approvalState;
     creative.approvalNote = input.note ?? null;
     creative.rejectKinds = rejectKindsOf(input);
     creative.updatedAt = new Date().toISOString();
-    const audit = approvalAudit(input, actorSub);
+    const audit = approvalAudit(input, actorSub, wasRejected);
     this.logAudit(orgId, audit.action, "creative", creativeId, input.approvalState, audit.metadata);
     this.addChangeRequests(creative, pointsOf(input), "workspace", actorSub, input.reviewedMediaKey ?? null);
     return creative;
@@ -4587,6 +4591,33 @@ export class PgPapaStore implements PapaStore {
   ): Promise<CreativeRecord | ApprovalRefusal | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
       const rejecting = input.approvalState === "rejected";
+      // Hold the ad's row first: promoteToFinal holds it too, so a final made at this moment is seen below, and a
+      // final cannot be made from a draft that is being rejected.
+      const [held] = await tx
+        .select({ stage: creatives.stage, mediaKey: creatives.mediaKey, refinementRound: creatives.refinementRound, approvalState: creatives.approvalState })
+        .from(creatives)
+        .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)))
+        .for("update")
+        .limit(1);
+      if (!held) return null;
+      // The same order of checks as the memory store: the seen image, then a final, then a running render.
+      if (decisionNeedsSeenImage(input.approvalState) && held.mediaKey && held.mediaKey !== input.reviewedMediaKey) return "stale";
+      if (rejecting) {
+        if (held.stage === "final") return "is_final";
+        const [final] = await tx
+          .select({ id: creatives.id })
+          .from(creatives)
+          .where(
+            and(
+              eq(creatives.orgId, orgId),
+              eq(creatives.stage, "final"),
+              eq(creatives.sourceDraftId, creativeId),
+              eq(creatives.sourceRound, held.refinementRound),
+            ),
+          )
+          .limit(1);
+        if (final) return "has_final";
+      }
       const [updated] = await tx
         .update(creatives)
         .set({
@@ -4603,11 +4634,6 @@ export class PgPapaStore implements PapaStore {
             decisionNeedsSeenImage(input.approvalState)
               ? sql`(${creatives.mediaKey} IS NULL OR ${creatives.mediaKey} = ${input.reviewedMediaKey ?? ""})`
               : undefined,
-            // A final, and a draft that has a final for its current image, are never rejected.
-            rejecting ? eq(creatives.stage, "draft") : undefined,
-            rejecting
-              ? sql`NOT EXISTS (SELECT 1 FROM creatives f WHERE f.org_id = ${orgId} AND f.stage = 'final' AND f.source_draft_id = ${creatives.id} AND f.source_round = ${creatives.refinementRound})`
-              : undefined,
             // A new image is being made and will replace this one: no decision lands meanwhile.
             NO_RENDER_RUNNING,
             // Points that name an image version are saved only while the ad still shows that version.
@@ -4617,31 +4643,10 @@ export class PgPapaStore implements PapaStore {
           ),
         )
         .returning();
-      if (!updated) {
-        const [exists] = await tx
-          .select({ id: creatives.id, stage: creatives.stage, refinementRound: creatives.refinementRound })
-          .from(creatives)
-          .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)));
-        if (!exists) return null;
-        if (rejecting && exists.stage === "final") return "is_final";
-        if (rejecting) {
-          const [final] = await tx
-            .select({ id: creatives.id })
-            .from(creatives)
-            .where(
-              and(
-                eq(creatives.orgId, orgId),
-                eq(creatives.stage, "final"),
-                eq(creatives.sourceDraftId, creativeId),
-                eq(creatives.sourceRound, exists.refinementRound),
-              ),
-            );
-          if (final) return "has_final";
-        }
-        return "stale";
-      }
+      // The row is held, so a missing update means a running render or points on an older image.
+      if (!updated) return "stale";
 
-      const audit = approvalAudit(input, actorSub);
+      const audit = approvalAudit(input, actorSub, held.approvalState === "rejected");
       await tx.insert(auditEvents).values({
         orgId,
         action: audit.action,

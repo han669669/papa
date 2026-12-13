@@ -162,6 +162,8 @@ interface ProductItem {
   brandId: string;
   name: string;
   productUrl?: string;
+  /** The words on the front label, one line each, quoted to the image model. */
+  labelText?: string;
 }
 
 interface FactItem {
@@ -315,6 +317,7 @@ const ACTIVITY_LABELS: Record<string, string> = {
   "creative.changes_requested": "Changes asked",
   "creative.approval": "Decision saved",
   "creative.rejected": "Draft rejected",
+  "creative.reject_reasons": "Reasons saved",
   "creative.refine": "Refinement round started",
   "change_request.create": "Change points saved",
   "change_request.resolve": "Change point marked",
@@ -466,6 +469,10 @@ export function App() {
   const [previousUrls, setPreviousUrls] = useState<Record<string, string>>({});
   const askInFlight = useRef(false);
   const justRejectedId = justRejected?.undo ? justRejected.id : null;
+  // The reasons row belongs to the ad on screen: closing it or opening another ad ends it.
+  useEffect(() => {
+    setJustRejected((prev) => (prev && prev.id !== lightboxCreativeId ? null : prev));
+  }, [lightboxCreativeId]);
   useEffect(() => {
     if (!justRejectedId) return;
     const timer = window.setTimeout(() => {
@@ -673,6 +680,10 @@ export function App() {
   ]);
   const [refLabel, setRefLabel] = useState("");
   const [fontDraft, setFontDraft] = useState("");
+  const [labelProductId, setLabelProductId] = useState("");
+  const [labelDraft, setLabelDraft] = useState("");
+  // One label save at a time: an earlier answer must not overwrite a newer save or newer typing.
+  const [labelSaving, setLabelSaving] = useState(false);
   const [refKind, setRefKind] = useState<"product_lock" | "packaging" | "logo">("product_lock");
   const [refProductId, setRefProductId] = useState("");
   const [refFile, setRefFile] = useState<File | null>(null);
@@ -882,6 +893,7 @@ export function App() {
             brandId: p.brandId,
             name: p.name,
             productUrl: p.productUrl ?? undefined,
+            labelText: p.labelText ?? undefined,
           }));
           setProducts(loadedProducts);
           setBatchProductId(loadedProducts[0]?.id ?? "");
@@ -1571,11 +1583,14 @@ export function App() {
     const note = ask?.note.trim() ?? "";
     const changes = ask ? changePoints(ask.kinds, note) : [];
     const reasons = approvalState === "rejected" ? rejectKinds : [];
+    const wasRejected = creatives.find((c) => c.id === id)?.approvalState === "rejected";
     const auditAction =
       approvalState === "approved"
         ? "creative.approved"
         : approvalState === "rejected"
-          ? "creative.rejected"
+          ? wasRejected
+            ? "creative.reject_reasons"
+            : "creative.rejected"
           : approvalState === "pending"
             ? "creative.approval"
             : "creative.changes_requested";
@@ -1701,6 +1716,42 @@ export function App() {
   useEffect(() => {
     setFontDraft(activeBrandFont);
   }, [activeBrandId, activeBrandFont]);
+
+  // The product whose label words are shown: the chosen one, else the brand's first.
+  const labelBrandProducts = products.filter((p) => p.brandId === activeBrandId);
+  const labelProduct = labelBrandProducts.find((p) => p.id === labelProductId) ?? labelBrandProducts[0];
+  const labelProductText = labelProduct?.labelText ?? "";
+  useEffect(() => {
+    setLabelDraft(labelProductText);
+  }, [labelProduct?.id, labelProductText]);
+
+  async function handleSaveLabel(e: FormEvent) {
+    e.preventDefault();
+    if (!labelProduct) return;
+    const lines = labelDraft.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (lines.length > 30 || labelDraft.trim().length > 1500) {
+      setAuthStatusNote("Keep it to 30 lines and 1,500 characters: the words on the front only.");
+      return;
+    }
+    const labelText = lines.length ? lines.join("\n") : null;
+    if (labelSaving) return;
+    if (liveConfig && accessToken && activeOrgId) {
+      const sid = authSessionRef.current;
+      setLabelSaving(true);
+      try {
+        const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
+        await api.updateProductLabel(activeOrgId, labelProduct.id, labelText);
+        if (authSessionRef.current !== sid) return;
+      } catch {
+        if (authSessionRef.current === sid) setAuthStatusNote("The label words were not saved. Try again.");
+        return;
+      } finally {
+        setLabelSaving(false);
+      }
+    }
+    setProducts((prev) => prev.map((p) => (p.id === labelProduct.id ? { ...p, labelText: labelText ?? undefined } : p)));
+    setAuthStatusNote(labelText ? `Label words saved for ${labelProduct.name}.` : `Label words cleared for ${labelProduct.name}.`);
+  }
 
   async function handleSaveFont(e: FormEvent) {
     e.preventDefault();
@@ -3758,6 +3809,42 @@ export function App() {
                           </Button>
                         </form>
                       </div>
+
+                      {labelProduct && (
+                        <div className="mt-4 min-w-0 rounded-[20px] bg-secondary p-5 space-y-4">
+                          <div className="min-w-0">
+                            <h2 className="text-[17px] font-medium tracking-[-0.01em]">Label words</h2>
+                            <p className="text-[12px] text-muted-foreground">
+                              Type the words on the front label, one line each, exactly as printed. The image model is told to copy them letter by letter.
+                            </p>
+                          </div>
+                          <form onSubmit={(e) => void handleSaveLabel(e)} className="min-w-0 space-y-3">
+                            {labelBrandProducts.length > 1 && (
+                              <Dropdown
+                                ariaLabel="Product"
+                                value={labelProduct.id}
+                                onChange={setLabelProductId}
+                                options={labelBrandProducts.map((p) => ({ value: p.id, label: p.name }))}
+                              />
+                            )}
+                            <Textarea
+                              dir="auto"
+                              rows={4}
+                              value={labelDraft}
+                              onChange={(e) => setLabelDraft(e.target.value)}
+                              readOnly={labelSaving}
+                              maxLength={1500}
+                              aria-label={`Label words for ${labelProduct.name}`}
+                              placeholder={"Oaty\nOat bar\nNo added sugar"}
+                            />
+                            <div className="flex justify-end">
+                              <Button type="submit" variant="secondary" size="default" disabled={labelSaving}>
+                                {labelSaving ? "Saving" : "Save"}
+                              </Button>
+                            </div>
+                          </form>
+                        </div>
+                      )}
                     </TabsContent>
 
                     <TabsContent value="search" className="min-w-0">
@@ -4822,12 +4909,11 @@ export function App() {
                             disabled={askBusy}
                             onChange={(next) => setJustRejected((prev) => (prev && prev.id === c.id ? { ...prev, kinds: next } : prev))}
                           />
-                          <div className={`grid gap-2 ${justRejected.undo ? "grid-cols-2" : "grid-cols-1"}`}>
-                            {justRejected.undo && (
-                              <Button type="button" variant="secondary" size="default" className="max-sm:h-11" disabled={askBusy} onClick={() => void moveBackToReview(c.id)}>
-                                Undo
-                              </Button>
-                            )}
+                          <div className="grid grid-cols-2 gap-2">
+                            {/* Undo for 8 seconds; after that the same action is "Move back to review". */}
+                            <Button type="button" variant="secondary" size="default" className="max-sm:h-11" disabled={askBusy} onClick={() => void moveBackToReview(c.id)}>
+                              {justRejected.undo ? "Undo" : "Move back"}
+                            </Button>
                             <Button type="button" variant="primary" size="default" className="max-sm:h-11" disabled={askBusy} onClick={() => void finishReject(c.id, kinds)}>
                               {kinds.length ? "Save and next" : "Next"}
                             </Button>
