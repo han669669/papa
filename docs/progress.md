@@ -33,7 +33,7 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 6. Send Han a short plan for the key link in Next 2 before building it.
 7. Check Studio, Share and Reject on dev (PRs #163, #164, #181, #183). Move verified items to Done.
 8. Logo placement is a hard requirement (PR #192). See Done.
-9. **Headline style per idea (PR #194).** Merged and deployed to a11-dev; live test with images running. Record the result before moving it to Done.
+9. Headline style per idea is live (PR #194). See Done.
 
 ## In work
 
@@ -84,6 +84,7 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 ## Done and live on a11-dev
 
+- Each idea can set the headline case, subline case and an optional accent word in the saved brand accent colour. PR #194, 14-12-2026, 76 of 76 with images (AgentMail: 14 real mail, 0 database). No checks skipped.
 - Workspaces, encrypted keys, brands, products, facts, photos and campaigns. Parallel research, fal.ai drafts, checks, refinement, finals and PNG, JPEG and ZIP downloads. The web app and MCP share the production workflow.
 - Sign-in, People, invites, AI approval, Activity, deletion and recovery. Client links support view, approval and changes. Client review was checked without an account at 390px on 13-12-2026, including revocation (ledger row 8).
 - Both sites, custom domain, `/llms.txt`, backup, budget and email alarms. #192 blocks an unplaceable logo in both treatments. Only unit tests force that defect. The image run passed 75 of 76 on 13-12-2026. #193 fixed the bot-check request in the test.
