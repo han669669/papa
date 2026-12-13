@@ -1,5 +1,5 @@
 import type { CopyCase } from "@papa/domain";
-import { boolean, foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { boolean, foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 export const organisations = pgTable("organisations", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -34,7 +34,7 @@ export const orgMemberships = pgTable(
     removedAt: timestamp("removed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
-  (t) => [uniqueIndex("uq_org_memberships_org_user").on(t.orgId, t.userSub)],
+  (t) => [unique().on(t.orgId, t.userSub), uniqueIndex("uq_org_memberships_org_id_id").on(t.orgId, t.id)],
 );
 
 export const orgInvites = pgTable("org_invites", {
@@ -88,9 +88,7 @@ export const brandProducts = pgTable("brand_products", {
   orgId: uuid("org_id")
     .notNull()
     .references(() => organisations.id, { onDelete: "cascade" }),
-  brandId: uuid("brand_id")
-    .notNull()
-    .references(() => brands.id, { onDelete: "cascade" }),
+  brandId: uuid("brand_id").notNull(),
   name: text("name").notNull(),
   slug: text("slug").notNull(),
   productUrl: text("product_url"),
@@ -101,17 +99,23 @@ export const brandProducts = pgTable("brand_products", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   // Set while the row is deleted and kept for 30 days: see 0017_item_recovery.sql.
   binId: uuid("bin_id"),
-});
+}, (t) => [
+  uniqueIndex("uq_brand_products_org_id_id").on(t.orgId, t.id),
+  uniqueIndex("uq_brand_products_org_brand_id").on(t.orgId, t.brandId, t.id),
+  foreignKey({
+    name: "brand_products_org_brand_id_fk",
+    columns: [t.orgId, t.brandId],
+    foreignColumns: [brands.orgId, brands.id],
+  }).onDelete("cascade"),
+]);
 
 export const brandFacts = pgTable("brand_facts", {
   id: uuid("id").defaultRandom().primaryKey(),
   orgId: uuid("org_id")
     .notNull()
     .references(() => organisations.id, { onDelete: "cascade" }),
-  brandId: uuid("brand_id")
-    .notNull()
-    .references(() => brands.id, { onDelete: "cascade" }),
-  productId: uuid("product_id").references(() => brandProducts.id, { onDelete: "set null" }),
+  brandId: uuid("brand_id").notNull(),
+  productId: uuid("product_id"),
   claim: text("claim").notNull(),
   sourceUrl: text("source_url"),
   sourceQuote: text("source_quote"),
@@ -119,7 +123,19 @@ export const brandFacts = pgTable("brand_facts", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   // Set while the row is deleted and kept for 30 days: see 0017_item_recovery.sql.
   binId: uuid("bin_id"),
-});
+}, (t) => [
+  foreignKey({
+    name: "brand_facts_org_brand_id_fk",
+    columns: [t.orgId, t.brandId],
+    foreignColumns: [brands.orgId, brands.id],
+  }).onDelete("cascade"),
+  // Drizzle cannot specify the column list. Migration 0042 clears only productId, never orgId.
+  foreignKey({
+    name: "brand_facts_org_product_id_fk",
+    columns: [t.orgId, t.productId],
+    foreignColumns: [brandProducts.orgId, brandProducts.id],
+  }).onDelete("set null"),
+]);
 
 export const providerCredentials = pgTable(
   "provider_credentials",
@@ -170,12 +186,8 @@ export const campaigns = pgTable("campaigns", {
   orgId: uuid("org_id")
     .notNull()
     .references(() => organisations.id, { onDelete: "cascade" }),
-  brandId: uuid("brand_id")
-    .notNull()
-    .references(() => brands.id, { onDelete: "cascade" }),
-  productId: uuid("product_id")
-    .notNull()
-    .references(() => brandProducts.id, { onDelete: "cascade" }),
+  brandId: uuid("brand_id").notNull(),
+  productId: uuid("product_id").notNull(),
   name: text("name").notNull(),
   targetMarket: text("target_market").notNull(),
   status: text("status").notNull().default("active"),
@@ -183,19 +195,23 @@ export const campaigns = pgTable("campaigns", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   // Set while the row is deleted and kept for 30 days: see 0017_item_recovery.sql.
   binId: uuid("bin_id"),
-});
+}, (t) => [
+  uniqueIndex("uq_campaigns_org_id_id").on(t.orgId, t.id),
+  unique().on(t.orgId, t.brandId, t.productId, t.id),
+  foreignKey({ columns: [t.orgId, t.brandId], foreignColumns: [brands.orgId, brands.id] }).onDelete("cascade"),
+  foreignKey({
+    columns: [t.orgId, t.brandId, t.productId],
+    foreignColumns: [brandProducts.orgId, brandProducts.brandId, brandProducts.id],
+  }).onDelete("cascade"),
+]);
 
 export const creativeBatches = pgTable("creative_batches", {
   id: uuid("id").defaultRandom().primaryKey(),
   orgId: uuid("org_id")
     .notNull()
     .references(() => organisations.id, { onDelete: "cascade" }),
-  brandId: uuid("brand_id")
-    .notNull()
-    .references(() => brands.id, { onDelete: "cascade" }),
-  productId: uuid("product_id")
-    .notNull()
-    .references(() => brandProducts.id, { onDelete: "cascade" }),
+  brandId: uuid("brand_id").notNull(),
+  productId: uuid("product_id").notNull(),
   treatment: text("treatment").notNull(),
   title: text("title").notNull(),
   headline: text("headline"),
@@ -203,22 +219,36 @@ export const creativeBatches = pgTable("creative_batches", {
   prompt: text("prompt").notNull(),
   look: text("look"),
   verifiedFactIds: jsonb("verified_fact_ids").$type<string[]>().notNull().default([]),
-  // The database links (org_id, brand_id, product_id, campaign_id) to the campaign: see 0009_campaigns.sql.
   campaignId: uuid("campaign_id"),
   productionState: text("production_state").notNull().default("validated"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   // Set while the row is deleted and kept for 30 days: see 0017_item_recovery.sql.
   binId: uuid("bin_id"),
-});
+}, (t) => [
+  uniqueIndex("uq_creative_batches_org_id_id").on(t.orgId, t.id),
+  foreignKey({
+    name: "creative_batches_org_brand_id_fk",
+    columns: [t.orgId, t.brandId],
+    foreignColumns: [brands.orgId, brands.id],
+  }).onDelete("cascade"),
+  foreignKey({
+    name: "creative_batches_org_product_id_fk",
+    columns: [t.orgId, t.productId],
+    foreignColumns: [brandProducts.orgId, brandProducts.id],
+  }).onDelete("cascade"),
+  foreignKey({
+    name: "creative_batches_campaign_same_product_fk",
+    columns: [t.orgId, t.brandId, t.productId, t.campaignId],
+    foreignColumns: [campaigns.orgId, campaigns.brandId, campaigns.productId, campaigns.id],
+  }),
+]);
 
 export const creatives = pgTable("creatives", {
   id: uuid("id").defaultRandom().primaryKey(),
   orgId: uuid("org_id")
     .notNull()
     .references(() => organisations.id, { onDelete: "cascade" }),
-  batchId: uuid("batch_id")
-    .notNull()
-    .references(() => creativeBatches.id, { onDelete: "cascade" }),
+  batchId: uuid("batch_id").notNull(),
   stage: text("stage").notNull().default("draft"),
   treatment: text("treatment").notNull(),
   width: text("width").notNull(),
@@ -261,14 +291,20 @@ export const creatives = pgTable("creatives", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   // Set while the row is deleted and kept for 30 days: see 0017_item_recovery.sql.
   binId: uuid("bin_id"),
-});
+}, (t) => [
+  uniqueIndex("uq_creatives_org_id_id").on(t.orgId, t.id),
+  foreignKey({
+    name: "creatives_org_batch_id_fk",
+    columns: [t.orgId, t.batchId],
+    foreignColumns: [creativeBatches.orgId, creativeBatches.id],
+  }).onDelete("cascade"),
+]);
 
 export const changeRequests = pgTable("change_requests", {
   id: uuid("id").defaultRandom().primaryKey(),
   orgId: uuid("org_id")
     .notNull()
     .references(() => organisations.id, { onDelete: "cascade" }),
-  // The database links (org_id, creative_id) to the ad: see 0010_change_requests.sql.
   creativeId: uuid("creative_id").notNull(),
   category: text("category").notNull(),
   note: text("note"),
@@ -281,7 +317,9 @@ export const changeRequests = pgTable("change_requests", {
   resolvedBy: text("resolved_by"),
   // Set while the row is deleted and kept for 30 days: see 0017_item_recovery.sql.
   binId: uuid("bin_id"),
-});
+}, (t) => [
+  foreignKey({ columns: [t.orgId, t.creativeId], foreignColumns: [creatives.orgId, creatives.id] }).onDelete("cascade"),
+]);
 
 export const jobs = pgTable("jobs", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -302,9 +340,7 @@ export const shareLinks = pgTable("share_links", {
   orgId: uuid("org_id")
     .notNull()
     .references(() => organisations.id, { onDelete: "cascade" }),
-  batchId: uuid("batch_id")
-    .notNull()
-    .references(() => creativeBatches.id, { onDelete: "cascade" }),
+  batchId: uuid("batch_id").notNull(),
   tokenHash: text("token_hash").notNull().unique(),
   // The token, encrypted with the workspace's KMS envelope, so the link can be copied again. Null for a link
   // made before 0032_share_link_copy.sql.
@@ -323,7 +359,13 @@ export const shareLinks = pgTable("share_links", {
   revokedAt: timestamp("revoked_at", { withTimezone: true }),
   // Set while the row is deleted and kept for 30 days: see 0017_item_recovery.sql.
   binId: uuid("bin_id"),
-});
+}, (t) => [
+  foreignKey({
+    name: "share_links_org_batch_id_fk",
+    columns: [t.orgId, t.batchId],
+    foreignColumns: [creativeBatches.orgId, creativeBatches.id],
+  }).onDelete("cascade"),
+]);
 
 export const exportRequests = pgTable("export_requests", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -331,24 +373,29 @@ export const exportRequests = pgTable("export_requests", {
     .notNull()
     .references(() => organisations.id, { onDelete: "cascade" }),
   scope: text("scope").notNull(),
-  batchId: uuid("batch_id").references(() => creativeBatches.id, { onDelete: "set null" }),
+  batchId: uuid("batch_id"),
   status: text("status").notNull().default("completed"),
   artifactKey: text("artifact_key"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   completedAt: timestamp("completed_at", { withTimezone: true }),
   // Set while the row is deleted and kept for 30 days: see 0017_item_recovery.sql.
   binId: uuid("bin_id"),
-});
+}, (t) => [
+  // Drizzle cannot specify the column list. Migration 0042 clears only batchId, never orgId.
+  foreignKey({
+    name: "export_requests_org_batch_id_fk",
+    columns: [t.orgId, t.batchId],
+    foreignColumns: [creativeBatches.orgId, creativeBatches.id],
+  }).onDelete("set null"),
+]);
 
 export const visualReferences = pgTable("visual_references", {
   id: uuid("id").defaultRandom().primaryKey(),
   orgId: uuid("org_id")
     .notNull()
     .references(() => organisations.id, { onDelete: "cascade" }),
-  brandId: uuid("brand_id")
-    .notNull()
-    .references(() => brands.id, { onDelete: "cascade" }),
-  productId: uuid("product_id").references(() => brandProducts.id, { onDelete: "set null" }),
+  brandId: uuid("brand_id").notNull(),
+  productId: uuid("product_id"),
   kind: text("kind").notNull().default("product_lock"),
   label: text("label").notNull(),
   mediaKey: text("media_key").notNull(),
@@ -360,7 +407,19 @@ export const visualReferences = pgTable("visual_references", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   // Set while the row is deleted and kept for 30 days: see 0017_item_recovery.sql.
   binId: uuid("bin_id"),
-});
+}, (t) => [
+  foreignKey({
+    name: "visual_references_org_brand_id_fk",
+    columns: [t.orgId, t.brandId],
+    foreignColumns: [brands.orgId, brands.id],
+  }).onDelete("cascade"),
+  // Drizzle cannot specify the column list. Migration 0042 clears only productId, never orgId.
+  foreignKey({
+    name: "visual_references_org_product_id_fk",
+    columns: [t.orgId, t.productId],
+    foreignColumns: [brandProducts.orgId, brandProducts.id],
+  }).onDelete("set null"),
+]);
 
 export const searchOutbox = pgTable("search_outbox", {
   id: uuid("id").defaultRandom().primaryKey(),

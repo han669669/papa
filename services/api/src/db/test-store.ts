@@ -19,13 +19,7 @@ export async function withStore(test: (store: PgPapaStore, pg: PGlite) => Promis
     await pg.exec(read("migrations/0039_account_deletions.sql"));
     await pg.exec(read("migrations/0040_member_brand_access.sql"));
     await pg.exec(read("migrations/0041_client_reviewers.sql"));
-    // Only the bootstrap tables predate migration-owned grants. Later tables keep their exact privileges.
-    await pg.exec(`
-      GRANT SELECT, INSERT, UPDATE, DELETE ON organisations, org_memberships, brands, brand_products,
-        brand_facts, provider_credentials, agent_grants, audit_events, creative_batches, creatives,
-        jobs, share_links, export_requests TO papa_app;
-      SET ROLE papa_app;
-    `);
+    await pg.exec("SET ROLE papa_app");
     const store = new PgPapaStore(drizzle(pg) as unknown as PapaDb, createTestEnvelopeVault());
     await test(store, pg);
   } finally {
