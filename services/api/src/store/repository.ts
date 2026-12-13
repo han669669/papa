@@ -468,8 +468,9 @@ function approvalAudit(input: SetApprovalInput, actorSub: string, wasRejected: b
 type FinalSource = { stage: string; sourceDraftId: string | null; sourceRound: number | null };
 
 /** What a client on a review link sees: never a draft the team rejected, and only the newest final of each draft. */
-export function forClientReview<T extends FinalSource & { approvalState: string }>(list: T[]): T[] {
-  return withoutEarlierFinals(list).filter((c) => c.approvalState !== "rejected");
+export function forClientReview<T extends FinalSource & { approvalState: string; qaStatus: string }>(list: T[]): T[] {
+  // A client sees neither a draft the team rejected nor one that failed a check (a wrong label word, for example).
+  return withoutEarlierFinals(list).filter((c) => c.approvalState !== "rejected" && c.qaStatus !== "fail");
 }
 
 /** How many printed lines a label text holds. The audit keeps the count, not the customer's words. */
