@@ -594,10 +594,15 @@ function handler(event) {
       },
     });
 
-    // Invite emails. The function may send only from the one address. The API names this configuration set on
+    // Workspace emails. The function may send only from the one address. The API names this configuration set on
     // each send and sends no mail without it; IAM has no condition that can require a set.
     // The set keeps bounced and complaining addresses off later mail and needs TLS to the receiving server.
     if (props.mail) {
+      // Queue review emails on the same function. A separate policy avoids a circular dependency on its ARN.
+      new iam.Policy(this, "QueueReviewMail", {
+        roles: [apiFunction.role!],
+        statements: [new iam.PolicyStatement({ actions: ["lambda:InvokeFunction"], resources: [apiFunction.functionArn] })],
+      });
       const mailSet = new ses.ConfigurationSet(this, "MailConfigurationSet", {
         reputationMetrics: true,
         suppressionReasons: ses.SuppressionReasons.BOUNCES_AND_COMPLAINTS,

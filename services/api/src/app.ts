@@ -67,6 +67,7 @@ import { DISPUTE_MESSAGE, VIEW_ONLY_MESSAGE, hasNoPlanYet, hasOpenDispute, planH
 import { BRAND_HOLD_MESSAGE, BRIEFS_AT_A_TIME, BrandLimitError, brandLimitMessage, brandLimitOf, brandRefOf, type BrandRef } from "./billing/limits.js";
 import { handleStripeWebhook, type StripeWebhookConfig } from "./billing/stripe.js";
 import { handleMcpMessage } from "./mcp/server.js";
+import { reviewMailFailure, type ReviewNotice } from "./review-mail.js";
 import type { InviteMailer, MfaMailer } from "./providers/mail.js";
 import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
 import { DELETED_LIST_MAX, SlugConflictError, withMcpActor, type DeletableKind, type PapaStore } from "./store/repository.js";
@@ -157,6 +158,7 @@ export interface AppConfig {
   exportStorage?: ExportStorage;
   /** Sends the invite by email. Without it, the person who invites copies the link. */
   sendInviteMail?: InviteMailer;
+  enqueueReviewMail?: (notice: ReviewNotice) => Promise<void>;
   /**
    * Sends the inbox code and the "This was not me" link. With it, `mfaRecovery` and `webAppUrl`, the first
    * recovery codes of an authenticator app need a code from the person's inbox. A stage with no mail cannot
@@ -1554,6 +1556,23 @@ export function createApp(config: AppConfig) {
     if (!creative) return c.json({ error: "not_found" }, 404);
     if (creative === "stale") return stale();
     if (creative === "view_only") return viewOnly();
+    // The transaction has committed. The client waits only for the hand-off, never for the team lookup or SES.
+    if (config.enqueueReviewMail) {
+      const { decision, changes, note } = parsed.data;
+      try {
+        await config.enqueueReviewMail({
+          orgId: creative.orgId,
+          briefTitle: view.batch.title,
+          shareLabel: view.label,
+          decision,
+          ...(decision === "changes_requested" ? { changes, note } : {}),
+        });
+      } catch {
+        reviewMailFailure("queue");
+      }
+    } else {
+      reviewMailFailure("unconfigured");
+    }
     return c.json({ creative: { id: creative.id, approvalState: creative.approvalState } });
   });
 

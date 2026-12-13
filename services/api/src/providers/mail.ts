@@ -1,3 +1,4 @@
+import type { ShareDecisionInput } from "@papa/domain";
 import { SESv2Client, SendEmailCommand } from "@aws-sdk/client-sesv2";
 
 export interface InviteMail {
@@ -14,7 +15,7 @@ const escapeHtml = (s: string) =>
   s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!);
 
 /** A workspace name is customer text. It goes into mail as one short line, with no line break or control character. */
-const oneLine = (s: string) =>
+const oneLine = (s: string, limit = 80) =>
   // Control characters become a space. Format characters (bidi overrides, invisible marks) are removed: they could
   // reorder or hide the text around the name. The two joiners stay, because emoji and some scripts need them.
   Array.from(
@@ -24,7 +25,7 @@ const oneLine = (s: string) =>
       .replace(/\s+/g, " ")
       .trim(),
   )
-    .slice(0, 80)
+    .slice(0, limit)
     .join("")
     .trim();
 
@@ -45,6 +46,56 @@ export function renderInviteMail(mail: InviteMail): { subject: string; text: str
     "</div>",
   ].join("");
   return { subject, text, html };
+}
+
+export interface ReviewMail extends Pick<ShareDecisionInput, "decision" | "note" | "changes"> {
+  to: string;
+  workspaceName: string;
+  briefTitle: string;
+  shareLabel: string;
+  link: string;
+}
+
+export type ReviewMailer = (mail: ReviewMail) => Promise<boolean>;
+
+// The review link is public. Keep client text out of headers and links, even when it looks like a URL.
+function reviewText(value: string): string {
+  return oneLine(value, 500).replace(/(?:https?:\/\/|s3:\/\/|\bobj\/|papa_(?:inv|sh)_)\S+/gi, "[link removed]");
+}
+
+export function renderReviewMail(mail: ReviewMail): { subject: string; text: string; html: string } {
+  const approved = mail.decision === "approved";
+  const subject = approved ? "A client approved an ad on Papa." : "A client asked for changes on Papa.";
+  const action = approved ? "approved an ad" : "asked for changes to an ad";
+  const lines = [
+    `A client ${action} in the brief “${reviewText(mail.briefTitle)}”.`,
+    `They used the review link “${reviewText(mail.shareLabel)}” in ${reviewText(mail.workspaceName)}.`,
+  ];
+  if (!approved) {
+    // The form sends the same note with each category. Other callers can send a different note per point.
+    const note = reviewText(mail.note ?? "");
+    for (const point of mail.changes ?? []) {
+      const category = point.category.replaceAll("_", " ");
+      const label = category.charAt(0).toUpperCase() + category.slice(1);
+      const detail = reviewText(point.note ?? "");
+      lines.push(detail && detail !== note ? `${label} · “${detail}”` : label);
+    }
+    if (note) lines.push(`“${note}”`);
+  }
+  const text = [...lines.map((line) => line.replaceAll("<", "&lt;").replaceAll(">", "&gt;")), "", mail.link].join("\n");
+  const html = [
+    '<div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;font-size:16px;line-height:1.5;color:#191B19;overflow-wrap:anywhere">',
+    ...lines.map((line) => `<p>${escapeHtml(line)}</p>`),
+    `<p><a href="${escapeHtml(mail.link)}" style="display:inline-block;padding:12px 20px;border-radius:999px;background:#0B0C0B;color:#FBFAF7;text-decoration:none">Open the workspace</a></p>`,
+    "</div>",
+  ].join("");
+  return { subject, text, html };
+}
+
+export function createSesReviewMailer(options: { region: string; fromAddress: string; configurationSet: string }): ReviewMailer {
+  const send = createSesSender(options);
+  // The worker reports failures together, without exception details or recipients.
+  return async (mail) => send(mail.to, renderReviewMail(mail));
 }
 
 /** Mail about a person's authenticator app. `link` is the "This was not me" link. */
@@ -281,7 +332,7 @@ export function createSesInviteMailer(options: { region: string; fromAddress: st
 function createSesSender(options: { region: string; fromAddress: string; configurationSet: string }) {
   // The row is saved before the mail goes out, so a slow mail service must not hold the answer.
   const client = new SESv2Client({ region: options.region, maxAttempts: 2 });
-  return async (to: string, { subject, text, html }: { subject: string; text: string; html: string }, faultName: string) => {
+  return async (to: string, { subject, text, html }: { subject: string; text: string; html: string }, faultName?: string) => {
     try {
       await client.send(
         new SendEmailCommand({
@@ -301,7 +352,7 @@ function createSesSender(options: { region: string; fromAddress: string; configu
       return true;
     } catch (err) {
       // The name of the fault only: the address, the code and the link stay out of the log.
-      console.error(faultName, err instanceof Error ? err.name : "unknown");
+      if (faultName) console.error(faultName, err instanceof Error ? err.name : "unknown");
       return false;
     }
   };
