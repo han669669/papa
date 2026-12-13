@@ -102,14 +102,15 @@ const sentence = (text: string) => (text === "" || /[.!?]$/.test(text) ? text : 
 
 /**
  * The label's printed lines, in reading order (Papa's test, 12-12-2026: with the lines quoted, 3 of 3 labels were
- * exact at 2K). Each line keeps every printed character; the schema caps the whole text at 1500 characters.
+ * exact at 2K). Each line keeps every printed character and space inside it; only the ends of a line and blank lines
+ * go. The schema caps the whole text at 1500 characters.
  */
 export function labelLines(labelText: string | null | undefined): string[] {
   if (!labelText) return [];
   return labelText
     .normalize("NFC")
     .split(/\r?\n/)
-    .map((l) => l.replace(/\s+/g, " ").trim())
+    .map((l) => l.trim())
     .filter(Boolean)
     .slice(0, 30);
 }

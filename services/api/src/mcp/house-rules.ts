@@ -231,7 +231,7 @@ export const FLOW = `## Flow: HEADLINE (engine v2), a set of 3 ads
 ## Flow: WILD (engine v1), 3 concepts
 1. As HEADLINE steps 1 and 2 (no font needed: there are no words; the label lines are needed).
 2. The writer: 6 to 10 concepts (WI).
-3. The critic, in a fresh context: the 3 strongest. No copy review.
+3. The critic, in a fresh context: the 3 strongest. No copy review of words, but LABEL REVIEW: stop, show the person the saved label lines as text, correct any word they say you misread, and wait for their yes before any render.
 4. One batch_create (treatment wild, prompt: the set in one line, rulesVersion, and ideas: the 3 concepts, each with its look). Papa makes 2 drafts per concept and no image yet. creative_render (rulesVersion) on draft 1 of each concept; draft 2 is the spare. For a failed draft, render the spare once.
 5. Check and record each draft that has an image, and each spare you render, as HEADLINE step 7. STOP: show the drafts that have an image, numbered. They give a verdict on each: save it with creative_set_approval and their exact words.
 6. A chosen draft can be the final as it is (WI10). Make a final only when they ask: creative_promote_final, then creative_render.`;
