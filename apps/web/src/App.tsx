@@ -157,6 +157,8 @@ interface ProductItem {
   brandId: string;
   name: string;
   productUrl?: string;
+  /** The words on the front label, one line each, quoted to the image model. */
+  labelText?: string;
 }
 
 interface FactItem {
@@ -656,6 +658,8 @@ export function App() {
   ]);
   const [refLabel, setRefLabel] = useState("");
   const [fontDraft, setFontDraft] = useState("");
+  const [labelProductId, setLabelProductId] = useState("");
+  const [labelDraft, setLabelDraft] = useState("");
   const [refKind, setRefKind] = useState<"product_lock" | "packaging" | "logo">("product_lock");
   const [refProductId, setRefProductId] = useState("");
   const [refFile, setRefFile] = useState<File | null>(null);
@@ -865,6 +869,7 @@ export function App() {
             brandId: p.brandId,
             name: p.name,
             productUrl: p.productUrl ?? undefined,
+            labelText: p.labelText ?? undefined,
           }));
           setProducts(loadedProducts);
           setBatchProductId(loadedProducts[0]?.id ?? "");
@@ -1669,6 +1674,38 @@ export function App() {
   useEffect(() => {
     setFontDraft(activeBrandFont);
   }, [activeBrandId, activeBrandFont]);
+
+  // The product whose label words are shown: the chosen one, else the brand's first.
+  const labelBrandProducts = products.filter((p) => p.brandId === activeBrandId);
+  const labelProduct = labelBrandProducts.find((p) => p.id === labelProductId) ?? labelBrandProducts[0];
+  const labelProductText = labelProduct?.labelText ?? "";
+  useEffect(() => {
+    setLabelDraft(labelProductText);
+  }, [labelProduct?.id, labelProductText]);
+
+  async function handleSaveLabel(e: FormEvent) {
+    e.preventDefault();
+    if (!labelProduct) return;
+    const lines = labelDraft.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (lines.length > 30 || labelDraft.trim().length > 1500) {
+      setAuthStatusNote("Keep it to 30 lines and 1,500 characters: the words on the front only.");
+      return;
+    }
+    const labelText = lines.length ? lines.join("\n") : null;
+    if (liveConfig && accessToken && activeOrgId) {
+      const sid = authSessionRef.current;
+      try {
+        const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
+        await api.updateProductLabel(activeOrgId, labelProduct.id, labelText);
+        if (authSessionRef.current !== sid) return;
+      } catch {
+        if (authSessionRef.current === sid) setAuthStatusNote("The label words were not saved. Try again.");
+        return;
+      }
+    }
+    setProducts((prev) => prev.map((p) => (p.id === labelProduct.id ? { ...p, labelText: labelText ?? undefined } : p)));
+    setAuthStatusNote(labelText ? `Label words saved for ${labelProduct.name}.` : `Label words cleared for ${labelProduct.name}.`);
+  }
 
   async function handleSaveFont(e: FormEvent) {
     e.preventDefault();
@@ -3671,6 +3708,41 @@ export function App() {
                           </Button>
                         </form>
                       </div>
+
+                      {labelProduct && (
+                        <div className="mt-4 min-w-0 rounded-[20px] bg-secondary p-5 space-y-4">
+                          <div className="min-w-0">
+                            <h2 className="text-[17px] font-medium tracking-[-0.01em]">Label words</h2>
+                            <p className="text-[12px] text-muted-foreground">
+                              Type the words on the front label, one line each, exactly as printed. The image model is told to copy them letter by letter.
+                            </p>
+                          </div>
+                          <form onSubmit={(e) => void handleSaveLabel(e)} className="min-w-0 space-y-3">
+                            {labelBrandProducts.length > 1 && (
+                              <Dropdown
+                                ariaLabel="Product"
+                                value={labelProduct.id}
+                                onChange={setLabelProductId}
+                                options={labelBrandProducts.map((p) => ({ value: p.id, label: p.name }))}
+                              />
+                            )}
+                            <Textarea
+                              dir="auto"
+                              rows={4}
+                              value={labelDraft}
+                              onChange={(e) => setLabelDraft(e.target.value)}
+                              maxLength={1500}
+                              aria-label={`Label words for ${labelProduct.name}`}
+                              placeholder={"Oaty\nOat bar\nNo added sugar"}
+                            />
+                            <div className="flex justify-end">
+                              <Button type="submit" variant="secondary" size="default">
+                                Save
+                              </Button>
+                            </div>
+                          </form>
+                        </div>
+                      )}
                     </TabsContent>
 
                     <TabsContent value="search" className="min-w-0">
