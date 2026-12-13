@@ -6,7 +6,7 @@ import { PAID_PLANS_OPEN } from "../data/launch";
 // The launch wording states only what the Pricing page states with the switch on.
 const SITE = "https://heypapa.pro";
 
-const falCost = "On fal.ai, an image costs about US$0.02 per draft and US$0.07 per full-size final, at fal.ai prices in December 2026.";
+const falCost = "On fal.ai, a draft costs about US$0.07, at fal.ai prices in December 2026. The draft you approve is the final file, so there is no second charge for it.";
 
 const plansToday = `Plans and cost today:
 
@@ -18,9 +18,9 @@ const plansToday = `Plans and cost today:
 const plansAtLaunch = `Plans and cost:
 
 - Monthly plans by active brand, in US dollars. No seat fees: your team and your clients are always free. Every plan has every feature, including use from your AI.
-- Solo, US$49 a month: 1 active brand, 1 brief at a time. First 30 days free, then US$49 a month. Card needed. Team and Agency start paid.
-- Team, US$129 a month: 3 active brands, 3 briefs at a time.
-- Agency, US$299 a month: 10 active brands, 8 briefs at a time.
+- Solo, US$49 a month: 1 active brand. First 30 days free, then US$49 a month. Card needed. Team and Agency start paid.
+- Team, US$129 a month: 3 active brands.
+- Agency, US$299 a month: 10 active brands.
 - Agency Scale, custom: 25 or more active brands.
 - One more brand on any plan: US$25 a month.
 - Papa. charges nothing per image; fal.ai bills you direct. You bring your own fal.ai and Parallel keys. ${falCost}

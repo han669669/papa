@@ -85,20 +85,14 @@ export const BRAND_HOLD_NOTES: Record<string, string> = {
   view_only: "This workspace is for viewing only.",
 };
 
-/** How many briefs have an image being made at this moment, and how many the plan makes at a time (null: no plan sets a number). */
+/** How many briefs have an image being made at this moment, and the fair-use guard, the same for every plan. */
 export interface BriefRoom {
   making: number;
-  limit: number | null;
+  limit: number;
 }
 
-/** The line "Plan and billing" shows for the briefs the plan makes at a time, or null where no plan sets a number. */
-export function briefRoomWords(limit: number | null | undefined): string | null {
-  if (typeof limit !== "number") return null;
-  return `Images of ${limit} ${limit === 1 ? "brief" : "briefs"} are made at a time.`;
-}
-
-/** What a person is told when the plan makes the images of no more briefs at this moment. */
-export const BRIEF_LIMIT_NOTE = "Your plan has no room for the images of one more brief right now. Try again when an image that is being made is ready, or the Owner can change the plan in Settings.";
+/** What a person is told when the fair-use guard is met. It is not a plan's limit: no plan changes it. */
+export const BRIEF_LIMIT_NOTE = "Papa. is making the images of many briefs for this workspace right now, the most at one time. This image was not started, and fal.ai charged nothing for it. Try again in a few minutes, when one of those briefs is ready.";
 
 /** What a person is told when the plan has no room for one more brand. */
 export const BRAND_LIMIT_NOTE = "Your plan has no room for another brand. Delete a brand, or the Owner can change the plan in Settings.";
