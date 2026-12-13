@@ -105,7 +105,7 @@ const SECTIONS: readonly Section[] = [
       "The words sit on one plain tone: no sharp colour or shadow edge runs through them. Papa refuses words on a hard edge or under APCA lightness contrast 40, and records a critical defect: then change the scene's top (a new render), never the copy.",
       "The words and the logo sit inside the photograph, on its plain backdrop. Never a separate panel or colour block that holds the words beside a smaller inset photo.",
       "The words keep clear space from the product on every side. When they are too close, move the product in a new render, not the words.",
-      "The logo is on every ad, the same size for one brand: centred at the top, or at the left edge of the words' column when Papa sets them in a column (TY2). On a dark backdrop it needs a light version of the logo: upload one (visual_reference_create kind logo) when the brand has it.",
+      "The logo is on every ad, the same size for one brand: centred at the top, or at the left edge of the words' column when Papa sets them in a column (TY2). On a dark backdrop it needs a light version of the logo: upload one (visual_reference_create kind logo) when the brand has it. A draft whose logo Papa could not place gets the critical defect LOGO_NOT_PLACED and cannot go on: make the scene again with a plain, calm top, or give the brand a logo that reads on that backdrop.",
     ],
   },
   {

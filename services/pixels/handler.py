@@ -576,7 +576,7 @@ def house_compose(
                 if ok:
                     result.update({"copy_exact": True, "ink": ink, "logo_placed": with_logo, "layout": name, "report": report.strip()[-300:]})
                     if logo_args and not with_logo:
-                        result["defects"].append(_defect("LOGO_NOT_PLACED", "warning", f"The logo could not sit above the words: {reasons[0]}"))
+                        result["defects"].append(_defect("LOGO_NOT_PLACED", "critical", f"The logo could not sit above the words, so this ad cannot go on: {reasons[0]}"))
                     return result
                 reasons.append(report)
             if not any("logo" in r for r in reasons):
@@ -599,7 +599,7 @@ def house_compose(
         if ok:
             result["logo_placed"] = True
             return result
-        result["defects"].append(_defect("LOGO_NOT_PLACED", "warning", f"The logo was not placed: {report}"))
+        result["defects"].append(_defect("LOGO_NOT_PLACED", "critical", f"The logo was not placed, so this ad cannot go on: {report}"))
     with Image.open(src_path, formats=FORMATS) as scene:
         scene.convert("RGB").save(dst_path, format="PNG")
     return result

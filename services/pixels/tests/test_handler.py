@@ -186,14 +186,14 @@ class TestPixelsHandler(unittest.TestCase):
             Image.fromarray(split).save(src)
             self.assertIsNone(handler.object_top(src))
 
-            # Image only: the logo alone. A busy top refuses the logo with a warning, and the ad keeps its scene.
+            # Image only: the logo alone. A busy top refuses the logo: a critical defect, so the ad cannot go on.
             Image.new("RGB", (1024, 1280), (240, 236, 228)).save(src)
             self.assertTrue(handler.house_compose(src, dst, None, None, logo)["logo_placed"])
             noisy = np.random.default_rng(2).integers(0, 255, (1280, 1024, 3), dtype=np.uint8)
             Image.fromarray(noisy).save(src)
             res = handler.house_compose(src, dst, None, None, logo)
             self.assertFalse(res["logo_placed"])
-            self.assertEqual([d["code"] for d in res["defects"]], ["LOGO_NOT_PLACED"])
+            self.assertEqual([(d["code"], d["severity"]) for d in res["defects"]], [("LOGO_NOT_PLACED", "critical")])
             with self.assertRaises(handler.Refused):
                 handler.house_compose(src, dst, "x" * 201, None, None)
 
