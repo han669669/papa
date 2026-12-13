@@ -4,7 +4,7 @@ import { Dropdown } from "@/components/Dropdown";
 import { Logo } from "@/components/Logo";
 import { Button } from "@/components/ui/button";
 import { RadioGroup, RadioItem } from "@/components/ui/radio-group";
-import { ApiRequestError, PapaApiClient, readAiAppRequest, type LiveAuthConfig } from "@/lib/api-client";
+import { ApiRequestError, PapaApiClient, readAiAppRequest, workspaceChoices, type LiveAuthConfig } from "@/lib/api-client";
 
 type Access = "owner_equivalent" | "read_only";
 const CHOICES: Array<{ value: Access; label: string; detail: string }> = [
@@ -30,7 +30,7 @@ export function ConnectApp(props: {
   const [app, setApp] = useState<string | null | undefined>(undefined);
   const [appTry, setAppTry] = useState(0);
   const [appFailed, setAppFailed] = useState(false);
-  const [orgs, setOrgs] = useState<Array<{ id: string; name: string; role: string }>>([]);
+  const [orgs, setOrgs] = useState<Array<{ id: string; name: string; slug: string; role: string }>>([]);
   const [chosenOrgId, setChosenOrgId] = useState<string | null>(null);
   const [access, setAccess] = useState<Access>("owner_equivalent");
   const [busy, setBusy] = useState(false);
@@ -76,9 +76,7 @@ export function ConnectApp(props: {
     } catch (err) {
       // A request that is too old cannot be tried again: the person starts over in the AI app.
       if (err instanceof ApiRequestError && err.code === "request_expired") setApp(null);
-      else if (err instanceof ApiRequestError && err.code === "app_in_other_workspace") {
-        setNote(`${app} already works in another of your workspaces. An Owner or Admin there must disconnect it first, in Settings.`);
-      } else setNote("That did not work. Try again.");
+      else setNote("That did not work. Try again.");
       setBusy(false);
     }
   }
@@ -94,7 +92,8 @@ export function ConnectApp(props: {
         value={org.id}
         disabled={busy}
         onChange={setChosenOrgId}
-        options={orgs.map((o) => ({ value: o.id, label: o.name }))}
+        options={workspaceChoices(orgs).map((o) => ({ value: o.id, label: o.name }))}
+        showFullOptions
         triggerClassName="h-11"
       />
     </div>

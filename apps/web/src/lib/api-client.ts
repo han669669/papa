@@ -382,13 +382,33 @@ export async function readAiAppRequest(config: LiveAuthConfig, request: string):
   return typeof body.clientLink === "string" ? body.clientLink : null;
 }
 
-/** The workspace this browser opened last. A person in two workspaces comes back to the same one after a reload. */
+/** Keep tabs independent. The browser preference is only a hint for a new tab. */
 const ORG_KEY = "papa_active_org";
 export function rememberOrgId(orgId: string): void {
+  storageSet(tabStore, ORG_KEY, orgId);
   storageSet(browserStore, ORG_KEY, orgId);
 }
-export function readOrgId(): string | null {
-  return storageGet(browserStore, ORG_KEY);
+
+export function openingOrgId(orgs: { id: string }[], joinedOrgId?: string): string | undefined {
+  const wanted = joinedOrgId ?? storageGet(tabStore, ORG_KEY) ?? storageGet(browserStore, ORG_KEY);
+  return orgs.find((org) => org.id === wanted)?.id ?? orgs[0]?.id;
+}
+
+/** New workspaces often share the default name. Use the unique slug to tell them apart. */
+export function workspaceChoices(orgs: { id: string; name: string; slug: string }[]) {
+  const counts = new Map<string, number>();
+  for (const { name } of orgs) counts.set(name, (counts.get(name) ?? 0) + 1);
+  return orgs.map(({ id, name, slug }) => ({
+    id,
+    name: counts.get(name) === 1 ? name : `${name} (${slug})`,
+  }));
+}
+
+/** Invalidate requests before navigating. A fresh document resets every form, modal and workspace list. */
+export function reloadWorkspace(session: { current: number }, orgId?: string): void {
+  session.current++;
+  if (orgId) rememberOrgId(orgId);
+  window.location.reload();
 }
 
 /**

@@ -34,6 +34,7 @@ export function Dropdown({
   dark,
   className,
   triggerClassName,
+  showFullOptions,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -47,6 +48,8 @@ export function Dropdown({
   className?: string;
   /** Height and corner shape of the control itself. */
   triggerClassName?: string;
+  /** Keep even long workspace names readable in the open menu on a phone. */
+  showFullOptions?: boolean;
 }) {
   // As a browser dropdown does: a value that is not in the list shows the first choice.
   const shown = options.some((o) => o.value === value) ? value : (options[0]?.value ?? "");
@@ -61,6 +64,7 @@ export function Dropdown({
         <SelectTrigger
           id={id}
           aria-label={ariaLabel}
+          title={showFullOptions ? options.find((o) => o.value === shown)?.label : undefined}
           variant={dark ? "borderless" : "bordered"}
           className={cn(
             "w-full min-w-0",
@@ -70,13 +74,14 @@ export function Dropdown({
             triggerClassName,
           )}
         />
-        <SelectContent>
+        <SelectContent className={showFullOptions ? "max-w-[calc(100vw-2rem)]" : undefined}>
           {options.map((o, index) => (
             <SelectItem
               key={o.value}
               value={toKit(o.value)}
               index={index}
               disabled={o.disabled}
+              className={showFullOptions ? "h-auto min-h-11 [&_.truncate]:whitespace-normal [&_.truncate]:[overflow-wrap:anywhere]" : undefined}
             >
               {o.label}
             </SelectItem>

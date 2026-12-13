@@ -69,7 +69,7 @@ import { openPortal, PLANS, publicBilling, startCheckout, type BillingConfig, ty
 import { DISPUTE_MESSAGE, VIEW_ONLY_MESSAGE, hasNoPlanYet, hasOpenDispute, planHasEnded, hasTrialLeft, NO_PLAN_MESSAGE } from "./billing/lock.js";
 import { BRAND_HOLD_MESSAGE, BRIEFS_AT_A_TIME, BrandLimitError, brandLimitMessage, brandLimitOf, brandRefOf, type BrandRef } from "./billing/limits.js";
 import { handleStripeWebhook, type StripeWebhookConfig } from "./billing/stripe.js";
-import { handleMcpMessage } from "./mcp/server.js";
+import { handleMcpMessage, mcpTarget } from "./mcp/server.js";
 import { reviewMailFailure, type ReviewNotice } from "./review-mail.js";
 import type { InviteMailer, MfaMailer } from "./providers/mail.js";
 import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
@@ -113,10 +113,11 @@ export function tokenIsForConnector(token: VerifiedToken, connectorUrl: string):
   return scopes.includes(WORKSPACE_SCOPE) || scopes.includes(`${connectorUrl}/org`);
 }
 export type TokenVerifier = (token: string) => Promise<VerifiedToken | null>;
+type AuthorisedGrant = { orgId: string; grantId: string; scopeMode: string; role?: OrgRole };
 export type OrgGrantAuthorizer = (
   claims: VerifiedToken,
   requestedOrgId?: string,
-) => Promise<{ orgId: string; grantId: string; scopeMode: string; role?: "owner" | "admin" | "member" | "client_reviewer" } | null>;
+) => Promise<AuthorisedGrant | null>;
 
 export interface ExportStorage {
   writeArtifact(key: string, body: Uint8Array, contentType: string): Promise<void>;
@@ -253,39 +254,31 @@ async function requireRecoveryCodes(config: AppConfig, userSub: string): Promise
   return true;
 }
 
-function buildGrantAuthorizer(config: AppConfig): OrgGrantAuthorizer {
-  if (config.authorizeOrgGrant) return config.authorizeOrgGrant;
-  if (!config.store) {
-    // Fail closed when no store is configured.
-    return async () => null;
-  }
-  const store = config.store;
-  const grantIn = async (claims: VerifiedToken, orgId: string) => {
-    // A token with no client is no client's token. Without this, any active grant would match.
-    if (!claims.clientId) return null;
-    const membership = await store.getMembership(orgId, claims.sub);
-    if (!membership || membership.status !== "active") return null;
-    const grant = await store.findActiveAgentGrant(orgId, claims.clientId);
-    if (!grant) return null;
-    // The person proved their device when they allowed this app. An authenticator app, when on, still needs its codes.
-    if (config.hasMfa && roleRequiresMfa(membership.role) && (await config.hasMfa(claims.sub))) await requireRecoveryCodes(config, claims.sub);
-    // Never allow a read-only org member (e.g. client_reviewer) to escalate via an owner_equivalent grant.
-    const effectiveScope = canEditWorkspaceEntities(membership.role) ? grant.scopeMode : "read_only";
-    return { orgId, grantId: grant.id, scopeMode: effectiveScope, role: membership.role };
-  };
-  return async (claims, requestedOrgId) => {
-    if (requestedOrgId !== undefined) return UUID_RE.test(requestedOrgId) ? grantIn(claims, requestedOrgId) : null;
-    // A real AI app cannot name a workspace: it sends only its token. Use the one workspace of this person
-    // that has connected this app. With none, or more than one, refuse: Papa. never guesses a workspace.
-    // Every workspace is read until a second match: stopping early at a limit could hide that second match.
-    let only: Awaited<ReturnType<typeof grantIn>> = null;
-    for (const org of await store.listUserOrgs(claims.sub)) {
-      const grant = await grantIn(claims, org.id);
-      if (!grant) continue;
-      if (only) return null;
-      only = grant;
+type WorkspaceGrant = AuthorisedGrant & { name: string };
+
+function buildGrantAuthorizer(config: AppConfig) {
+  return async (claims: VerifiedToken, requestedOrgId?: string): Promise<WorkspaceGrant[]> => {
+    if (!claims.clientId) return [];
+    if (config.authorizeOrgGrant) {
+      const grant = await config.authorizeOrgGrant(claims, requestedOrgId);
+      return grant && (!requestedOrgId || grant.orgId === requestedOrgId) ? [{ ...grant, name: grant.orgId }] : [];
     }
-    return only;
+    const store = config.store;
+    if (!store) return [];
+    // Only active memberships in open workspaces. Check this exact app again on every call.
+    const grants: WorkspaceGrant[] = [];
+    for (const org of await store.listUserOrgs(claims.sub)) {
+      if (requestedOrgId && org.id !== requestedOrgId) continue;
+      const grant = await store.findActiveAgentGrant(org.id, claims.clientId);
+      if (!grant || grant.clientIdUrl !== claims.clientId) continue;
+      const scopeMode = canEditWorkspaceEntities(org.role) ? grant.scopeMode : "read_only";
+      grants.push({ orgId: org.id, name: org.name, role: org.role, grantId: grant.id, scopeMode });
+    }
+    // One sign-in covers the person. Discovery uses the same recovery check as a selected workspace.
+    if (config.hasMfa && grants.some((g) => g.role && roleRequiresMfa(g.role)) && (await config.hasMfa(claims.sub))) {
+      await requireRecoveryCodes(config, claims.sub);
+    }
+    return grants;
   };
 }
 
@@ -408,21 +401,12 @@ export function createApp(config: AppConfig) {
       return c.json({ error: "invalid_token", message: "This access token was not issued for this address." }, 401);
     }
 
-    const requestedOrgId = c.req.header("x-papa-org-id");
     // An app that came through the sign-in layer is a client of the user pool. An Owner connects the app's link.
     // When the list cannot be read, the client keeps its own id: it then matches no link an Owner connected.
     const clientId = await appLinkOf(config.oauth, verified.clientId).catch((err: unknown) => {
       console.error(err);
       return verified.clientId;
     });
-    const grant = await authorizeOrgGrant({ ...verified, clientId }, requestedOrgId);
-    if (!grant || !clientId) {
-      return c.json(
-        { error: "forbidden", message: "Active organisation membership and agent grant required." },
-        403,
-      );
-    }
-
     let payload: unknown;
     try {
       payload = await c.req.json();
@@ -433,9 +417,18 @@ export function createApp(config: AppConfig) {
       );
     }
 
-    const gap = await planGap(grant.orgId);
+    const target = mcpTarget(payload, c.req.header("x-papa-org-id"));
+    const grants = target && clientId
+      ? await authorizeOrgGrant({ ...verified, clientId }, target.discovery ? undefined : target.orgId)
+      : [];
+    if (!target || !clientId || !grants.length || (target.orgId && !grants.some((g) => g.orgId === target.orgId))) {
+      return c.json({ error: "forbidden", message: "Active organisation membership and agent grant required." }, 403);
+    }
+    // Discovery and protocol negotiation never need a default workspace.
+    const grant = target.workspaceCall && grants.length === 1 ? grants[0] : undefined;
+    const gap = grant ? await planGap(grant.orgId) : null;
     const res = await withMcpActor(verified.sub, aiAppName(clientId) || clientId, () =>
-      handleMcpMessage(payload, {
+      handleMcpMessage(payload, grant ? {
         orgId: grant.orgId,
         actorSub: verified.sub,
         actorRole: grant.role,
@@ -448,7 +441,7 @@ export function createApp(config: AppConfig) {
           : undefined,
         copyIsPlaceable,
         production,
-      }),
+      } : undefined, grants.map(({ orgId, name, scopeMode }) => ({ orgId, name, scopeMode }))),
     );
     if (res.status === 202) {
       return c.body(null, 202);
@@ -1061,13 +1054,6 @@ export function createApp(config: AppConfig) {
     const clientIdUrl = await appOfRequest(config.oauth, parsed.data.request);
     if (!clientIdUrl) return c.json({ error: "request_expired", message: "This request is too old. Go back to your AI app and connect again." }, 400);
     // One record per app in a workspace: a new choice of access takes the place of the old one.
-    // A real AI app sends only its token, so it works in one workspace per person. A second workspace would
-    // leave the app refused in both; say so before anything is made.
-    for (const other of await store!.listUserOrgs(user.sub)) {
-      if (other.id !== member.orgId && (await store!.findActiveAgentGrant(other.id, clientIdUrl))) {
-        return c.json({ error: "app_in_other_workspace", workspace: other.name }, 409);
-      }
-    }
     const { grant, created } = await store!.setAgentGrantAccess(member.orgId, user.sub, { clientIdUrl, scopeMode: parsed.data.scopeMode });
     const origin = new URL(c.req.url).origin;
     return c.json({ grant, continueUrl: `${origin}/oauth/continue?${new URLSearchParams({ request: parsed.data.request })}` }, created ? 201 : 200);
