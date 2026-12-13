@@ -95,7 +95,9 @@ import {
   forgetConnectRequest,
   readConnectRequest,
   rememberOrgId,
-  readOrgId,
+  openingOrgId,
+  reloadWorkspace,
+  workspaceChoices,
   readLiveAuthConfig,
   startCognitoPkceLogin,
   RECOVERY_CODES_REQUIRED_EVENT,
@@ -643,9 +645,10 @@ export function App() {
     setSeenBefore(before);
   }, [activeOrgId]);
   const [activeOrgSlug, setActiveOrgSlug] = useState<string | null>(null);
+  const [workspaces, setWorkspaces] = useState<Array<{ id: string; name: string }>>([]);
   const [closedOrgs, setClosedOrgs] = useState<ClosedOrg[]>([]);
   /** Set for a workspace that never had a plan: it shows one screen, "Start your 30 days free". */
-  const [noPlan, setNoPlan] = useState<{ isOwner: boolean; trial: boolean; others: Array<{ id: string; name: string }> } | null>(null);
+  const [noPlan, setNoPlan] = useState<{ isOwner: boolean; trial: boolean } | null>(null);
   const [deleteAsked, setDeleteAsked] = useState(false);
   const [deleteNote, setDeleteNote] = useState<string | null>(null);
   const [deletedItems, setDeletedItems] = useState<DeletedItem[] | "failed" | null>(null);
@@ -829,7 +832,6 @@ export function App() {
           try {
             joinedOrgId = (await api.acceptInvite(inviteToken)).orgId;
             forgetInviteToken();
-            rememberOrgId(joinedOrgId);
           } catch (err) {
             // The server gave its answer, so the link is spent. An expired sign-in, a lost connection or the wrong
             // account keeps it: the person signs out, signs in with the invited address, and the link is tried again.
@@ -845,8 +847,7 @@ export function App() {
         if (isStale()) return;
         setAccountEmail(accountEmail);
         setClosedOrgs(closed);
-        const wantedOrgId = joinedOrgId ?? readOrgId();
-        let firstOrgId = orgs.find((o) => o.id === wantedOrgId)?.id ?? orgs[0]?.id;
+        let firstOrgId = openingOrgId(orgs, joinedOrgId);
         // A person whose only workspace is deleted chooses what comes next. No new workspace is made for them.
         if (!firstOrgId && closed.length > 0) return;
         let created: Awaited<ReturnType<typeof api.createOrg>> | undefined;
@@ -858,13 +859,15 @@ export function App() {
           firstOrgId = created.org.id;
         }
         if (isStale()) return;
+        setWorkspaces(workspaceChoices(created ? [created.org] : orgs));
+        rememberOrgId(firstOrgId);
         // The lock is the server's: this only picks the screen. With no answer the workspace opens, and each change is still refused.
         // A client reviewer is never shown the plan: for them a locked workspace answers `plan_required`.
         const plan = await api.getBilling(firstOrgId).catch((err) => (err instanceof ApiRequestError && err.code === "plan_required" ? { locked: true, trial: false } : null));
         if (isStale()) return;
         if (plan?.locked) {
           const role = created ? "owner" : orgs.find((o) => o.id === firstOrgId)?.role;
-          setNoPlan({ isOwner: role === "owner", trial: plan.trial, others: orgs.filter((o) => o.id !== firstOrgId).map((o) => ({ id: o.id, name: o.name })) });
+          setNoPlan({ isOwner: role === "owner", trial: plan.trial });
           setActiveOrgId(firstOrgId);
           return;
         }
@@ -902,6 +905,7 @@ export function App() {
         if (campaignRes.status === "fulfilled") setCampaigns(campaignRes.value.campaigns);
         // People load after the first batch, not with it. The stage runs 10 requests at a time, and one more is refused.
         const loadPeople = (triesLeft: number): void => {
+          if (isStale()) return;
           void api
             .listMembers(firstOrgId)
             .then((res) => {
@@ -1064,7 +1068,7 @@ export function App() {
           setAudits(auditRes.value.events.map(activityItem));
         }
       } catch {
-        if (!cancelled) {
+        if (!cancelled && authSessionRef.current === sessionId) {
           clearStoredAccessToken();
           // The set-up belongs to this person's attempt: the next person in this tab must not meet it.
           clearMfaSetupAsked();
@@ -1075,11 +1079,12 @@ export function App() {
           setAccessToken(null);
           setAccountEmail(undefined);
           setActiveOrgId(null);
+          setWorkspaces([]);
           setAuthStatusNote("You were signed out. Sign in again.");
           showDemo();
         }
       } finally {
-        if (!cancelled) {
+        if (!cancelled && authSessionRef.current === sessionId) {
           signInCallback.current = null;
           setFirstLoad(false);
         }
@@ -1345,6 +1350,7 @@ export function App() {
     setAccountEmail(undefined);
     setActiveOrgId(null);
     setActiveOrgSlug(null);
+    setWorkspaces([]);
     setClosedOrgs([]);
     setBrands([]);
     setActiveBrandId("");
@@ -2559,25 +2565,33 @@ export function App() {
   }, [tab, liveConfig, accessToken, activeOrgId, mayEditItems, deletedItemsTry]);
 
   // After each of these the page loads again, so every list comes from the server as it now is.
+  function switchWorkspace(orgId: string) {
+    if (orgId !== activeOrgId && workspaces.some((org) => org.id === orgId)) {
+      reloadWorkspace(authSessionRef, orgId);
+    }
+  }
+
   async function handleDeleteWorkspace() {
     if (!liveConfig || !accessToken || !activeOrgId || !activeOrgSlug) return;
+    const sid = authSessionRef.current;
     try {
       await new PapaApiClient(liveConfig.apiUrl, accessToken).closeOrg(activeOrgId, activeOrgSlug);
-      window.location.reload();
+      if (sid === authSessionRef.current) reloadWorkspace(authSessionRef);
     } catch {
       setDeleteNote("That did not work. Try again.");
     }
   }
   async function handleRestoreWorkspace(org: ClosedOrg) {
     if (!liveConfig || !accessToken) return;
+    const sid = authSessionRef.current;
     await new PapaApiClient(liveConfig.apiUrl, accessToken).restoreOrg(org.id);
-    rememberOrgId(org.id);
-    window.location.reload();
+    if (sid === authSessionRef.current) reloadWorkspace(authSessionRef, org.id);
   }
   async function handleRemoveWorkspace(org: ClosedOrg) {
     if (!liveConfig || !accessToken) return;
+    const sid = authSessionRef.current;
     await new PapaApiClient(liveConfig.apiUrl, accessToken).removeClosedOrg(org.id, org.slug);
-    window.location.reload();
+    if (sid === authSessionRef.current) reloadWorkspace(authSessionRef);
   }
   async function handleDeleteItem(kind: DeletedItem["kind"], itemId: string) {
     if (!liveConfig || !accessToken || !activeOrgId) return;
@@ -2591,9 +2605,9 @@ export function App() {
   }
   async function handleStartNewWorkspace() {
     if (!liveConfig || !accessToken) return;
+    const sid = authSessionRef.current;
     const made = await new PapaApiClient(liveConfig.apiUrl, accessToken).createOrg("My Studio", `studio-${Math.random().toString(36).slice(2, 8)}`);
-    rememberOrgId(made.org.id);
-    window.location.reload();
+    if (sid === authSessionRef.current) reloadWorkspace(authSessionRef, made.org.id);
   }
 
   const [devicesNote, setDevicesNote] = useState<string | null>(null);
@@ -3038,11 +3052,8 @@ export function App() {
         orgId={activeOrgId}
         isOwner={noPlan.isOwner}
         trial={noPlan.trial}
-        others={noPlan.others}
-        onOpen={(orgId) => {
-          rememberOrgId(orgId);
-          window.location.reload();
-        }}
+        others={workspaces.filter((org) => org.id !== activeOrgId)}
+        onOpen={switchWorkspace}
         onSignOut={() => {
           clearStoredAccessToken();
           clearMfaSetupAsked();
@@ -3116,8 +3127,28 @@ export function App() {
             )}
           </div>
 
+          {accessToken && activeOrgId && workspaces.length > 1 && (
+            <div className="order-2 flex w-full min-w-0 items-center gap-2 text-[13px] xl:order-none xl:w-80">
+              <label htmlFor="active-workspace" className="centred-label">Workspace</label>
+              <Dropdown
+                dark
+                id="active-workspace"
+                ariaLabel="Workspace"
+                value={activeOrgId}
+                onChange={switchWorkspace}
+                options={workspaces.map((org) => ({ value: org.id, label: org.name }))}
+                triggerClassName="min-h-11 rounded-full"
+                showFullOptions
+              />
+            </div>
+          )}
+
           <nav
-            className="order-3 flex w-full items-center justify-between rounded-full bg-[rgba(38,38,35,0.8)] p-1 md:absolute md:left-1/2 md:order-none md:w-auto md:-translate-x-1/2 md:justify-start"
+            className={`order-3 flex w-full items-center justify-between rounded-full bg-[rgba(38,38,35,0.8)] p-1 ${
+              workspaces.length > 1
+                ? "lg:order-none lg:w-auto lg:justify-start"
+                : "md:absolute md:left-1/2 md:order-none md:w-auto md:-translate-x-1/2 md:justify-start"
+            }`}
             aria-label="Workspace sections"
           >
             {(

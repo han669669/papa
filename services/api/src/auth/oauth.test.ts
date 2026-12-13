@@ -628,12 +628,12 @@ describe("the sign-in layer for AI apps", () => {
       expect(after[0]![1]).toBe("owner_equivalent");
       expect(after[0]![0]).not.toBe(firstId);
 
-      // An app works in one workspace per person: a second workspace is refused, and nothing is made there.
+      // A second workspace can approve its own access without changing the first.
       const second = await t.store.createOrg("user-owner", "owner@example.test", { name: "Second", slug: "second" });
-      const refused = await approve(t, second.id, { request, scopeMode: "read_only" });
-      expect(refused.status).toBe(409);
-      expect(await refused.json()).toEqual({ error: "app_in_other_workspace", workspace: "Acme" });
-      expect(await t.store.listAgentGrants(second.id)).toEqual([]);
+      const next = await begin(t);
+      expect((await approve(t, second.id, { request: next.request, scopeMode: "read_only" })).status).toBe(201);
+      expect(await t.store.listAgentGrants(second.id)).toMatchObject([{ status: "active", scopeMode: "read_only" }]);
+      expect(await active()).toEqual(after);
     });
   });
 });

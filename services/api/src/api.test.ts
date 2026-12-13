@@ -3311,11 +3311,101 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "brand_create", arguments: { name: "X", slug: "x" } } }),
     });
     expect(mcpAnswer(await asMember.json()).error?.code).toBe("forbidden");
+    const access = await app.request(HERE, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer member" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "workspaces_list" } }),
+    });
+    expect(mcpAnswer(await access.json()).data).toEqual({
+      workspaces: [{ orgId: mine.id, name: mine.name, scopeMode: "read_only" }],
+    });
 
     // Connected in two workspaces: no guess. Naming one still works.
     await store.createAgentGrant(second.id, "user-a", { clientIdUrl: CLAUDE, scopeMode: "read_only" });
-    expect((await ask("bound")).status).toBe(403);
-    expect((await ask("bound", second.id)).status).toBe(200);
+    expect((await workspaceOf(await ask("bound"))).error?.message).toContain("orgId");
+    expect((await workspaceOf(await ask("bound", second.id))).data).toMatchObject({ orgId: second.id });
+  });
+
+  it("discovers only this app's active workspaces and requires a choice for each read and write", async () => {
+    const store = new MemoryPapaStore(createTestEnvelopeVault());
+    const clientId = "https://example.test/app";
+    const app = createApp({
+      stage: "test", region: "ap-southeast-2", store,
+      verifyToken: async () => ({ sub: "owner", scope: "papa/org", clientId }),
+    });
+    const make = (name: string) => store.createOrg("owner", "owner@example.test", { name, slug: name.toLowerCase() });
+    const north = await make("North");
+    const south = await make("South");
+    const hidden = await make("Hidden");
+    const closed = await make("Closed");
+    const foreign = await store.createOrg("another", "another@example.test", { name: "Foreign", slug: "foreign" });
+    const connect = (orgId: string, actor = "owner") =>
+      store.createAgentGrant(orgId, actor, { clientIdUrl: clientId, scopeMode: "owner_equivalent" });
+    const full = await connect(north.id);
+    const read = await store.createAgentGrant(south.id, "owner", { clientIdUrl: clientId, scopeMode: "read_only" });
+    await store.createAgentGrant(hidden.id, "owner", { clientIdUrl: "https://example.test/other", scopeMode: "owner_equivalent" });
+    await connect(closed.id);
+    expect((await store.closeOrg(closed.id, "owner", closed.slug)).ok).toBe(true);
+    await connect(foreign.id, "another");
+    const send = (method: string, params: object, header?: string) => app.request("/mcp", {
+      method: "POST",
+      headers: { authorization: "Bearer connected", "content-type": "application/json", ...(header ? { "x-papa-org-id": header } : {}) },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    });
+    const call = (name: string, args: object = {}, header?: string) => send("tools/call", { name, arguments: args }, header);
+    const answer = async (name: string, args?: object, header?: string) => {
+      const res = await call(name, args, header);
+      expect(res.status).toBe(200);
+      return mcpAnswer(await res.json());
+    };
+    expect((await send("initialize", {})).status).toBe(200);
+    const catalogue = await (await send("tools/list", {})).json() as { result: { tools: { name: string }[] } };
+    expect(catalogue.result.tools).toContainEqual(expect.objectContaining({ name: "workspaces_list", annotations: { readOnlyHint: true } }));
+    expect(catalogue.result.tools.find((t) => t.name === "brand_create")).toMatchObject({
+      inputSchema: { properties: { orgId: { type: "string" } } },
+    });
+    const choices = [
+      { orgId: north.id, name: north.name, scopeMode: "owner_equivalent" },
+      { orgId: south.id, name: south.name, scopeMode: "read_only" },
+    ];
+    expect((await answer("workspaces_list")).data).toEqual({ workspaces: choices });
+    expect((await answer("workspaces_list", {}, south.id)).data).toEqual({ workspaces: choices });
+    const upper = north.id.toUpperCase();
+    expect((await answer("workspace_ping", { orgId: upper })).data).toMatchObject({ orgId: north.id });
+    expect((await answer("workspace_ping", {}, upper)).data).toMatchObject({ orgId: north.id });
+    expect((await answer("workspace_ping", { orgId: upper }, north.id)).data).toMatchObject({ orgId: north.id });
+    expect((await call("workspace_ping", { orgId: upper }, south.id)).status).toBe(403);
+    const brand = { name: "Coffee", slug: "coffee" };
+    for (const refusal of [await answer("brands_list"), await answer("brand_create", brand)]) {
+      expect(refusal.error?.code).toBe("invalid_arguments");
+      expect(refusal.error?.message).toContain(JSON.stringify(choices));
+      for (const org of [hidden, closed, foreign]) {
+        expect(refusal.error?.message).not.toContain(org.id);
+        expect(refusal.error?.message).not.toContain(org.name);
+      }
+    }
+    expect((await answer("brand_create", { ...brand, orgId: south.id })).error?.code).toBe("forbidden");
+    expect(await store.listBrands(north.id)).toEqual([]);
+    expect((await answer("brand_create", { ...brand, orgId: north.id })).data).toMatchObject({ brand });
+    expect((await answer("brands_list", {}, south.id)).data).toEqual({ brands: [] });
+    expect((await answer("brands_list", {}, north.id)).data).toMatchObject({ brands: [brand] });
+    expect((await answer("brands_list")).error?.code).toBe("invalid_arguments");
+    expect((await call("brands_list", { orgId: south.id }, north.id)).status).toBe(403);
+    for (const org of [hidden, closed, foreign]) {
+      expect((await call("workspaces_list", {}, org.id)).status).toBe(403);
+      expect((await call("brands_list", { orgId: org.id })).status).toBe(403);
+    }
+    await store.revokeAgentGrant(south.id, "owner", read.id);
+    expect((await answer("workspaces_list")).data).toEqual({ workspaces: choices.slice(0, 1) });
+    expect((await answer("workspace_ping")).data).toMatchObject({ orgId: north.id });
+    expect((await call("brands_list", {}, south.id)).status).toBe(403);
+    for (const orgId of [south.id, "", "invalid", null, 1]) {
+      expect((await call("brand_create", { ...brand, orgId })).status).toBe(403);
+    }
+    expect(await store.listBrands(north.id)).toHaveLength(1);
+    await store.revokeAgentGrant(north.id, "owner", full.id);
+    expect((await call("workspaces_list")).status).toBe(403);
+    expect((await call("workspace_ping")).status).toBe(403);
   });
 
   it("asks an Owner or Admin for a second sign-in step at the sensitive acts and in MCP, and nowhere else", async () => {
