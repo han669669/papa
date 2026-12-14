@@ -534,6 +534,11 @@ try {
     }
     // The forms are open. The first sensitive act asks for six digits from the inbox, then goes on by itself.
     const sub = jwtClaims(first).sub;
+    // Exercise both path parameters and the web token on the separate recovery integration.
+    const selfReset = await rest(first, `/v1/orgs/${mine}/members/${sub}/reset-mfa`, {
+      method: "POST", body: JSON.stringify({ action: "send_code" }),
+    });
+    expect(selfReset.status === 403 && (await selfReset.json()).error === "forbidden", `Owner self-reset -> ${selfReset.status}`);
     const guess = await rest(first, "/v1/security/email-code/verify", { method: "POST", body: JSON.stringify({ code: "000000" }) });
     expect(guess.status === 403 && (await guess.json()).error === "email_code_wrong", `a code nobody asked for -> ${guess.status}`);
     await page.getByRole("button", { name: "Settings", exact: true }).first().click();

@@ -5,9 +5,9 @@ import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { handle } from "hono/aws-lambda";
 import { createReviewQueue, reviewMailEvent, reviewMailFailure, sendReviewMail } from "./review-mail.js";
-import { createApp } from "./app.js";
+import { createApiApp } from "./app.js";
 import { isRemovalEvent, removeExpiredDeletedItems, removeExpiredOrgs } from "./org-removal.js";
-import { createCognitoMfaChecker, createCognitoMfaRecovery } from "./auth/mfa.js";
+import { createCognitoMfaChecker, createCognitoDirectory } from "./auth/mfa.js";
 import { createAccountRemover, retryAccountRemovals } from "./auth/account.js";
 import { createKmsOAuthSealer } from "./auth/oauth.js";
 import { createAppClientReader } from "./auth/app-clients.js";
@@ -28,7 +28,7 @@ import { PgPapaStore } from "./store/repository.js";
 
 const region = process.env.AWS_REGION ?? "ap-southeast-2";
 const pool = process.env.COGNITO_USER_POOL_ID;
-const mfaRecovery = pool ? createCognitoMfaRecovery({ region, userPoolId: pool }) : undefined;
+const mfaDirectory = pool ? createCognitoDirectory({ region, userPoolId: pool }) : undefined;
 const dbClusterArn = process.env.DB_CLUSTER_ARN;
 const dbSecretArn = process.env.DB_SECRET_ARN;
 const dbName = process.env.DB_NAME ?? "papa";
@@ -81,7 +81,7 @@ const reviewMailer =
     : undefined;
 const functionName = process.env.AWS_LAMBDA_FUNCTION_NAME;
 
-const config: Parameters<typeof createApp>[0] = {
+const config: Parameters<typeof createApiApp>[0] = {
   enqueueReviewMail: reviewMailer && functionName ? createReviewQueue(region, functionName) : undefined,
   stage: process.env.PAPA_STAGE ?? "dev",
   region,
@@ -92,9 +92,9 @@ const config: Parameters<typeof createApp>[0] = {
   hasMfa: process.env.COGNITO_USER_POOL_ID
     ? createCognitoMfaChecker({ region, userPoolId: process.env.COGNITO_USER_POOL_ID })
     : undefined,
-  mfaRecovery,
-  accountRemoval: pool && mfaRecovery
-    ? { signOutEverywhere: mfaRecovery.signOutEverywhere, deleteUser: createAccountRemover(region, pool) }
+  mfaDirectory,
+  accountRemoval: pool && mfaDirectory
+    ? { signOutEverywhere: mfaDirectory.signOutEverywhere, deleteUser: createAccountRemover(region, pool) }
     : undefined,
   oauth:
     mcpAppClientsParameter && cognitoDomainUrl && byokKmsKeyArn && webAppUrl
@@ -254,7 +254,7 @@ const config: Parameters<typeof createApp>[0] = {
       : undefined,
 };
 
-const app = createApp(config);
+const app = createApiApp(config);
 const http = handle(app);
 
 export const handler: typeof http = async (event, context) => {

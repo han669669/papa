@@ -5,7 +5,7 @@ import { createApp } from "../app.js";
 import { renderMfaMail, type MfaMail } from "../providers/mail.js";
 import { createTestEnvelopeVault } from "../security/kms-vault.js";
 import { MemoryPapaStore } from "../store/repository.js";
-import { createCognitoMfaRecovery, hashOwnerResetCode, hashTransferCode } from "./mfa.js";
+import { createCognitoDirectory, hashOwnerResetCode, hashTransferCode } from "./mfa.js";
 
 async function setup() {
   const store = new MemoryPapaStore(createTestEnvelopeVault());
@@ -63,7 +63,7 @@ describe("Transfer ownership", () => {
 
   it("requires a verified Cognito address for the code and notices", async () => {
     const send = vi.spyOn(CognitoIdentityProviderClient.prototype, "send");
-    const recovery = createCognitoMfaRecovery({ region: "ap-southeast-2", userPoolId: "test" });
+    const recovery = createCognitoDirectory({ region: "ap-southeast-2", userPoolId: "test" });
     for (const value of ["false", "true"]) {
       send.mockImplementationOnce(async () => ({
         UserAttributes: [{ Name: "email", Value: "old@example.test" }, { Name: "email_verified", Value: value }],

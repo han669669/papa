@@ -1,8 +1,12 @@
 import { z } from "zod";
 import { createHash } from "node:crypto";
-import { CognitoJwtVerifier } from "aws-jwt-verify";
-import { Hono, type Context } from "hono";
-import { HTTPException } from "hono/http-exception";
+import type { Context } from "hono";
+import {
+  createHttpApp, extractBearerToken, requireRecoveryCodes, USER_SUB_RE, UUID_RE, WORKSPACE_SCOPE,
+  type HttpConfig, type VerifiedToken,
+} from "./auth/http.js";
+import { mountRecoveryRoutes } from "./auth/recovery-routes.js";
+export type { TokenVerifier, VerifiedToken } from "./auth/http.js";
 import {
   AddBrandFactInputSchema,
   aiAppName,
@@ -47,7 +51,6 @@ import {
   hashRecoveryCode,
   EmailCodeRequiredError,
   hashActCode,
-  hashOwnerResetCode,
   hashTransferCode,
   hashDeviceToken,
   newDeviceToken,
@@ -57,11 +60,10 @@ import {
   newRecoveryCodes,
   newUndoToken,
   readUndoToken,
-  RecoveryCodesRequiredError,
   UNDO_LINK_ANSWER_MS,
   UNDO_LINK_ASKED_TTL_MS,
   UNDO_LINK_TTL_MS,
-  type MfaChecker,
+  RecoveryCodesRequiredError,
   type MfaRecovery,
 } from "./auth/mfa.js";
 import { appLinkOf, appOfRequest, mountOAuthLayer, type OAuthLayerConfig } from "./auth/oauth.js";
@@ -69,14 +71,14 @@ import { changePlan, MAX_EXTRA_BRANDS, previewPlanChange, undoPlanChange, type T
 import { endPlanOnDelete, endPlanOnRemoval, keepPlanOnRestore, undoPlanEndOnDelete } from "./billing/closed.js";
 import { finishOrgRemoval } from "./org-removal.js";
 import { openPortal, PLANS, publicBilling, startCheckout, type BillingConfig, type Plan } from "./billing/checkout.js";
-import { DISPUTE_MESSAGE, VIEW_ONLY_MESSAGE, hasNoPlanYet, hasOpenDispute, planHasEnded, hasTrialLeft, NO_PLAN_MESSAGE } from "./billing/lock.js";
+import { DISPUTE_MESSAGE, VIEW_ONLY_MESSAGE, hasNoPlanYet, hasOpenDispute, planHasEnded, hasTrialLeft } from "./billing/lock.js";
 import { BRAND_HOLD_MESSAGE, BRIEFS_AT_A_TIME, BrandLimitError, brandLimitMessage, brandLimitOf, brandRefOf } from "./billing/limits.js";
 import { handleStripeWebhook, type StripeWebhookConfig } from "./billing/stripe.js";
 import { handleMcpMessage, mcpTarget } from "./mcp/server.js";
 import { reviewMailFailure, type ReviewNotice } from "./review-mail.js";
 import type { InviteMailer, MfaMailer } from "./providers/mail.js";
 import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
-import { AccountDeletedError, DELETED_LIST_MAX, eligibleForOwnership, mayResetMemberMfa, SlugConflictError, imageVersion, selectedBrands, campaignForMember, type MembershipRecord, withMcpActor, type DeletableKind, type PapaStore } from "./store/repository.js";
+import { AccountDeletedError, DELETED_LIST_MAX, eligibleForOwnership, SlugConflictError, imageVersion, selectedBrands, campaignForMember, type MembershipRecord, withMcpActor, type DeletableKind } from "./store/repository.js";
 import { deletionCodeHash, finishAccountRemoval, type AccountRemoval } from "./auth/account.js";
 import {
   BROWSER_LINK_SECONDS,
@@ -97,15 +99,6 @@ import {
 const STRIPE_WEBHOOK_MAX_BYTES = 512 * 1024;
 /** The longest the answer to a message of Stripe waits for the emails that the message owes. */
 const PLAN_MAIL_AFTER_WEBHOOK_MS = 4_000;
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** `audience` is set when the client asked for a token for one address (OAuth resource binding). */
-export type VerifiedToken = { sub: string; email?: string; scope?: string; clientId?: string; audience?: string };
-
-/** The scope the web app's token carries. A self-registered AI app carries `<connector address>/org` instead. */
-const WORKSPACE_SCOPE = "papa/org";
-const hasOrgScope = (scope: string) => scope.split(" ").some((s) => s === WORKSPACE_SCOPE || /^https:\/\/[^\s]+\/mcp\/org$/.test(s));
-
 /**
  * True when the token may be used at this connector address.
  * A token bound to an address is good for that address only, and its scope must be this connector's own.
@@ -115,8 +108,6 @@ export function tokenIsForConnector(token: VerifiedToken, connectorUrl: string):
   if (token.audience !== undefined && token.audience !== connectorUrl) return false;
   return scopes.includes(WORKSPACE_SCOPE) || scopes.includes(`${connectorUrl}/org`);
 }
-export type TokenVerifier = (token: string) => Promise<VerifiedToken | null>;
-
 export interface ExportStorage {
   writeArtifact(key: string, body: Uint8Array, contentType: string): Promise<void>;
   presignDownload(key: string, expiresInSeconds?: number): Promise<string>;
@@ -129,31 +120,21 @@ export interface ExportStorage {
   deleteMediaKeys(keys: string[]): Promise<void>;
 }
 
-export interface AppConfig {
+export interface ApiConfig extends HttpConfig {
   stage: string;
   region: string;
   cognitoIssuer?: string;
-  cognitoUserPoolId?: string;
-  webClientId?: string;
-  verifyToken?: TokenVerifier;
   /** Base address of the sign-in service. Used to read the verified email of the person who accepts an invite. */
   cognitoDomainUrl?: string;
   /** Returns the verified email of the token holder, lower case, or null. */
   resolveVerifiedEmail?: (accessToken: string) => Promise<string | null>;
-  /**
-   * Says whether a person has a second sign-in step on. With it, an Owner or Admin without one is refused the
-   * sensitive acts (a provider key, an AI app, people, the end of the workspace) and every call of an AI app. Without it (a local run with no user pool) nobody is asked.
-   */
-  hasMfa?: MfaChecker;
-  /** Lets a person with a recovery code switch a lost authenticator app off. */
-  mfaRecovery?: MfaRecovery;
+  mfaDirectory?: Pick<MfaRecovery, "findUserSub" | "findEmail">;
   accountRemoval?: AccountRemoval;
   /**
    * The sign-in layer for AI apps. With it, the connector names Papa. as its sign-in service. Without it (a local
    * run) the connector names the sign-in service itself.
    */
   oauth?: OAuthLayerConfig;
-  store?: PapaStore;
   parallelClient?: ParallelClient;
   enqueueRender?: (msg: { orgId: string; jobId: string; creativeId: string }) => Promise<void>;
   enqueueSearchIndex?: (orgId: string, options?: { purgeOrg?: boolean }) => Promise<void>;
@@ -163,7 +144,7 @@ export interface AppConfig {
   sendInviteMail?: InviteMailer;
   enqueueReviewMail?: (notice: ReviewNotice) => Promise<void>;
   /**
-   * Sends the inbox code and the "This was not me" link. With it, `mfaRecovery` and `webAppUrl`, the first
+   * Sends the inbox code and the "This was not me" link. With it, `mfaDirectory` and `webAppUrl`, the first
    * recovery codes of an authenticator app need a code from the person's inbox. A stage with no mail cannot
    * ask for one, so it makes the codes without it.
    */
@@ -178,42 +159,13 @@ export interface AppConfig {
   sendPlanMails?: () => Promise<unknown>;
   /** The switch for purchases. Without it, the routes that start a Checkout or open Stripe's page answer 503. */
   billing?: BillingConfig;
-  /**
-   * The lock for a workspace that never had a plan: it can read, start Checkout and be deleted, nothing else.
-   * It counts only with `billing`, so a stage that cannot sell never locks a workspace with no way out.
-   */
-  billingLock?: boolean;
-}
-
-function buildVerifier(config: AppConfig): TokenVerifier {
-  if (config.verifyToken) return config.verifyToken;
-  if (!config.cognitoUserPoolId) {
-    return async () => null;
-  }
-  const verifier = CognitoJwtVerifier.create({
-    userPoolId: config.cognitoUserPoolId,
-    tokenUse: "access",
-    clientId: null,
-  });
-  return async (token: string) => {
-    try {
-      const payload = await verifier.verify(token);
-      const scope = typeof payload.scope === "string" ? payload.scope : "";
-      if (!hasOrgScope(scope)) return null;
-      const clientId = typeof payload.client_id === "string" ? payload.client_id : undefined;
-      const audience = typeof payload.aud === "string" ? payload.aud : undefined;
-      return { sub: payload.sub, scope, clientId, audience };
-    } catch {
-      return null;
-    }
-  };
 }
 
 /** How a role reads in an invite email. */
 const ROLE_LABELS: Record<string, string> = { owner: "an Owner", admin: "an Admin", member: "a Member", client_reviewer: "a Client reviewer" };
 
 /** An access token carries no email. The sign-in service is the only authority on which email the person has proved. */
-function buildEmailResolver(config: AppConfig): (accessToken: string) => Promise<string | null> {
+function buildEmailResolver(config: ApiConfig): (accessToken: string) => Promise<string | null> {
   if (config.resolveVerifiedEmail) return config.resolveVerifiedEmail;
   const base = config.cognitoDomainUrl;
   if (!base) return async () => null;
@@ -233,27 +185,9 @@ function buildEmailResolver(config: AppConfig): (accessToken: string) => Promise
   };
 }
 
-/**
- * For a person whose authenticator app is on: throws when no recovery code is left. A fault of the checker also
- * throws. Called for the sensitive acts and for every call of an AI app, not for the everyday workspace.
- * False when the app turns out to be off: the person is then one with no app.
- */
-async function requireRecoveryCodes(config: AppConfig, userSub: string): Promise<boolean> {
-  if (!config.hasMfa) return true;
-  // A person with the app on and no code left would have no way back after a lost phone.
-  if (config.store && (await config.store.countMfaRecoveryCodes(userSub)) === 0) {
-    // A recovery ends every code, so "no code" is also what a person looks like just after one. A warm instance
-    // may still keep their old "yes": read the setting again, so the app that was switched off counts as off at once.
-    config.hasMfa.forget?.(userSub);
-    if (!(await config.hasMfa(userSub))) return false;
-    throw new RecoveryCodesRequiredError();
-  }
-  return true;
-}
-
 type WorkspaceGrant = { orgId: string; name: string; grantId: string; scopeMode: string; role: OrgRole };
 
-function buildGrantAuthorizer(config: AppConfig) {
+function buildGrantAuthorizer(config: ApiConfig) {
   return async (claims: VerifiedToken, requestedOrgId?: string): Promise<WorkspaceGrant[]> => {
     if (!claims.clientId) return [];
     const store = config.store;
@@ -275,14 +209,25 @@ function buildGrantAuthorizer(config: AppConfig) {
   };
 }
 
-function extractBearerToken(headerValue: string | undefined): string | null {
-  const match = /^bearer\s+(\S+)$/i.exec((headerValue ?? "").trim());
-  return match ? match[1]! : null;
+export interface AppConfig extends ApiConfig {
+  mfaRecovery?: MfaRecovery;
 }
 
+/** Local callers exercise both sets of routes in one process. */
 export function createApp(config: AppConfig) {
-  const app = new Hono();
-  const verifyToken = buildVerifier(config);
+  const http = buildApi({ ...config, mfaDirectory: config.mfaDirectory ?? config.mfaRecovery });
+  mountRecoveryRoutes(http, config);
+  return http.app;
+}
+
+export function createApiApp(config: ApiConfig) {
+  return buildApi(config).app;
+}
+
+function buildApi(config: ApiConfig) {
+  // Stages without checkout must leave the workspace open. Recovery gets the same switch from CDK.
+  const http = createHttpApp({ ...config, billingLock: Boolean(config.billingLock && config.billing) });
+  const { app, verifyToken, requireUser, workspaceMember, requireOrgMember, planGap } = http;
   const authorizeOrgGrant = buildGrantAuthorizer(config);
   const resolveVerifiedEmail = buildEmailResolver(config);
   const store = config.store;
@@ -304,15 +249,6 @@ export function createApp(config: AppConfig) {
       }
     : undefined;
   const failure = (f: Failure) => ({ error: f.error, ...(f.message ? { message: f.message } : {}) });
-
-  app.onError((err, c) => {
-    if (err instanceof AccountDeletedError) return c.json({ error: "unauthorized" }, 401);
-    if (err instanceof EmailCodeRequiredError) return c.json({ error: "email_code_required", message: err.message }, 403);
-    if (err instanceof RecoveryCodesRequiredError) return c.json({ error: "recovery_codes_required", message: err.message }, 403);
-    if (err instanceof HTTPException) return err.getResponse();
-    console.error(err);
-    return c.text("Internal Server Error", 500);
-  });
 
   // API Gateway adds the CORS headers. The preflight itself must still answer 2xx, or browsers block every call.
   app.options("*", (c) => c.body(null, 204));
@@ -444,29 +380,6 @@ export function createApp(config: AppConfig) {
 
   // --- Authenticated REST API (/v1) ---
 
-  async function requireUser(authHeader: string | undefined): Promise<VerifiedToken | null> {
-    const token = extractBearerToken(authHeader);
-    if (!token) return null;
-    const verified = await verifyToken(token);
-    if (!verified) return null;
-    // Block external MCP/agent OAuth clients from bypassing agent_grants via REST /v1/* routes.
-    if (config.webClientId && verified.clientId !== config.webClientId) {
-      return null;
-    }
-    return verified;
-  }
-
-  async function workspaceMember(orgId: string, userSub: string) {
-    if (!store || !UUID_RE.test(orgId)) return null;
-    return store.getMembership(orgId, userSub);
-  }
-
-  // Workspace routes are for the team by default. Only the client-safe routes opt into reviewer access.
-  async function requireOrgMember(orgId: string, userSub: string) {
-    const member = await workspaceMember(orgId, userSub);
-    return member && canEditWorkspaceEntities(member.role) ? member : null;
-  }
-
   /**
    * The acts that cost money or let another in: a provider key, an AI app, people and the end of the workspace.
    * An Owner or Admin proves the device for these only, so a new workspace opens with no set-up.
@@ -479,46 +392,6 @@ export function createApp(config: AppConfig) {
     const tokenHash = hashDeviceToken(userSub, device);
     if (!store || !tokenHash || !(await store.hasTrustedDevice(userSub, tokenHash))) throw new EmailCodeRequiredError();
   }
-
-  /**
-   * "none": never had a plan. "ended": paid before and has no plan now. "disputed": a payment is in dispute.
-   * The last two are read-only, and a dispute is named first. Null: open, or the lock is off.
-   */
-  async function planGap(orgId: string): Promise<"none" | "ended" | "disputed" | null> {
-    if (!config.billingLock || !config.billing || !store) return null;
-    const [billing, house] = await Promise.all([store.getOrgBilling(orgId), store.getHousePlan(orgId)]);
-    if (hasNoPlanYet(billing, house)) return "none";
-    if (hasOpenDispute(billing, house)) return "disputed";
-    return planHasEnded(billing, house) ? "ended" : null;
-  }
-
-  // The lock. A workspace that never had a plan can read, buy a plan and be deleted. Every other change is
-  // refused here, before its route runs, so a new route is locked without a line of its own.
-  // A workspace whose plan ended, or with a payment in dispute, is read-only: besides the above it can delete
-  // and download. Nothing else.
-  app.use("/v1/orgs/:orgId/*", async (c, next) => {
-    if (c.req.method === "GET" || c.req.method === "OPTIONS" || !config.billingLock || !config.billing) return next();
-    const [, , , orgId = "", ...rest] = new URL(c.req.url).pathname.split("/");
-    // The workspace itself (delete, restore, remove for good) stays open.
-    const first = rest[0] ?? "";
-    const open = first === "" || ((first === "restore" || first === "closed") && rest.length === 1);
-    // Of billing, only the two routes a workspace with no plan needs: Checkout, and Stripe's page for a payment that failed.
-    if (open || (first === "billing" && rest.length === 2 && (rest[1] === "checkout" || rest[1] === "portal"))) return next();
-    // A person who is not signed in or not in the workspace gets the route's own refusal.
-    const user = await requireUser(c.req.header("authorization"));
-    const member = user ? await workspaceMember(orgId, user.sub) : null;
-    const gap = member ? await planGap(member.orgId) : null;
-    if (!member || !gap) return next();
-    // A client is told nothing about money.
-    if (member.role === "client_reviewer") return c.json({ error: "view_only", message: VIEW_ONLY_MESSAGE }, 403);
-    if (gap === "none") return c.json({ error: "plan_required", message: NO_PLAN_MESSAGE }, 402);
-    // Taking something away (a delete, or a review link switched off), and a download: an export, which
-    // changes nothing of the work.
-    const download = c.req.method === "POST" && first === "exports" && rest.length === 1;
-    const linkOff = c.req.method === "POST" && first === "shares" && rest.length === 3 && rest[2] === "revoke";
-    if (c.req.method === "DELETE" || download || linkOff) return next();
-    return gap === "disputed" ? c.json({ error: "payment_disputed", message: DISPUTE_MESSAGE }, 402) : c.json({ error: "plan_ended", message: NO_PLAN_MESSAGE }, 402);
-  });
 
   // Check every path and body reference before a pause, provider call or signed link
   // can tell a Member anything about a brand. Lists apply the same selection in SQL.
@@ -612,16 +485,16 @@ export function createApp(config: AppConfig) {
 
   // The inbox proof needs the mail, the person's address and the address of the web app. See `sendMfaMail`.
   const inbox =
-    store && config.sendMfaMail && config.mfaRecovery && config.webAppUrl
+    store && config.sendMfaMail && config.mfaDirectory && config.webAppUrl
       ? {
           /** Mails six digits for a sensitive act. False when the mail did not go out. */
           async mailActCode(userSub: string, code: string): Promise<boolean> {
-            const to = await config.mfaRecovery!.findEmail(userSub);
+            const to = await config.mfaDirectory!.findEmail(userSub);
             return to ? config.sendMfaMail!({ kind: "act_code", to, code }) : false;
           },
           /** Makes a "This was not me" link and mails it. False when the mail did not go out. */
           async mailLink(userSub: string, kind: "inbox_code" | "app_added" | "undo_link", ttlMs: number, code = ""): Promise<boolean> {
-            const to = await config.mfaRecovery!.findEmail(userSub);
+            const to = await config.mfaDirectory!.findEmail(userSub);
             if (!to) return false;
             const token = newUndoToken(userSub);
             await store.addMfaUndoLink(userSub, readUndoToken(token)!.tokenHash, ttlMs);
@@ -751,7 +624,7 @@ export function createApp(config: AppConfig) {
   // can add one at the sign-in service and never come to Papa. Only an app with no recovery codes: that app was
   // never confirmed from the inbox, so the inbox may undo it. One answer for every address.
   app.post("/v1/mfa/undo-link", async (c) => {
-    if (!store || !config.hasMfa || !inbox || !config.mfaRecovery) return c.json({ error: "service_unavailable" }, 503);
+    if (!store || !config.hasMfa || !inbox || !config.mfaDirectory) return c.json({ error: "service_unavailable" }, 503);
     const body = (await c.req.json().catch(() => null)) as { email?: unknown } | null;
     const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
     if (!email || email.length > 320 || !email.includes("@")) {
@@ -763,7 +636,7 @@ export function createApp(config: AppConfig) {
     }
     const answerAt = Date.now() + (config.undoLinkAnswerMs ?? UNDO_LINK_ANSWER_MS);
     try {
-      const userSub = await config.mfaRecovery.findUserSub(email);
+      const userSub = await config.mfaDirectory.findUserSub(email);
       if (userSub) {
         config.hasMfa.forget?.(userSub);
         if ((await config.hasMfa(userSub)) && (await store.countMfaRecoveryCodes(userSub)) === 0) {
@@ -775,68 +648,6 @@ export function createApp(config: AppConfig) {
       console.error("mfa_undo_link_failed", err instanceof Error ? err.name : "unknown");
     }
     await new Promise((done) => setTimeout(done, Math.max(0, answerAt - Date.now())));
-    return c.json({ ok: true });
-  });
-
-  // No sign-in: the link is the proof. It is 32 random bytes, kept as a hash, and ends here.
-  app.post("/v1/mfa/undo", async (c) => {
-    if (!store || !config.mfaRecovery) return c.json({ error: "service_unavailable" }, 503);
-    const body = (await c.req.json().catch(() => null)) as { token?: unknown } | null;
-    const link = typeof body?.token === "string" ? readUndoToken(body.token) : null;
-    // Claimed in one statement, so two requests at one moment do not both run.
-    if (!link || !(await store.claimMfaUndoLink(link.userSub, link.tokenHash))) {
-      return c.json({ error: "link_refused", message: "This link is used or too old." }, 400);
-    }
-    try {
-      // The password and the sign-ins first, the app last: a fault never leaves the old password good with no app.
-      // Each step can run twice with no harm, and the link ends only after them.
-      const newPasswordAsked = await config.mfaRecovery.lockOutStrangers(link.userSub);
-      await store.clearTrustedDevices(link.userSub);
-      await config.mfaRecovery.switchOff(link.userSub);
-      config.hasMfa?.forget?.(link.userSub);
-      await store.finishMfaUndo(link.userSub);
-      return c.json({ ok: true, newPasswordAsked });
-    } catch (err) {
-      await store.releaseMfaUndoLink(link.userSub, link.tokenHash).catch(() => undefined);
-      throw err;
-    }
-  });
-
-  // No sign-in: the person cannot sign in without the app they lost. A code only switches the app off;
-  // the password is still needed, and an Owner or Admin must set up a new app before a workspace opens.
-  app.post("/v1/mfa/recover", async (c) => {
-    if (!store || !config.mfaRecovery) return c.json({ error: "service_unavailable" }, 503);
-    const body = (await c.req.json().catch(() => null)) as { email?: unknown; code?: unknown } | null;
-    const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
-    const code = typeof body?.code === "string" ? body.code : "";
-    if (!email || email.length > 320 || !email.includes("@") || !code || code.length > 64) {
-      return c.json({ error: "invalid_request", message: "Give the email and one recovery code." }, 400);
-    }
-    const emailHash = createHash("sha256").update(email).digest("hex");
-    if (!(await store.allowMfaRecoveryAttempt(emailHash))) {
-      return c.json({ error: "rate_limited", message: "Too many tries. Try again in an hour." }, 429);
-    }
-    // One answer for an unknown address, a wrong code and a used code: the form must not say which.
-    const refused = () => c.json({ error: "recovery_refused", message: "That email and code do not match." }, 400);
-    const userSub = await config.mfaRecovery.findUserSub(email);
-    if (!userSub) return refused();
-    const codeHash = hashRecoveryCode(userSub, code);
-    if (!(await store.useMfaRecoveryCode(userSub, codeHash))) return refused();
-    try {
-      // Whoever holds a code may be a stranger with the paper list: every remembered device is asked again.
-      // First, so a fault never leaves the app off with a device still good.
-      await store.clearTrustedDevices(userSub);
-      await config.mfaRecovery.switchOff(userSub);
-    } catch (err) {
-      await store.restoreMfaRecoveryCode(userSub, codeHash);
-      throw err;
-    }
-    // This instance stops trusting its kept "yes" now. Another warm instance drops its own when it sees that
-    // the person has no code left (requireRecoveryCodes), which is the case once finishMfaRecovery has run.
-    config.hasMfa?.forget?.(userSub);
-    // The other codes end here, so the old paper list cannot switch the new app off; the person gets new codes
-    // with the new app. Activity names the use only once the app is off. A fault here must not hide that it is off.
-    await store.finishMfaRecovery(userSub).catch((err: unknown) => console.error(err));
     return c.json({ ok: true });
   });
 
@@ -1367,8 +1178,6 @@ export function createApp(config: AppConfig) {
 
   // --- Members and invites ---
 
-  class AppAlreadyOff extends Error {}
-  const USER_SUB_RE = /^[\w.:-]{1,128}$/;
   const INVITE_TOKEN_RE = /^papa_inv_[A-Za-z0-9_-]{32}$/;
   const lastOwner = { error: "last_owner", message: "A workspace needs one Owner. In People, choose Transfer ownership first." };
 
@@ -1442,68 +1251,6 @@ export function createApp(config: AppConfig) {
     return c.json({ invite });
   });
 
-  // This affects every workspace the person uses. Always require a fresh, purpose-bound inbox proof.
-  app.post("/v1/orgs/:orgId/members/:userSub/reset-mfa", async (c) => {
-    const user = await requireUser(c.req.header("authorization"));
-    if (!user) return c.json({ error: "unauthorized" }, 401);
-    const actor = await requireOrgMember(c.req.param("orgId"), user.sub);
-    const targetSub = c.req.param("userSub");
-    if (!actor || actor.role !== "owner" || !USER_SUB_RE.test(targetSub) || targetSub === user.sub) {
-      return c.json({ error: "forbidden" }, 403);
-    }
-    const { hasMfa, mfaRecovery, sendMfaMail } = config;
-    if (!store || !hasMfa || !mfaRecovery || !sendMfaMail) return c.json({ error: "service_unavailable" }, 503);
-    const target = await store.getMembership(actor.orgId, targetSub);
-    if (!target || !mayResetMemberMfa(actor, target)) return c.json({ error: "forbidden" }, 403);
-    const body = await c.req.json<{ action?: unknown; code?: unknown }>().catch(() => null);
-    const hash = (code: string) => hashOwnerResetCode(user.sub, actor.orgId, targetSub, code);
-    try {
-      if (await hasMfa(user.sub)) await requireRecoveryCodes(config, user.sub);
-      if (body?.action === "send_code") {
-        const code = newInboxCode();
-        if (!(await store.issueMfaInboxCode(user.sub, hash(code)))) return c.json({ error: "rate_limited" }, 429);
-        const to = await mfaRecovery.findEmail(user.sub);
-        if (!to || !(await sendMfaMail({ kind: "owner_reset_code", to, code, targetEmail: target.email }))) {
-          console.error("owner_reset_code_failed");
-          return c.json({ error: "mail_failed" }, 502);
-        }
-        return c.json({ sent: true });
-      }
-      // Spend the proof once, even if permissions change or Cognito fails partway through.
-      if (body?.action !== "reset" || typeof body.code !== "string" || !/^\d{6}$/.test(body.code)
-        || !(await store.useMfaInboxCode(user.sub, hash(body.code)))) {
-        return c.json({ error: "email_code_wrong" }, 403);
-      }
-      const workspaceName = await store.resetMemberMfa(actor.orgId, user.sub, targetSub, async () => {
-        hasMfa.forget?.(targetSub);
-        if (!(await hasMfa(targetSub))) throw new AppAlreadyOff();
-        // End existing sessions before relaxing sign-in. Only "This was not me" changes the password.
-        await mfaRecovery.signOutEverywhere(targetSub);
-        await mfaRecovery.switchOff(targetSub);
-        hasMfa.forget?.(targetSub);
-      });
-      if (workspaceName === null) return c.json({ error: "forbidden" }, 403);
-      let emailSent = false;
-      try {
-        const [ownerEmail, to] = await Promise.all([mfaRecovery.findEmail(user.sub), mfaRecovery.findEmail(targetSub)]);
-        if (ownerEmail && to) emailSent = await sendMfaMail({ kind: "owner_reset", to, ownerEmail, workspaceName });
-      } catch {
-        // The reset committed. Report a delivery failure without logging provider details.
-      }
-      if (!emailSent) console.error("owner_reset_notice_failed");
-      return c.json({ ok: true, emailSent });
-    } catch (err) {
-      if (err instanceof RecoveryCodesRequiredError) throw err;
-      if (err instanceof AppAlreadyOff) return c.json({ error: "mfa_not_on" }, 409);
-      if (body?.action === "send_code") {
-        console.error("owner_reset_code_failed");
-        return c.json({ error: "mail_failed" }, 502);
-      }
-      console.error("owner_reset_failed");
-      return c.json({ error: "reset_failed" }, 502);
-    }
-  });
-
   app.post("/v1/orgs/:orgId/transfer-ownership", async (c) => {
     const user = await requireUser(c.req.header("authorization"));
     if (!user) return c.json({ error: "unauthorized" }, 401);
@@ -1512,8 +1259,8 @@ export function createApp(config: AppConfig) {
     const body = await c.req.json<{ action?: unknown; targetUserSub?: unknown; code?: unknown; confirmation?: unknown }>().catch(() => null);
     const targetSub = body?.targetUserSub;
     if (typeof targetSub !== "string" || !USER_SUB_RE.test(targetSub)) return c.json({ error: "invalid_request" }, 400);
-    const { hasMfa, mfaRecovery, sendMfaMail } = config;
-    if (!store || !hasMfa || !mfaRecovery || !sendMfaMail) return c.json({ error: "service_unavailable" }, 503);
+    const { hasMfa, mfaDirectory, sendMfaMail } = config;
+    if (!store || !hasMfa || !mfaDirectory || !sendMfaMail) return c.json({ error: "service_unavailable" }, 503);
     const { orgId } = actor;
     const hash = (code: string) => hashTransferCode(user.sub, orgId, targetSub, code);
     try {
@@ -1523,7 +1270,7 @@ export function createApp(config: AppConfig) {
         if (!target || !eligibleForOwnership(target, user.sub)) return c.json({ error: "forbidden" }, 403);
         const org = (await store.listUserOrgs(user.sub)).find((o) => o.id === orgId && o.role === "owner");
         if (!org) return c.json({ error: "forbidden" }, 403);
-        const to = await mfaRecovery.findEmail(user.sub, { verifiedOnly: true });
+        const to = await mfaDirectory.findEmail(user.sub, { verifiedOnly: true });
         if (!to) return c.json({ error: "email_unverified" }, 403);
         const code = newInboxCode();
         if (!(await store.issueMfaInboxCode(user.sub, hash(code)))) return c.json({ error: "rate_limited" }, 429);
@@ -1541,7 +1288,7 @@ export function createApp(config: AppConfig) {
 
       // Both notices are independent. A lookup or delivery failure cannot undo a committed transfer.
       const notify = async (sub: string, role: "owner" | "admin") => {
-        const to = await mfaRecovery.findEmail(sub, { verifiedOnly: true });
+        const to = await mfaDirectory.findEmail(sub, { verifiedOnly: true });
         return to ? sendMfaMail({ kind: "ownership_transferred", to, workspaceName, role }) : false;
       };
       const sent = await Promise.allSettled([notify(targetSub, "owner"), notify(user.sub, "admin")]);
@@ -2246,5 +1993,5 @@ export function createApp(config: AppConfig) {
     return c.json({ ok: true, ...out });
   });
 
-  return app;
+  return http;
 }
