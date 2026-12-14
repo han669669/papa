@@ -16,6 +16,8 @@ const domainStage = app.node.tryGetContext("domainStage") as "dev" | "prod" | un
 const certificateId = app.node.tryGetContext("certificateId") as string | undefined;
 // Regional ACM certificate in ap-southeast-2 for the API Gateway custom domain (api.heypapa.pro).
 const apiCertificateId = app.node.tryGetContext("apiCertificateId") as string | undefined;
+// ACM certificate in us-east-1 for the Cognito custom domain (auth.heypapa.pro).
+const authCertificateId = app.node.tryGetContext("authCertificateId") as string | undefined;
 
 const dns = new PapaDnsStack(app, "PapaDnsStack", {
   zoneName,
@@ -35,6 +37,7 @@ const domain: PapaDomainProps | undefined =
         apexHost: zoneName,
         appHost: `app.${zoneName}`,
         ...(apiCertificateId ? { apiHost: `api.${zoneName}`, apiCertificateId } : {}),
+        ...(authCertificateId ? { authHost: `auth.${zoneName}`, authCertificateId } : {}),
       }
     : undefined;
 

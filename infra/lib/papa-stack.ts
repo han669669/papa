@@ -97,6 +97,10 @@ export interface PapaDomainProps {
   apiHost?: string;
   /** Id of the regional ACM certificate in the stack Region covering `apiHost`. */
   apiCertificateId?: string;
+  /** Cognito sign-in host, for example `auth.heypapa.pro`. */
+  authHost?: string;
+  /** Id of the ACM certificate in us-east-1 covering `authHost`. */
+  authCertificateId?: string;
 }
 
 export class PapaStack extends Stack {
@@ -387,11 +391,27 @@ export class PapaStack extends Stack {
     });
 
     const cognitoDomainPrefix = `papa-${props.stage}-a11studio`;
+    const hasCustomAuthDomain = Boolean(props.domain?.authHost && props.domain.authCertificateId);
     // Managed login, not the classic hosted UI: Cognito accepts a client that names itself by link (CIMD) only there.
-    const userPoolDomain = userPool.addDomain("CognitoDomain", {
-      cognitoDomain: { domainPrefix: cognitoDomainPrefix },
-      managedLoginVersion: cognito.ManagedLoginVersion.NEWER_MANAGED_LOGIN,
-    });
+    const userPoolDomain = userPool.addDomain(
+      "CognitoDomain",
+      hasCustomAuthDomain && props.domain?.authHost && props.domain.authCertificateId
+        ? {
+            customDomain: {
+              domainName: props.domain.authHost,
+              certificate: acm.Certificate.fromCertificateArn(
+                this,
+                "AuthCertificate",
+                `arn:${this.partition}:acm:us-east-1:${this.account}:certificate/${props.domain.authCertificateId}`,
+              ),
+            },
+            managedLoginVersion: cognito.ManagedLoginVersion.NEWER_MANAGED_LOGIN,
+          }
+        : {
+            cognitoDomain: { domainPrefix: cognitoDomainPrefix },
+            managedLoginVersion: cognito.ManagedLoginVersion.NEWER_MANAGED_LOGIN,
+          },
+    );
 
     // The bot check on sign-up (billing step 10b; owner said yes to its fixed monthly cost on 13-12-2026): one
     // firewall with two rules in front of the sign-in service. Nothing else is looked at: sign-in, the new
@@ -565,11 +585,23 @@ function handler(event) {
       ];
       for (const [id, recordName, distribution] of records) {
         const target = route53.RecordTarget.fromAlias(new route53Targets.CloudFrontTarget(distribution));
-        new route53.ARecord(this, `${id}AliasA`, { zone: domain.hostedZone, recordName, target });
+        const aliasA = new route53.ARecord(this, `${id}AliasA`, { zone: domain.hostedZone, recordName, target });
         new route53.AaaaRecord(this, `${id}AliasAAAA`, { zone: domain.hostedZone, recordName, target });
+        // Cognito requires the parent domain (for example `heypapa.pro`) to have an A record before a custom domain is created.
+        if (id === "Apex" && hasCustomAuthDomain) {
+          userPoolDomain.node.addDependency(aliasA);
+        }
+      }
+      if (domain.authHost && domain.authCertificateId) {
+        const authTarget = route53.RecordTarget.fromAlias(new route53Targets.UserPoolDomainTarget(userPoolDomain));
+        new route53.ARecord(this, "AuthAliasA", { zone: domain.hostedZone, recordName: domain.authHost, target: authTarget });
+        new route53.AaaaRecord(this, "AuthAliasAAAA", { zone: domain.hostedZone, recordName: domain.authHost, target: authTarget });
       }
     }
-    const cognitoDomainUrl = `https://${cognitoDomainPrefix}.auth.${this.region}.amazoncognito.com`;
+    const cognitoDomainUrl =
+      domain?.authHost && domain.authCertificateId
+        ? `https://${domain.authHost}`
+        : `https://${cognitoDomainPrefix}.auth.${this.region}.amazoncognito.com`;
 
     const webClient = userPool.addClient("WebAppClient", {
       generateSecret: false,
