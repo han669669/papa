@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 
 function resetError(error: unknown, sendCode: boolean) {
   const code = error instanceof ApiRequestError ? error.code : undefined;
+  if (code === "email_unverified") return "Verify your email address first.";
   if (code === "email_code_wrong") return "Check the six digits or ask for a new code.";
   if (code === "rate_limited") return "Too many codes. Try again in an hour.";
   if (code === "mfa_not_on") return "This person’s sign-in app is already off.";
