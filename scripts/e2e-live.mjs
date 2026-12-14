@@ -77,6 +77,8 @@ const WEB = process.env.PAPA_E2E_WEB_URL ?? outputs.WebUrl;
 const API = outputs.ApiUrl;
 const POOL = outputs.UserPoolId;
 const COGNITO = outputs.CognitoDomainUrl;
+const COGNITO_HOST = new URL(COGNITO).hostname;
+const isCognitoHost = (hostname) => hostname === COGNITO_HOST || hostname.endsWith(".amazoncognito.com");
 
 // A real mailbox, when there is one: the test then reads the codes and links that Papa. and the sign-in service
 // mail. With none, the address is one the mail service accepts and drops, and the test puts its own codes in
@@ -270,7 +272,7 @@ async function openAppSetup(page) {
   // The heading shows for a moment before the round trip to the sign-in service, so wait for the key, which shows only after it.
   const ready = page.getByText("Cannot scan? Type this key");
   for (let i = 0; i < 90 && !(await ready.isVisible().catch(() => false)); i += 1) {
-    if (i > 4 && new URL(page.url()).hostname.endsWith("amazoncognito.com") && (await page.locator('input[name="username"]:visible').count())) await fillHostedUi(page);
+    if (i > 4 && isCognitoHost(new URL(page.url()).hostname) && (await page.locator('input[name="username"]:visible').count())) await fillHostedUi(page);
     await page.waitForTimeout(500);
   }
   return heading;
@@ -285,10 +287,10 @@ page.on("response", (r) => responseChecks.push(judgeResponse(r)));
 async function judgeResponse(r) {
   if (r.status() < 400) return;
   const url = new URL(r.url());
-  const where = `${r.status()} ${r.request().method()} ${url.hostname.endsWith(".amazonaws.com") || url.hostname.endsWith(".amazoncognito.com") ? "cognito" : ""}${url.pathname}`;
+  const where = `${r.status()} ${r.request().method()} ${url.hostname.endsWith(".amazonaws.com") || isCognitoHost(url.hostname) ? "cognito" : ""}${url.pathname}`;
   const expected = ownerRefused;
   // The Cognito hosted sign-in page has no favicon. That 404 is on Amazon's page, not ours.
-  if (/\.amazoncognito\.com$/.test(url.hostname) && url.pathname === "/favicon.ico") return;
+  if (isCognitoHost(url.hostname) && url.pathname === "/favicon.ico") return;
   // The set-up step types one wrong code on purpose. Cognito answers 400.
   if (expected && r.status() === 400 && /^cognito-idp\.[a-z0-9-]+\.amazonaws\.com$/.test(url.hostname)) return;
   if (r.status() === 403) {
@@ -346,7 +348,7 @@ try {
       expect(sampleShown, "the watch missed the sample workspace on the plain address");
       sampleShown = false;
       await p.goto(`${WEB}/sign-in`);
-      await p.waitForURL((u) => u.hostname.endsWith("amazoncognito.com"), { timeout: 30000 });
+      await p.waitForURL((u) => isCognitoHost(u.hostname), { timeout: 30000 });
       await p.waitForTimeout(500);
       expect(!sampleShown, "the sample workspace showed before the sign-in page");
     } finally {
@@ -356,7 +358,7 @@ try {
 
   await step("web: Cognito hosted sign-in returns to /auth/callback and goes live", async () => {
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await page.waitForURL((u) => u.hostname.endsWith("amazoncognito.com"), { timeout: 30000 });
+    await page.waitForURL((u) => isCognitoHost(u.hostname), { timeout: 30000 });
     const authUrl = new URL(page.url());
     await fillHostedUi(page);
     await page.waitForURL((u) => u.origin === new URL(WEB).origin && !u.pathname.startsWith("/auth/callback"), { timeout: 45000 });
@@ -673,7 +675,7 @@ try {
       const p = await fresh.newPage();
       await p.goto(WEB);
       await p.getByRole("button", { name: "Sign in", exact: true }).click();
-      await p.waitForURL((u) => u.hostname.endsWith("amazoncognito.com"), { timeout: 30000 });
+      await p.waitForURL((u) => isCognitoHost(u.hostname), { timeout: 30000 });
       await fillHostedUi(p);
       await p.waitForURL((u) => u.origin === new URL(WEB).origin && !u.pathname.startsWith("/auth/callback"), { timeout: 45000 });
       await p.getByText("Live", { exact: true }).first().waitFor({ timeout: 30000 });
@@ -2805,7 +2807,7 @@ try {
       await guestPage.getByText("You have an invite.", { exact: false }).first().waitFor({ timeout: 20000 });
       expect(!guestPage.url().includes("papa_inv_"), "the invite token stays in the address bar");
       await guestPage.getByRole("button", { name: "Sign in", exact: true }).click();
-      await guestPage.waitForURL((u) => u.hostname.endsWith("amazoncognito.com"), { timeout: 30000 });
+      await guestPage.waitForURL((u) => isCognitoHost(u.hostname), { timeout: 30000 });
       await fillHostedUi(guestPage, guest);
       await guestPage.waitForURL((u) => u.origin === new URL(WEB).origin && !u.pathname.startsWith("/auth/callback"), { timeout: 45000 });
       // A phone has no "Live" label: the Sign out button says the person is in.
