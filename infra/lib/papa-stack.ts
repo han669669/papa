@@ -93,6 +93,10 @@ export interface PapaDomainProps {
   apexHost: string;
   /** Workspace host, for example `app.heypapa.pro`. */
   appHost: string;
+  /** API and MCP connector host, for example `api.heypapa.pro`. */
+  apiHost?: string;
+  /** Id of the regional ACM certificate in the stack Region covering `apiHost`. */
+  apiCertificateId?: string;
 }
 
 export class PapaStack extends Stack {
@@ -721,11 +725,12 @@ function handler(event) {
       }),
     );
 
-    // Stripe (billing). The sandbox belongs to a11-dev. The secrets are made by hand, outside this stack, so their
-    // values never pass through a template; the function gets their names only and reads the values at run time.
-    // Production gets nothing here: the live secrets come with the go-live pull request, and this stage must
-    // never be able to read them.
-    const stripeSecretNames = isProd ? [] : ["STRIPE_PAPA_SANDBOX_SECRET_KEY", "STRIPE_PAPA_SANDBOX_WEBHOOK_SECRET"];
+    // Stripe (billing). The sandbox belongs to a11-dev and live Stripe belongs to a11-prod. The secrets are made
+    // by hand, outside this stack, so their values never pass through a template; the function gets their names only
+    // and reads the values at run time. On prod, sign-up stays closed (`signUpOpen: false`) until the launch PR.
+    const stripeSecretNames = isProd
+      ? ["STRIPE_PAPA_LIVE_SECRET_KEY", "STRIPE_PAPA_LIVE_WEBHOOK_SECRET"]
+      : ["STRIPE_PAPA_SANDBOX_SECRET_KEY", "STRIPE_PAPA_SANDBOX_WEBHOOK_SECRET"];
     if (stripeSecretNames.length) {
       apiFunction.addEnvironment("STRIPE_SECRET_KEY_NAME", stripeSecretNames[0]!);
       apiFunction.addEnvironment("STRIPE_WEBHOOK_SECRET_NAME", stripeSecretNames[1]!);
@@ -814,11 +819,41 @@ function handler(event) {
     defaultStage.routeSettings = { "POST /v1/stripe/webhook": { ThrottlingRateLimit: 20, ThrottlingBurstLimit: 40 } };
     defaultStage.node.addDependency(stripeWebhookRoute);
 
+    // Custom API domain (for example `api.heypapa.pro`) gives the web app and MCP connector a short stable address.
+    const apiCustomDomain =
+      domain?.apiHost && domain.apiCertificateId
+        ? (() => {
+            const apiCertificate = acm.Certificate.fromCertificateArn(
+              this,
+              "ApiCertificate",
+              `arn:${this.partition}:acm:${this.region}:${this.account}:certificate/${domain.apiCertificateId}`,
+            );
+            const domainName = new apigwv2.DomainName(this, "ApiDomainName", {
+              domainName: domain.apiHost,
+              certificate: apiCertificate,
+            });
+            new apigwv2.ApiMapping(this, "ApiDomainMapping", {
+              api: httpApi,
+              domainName,
+            });
+            const apiTarget = route53.RecordTarget.fromAlias(
+              new route53Targets.ApiGatewayv2DomainProperties(
+                domainName.regionalDomainName,
+                domainName.regionalHostedZoneId,
+              ),
+            );
+            new route53.ARecord(this, "ApiAliasA", { zone: domain.hostedZone, recordName: domain.apiHost, target: apiTarget });
+            new route53.AaaaRecord(this, "ApiAliasAAAA", { zone: domain.hostedZone, recordName: domain.apiHost, target: apiTarget });
+            return `https://${domain.apiHost}`;
+          })()
+        : undefined;
+    const apiPublicUrl = apiCustomDomain ?? httpApi.apiEndpoint;
+
     // 6b. An AI app registers itself (OAuth Client ID Metadata Documents). The app names itself by an https link;
     // Cognito reads the app's own document at that link and accepts it only when the link is on this list.
     // Open dynamic registration stays off: it lets anyone create app clients in the pool.
     // The token carries the link as `client_id`, which is what an Owner connects in Settings.
-    const mcpResourceUrl = `${httpApi.apiEndpoint}/mcp`;
+    const mcpResourceUrl = `${apiPublicUrl}/mcp`;
     const mcpOrgScope = new cognito.ResourceServerScope({
       scopeName: "org",
       scopeDescription: "Organisation-scoped Papa. MCP access",
@@ -867,7 +902,7 @@ function handler(event) {
             cognito.OAuthScope.EMAIL,
             cognito.OAuthScope.resourceServer(mcpResourceServer, mcpOrgScope),
           ],
-          callbackUrls: [`${httpApi.apiEndpoint}/oauth/callback`],
+          callbackUrls: [...new Set([`${apiPublicUrl}/oauth/callback`, `${httpApi.apiEndpoint}/oauth/callback`])],
         },
       });
       // Without a style of its own, the sign-in page of a client shows "Login pages unavailable".
@@ -1495,7 +1530,8 @@ function handler(event) {
       new CfnOutput(this, "SearchCollectionEndpoint", { value: collection.attrCollectionEndpoint });
     }
 
-    new CfnOutput(this, "ApiUrl", { value: httpApi.apiEndpoint });
+    new CfnOutput(this, "ApiUrl", { value: apiPublicUrl });
+    new CfnOutput(this, "ApiOriginUrl", { value: httpApi.apiEndpoint });
     new CfnOutput(this, "McpClientLinkList", { value: MCP_CLIENT_LINKS.join(" ") });
     new CfnOutput(this, "RenderStateMachineArn", { value: renderStateMachine.stateMachineArn });
     new CfnOutput(this, "SearchIndexQueueUrl", { value: searchIndexQueue.queueUrl });
