@@ -115,7 +115,7 @@ async function readState(key) {
 }
 
 function describe(action) {
-  if (action.type === "create-product") return `make the product "${action.name}" (tax code ${TAX_CODE})`;
+  if (action.type === "create-product") return `make the product "${action.name}" (tax code ${TAX_CODE}, image ${PRODUCT_IMAGE})`;
   if (action.type === "update-product") return `correct the product "${action.name}": ${Object.keys(action.fields).join(", ")}`;
   const item = CATALOGUE.find((i) => i.key === action.key);
   return `make the price "${item.lookupKey}": US$${(item.amount / 100).toFixed(2)} a month, tax on top`;
