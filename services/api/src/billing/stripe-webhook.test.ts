@@ -163,6 +163,15 @@ describe("what Papa. keeps of a subscription", () => {
         pending: null,
       },
     });
+    // Customer Portal / flexible billing sets `cancel_at` while leaving `cancel_at_period_end` false.
+    const cancelingByCancelAt = billingFromSubscription(
+      subscription(org, {
+        status: "trialing",
+        cancel_at_period_end: false,
+        cancel_at: NOW + 86_400 * 30,
+      }),
+    );
+    expect(cancelingByCancelAt?.billing.cancelAtPeriodEnd).toBe(true);
   });
   it.each([
     ["no workspace id", { metadata: {} }],

@@ -118,11 +118,13 @@ export interface OrgBillingRecord extends OrgBillingInput {
   updatedAt: string;
 }
 
-export type PlanMailKind = "trial_started" | "payment_failed" | "plan_changed" | "dispute_opened" | "charge_soon" | "read_only_soon";
+export type PlanMailKind = "trial_started" | "payment_failed" | "plan_changed" | "plan_canceled" | "dispute_opened" | "charge_soon" | "read_only_soon";
 export interface PlanMailFacts {
   plan?: OrgBillingInput["plan"];
   extraBrands?: number;
   trialEnd?: string;
+  /** The day a cancelled plan ends, when cancelled at period or trial end. */
+  endsOn?: string;
   /** The day a workspace with an open payment becomes read-only. */
   readOnlyOn?: string;
 }

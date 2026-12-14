@@ -1,7 +1,7 @@
 import type { OrgBillingInput, OrgBillingRecord, OrgBillingSetup, PapaStore } from "../store/repository.js";
 import type { StripePlanChange } from "./change.js";
 import { stripeClient, type StripeBilling } from "./checkout.js";
-import { billingFromSubscription, type StripeSubscription } from "./stripe.js";
+import { billingFromSubscription, subscriptionCancelsAtEnd, type StripeSubscription } from "./stripe.js";
 
 /**
  * The plan of a workspace that is deleted (owner, 09-12-2026). Nothing here refunds, and nothing here charges.
@@ -49,7 +49,7 @@ async function livePlan(deps: Deps, orgId: string, billing: Kept): Promise<Strip
 
 /** Papa.'s copy came from this note. A subscription that does not carry it is not touched. */
 const isOwn = (subscription: StripeSubscription, orgId: string) => subscription.metadata?.papa_org_id?.toLowerCase() === orgId.toLowerCase();
-const setByDelete = (subscription: StripeSubscription) => subscription.cancel_at_period_end && subscription.metadata?.[ENDED_BY_DELETE] === "1";
+const setByDelete = (subscription: StripeSubscription) => subscriptionCancelsAtEnd(subscription) && subscription.metadata?.[ENDED_BY_DELETE] === "1";
 
 /**
  * The step of a delete, run by the store under the workspace's lock before it closes the workspace: no
@@ -70,7 +70,7 @@ export async function endPlanOnDelete(
   }
   const subscription = await livePlan(deps, orgId, state.billing);
   // An end the Owner chose stays the Owner's: it gets no mark, and a restore leaves it.
-  if (!subscription || subscription.cancel_at_period_end) return { setup };
+  if (!subscription || subscriptionCancelsAtEnd(subscription)) return { setup };
   try {
     await deps.end.setEnd(subscription, true);
   } catch (err) {
@@ -79,7 +79,7 @@ export async function endPlanOnDelete(
     if (pending && deps.change) {
       await (async () => {
         const now = await deps.end.readSubscription(subscription.id);
-        if (!now || now.schedule || now.cancel_at_period_end) return;
+        if (!now || now.schedule || subscriptionCancelsAtEnd(now)) return;
         await deps.change!.changeAtPeriodEnd({ subscription: now, target: { plan: pending.plan, extraBrands: pending.extraBrands }, idempotencyKey: `papa_delete_undo_${subscription.id}_${now.items.data[0]?.current_period_end ?? 0}` });
       })().catch(() => console.error("stripe_plan_end_failed", "pending_not_set_again"));
     }
@@ -155,11 +155,15 @@ export function createStripePlanEnd(secretKey: () => Promise<string>, readSubscr
           if (now.body?.status !== "released" && now.body?.status !== "canceled") throw fail("the end of a schedule", released.status);
         }
       }
-      const res = await call("POST", `subscriptions/${subscription.id}`, [
+      const fields: Array<[string, string]> = [
         ["cancel_at_period_end", end ? "true" : "false"],
         // An empty value takes the note away.
         [`metadata[${ENDED_BY_DELETE}]`, end ? "1" : ""],
-      ]);
+      ];
+      if (!end && typeof subscription.cancel_at === "number" && subscription.cancel_at > 0) {
+        fields.push(["cancel_at", ""]);
+      }
+      const res = await call("POST", `subscriptions/${subscription.id}`, fields);
       if (!res.ok) throw fail("the end of a plan", res.status);
     },
     async cancelNow(subscriptionId) {

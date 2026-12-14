@@ -277,8 +277,8 @@ export function createSesReadOnlyMailer(options: { region: string; fromAddress: 
 }
 
 export interface PlanMail {
-  kind: "trial_started" | "payment_failed" | "plan_changed" | "dispute_opened" | "charge_soon" | "read_only_soon";
-  facts: { plan?: "solo" | "team" | "agency"; extraBrands?: number; trialEnd?: string; readOnlyOn?: string };
+  kind: "trial_started" | "payment_failed" | "plan_changed" | "plan_canceled" | "dispute_opened" | "charge_soon" | "read_only_soon";
+  facts: { plan?: "solo" | "team" | "agency"; extraBrands?: number; trialEnd?: string; endsOn?: string; readOnlyOn?: string };
   to: string;
   workspaceName: string;
   link: string;
@@ -334,6 +334,21 @@ export function renderPlanMail(mail: PlanMail): { subject: string; text: string;
       `${name} is now on the ${plan} plan${extra > 0 ? ` with ${extra} extra ${extra === 1 ? "brand" : "brands"}` : ""}: US$${total} a month, plus tax where it applies.`,
       `You can see or change the plan in ${where}. If you did not ask for this, reply to this email.`,
     ];
+  } else if (mail.kind === "plan_canceled") {
+    const on = dayOf(mail.facts.endsOn);
+    if (on) {
+      subject = "Your Papa. plan is set to end";
+      lines = [
+        `The ${plan} plan for ${name} is set to end on ${on}. Nothing more will be charged.`,
+        `You keep full access until ${on}, and you can reactivate before then in ${where}.`,
+      ];
+    } else {
+      subject = "Your Papa. plan has ended";
+      lines = [
+        `The ${plan} plan for ${name} has ended. Nothing more will be charged.`,
+        `The workspace is read-only: you can see, download and delete your work. To start again, open ${where}.`,
+      ];
+    }
   } else {
     subject = "A payment for Papa. is in dispute";
     lines = [

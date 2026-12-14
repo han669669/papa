@@ -111,6 +111,14 @@ describe("the plan of a deleted workspace", () => {
     expect(t.sub).toMatchObject({ status: "trialing", cancel_at_period_end: true });
   });
 
+  it("leaves an Owner's cancel_at end unmarked so a restore does not undo it", async () => {
+    const t = await setup({ status: "trialing" });
+    t.sub.cancel_at = 1_799_846_356;
+    expect((await t.remove()).status).toBe(200);
+    expect(t.sub.metadata[ENDED_BY_DELETE]).toBeUndefined();
+    expect(t.sub.cancel_at_period_end).toBe(false);
+  });
+
   it("lets go of a change that waits, which Stripe would refuse the end for", async () => {
     const t = await setup();
     t.sub.schedule = "sub_sched_1";
