@@ -25,8 +25,7 @@ export function createCognitoMfaRecovery(opts: { region: string; userPoolId: str
       try {
         await client.send(new AdminResetUserPasswordCommand({ UserPoolId: opts.userPoolId, Username: userSub }));
       } catch (err) {
-        // Only the fault that no retry repairs: the sign-in service has no confirmed address to send a code to.
-        // Any other fault is thrown, so the link stays good and nothing is half done.
+        // If Cognito refuses the reset, still end existing sessions and tell the caller to keep MFA on.
         if (!(err instanceof Error) || err.name !== "InvalidParameterException") throw err;
         console.error("mfa_password_reset_refused", err.name);
         asked = false;

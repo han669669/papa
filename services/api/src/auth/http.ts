@@ -130,7 +130,8 @@ export function createHttpApp(config: HttpConfig) {
   // and download. Nothing else.
   app.use("/v1/orgs/:orgId/*", async (c, next) => {
     if (c.req.method === "GET" || c.req.method === "OPTIONS" || !config.billingLock) return next();
-    const [, , , orgId = "", ...rest] = new URL(c.req.url).pathname.split("/");
+    const orgId = c.req.param("orgId");
+    const rest = c.req.path.split("/").slice(4);
     // The workspace itself (delete, restore, remove for good) stays open.
     const first = rest[0] ?? "";
     const open = first === "" || ((first === "restore" || first === "closed") && rest.length === 1);

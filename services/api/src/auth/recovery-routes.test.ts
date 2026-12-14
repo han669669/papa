@@ -1,9 +1,17 @@
-import { expect, it, vi } from "vitest";
+import {
+  AdminResetUserPasswordCommand,
+  AdminUserGlobalSignOutCommand,
+  CognitoIdentityProviderClient,
+} from "@aws-sdk/client-cognito-identity-provider";
+import { afterEach, expect, it, vi } from "vitest";
 import { createApiApp } from "../app.js";
 import { createTestEnvelopeVault } from "../security/kms-vault.js";
 import { MemoryPapaStore } from "../store/repository.js";
+import { createCognitoMfaRecovery } from "./cognito-recovery.js";
 import { hashRecoveryCode, newUndoToken, readUndoToken } from "./mfa.js";
 import { createMfaRecoveryApp } from "./recovery-routes.js";
+
+afterEach(() => vi.restoreAllMocks());
 
 function setup() {
   const store = new MemoryPapaStore(createTestEnvelopeVault());
@@ -61,17 +69,58 @@ it("redeems each proof once and requests a password reset only for undo", async 
   expect(mfaRecovery.switchOff).toHaveBeenCalledTimes(2);
 });
 
+it("keeps MFA and recovery codes after a refused password reset and allows the same link to retry", async () => {
+  const { recovery, store, mfaRecovery } = setup();
+  const token = newUndoToken("owner");
+  await store.addMfaUndoLink("owner", readUndoToken(token)!.tokenHash, 60_000);
+  await store.replaceMfaRecoveryCodes("owner", ["keep"]);
+  await store.addTrustedDevice("owner", "device", 60_000, 10);
+  const undo = () => recovery.request("/v1/mfa/undo", { method: "POST", body: JSON.stringify({ token }) });
+  mfaRecovery.lockOutStrangers.mockResolvedValueOnce(false);
+  const refused = await undo();
+  expect(refused.status).toBe(502);
+  expect(await refused.json()).toEqual({ error: "password_reset_refused" });
+  expect(mfaRecovery.switchOff).not.toHaveBeenCalled();
+  expect(await store.countMfaRecoveryCodes("owner")).toBe(1);
+  expect(await store.hasTrustedDevice("owner", "device")).toBe(false);
+  expect((await undo()).status).toBe(200);
+  expect(mfaRecovery.switchOff).toHaveBeenCalledExactlyOnceWith("owner");
+  expect((await undo()).status).toBe(400);
+});
+
+it("reports a Cognito reset refusal after global sign-out", async () => {
+  const recovery = createCognitoMfaRecovery({ region: "ap-southeast-2", userPoolId: "test" });
+  const error = Object.assign(new Error("refused"), { name: "InvalidParameterException" });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const send = vi.spyOn(CognitoIdentityProviderClient.prototype, "send")
+    .mockRejectedValueOnce(error)
+    .mockImplementation(async () => ({}));
+  await expect(recovery.lockOutStrangers("owner")).resolves.toBe(false);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send).toHaveBeenNthCalledWith(1, expect.any(AdminResetUserPasswordCommand));
+  expect(send).toHaveBeenNthCalledWith(2, expect.any(AdminUserGlobalSignOutCommand));
+});
+
+it("propagates other Cognito reset errors before global sign-out", async () => {
+  const recovery = createCognitoMfaRecovery({ region: "ap-southeast-2", userPoolId: "test" });
+  const error = new Error("unavailable");
+  const send = vi.spyOn(CognitoIdentityProviderClient.prototype, "send").mockRejectedValue(error);
+  await expect(recovery.lockOutStrangers("owner")).rejects.toBe(error);
+  expect(send).toHaveBeenCalledExactlyOnceWith(expect.any(AdminResetUserPasswordCommand));
+});
+
 it("checks the web client and the workspace plan before mailing an Owner, without Stripe", async () => {
   const { recovery, store, sendMfaMail } = setup();
   const org = await store.createOrg("owner", "owner@example.test", { name: "Tea", slug: "tea" });
   await store.addMembershipForTest({
     orgId: org.id, userSub: "admin", email: "admin@example.test", role: "admin", status: "active",
   });
-  const ask = (client: string) => recovery.request(`/v1/orgs/${org.id}/members/admin/reset-mfa`, {
+  const ask = (client: string, id = org.id) => recovery.request(`/v1/orgs/${id}/members/admin/reset-mfa`, {
     method: "POST", headers: { authorization: `Bearer ${client}` }, body: JSON.stringify({ action: "send_code" }),
   });
   expect((await ask("connector")).status).toBe(401);
   expect((await ask("web")).status).toBe(402);
+  expect((await ask("web", org.id.replace("-", "%2D"))).status).toBe(402);
   expect(sendMfaMail).not.toHaveBeenCalled();
   store.setHousePlanByHand(org.id, { plan: "team", brandLimit: null });
   expect((await ask("web")).status).toBe(200);

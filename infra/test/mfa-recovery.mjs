@@ -38,7 +38,10 @@ for (const stage of ["Dev", "Prod"]) {
     for (const grant of grants) {
       for (const action of [grant.Action].flat()) {
         assert.doesNotMatch(action.split(":")[0], /[*?]/);
-        if (/^cognito-idp:/i.test(action)) cognito.push(action);
+        if (/^cognito-idp:/i.test(action)) {
+          assert.deepEqual(grant.Resource, arn(env.COGNITO_USER_POOL_ID.Ref));
+          cognito.push(action);
+        }
         if (/^lambda:/i.test(action)) {
           assert.equal(action, "lambda:InvokeFunction");
           for (const resource of [grant.Resource].flat()) assert.ok(allowed.includes(JSON.stringify(resource)));
@@ -79,6 +82,7 @@ for (const stage of ["Dev", "Prod"]) {
 
   test(`${stage} only the three recovery POSTs go directly to recovery`, () => {
     const routes = properties("AWS::ApiGatewayV2::Route");
+    const apiId = routes.find((r) => r.RouteKey === "$default").ApiId;
     const direct = [];
     for (const route of routes) {
       const [, target] = route.Target["Fn::Join"][1];
@@ -86,7 +90,8 @@ for (const stage of ["Dev", "Prod"]) {
       if (integration.IntegrationUri["Fn::GetAtt"][0] !== recovery) continue;
       assert.equal(integration.IntegrationType, "AWS_PROXY");
       assert.equal(integration.PayloadFormatVersion, "2.0");
-      assert.deepEqual(route.ApiId, routes.find((r) => r.RouteKey === "$default").ApiId);
+      assert.deepEqual(route.ApiId, apiId);
+      assert.deepEqual(integration.ApiId, apiId);
       direct.push(route.RouteKey);
     }
     assert.deepEqual(direct.sort(), paths.map((path) => `POST ${path}`).sort());
@@ -95,6 +100,7 @@ for (const stage of ["Dev", "Prod"]) {
     for (const grant of invoke) {
       assert.equal(grant.Principal, "apigateway.amazonaws.com");
       assert.equal(grant.Action, "lambda:InvokeFunction");
+      assert.deepEqual(grant.SourceArn["Fn::Join"][1].at(-2), apiId);
     }
     assert.deepEqual(invoke.map((p) => p.SourceArn["Fn::Join"][1].at(-1)).sort(),
       paths.map((path) => "/$default/POST" + path.replace(/\{[^}]+\}/g, "*")).sort());

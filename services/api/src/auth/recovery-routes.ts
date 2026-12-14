@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { HTTPException } from "hono/http-exception";
 import type { MfaMailer } from "../providers/mail.js";
 import { mayResetMemberMfa } from "../store/repository.js";
 import { createHttpApp, requireRecoveryCodes, USER_SUB_RE, type HttpConfig } from "./http.js";
@@ -35,6 +36,10 @@ export function mountRecoveryRoutes(http: ReturnType<typeof createHttpApp>, conf
       // Each step can run twice with no harm, and the link ends only after them.
       const newPasswordAsked = await config.mfaRecovery.lockOutStrangers(link.userSub);
       await store.clearTrustedDevices(link.userSub);
+      if (!newPasswordAsked) {
+        // Sign-out alone cannot invalidate the password. Keep MFA on and release the link for retry.
+        throw new HTTPException(502, { res: c.json({ error: "password_reset_refused" }, 502) });
+      }
       await config.mfaRecovery.switchOff(link.userSub);
       config.hasMfa?.forget?.(link.userSub);
       await store.finishMfaUndo(link.userSub);
@@ -101,10 +106,11 @@ export function mountRecoveryRoutes(http: ReturnType<typeof createHttpApp>, conf
     try {
       if (await hasMfa(user.sub)) await requireRecoveryCodes(config, user.sub);
       if (body?.action === "send_code") {
+        const to = await mfaRecovery.findEmail(user.sub, { verifiedOnly: true });
+        if (!to) return c.json({ error: "email_unverified" }, 403);
         const code = newInboxCode();
         if (!(await store.issueMfaInboxCode(user.sub, hash(code)))) return c.json({ error: "rate_limited" }, 429);
-        const to = await mfaRecovery.findEmail(user.sub);
-        if (!to || !(await sendMfaMail({ kind: "owner_reset_code", to, code, targetEmail: target.email }))) {
+        if (!(await sendMfaMail({ kind: "owner_reset_code", to, code, targetEmail: target.email }))) {
           console.error("owner_reset_code_failed");
           return c.json({ error: "mail_failed" }, 502);
         }

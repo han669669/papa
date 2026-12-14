@@ -55,6 +55,18 @@ async function setup(mailConfigured = true) {
 }
 
 describe("Owner sign-in app reset", () => {
+  it("requires a verified Owner inbox before issuing or sending a reset code", async () => {
+    const f = await setup();
+    const issue = vi.spyOn(f.store, "issueMfaInboxCode");
+    f.findEmail.mockResolvedValueOnce(null);
+    const result = await f.call("admin", { action: "send_code" });
+    expect(result.status).toBe(403);
+    expect(await result.json()).toEqual({ error: "email_unverified" });
+    expect(f.findEmail).toHaveBeenCalledExactlyOnceWith("owner", { verifiedOnly: true });
+    expect(issue).not.toHaveBeenCalled();
+    expect(f.sendMfaMail).not.toHaveBeenCalled();
+  });
+
   it.each(["second", "admin"])("signs out %s, clears only their recovery state, records both people and sends a notice", async (target) => {
     const f = await setup();
     await f.store.replaceMfaRecoveryCodes(target, ["old"]);
