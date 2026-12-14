@@ -1824,14 +1824,14 @@ function buildApi(config: ApiConfig) {
     if (!member || member.role !== "owner") return c.json({ error: "forbidden" }, 403);
     if (!config.billing?.change) return c.json({ error: "service_unavailable" }, 503);
     await requireSecondStep(member, user.sub, c.req.header("x-papa-device"));
-    const body = (await c.req.json().catch(() => null)) as { plan?: unknown; extraBrands?: unknown; when?: unknown; amount?: unknown; prorationDate?: unknown } | null;
+    const body = (await c.req.json().catch(() => null)) as { plan?: unknown; extraBrands?: unknown; when?: unknown; amount?: unknown; prorationDate?: unknown; at?: unknown } | null;
     const target = planTarget(body);
     if (!target) return c.json(badTarget, 400);
-    const { when, amount, prorationDate } = body ?? {};
-    if ((when !== "now" && when !== "period_end") || typeof amount !== "number" || !Number.isSafeInteger(amount) || typeof prorationDate !== "number" || !Number.isSafeInteger(prorationDate) || prorationDate <= 0) {
+    const { when, amount, prorationDate, at } = body ?? {};
+    if ((when !== "now" && when !== "period_end") || typeof amount !== "number" || !Number.isSafeInteger(amount) || typeof prorationDate !== "number" || !Number.isSafeInteger(prorationDate) || prorationDate <= 0 || (at !== undefined && typeof at !== "string")) {
       return c.json({ error: "invalid_request", message: "when, amount and prorationDate are the ones the preview gave." }, 400);
     }
-    const answer = await changePlan({ store: store!, stripe: config.billing.change, now: config.billing.now }, member.orgId, target, { when, amount, prorationDate });
+    const answer = await changePlan({ store: store!, stripe: config.billing.change, now: config.billing.now }, member.orgId, target, { when, amount, prorationDate, at });
     if (answer.ok) return changeDone(c, member.orgId, answer.kept);
     if (answer.error === "forbidden") return c.json({ error: "forbidden" }, 403);
     if (answer.error === "try_again") return c.json({ error: "try_again", message: "Stripe did not answer. Try again." }, 502);

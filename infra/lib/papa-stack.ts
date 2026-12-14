@@ -322,13 +322,37 @@ export class PapaStack extends Stack {
         removalPolicy,
       });
 
+      const prodAppDbSecret = new secretsmanager.Secret(this, "ProdAppDbSecret", {
+        description: "RDS Data API credentials for Papa production papa_app (NOBYPASSRLS) role",
+        generateSecretString: {
+          secretStringTemplate: JSON.stringify({ username: "papa_app" }),
+          generateStringKey: "password",
+          excludePunctuation: true,
+          passwordLength: 32,
+        },
+        removalPolicy,
+      });
+
       prodDb = dbCluster;
       iamDb = { endpoint: dbCluster.clusterEndpoint.hostname, resourceId: dbCluster.clusterResourceIdentifier };
       dbClusterArn = dbCluster.clusterArn;
-      dbSecretArn = dbCluster.secret!.secretArn;
+      dbSecretArn = prodAppDbSecret.secretArn;
       grantDataApi = (grantee: iam.IGrantable) => {
-        dbCluster.grantDataApiAccess(grantee);
+        prodAppDbSecret.grantRead(grantee);
+        grantee.grantPrincipal.addToPrincipalPolicy(
+          new iam.PolicyStatement({
+            actions: [
+              "rds-data:BatchExecuteStatement",
+              "rds-data:BeginTransaction",
+              "rds-data:CommitTransaction",
+              "rds-data:ExecuteStatement",
+              "rds-data:RollbackTransaction",
+            ],
+            resources: [dbClusterArn],
+          }),
+        );
       };
+      new CfnOutput(this, "DbAdminSecretArn", { value: dbCluster.secret!.secretArn });
     }
 
     // 5. Cognito Essentials User Pool (OAuth 2.1 PKCE + ready for CIMD policies).
@@ -1406,10 +1430,11 @@ function handler(event) {
       targets: [new eventTargets.LambdaFunction(searchIndexer)],
     });
 
-    // Optional OpenSearch Serverless NextGen collection (enabled in prod or via -c enableOpenSearch=true).
+    // Optional OpenSearch Serverless NextGen collection (opt-in only via props or -c enableOpenSearch=true;
+    // carries a fixed 24/7 OCU cost, while Aurora PostgreSQL search works at zero extra fixed cost).
     const enableOpenSearch =
       props.enableOpenSearch ??
-      (isProd || this.node.tryGetContext("enableOpenSearch") === "true");
+      (this.node.tryGetContext("enableOpenSearch") === "true");
     if (enableOpenSearch) {
       const collectionName = `papa-${props.stage}-search`;
       const encPolicy = new opensearchserverless.CfnSecurityPolicy(this, "SearchEncryptionPolicy", {

@@ -126,13 +126,27 @@ export function createOpenSearchSink(endpoint: string, region: string): SearchIn
         const ids = (data.hits?.hits ?? [])
           .map((h) => h._id)
           .filter((id): id is string => typeof id === "string" && id.length > 0);
-        if (ids.length === 0) break;
+        if (ids.length === 0) return;
         const ndjson = ids
           .map((id) => JSON.stringify({ delete: { _index: index, _id: id } }))
           .join("\n") + "\n";
-        await signedRequest("POST", "/_bulk", ndjson, "application/x-ndjson");
-        if (ids.length < 100) break;
+        const bulkRes = await signedRequest("POST", "/_bulk", ndjson, "application/x-ndjson");
+        const bulkData = (await bulkRes.json().catch(() => ({}))) as {
+          errors?: boolean;
+          items?: Array<{ delete?: { status?: number } }>;
+        };
+        if (bulkData.errors) {
+          const failed = (bulkData.items ?? []).filter((item) => {
+            const status = item.delete?.status ?? 500;
+            return status >= 400 && status !== 404;
+          });
+          if (failed.length > 0) {
+            throw new Error(`OpenSearch bulk delete had ${failed.length} failed item(s)`);
+          }
+        }
+        if (ids.length < 100) return;
       }
+      throw new Error("OpenSearch org purge hit page limit before clearing all documents");
     },
   };
 }

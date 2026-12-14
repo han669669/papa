@@ -33,8 +33,8 @@ const domain: PapaDomainProps | undefined =
 new PapaStack(app, "PapaDevStack", {
   stage: "dev",
   domain: domainStage === "dev" ? domain : undefined,
-  // The mail identity is in PapaDnsStack. Only the stage that holds the domain sends mail.
-  mail: domainStage === "dev" ? { domain: zoneName, fromAddress: `han@${zoneName}` } : undefined,
+  // The mail identity is in PapaDnsStack; both stages send through SES independently of web domain cutover.
+  mail: { domain: zoneName, fromAddress: `han@${zoneName}` },
   env: { region },
   synthesizer: new DefaultStackSynthesizer({ qualifier: "papadev" }),
 });
@@ -45,7 +45,7 @@ new PapaStack(app, "PapaProdStack", {
   // with `PAID_PLANS_OPEN` on the site.
   signUpOpen: false,
   domain: domainStage === "prod" ? domain : undefined,
-  mail: domainStage === "prod" ? { domain: zoneName, fromAddress: `han@${zoneName}` } : undefined,
+  mail: { domain: zoneName, fromAddress: `han@${zoneName}` },
   env: { region },
   synthesizer: new DefaultStackSynthesizer({ qualifier: "papaprod" }),
 });

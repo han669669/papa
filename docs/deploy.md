@@ -35,7 +35,7 @@ After a deploy, run the live test: `PAPA_E2E_STACK=PapaDevStack npm run test:e2e
 - **The free plan from Papa.:** `scripts/house-plan.mjs` has the same limit, so it calls `HousePlanFunction`, which signs in as the owner the same way (`services/api/src/db/owner.ts`). a11-dev only.
 - **Activity clean-up.** Migration 0043 creates the `papa_audit_prune` login and grants Aurora's `rds_iam` role. Only `ActivityRetentionFunction` gets permission to connect as that user. It uses a short-lived IAM token and needs no stored secret. EventBridge calls it daily. It removes up to 40 batches of 500 expired entries per run. Failed calls go to the alarm topic after retries. The live test checks the schedule and invokes the function using `ActivityRetentionFunctionName`.
 - **Baseline:** files up to `0005_share_view_only.sql` were applied by hand before the function existed. Its first run records them without running them.
-- **Production: manual.** Apply a new file as the database owner before the code that needs it merges, with the owner's approval. Each file is additive and safe to run again.
+- **Production: manual.** After deploying `PapaProdStack`, run `node scripts/prod-db-init.mjs` (dry run) and then `node scripts/prod-db-init.mjs --apply` with the owner's approval. It uses `DbAdminSecretArn` via RDS Data API to create the `NOBYPASSRLS` `papa_app` login (password from `ProdAppDbSecret`), apply `rls-init.sql` on a fresh database, apply every unrecorded file in `services/api/src/db/migrations/` in order, and verify runtime access as `papa_app`. Each migration file is additive and safe to run again.
 
 ## Bootstrap and deploy permissions
 
@@ -48,13 +48,21 @@ Deploy the policy stack and re-bootstrap each qualifier with its exported policy
 ```bash
 cd infra
 npx cdk deploy PapaGithubDeployStack
-npx cdk bootstrap aws://<account>/ap-southeast-2 --qualifier papadev --cloudformation-execution-policies <DevCfnExecPolicyArn>
-npx cdk bootstrap aws://<account>/ap-southeast-2 --qualifier papaprod --cloudformation-execution-policies <ProdCfnExecPolicyArn>
+npx cdk bootstrap aws://<account>/ap-southeast-2 --qualifier papadev --toolkit-stack-name CDKToolkit-PapaDev --cloudformation-execution-policies <DevCfnExecPolicyArn>
+npx cdk bootstrap aws://<account>/ap-southeast-2 --qualifier papaprod --toolkit-stack-name CDKToolkit-PapaProd --cloudformation-execution-policies <ProdCfnExecPolicyArn>
 ```
 
 ## Production: manual
 
-Production needs the owner's approval each time. It is deployed manually from `infra/` with `npx cdk deploy PapaProdStack`, not from a workflow, so `ProdDeployRole` carries no static-site sync permissions.
+Production needs the owner's approval each time. It is deployed manually from `infra/` (not from a workflow, so `ProdDeployRole` carries no static-site sync permissions), followed by database init/migration and publishing both static sites:
+
+```bash
+cd infra && npx cdk deploy PapaProdStack
+cd .. && node scripts/prod-db-init.mjs --apply
+scripts/deploy-static.sh PapaProdStack
+```
+
+Repeat `scripts/deploy-static.sh PapaProdStack` after changing `domainStage` to `prod` so both static sites carry the `heypapa.pro` URLs.
 
 ## Alarms, budget and backups
 

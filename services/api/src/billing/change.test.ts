@@ -311,6 +311,27 @@ describe("a change of plan", () => {
     expect((await t.kept()).plan).toBe("solo");
   });
 
+  it("refuses a downgrade when the renewal date rolled forward after preview", async () => {
+    const t = await setup({ plan: "team" });
+    await t.proveDevice();
+    const solo: Target = { plan: "solo", extraBrands: 0 };
+    const seen = await t.shown(solo);
+    expect(seen.when).toBe("period_end");
+    t.subs.set(
+      "sub_1",
+      subscription(
+        t.org.id,
+        {
+          items: { data: [{ quantity: 1, current_period_end: PERIOD_END + 30 * 86_400, price: { lookup_key: "papa_team_monthly_usd" } }] },
+        },
+        "team",
+      ),
+    );
+    const res = await t.call("billing/change", "owner", { ...solo, when: seen.when, amount: seen.amount, prorationDate: seen.prorationDate, at: seen.at });
+    expect(res.status).toBe(409);
+    expect(await errorOf(res)).toBe("amount_changed");
+  });
+
   it("more in the free trial ends the trial and charges the full month", async () => {
     const t = await setup({ over: { status: "trialing", trial_end: PERIOD_END } });
     await t.proveDevice();
