@@ -9,6 +9,7 @@
 import { pathToFileURL } from "node:url";
 
 const TAX_CODE = "txcd_10103001";
+const PRODUCT_IMAGE = "https://heypapa.pro/apple-touch-icon.png";
 const API = "https://api.stripe.com/v1";
 const API_VERSION = "2025-11-17.clover";
 const MARK = "papa_catalogue";
@@ -77,6 +78,7 @@ export function plan({ products, prices }) {
       if (product.name !== item.name) fields.name = item.name;
       const taxCode = typeof product.tax_code === "string" ? product.tax_code : product.tax_code?.id;
       if (taxCode !== TAX_CODE) fields.tax_code = TAX_CODE;
+      if (!Array.isArray(product.images) || product.images[0] !== PRODUCT_IMAGE) fields["images[0]"] = PRODUCT_IMAGE;
       if (Object.keys(fields).length) actions.push({ type: "update-product", key: item.key, name: item.name, product: product.id, fields });
     }
     if (!price) actions.push({ type: "create-price", key: item.key, name: item.name, product: product?.id });
@@ -124,7 +126,12 @@ async function apply(key, actions) {
   for (const action of actions) {
     const item = CATALOGUE.find((i) => i.key === action.key);
     if (action.type === "create-product") {
-      const product = await stripe(key, "POST", "products", { name: item.name, tax_code: TAX_CODE, [`metadata[${MARK}]`]: item.key });
+      const product = await stripe(key, "POST", "products", {
+        name: item.name,
+        tax_code: TAX_CODE,
+        "images[0]": PRODUCT_IMAGE,
+        [`metadata[${MARK}]`]: item.key,
+      });
       made.set(item.key, product.id);
     } else if (action.type === "update-product") {
       await stripe(key, "POST", `products/${action.product}`, action.fields);
