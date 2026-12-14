@@ -1,4 +1,5 @@
 ---
+import { PAID_PLANS_OPEN } from "../data/launch";
 import ContentPage from "../layouts/ContentPage.astro";
 
 interface PageDef {
@@ -316,7 +317,9 @@ export function getStaticPaths() {
           heading: "Hosting",
           body: [
             "Amazon Web Services (Sydney): runs the app and stores your data, files, and sign-in.",
-            "Stripe: will take payments when paid plans open.",
+            PAID_PLANS_OPEN
+              ? "Stripe: takes payments and manages subscriptions."
+              : "Stripe: will take payments when paid plans open.",
           ],
         },
         {
