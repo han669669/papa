@@ -71,14 +71,14 @@ import { changePlan, MAX_EXTRA_BRANDS, previewPlanChange, undoPlanChange, type T
 import { endPlanOnDelete, endPlanOnRemoval, keepPlanOnRestore, undoPlanEndOnDelete } from "./billing/closed.js";
 import { finishOrgRemoval } from "./org-removal.js";
 import { openPortal, PLANS, publicBilling, startCheckout, type BillingConfig, type Plan } from "./billing/checkout.js";
-import { DISPUTE_MESSAGE, VIEW_ONLY_MESSAGE, hasNoPlanYet, hasOpenDispute, planHasEnded, hasTrialLeft } from "./billing/lock.js";
+import { DISPUTE_MESSAGE, NO_PLAN_MESSAGE, VIEW_ONLY_MESSAGE, hasNoPlanYet, hasOpenDispute, planHasEnded, hasTrialLeft } from "./billing/lock.js";
 import { BRAND_HOLD_MESSAGE, BRIEFS_AT_A_TIME, BrandLimitError, brandLimitMessage, brandLimitOf, brandRefOf } from "./billing/limits.js";
 import { handleStripeWebhook, type StripeWebhookConfig } from "./billing/stripe.js";
 import { handleMcpMessage, mcpTarget } from "./mcp/server.js";
 import { reviewMailFailure, type ReviewNotice } from "./review-mail.js";
 import type { InviteMailer, MfaMailer } from "./providers/mail.js";
 import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
-import { AccountDeletedError, DELETED_LIST_MAX, eligibleForOwnership, SlugConflictError, imageVersion, selectedBrands, campaignForMember, type MembershipRecord, withMcpActor, type DeletableKind } from "./store/repository.js";
+import { AccountDeletedError, DELETED_LIST_MAX, KEY_SETUP_TOKEN_RE, eligibleForOwnership, SlugConflictError, imageVersion, selectedBrands, campaignForMember, type MembershipRecord, withMcpActor, type DeletableKind } from "./store/repository.js";
 import { deletionCodeHash, finishAccountRemoval, type AccountRemoval } from "./auth/account.js";
 import {
   BROWSER_LINK_SECONDS,
@@ -370,6 +370,7 @@ function buildApi(config: ApiConfig) {
           : undefined,
         copyIsPlaceable,
         production,
+        webAppUrl: config.webAppUrl,
       } : undefined, grants.map(({ orgId, name, scopeMode }) => ({ orgId, name, scopeMode }))),
     );
     if (res.status === 202) {
@@ -834,6 +835,67 @@ function buildApi(config: ApiConfig) {
     if (!parsed.success) return c.json({ error: "invalid_provider" }, 400);
     const deleted = await store!.deleteByokKey(member.orgId, user.sub, parsed.data);
     return c.json({ deleted });
+  });
+
+  app.post("/v1/key-setup/resolve", async (c) => {
+    c.header("Cache-Control", "no-store");
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const token = typeof body.token === "string" ? body.token.trim() : "";
+    if (!KEY_SETUP_TOKEN_RE.test(token)) return c.json({ error: "not_found" }, 404);
+    const link = await store!.resolveKeySetupLink(token);
+    if (!link) return c.json({ error: "not_found" }, 404);
+    const member = await requireOrgMember(link.orgId, user.sub);
+    if (!member || !canManageSecretsAndGrants(member.role)) {
+      return c.json({ error: "forbidden", message: "Only an Owner or Admin of this workspace can use this link." }, 403);
+    }
+    if (link.usedAt) {
+      return c.json({ error: "link_used", message: "This key setup link has already been used." }, 410);
+    }
+    if (Date.parse(link.expiresAt) <= Date.now()) {
+      return c.json({ error: "link_expired", message: "This key setup link has expired. Ask your AI app for a fresh one or open Settings -> Keys." }, 410);
+    }
+    return c.json({ orgId: link.orgId, provider: link.provider, expiresAt: link.expiresAt });
+  });
+
+  app.post("/v1/key-setup/consume", async (c) => {
+    c.header("Cache-Control", "no-store");
+    const user = await requireUser(c.req.header("authorization"));
+    if (!user) return c.json({ error: "unauthorized" }, 401);
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const token = typeof body.token === "string" ? body.token.trim() : "";
+    if (!KEY_SETUP_TOKEN_RE.test(token)) return c.json({ error: "not_found" }, 404);
+    const parsed = StoreByokKeyInputSchema.safeParse({
+      provider: body.provider,
+      apiKey: body.apiKey,
+    });
+    if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    const link = await store!.resolveKeySetupLink(token);
+    if (!link) return c.json({ error: "not_found" }, 404);
+    const member = await requireOrgMember(link.orgId, user.sub);
+    if (!member || !canManageSecretsAndGrants(member.role)) {
+      return c.json({ error: "forbidden", message: "Only an Owner or Admin of this workspace can use this link." }, 403);
+    }
+    const gap = await planGap(member.orgId);
+    if (gap === "none") return c.json({ error: "plan_required", message: NO_PLAN_MESSAGE }, 402);
+    if (gap === "ended") return c.json({ error: "plan_ended", message: NO_PLAN_MESSAGE }, 402);
+    if (gap === "disputed") return c.json({ error: "payment_disputed", message: DISPUTE_MESSAGE }, 402);
+    if (link.provider !== parsed.data.provider) {
+      return c.json({ error: "provider_mismatch", message: "This key setup link is for a different provider." }, 400);
+    }
+    if (link.usedAt) {
+      return c.json({ error: "link_used", message: "This key setup link has already been used." }, 410);
+    }
+    if (Date.parse(link.expiresAt) <= Date.now()) {
+      return c.json({ error: "link_expired", message: "This key setup link has expired. Ask your AI app for a fresh one or open Settings -> Keys." }, 410);
+    }
+    await requireSecondStep(member, user.sub, c.req.header("x-papa-device"));
+    const summary = await store!.storeByokKeyWithSetupLink(member.orgId, user.sub, parsed.data, token);
+    if (!summary) {
+      return c.json({ error: "link_unavailable", message: "This key setup link has expired or was already used." }, 410);
+    }
+    return c.json({ credential: summary, orgId: member.orgId });
   });
 
   app.get("/v1/orgs/:orgId/agent-grants", async (c) => {

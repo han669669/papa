@@ -587,3 +587,17 @@ export const orgBillingSetup = pgTable("org_billing_setup", {
   checkoutExpiresAt: timestamp("checkout_expires_at", { withTimezone: true }),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
+
+/** Short-lived, single-use link issued via MCP so an Owner or Admin can add a BYOK key in Settings. See 0044_key_setup_links.sql. */
+export const keySetupLinks = pgTable("key_setup_links", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  orgId: uuid("org_id")
+    .notNull()
+    .references(() => organisations.id, { onDelete: "cascade" }),
+  provider: text("provider").notNull(),
+  issuedBySub: text("issued_by_sub").notNull(),
+  tokenHash: text("token_hash").notNull().unique(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  usedAt: timestamp("used_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});

@@ -98,6 +98,9 @@ import {
   PapaApiClient,
   readInviteToken,
   forgetInviteToken,
+  hasKeySetupToken,
+  readKeySetupToken,
+  forgetKeySetupToken,
   forgetConnectRequest,
   readConnectRequest,
   rememberOrgId,
@@ -660,7 +663,9 @@ export function App() {
   const [authStatusNote, setAuthStatusNote] = useState<string | null>(() =>
     liveConfig && !getStoredAccessToken() && hasInviteToken()
       ? "You have an invite. Sign in or sign up with the invited email address to join."
-      : null,
+      : liveConfig && !getStoredAccessToken() && hasKeySetupToken()
+        ? "You opened a key setup link. Sign in as an Owner or Admin to add your key."
+        : null,
   );
   const [members, setMembers] = useState<Array<Partial<BrandSelection> & { userSub: string; email: string; role: MemberRole; isYou: boolean }>>(() =>
     // The demo has no server, so it shows one person: you, as the Owner.
@@ -800,6 +805,15 @@ export function App() {
   >([]);
   const [parallelKeyInput, setParallelKeyInput] = useState("");
   const [falKeyInput, setFalKeyInput] = useState("");
+  const falKeyInputRef = useRef<HTMLInputElement | null>(null);
+  const parallelKeyInputRef = useRef<HTMLInputElement | null>(null);
+  const focusedKeySetupTokenRef = useRef<string | null>(null);
+  const [pendingKeySetup, setPendingKeySetup] = useState<{
+    token: string;
+    orgId: string;
+    provider: ProviderName;
+    expiresAt: string;
+  } | null>(null);
   const [connectRequest, setConnectRequest] = useState<string | null>(() => (liveConfig ? readConnectRequest() : null));
 
   useEffect(() => {
@@ -846,11 +860,46 @@ export function App() {
           }
           if (isStale()) return;
         }
+        let keySetupOrgId: string | undefined;
+        const keySetupToken = readKeySetupToken();
+        if (keySetupToken) {
+          try {
+            const resolved = await api.resolveKeySetupLink(keySetupToken);
+            if (!isStale()) {
+              keySetupOrgId = resolved.orgId;
+              setPendingKeySetup({
+                token: keySetupToken,
+                orgId: resolved.orgId,
+                provider: resolved.provider,
+                expiresAt: resolved.expiresAt,
+              });
+              setTab("settings");
+            }
+          } catch (err) {
+            if (err instanceof ApiRequestError && (err.status === 404 || err.status === 410)) {
+              forgetKeySetupToken();
+            }
+            if (!isStale()) {
+              const note =
+                err instanceof ApiRequestError && err.status === 403
+                  ? "Only an Owner or Admin of that workspace can use this key setup link."
+                  : err instanceof ApiRequestError && err.code === "link_used"
+                    ? "This key setup link has already been used."
+                    : err instanceof ApiRequestError && err.code === "link_expired"
+                      ? "This key setup link has expired. Ask your AI app for a fresh one or add your key in Settings."
+                      : err instanceof ApiRequestError && err.status === 404
+                        ? "This key setup link is not valid. Ask your AI app for a fresh one or add your key in Settings."
+                        : "The key setup link could not be opened. Try again.";
+              setAuthStatusNote(note);
+            }
+          }
+          if (isStale()) return;
+        }
         const { orgs, closed = [], accountEmail } = await api.listOrgs();
         if (isStale()) return;
         setAccountEmail(accountEmail);
         setClosedOrgs(closed);
-        let firstOrgId = openingOrgId(orgs, joinedOrgId);
+        let firstOrgId = openingOrgId(orgs, keySetupOrgId ?? joinedOrgId);
         // A person whose only workspace is deleted chooses what comes next. No new workspace is made for them.
         if (!firstOrgId && closed.length > 0) return;
         let created: Awaited<ReturnType<typeof api.createOrg>> | undefined;
@@ -2358,12 +2407,44 @@ export function App() {
     pushAudit("brand_fact.add", verified ? "Verified" : "Unverified");
   }
 
+  const bindKeySetupInput = (provider: ProviderName) => (el: HTMLInputElement | null) => {
+    if (provider === "fal") falKeyInputRef.current = el;
+    else parallelKeyInputRef.current = el;
+    if (
+      el &&
+      pendingKeySetup &&
+      tab === "settings" &&
+      activeOrgId === pendingKeySetup.orgId &&
+      pendingKeySetup.provider === provider &&
+      focusedKeySetupTokenRef.current !== pendingKeySetup.token
+    ) {
+      focusedKeySetupTokenRef.current = pendingKeySetup.token;
+      el.focus();
+      el.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+  };
+
+  useEffect(() => {
+    if (!pendingKeySetup || tab !== "settings" || activeOrgId !== pendingKeySetup.orgId) return;
+    if (yourRole !== "owner" && yourRole !== "admin") return;
+    if (focusedKeySetupTokenRef.current === pendingKeySetup.token) return;
+    const input = pendingKeySetup.provider === "fal" ? falKeyInputRef.current : parallelKeyInputRef.current;
+    if (!input) return;
+    focusedKeySetupTokenRef.current = pendingKeySetup.token;
+    input.focus();
+    input.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [pendingKeySetup, tab, activeOrgId, yourRole, accessToken]);
+
   async function handleSaveKey(provider: ProviderName, raw: string, clear: () => void) {
     const trimmed = raw.trim();
     if (trimmed.length < 8) return;
     const sid = authSessionRef.current;
     let hint = maskKey(trimmed);
     let updatedAt = new Date().toLocaleTimeString();
+    const useSetupLink =
+      pendingKeySetup !== null &&
+      pendingKeySetup.orgId === activeOrgId &&
+      pendingKeySetup.provider === provider;
     if (liveConfig) {
       if (!accessToken || !activeOrgId) {
         setAuthStatusNote("Sign in to save keys.");
@@ -2371,12 +2452,34 @@ export function App() {
       }
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
-        const res = await api.saveByok(activeOrgId, provider, trimmed);
+        const res = useSetupLink
+          ? await api.consumeKeySetupLink(pendingKeySetup.token, provider, trimmed)
+          : await api.saveByok(activeOrgId, provider, trimmed);
         if (authSessionRef.current !== sid) return;
         hint = res.credential.keyHint;
         updatedAt = new Date(res.credential.updatedAt).toLocaleTimeString();
-      } catch {
-        if (authSessionRef.current === sid) setAuthStatusNote("Couldn't save the key. Try again.");
+        if (useSetupLink) {
+          forgetKeySetupToken();
+          setPendingKeySetup(null);
+          setAuthStatusNote(
+            provider === "fal"
+              ? "fal.ai key saved. Return to your AI app to continue."
+              : "Parallel key saved. Return to your AI app to continue.",
+          );
+        }
+      } catch (err) {
+        if (authSessionRef.current !== sid) return;
+        if (useSetupLink && err instanceof ApiRequestError && (err.status === 404 || err.status === 410)) {
+          forgetKeySetupToken();
+          setPendingKeySetup(null);
+          setAuthStatusNote("This key setup link has expired or was already used. Ask your AI app for a fresh one or save your key here.");
+          return;
+        }
+        if (err instanceof ApiRequestError && err.code === "email_code_required") {
+          setAuthStatusNote("Enter the code from your email to save your key.");
+          return;
+        }
+        setAuthStatusNote("Couldn't save the key. Try again.");
         return;
       }
     }
@@ -4548,11 +4651,43 @@ export function App() {
                   </p>
                 </div>
 
+                {pendingKeySetup && pendingKeySetup.orgId === activeOrgId && (
+                  <div
+                    role="status"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#1F7A7E]/35 bg-card px-4 py-3 text-[13px]"
+                  >
+                    <p className="min-w-0 flex-1 text-foreground">
+                      Opened from your AI app. Paste your{" "}
+                      <span className="font-medium">{pendingKeySetup.provider === "fal" ? "fal.ai" : "Parallel"}</span>{" "}
+                      key below and save. This link works once.
+                    </p>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="default"
+                      className="min-h-[44px] shrink-0"
+                      onClick={() => {
+                        forgetKeySetupToken();
+                        setPendingKeySetup(null);
+                      }}
+                    >
+                      Dismiss
+                    </Button>
+                  </div>
+                )}
+
                 <div className="space-y-3">
-                  <div className="space-y-1.5">
+                  <div
+                    className={
+                      pendingKeySetup && pendingKeySetup.orgId === activeOrgId && pendingKeySetup.provider === "fal"
+                        ? "space-y-1.5 rounded-2xl border border-[#1F7A7E] bg-card p-3"
+                        : "space-y-1.5"
+                    }
+                  >
                     <Label htmlFor="fal-key">fal.ai key · needed to make images</Label>
                     <div className="flex min-w-0 gap-2">
                       <Input
+                        ref={bindKeySetupInput("fal")}
                         id="fal-key"
                         type="password"
                         value={falKeyInput}
@@ -4576,10 +4711,17 @@ export function App() {
                     </div>
                   </div>
 
-                  <div className="space-y-1.5">
+                  <div
+                    className={
+                      pendingKeySetup && pendingKeySetup.orgId === activeOrgId && pendingKeySetup.provider === "parallel"
+                        ? "space-y-1.5 rounded-2xl border border-[#1F7A7E] bg-card p-3"
+                        : "space-y-1.5"
+                    }
+                  >
                     <Label htmlFor="parallel-key">Parallel key · optional, for web research</Label>
                     <div className="flex min-w-0 gap-2">
                       <Input
+                        ref={bindKeySetupInput("parallel")}
                         id="parallel-key"
                         type="password"
                         value={parallelKeyInput}

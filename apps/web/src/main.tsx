@@ -10,6 +10,7 @@ import {
   refreshSignedInMark,
   rememberConnectRequest,
   rememberInviteToken,
+  rememberKeySetupToken,
   startCognitoPkceLogin
 } from "./lib/api-client.js";
 import { NotMePage, RecoverPage } from "./RecoverPage.js";
@@ -22,6 +23,13 @@ const reviewToken = /^\/r\/([A-Za-z0-9_-]{16,128})\/?$/.exec(window.location.pat
 const inviteToken = /^\/invite\/(papa_inv_[A-Za-z0-9_-]{32})\/?$/.exec(window.location.pathname)?.[1];
 if (inviteToken) {
   rememberInviteToken(inviteToken);
+  window.history.replaceState(null, "", "/");
+}
+
+// A key setup link from MCP is /key-setup/<token>. The token leaves the address bar at once and waits through sign-in.
+const keySetupToken = /^\/key-setup\/(papa_ks_[A-Za-z0-9_-]{32})\/?$/.exec(window.location.pathname)?.[1];
+if (keySetupToken) {
+  rememberKeySetupToken(keySetupToken);
   window.history.replaceState(null, "", "/");
 }
 
