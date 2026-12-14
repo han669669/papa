@@ -2492,7 +2492,7 @@ export function App() {
         setAuthStatusNote("Couldn't save the key. Try again.");
         return;
       } finally {
-        if (authSessionRef.current === sid) setSavingKeyProvider(null);
+        setSavingKeyProvider(null);
       }
     }
     setByok((prev) => [
