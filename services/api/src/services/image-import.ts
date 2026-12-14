@@ -114,10 +114,18 @@ export interface ImportFetchOptions {
   /** For tests: the name lookup. Defaults to the system's. */
   lookup?: Lookup;
   maxBytes?: number;
+  timeoutMs?: number;
+}
+
+function formatByteLimit(maxBytes: number): string {
+  if (maxBytes % (1024 * 1024) === 0) return `${maxBytes / (1024 * 1024)} MB`;
+  if (maxBytes % 1_000_000 === 0) return `${maxBytes / 1_000_000} MB`;
+  return `${maxBytes} bytes`;
 }
 
 function fetchOnce(url: URL, options: ImportFetchOptions, deadline: number): Promise<{ status: number; location?: string; contentType: string; bytes?: Uint8Array }> {
   const maxBytes = options.maxBytes ?? IMPORT_MAX_BYTES;
+  const tooLargeMsg = `The image is larger than ${formatByteLimit(maxBytes)}.`;
   return new Promise((resolvePromise, reject) => {
     const remaining = deadline - Date.now();
     if (remaining <= 0) return reject(new ImportRefusedError("fetch_failed", "The address did not answer in time."));
@@ -148,7 +156,7 @@ function fetchOnce(url: URL, options: ImportFetchOptions, deadline: number): Pro
         const declared = Number(res.headers["content-length"] ?? 0);
         if (declared > maxBytes) {
           res.destroy();
-          return reject(new ImportRefusedError("too_large", "The image is larger than 15 MB."));
+          return reject(new ImportRefusedError("too_large", tooLargeMsg));
         }
         const chunks: Buffer[] = [];
         let size = 0;
@@ -156,7 +164,7 @@ function fetchOnce(url: URL, options: ImportFetchOptions, deadline: number): Pro
           size += chunk.length;
           if (size > maxBytes) {
             res.destroy();
-            reject(new ImportRefusedError("too_large", "The image is larger than 15 MB."));
+            reject(new ImportRefusedError("too_large", tooLargeMsg));
             return;
           }
           chunks.push(chunk);
@@ -177,12 +185,18 @@ function fetchOnce(url: URL, options: ImportFetchOptions, deadline: number): Pro
 /** Fetches the image, following at most 3 redirects, each one checked as the first address was. */
 export async function fetchPublicImage(raw: string, options: ImportFetchOptions = {}): Promise<FetchedImage> {
   let url = checkImportUrl(raw);
-  const deadline = Date.now() + TIMEOUT_MS;
+  const deadline = Date.now() + (options.timeoutMs ?? TIMEOUT_MS);
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const res = await fetchOnce(url, options, deadline);
     if (res.bytes) return { bytes: res.bytes, contentType: res.contentType as ImportImageType, finalUrl: url.toString() };
     if (!res.location) throw new ImportRefusedError("fetch_failed", `The address answered HTTP ${res.status} with no new address.`);
-    url = checkImportUrl(new URL(res.location, url).toString());
+    let next: string;
+    try {
+      next = new URL(res.location, url).toString();
+    } catch {
+      throw new ImportRefusedError("fetch_failed", "The address sent a redirect to an address that is not valid.");
+    }
+    url = checkImportUrl(next);
   }
   throw new ImportRefusedError("too_many_redirects", "The address sent the request on more than 3 times.");
 }

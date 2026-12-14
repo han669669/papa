@@ -18,8 +18,8 @@ import { NO_PLAN_MESSAGE, VIEW_ONLY_MESSAGE, planHasEnded } from "./lock.js";
  */
 
 const ID = "11111111-1111-4111-8111-111111111111";
-/** Under a workspace, these stay open for a change that is not a delete: the workspace itself, Checkout, Stripe's page, a download, and a review link switched off. */
-const OPEN = /^\/v1\/orgs\/:orgId(\/(billing\/checkout|billing\/portal|restore|closed|exports|shares\/:shareId\/revoke))?$/;
+/** Under a workspace, these stay open for a change that is not a delete: the workspace itself, Checkout, Stripe's page, a download, a review link switched off, and an AI app's grant switched off. */
+const OPEN = /^\/v1\/orgs\/:orgId(\/(billing\/checkout|billing\/portal|restore|closed|exports|shares\/:shareId\/revoke|agent-grants\/:grantId\/revoke))?$/;
 
 const stripe: StripeBilling = {
   createCustomer: async () => "cus_1",

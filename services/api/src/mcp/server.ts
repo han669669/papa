@@ -259,7 +259,7 @@ const WORKSPACE_TOOLS: Array<{
   },
   {
     name: "byok_status",
-    description: "List configured BYOK provider key hints (never returns raw API keys).",
+    description: "List configured BYOK provider key hints for workspace Owners and Admins with a write grant (never returns raw API keys).",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
@@ -982,7 +982,9 @@ export async function handleMcpMessage(
       return textResult(id, { fact });
     }
     if (name === "byok_status") {
-      if (isReadOnly) return toolError(id, "forbidden", "Agent grant is read-only; BYOK vault status requires owner_equivalent grant.");
+      if (isReadOnly || !canManageSecretsAndGrants(member.role)) {
+        return toolError(id, "forbidden", "Only workspace owners and admins with a write grant can check BYOK vault status.");
+      }
       return textResult(id, { providers: await ctx.store.listByokKeys(ctx.orgId) });
     }
     if (name === "key_setup_link") {
