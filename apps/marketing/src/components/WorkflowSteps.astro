@@ -17,6 +17,7 @@ const reviewSet = [
 ] as const satisfies readonly { image: SampleImage; approved: boolean }[];
 // Small, quiet marks for the review card: approved, and sent back with a note.
 const tickMini = `<svg class="h-3 w-3 shrink-0" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="m2.5 6.2 2.2 2.2 4.8-5" stroke="#1F7A7E" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const tickAqua = `<svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="m2.5 7.2 2.8 2.8 6.2-6.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const noteMini = `<svg class="h-3 w-3 shrink-0" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2 3.2c0-.66.54-1.2 1.2-1.2h5.6c.66 0 1.2.54 1.2 1.2v3.6c0 .66-.54 1.2-1.2 1.2H5.2L3 10V8h0c-.55 0-1-.45-1-1V3.2Z" stroke="#6B6D66" stroke-width="1.2" stroke-linejoin="round"/></svg>`;
 ---
 
@@ -96,13 +97,38 @@ const noteMini = `<svg class="h-3 w-3 shrink-0" viewBox="0 0 12 12" fill="none" 
       </div>
     </article>
 
-    <article class="tile flex flex-col p-6 lg:col-span-2 lg:min-h-[420px]">
+    <article class="tile tile-dark flex flex-col p-6 lg:col-span-2 lg:min-h-[420px]">
       <h3 class="tile-title">5. Download the finals</h3>
       <p class="tile-sub">The draft you approve is the full-size file, ready for Meta.</p>
-      <div class="mt-10 flex items-end justify-center lg:mt-auto">
-        <div class="w-[55%] max-w-44 text-[10px] sm:w-44 sm:max-w-none sm:text-[11px]">
-          <AdCard image="allies-stopped-checking" alt="Sample Allies of Skin ad, approved" class="w-full !rounded-xl shadow-[0_24px_40px_-24px_rgba(25,27,25,0.5)]" />
-          <p class="mt-2.5 whitespace-nowrap text-[13px] text-[#6B6D66]">Approved draft<br />full size</p>
+      <div class="mt-8 grid items-end gap-6 sm:grid-cols-[1fr_180px] lg:mt-auto lg:grid-cols-[1fr_196px]">
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <p class="tabular-nums text-[34px] leading-none tracking-[-0.04em] text-[#FBFAF7] sm:text-[42px]">1817 × 2272</p>
+            <span class="text-[14px] font-medium text-[#85CED1]">4:5 Meta</span>
+          </div>
+          <p class="mt-2.5 text-[14px] text-[#FBFAF7]/60">Same pixels you approved. Zero extra fal.ai spend.</p>
+          <ul class="mt-5 text-[14px]" style="--tick:#0B0C0B">
+            {[
+              ["Formats", "PNG + JPEG"],
+              ["All at once", "ZIP with manifest.json"],
+              ["Second render", "None, copied directly"],
+            ].map(([label, detail]) => (
+              <li class="flex items-center justify-between gap-4 border-t border-white/10 py-2.5 last:pb-0">
+                <span class="text-[#FBFAF7]/60">{label}</span>
+                <span class="inline-flex items-center gap-2 text-right text-[#FBFAF7]">
+                  <span>{detail}</span>
+                  <span class="text-[#85CED1]"><Fragment set:html={tick} /></span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+        <div class="mx-auto w-[164px] sm:mx-0 sm:w-full">
+          <AdCard image="allies-stopped-checking" alt="Sample Allies of Skin ad, approved" class="w-full !rounded-xl" />
+          <p class="mt-2.5 flex items-center justify-between whitespace-nowrap text-[13px] text-[#FBFAF7]/65">
+            <span class="inline-flex items-center gap-1.5 text-[#85CED1]"><Fragment set:html={tickAqua} />Approved final</span>
+            <span class="tabular-nums">4:5</span>
+          </p>
         </div>
       </div>
     </article>

@@ -9,7 +9,8 @@ const plans = [
     name: "Solo",
     price: "US$49",
     period: "/month",
-    brands: "1 active brand",
+    brandCount: "1",
+    extraBrand: "US$25/mo",
     fit: "Founders and freelancers with one brand.",
     highlight: false,
   },
@@ -17,7 +18,8 @@ const plans = [
     name: "Team",
     price: "US$129",
     period: "/month",
-    brands: "3 active brands",
+    brandCount: "3",
+    extraBrand: "US$25/mo",
     fit: "In-house teams and small studios.",
     highlight: false,
   },
@@ -25,7 +27,8 @@ const plans = [
     name: "Agency",
     price: "US$299",
     period: "/month",
-    brands: "10 active brands",
+    brandCount: "10",
+    extraBrand: "US$25/mo",
     fit: "Agencies shipping ads every week.",
     highlight: true,
   },
@@ -33,7 +36,8 @@ const plans = [
     name: "Agency Scale",
     price: "Custom",
     period: "",
-    brands: "25+ active brands",
+    brandCount: "25+",
+    extraBrand: "Custom",
     fit: "Large agencies that need more room.",
     highlight: false,
   },
@@ -66,22 +70,56 @@ const plans = [
           </p>
           <p class="tile-sub mt-4 !text-[15px] lg:min-h-[2.6em]">{plan.fit}</p>
 
-          <ul class:list={["mt-6 text-[15px]", plan.highlight ? "divide-y divide-white/10 border-y border-white/10" : "divide-y divide-[#191B19]/[0.08] border-y border-[#191B19]/[0.08]"]}>
-            <li class="py-3">{plan.brands}</li>
+          <ul class:list={["mt-6 text-[14px]", plan.highlight ? "divide-y divide-white/10 border-y border-white/10" : "divide-y divide-[#191B19]/[0.08] border-y border-[#191B19]/[0.08]"]}>
+            <li class="flex items-center justify-between gap-3 py-2.5">
+              <span class={plan.highlight ? "text-[#FBFAF7]/60" : "text-[#6B6D66]"}>Active brands</span>
+              <span class="font-medium tabular-nums">{plan.brandCount}</span>
+            </li>
+            <li class="flex items-center justify-between gap-3 py-2.5">
+              <span class={plan.highlight ? "text-[#FBFAF7]/60" : "text-[#6B6D66]"}>Seats</span>
+              <span class:list={["font-medium", plan.highlight ? "text-[#85CED1]" : "text-[#1F7A7E]"]}>Unlimited</span>
+            </li>
+            <li class="flex items-center justify-between gap-3 py-2.5">
+              <span class={plan.highlight ? "text-[#FBFAF7]/60" : "text-[#6B6D66]"}>Extra brand</span>
+              <span class="tabular-nums">{plan.extraBrand}</span>
+            </li>
           </ul>
+          <p class:list={["mt-3 text-[13px] leading-[1.4]", plan.highlight ? "text-[#FBFAF7]/60" : "text-[#6B6D66]"]}>
+            Includes all safety checks, full-size 4:5 exports &amp; MCP.
+          </p>
 
-          <a
-            href={plan.name === "Agency Scale" ? "/contact" : workspaceUrl}
-            class:list={["btn mt-8 w-full", plan.highlight ? "btn-chalk" : "btn-line"]}
-          >
-            <span class="centred-label">{plan.name === "Agency Scale" ? "Talk to us" : "Get started"}</span>
-          </a>
+          <div class="mt-auto pt-6">
+            <a
+              href={plan.name === "Agency Scale" ? "/contact" : workspaceUrl}
+              class:list={["btn w-full", plan.highlight ? "btn-chalk" : "btn-line"]}
+            >
+              <span class="centred-label">{plan.name === "Agency Scale" ? "Talk to us" : "Get started"}</span>
+            </a>
+          </div>
         </article>
       ))}
     </div>
-    <p class="mt-6 text-center text-[15px] text-[#6B6D66]">
-      Every plan: unlimited seats, ads with or without a headline, client review links, exports, and use from your AI (MCP).
-    </p>
+
+    <div class="tile mt-2.5 p-5 sm:p-6">
+      <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 lg:gap-6">
+        <div>
+          <p class="text-[22px] font-medium leading-tight tracking-[-0.03em] text-[#1F7A7E]">US$0 / seat</p>
+          <p class="mt-1 text-[14px] text-[#6B6D66]">Unlimited team &amp; client seats on every plan.</p>
+        </div>
+        <div class="border-t border-[#191B19]/[0.08] pt-3 sm:border-t-0 sm:pt-0 lg:border-l lg:pl-6">
+          <p class="text-[15px] font-medium text-[#191B19]">Built-in safety checks</p>
+          <p class="mt-1 text-[14px] text-[#6B6D66]">Product shape, real logo &amp; contrast checked before review.</p>
+        </div>
+        <div class="border-t border-[#191B19]/[0.08] pt-3 sm:border-t-0 sm:pt-0 lg:border-l lg:pl-6">
+          <p class="text-[15px] font-medium text-[#191B19]">Human sign-off</p>
+          <p class="mt-1 text-[14px] text-[#6B6D66]">Approve words, pick drafts, share one-link client review.</p>
+        </div>
+        <div class="border-t border-[#191B19]/[0.08] pt-3 sm:border-t-0 sm:pt-0 lg:border-l lg:pl-6">
+          <p class="text-[15px] font-medium text-[#191B19]">Web app + AI (MCP)</p>
+          <p class="mt-1 text-[14px] text-[#6B6D66]">Same workflow from Claude, ChatGPT, or the app.</p>
+        </div>
+      </div>
+    </div>
 
     <div class="mx-auto mt-24 max-w-[60rem]">
       {[
