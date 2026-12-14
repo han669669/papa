@@ -14,6 +14,8 @@ const domainStage = app.node.tryGetContext("domainStage") as "dev" | "prod" | un
 // The CloudFront certificate lives in us-east-1. An organisation policy blocks CloudFormation there,
 // so it was requested once by hand (docs/custom-domain.md). CDK owns its DNS validation records.
 const certificateId = app.node.tryGetContext("certificateId") as string | undefined;
+// Regional ACM certificate in ap-southeast-2 for the API Gateway custom domain (api.heypapa.pro).
+const apiCertificateId = app.node.tryGetContext("apiCertificateId") as string | undefined;
 
 const dns = new PapaDnsStack(app, "PapaDnsStack", {
   zoneName,
@@ -27,7 +29,13 @@ const dns = new PapaDnsStack(app, "PapaDnsStack", {
 
 const domain: PapaDomainProps | undefined =
   domainStage && certificateId
-    ? { hostedZone: dns.hostedZone, certificateId, apexHost: zoneName, appHost: `app.${zoneName}` }
+    ? {
+        hostedZone: dns.hostedZone,
+        certificateId,
+        apexHost: zoneName,
+        appHost: `app.${zoneName}`,
+        ...(apiCertificateId ? { apiHost: `api.${zoneName}`, apiCertificateId } : {}),
+      }
     : undefined;
 
 new PapaStack(app, "PapaDevStack", {

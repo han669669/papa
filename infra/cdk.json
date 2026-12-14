@@ -3,13 +3,15 @@
   "context": {
     "@aws-cdk/aws-lambda:recognizeLayerVersion": true,
     "@aws-cdk/core:checkSecretUsage": true,
+    "apiCertificateId": "939f67fb-7793-4daf-b443-6492fe178068",
     "certificateId": "d6dda928-07b7-4458-a27f-f000fea42c33",
     "certificateValidationRecords": {
       "_2ec6ccba17a017f34c87f7d1cd88bdae": "_f35c839815f3410490f908c3ec3d7390.wzccmgtwzk.acm-validations.aws.",
       "_ebe930586b2592a5e911b6c18298223d.app": "_0813f0e07d790edf6dd686a1ea5b147a.wzccmgtwzk.acm-validations.aws.",
-      "_d075c83f7f9be54815fb1eb321dc8fdc.www": "_ba9567788e6f5eeea59b33dd6d58f831.wzccmgtwzk.acm-validations.aws."
+      "_d075c83f7f9be54815fb1eb321dc8fdc.www": "_ba9567788e6f5eeea59b33dd6d58f831.wzccmgtwzk.acm-validations.aws.",
+      "_1507344d11dfbbdd752b4e00abe08f6c.api": "_d951a4c2af3c02cf865d74240954a608.wzccmgtwzk.acm-validations.aws."
     },
-    "domainStage": "dev",
+    "domainStage": "prod",
     "mailboxOwnershipProof": "purelymail_ownership_proof=7e3e787c3989b4f0827099515ecac02c2d5410c6a6546b189198738849f3b40fb6b2335cbed6395363fcd6fea1f1f860c8a1448175d9544f8b4edccfd899677e",
     "siteVerifications": ["google-site-verification=9m3wO5UudfO6M5xomWGKzie-w83NhP9TgLdwuihRNbQ"]
   }
