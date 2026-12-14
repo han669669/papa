@@ -64,6 +64,13 @@ PAPA_ALLOW_PROD=yes scripts/deploy-static.sh PapaProdStack
 
 Repeat `PAPA_ALLOW_PROD=yes scripts/deploy-static.sh PapaProdStack` after changing `domainStage` to `prod` so both static sites carry the `heypapa.pro` URLs.
 
+### Owner-only house plans (`org_house_plan`)
+
+Papa. supports free or custom-brand-cap workspaces (the owner's own workspaces, Agency Scale accounts, or customers paying by invoice) through `org_house_plan` (`plan` in `'solo' | 'team' | 'agency'`, optional `brand_limit` > 0). The runtime database role `papa_app` (`NOBYPASSRLS`) has `SELECT`-only access on `org_house_plan`, and no HTTP route, webhook or MCP tool can write it. Every workspace with a house plan stays isolated by `FORCE ROW LEVEL SECURITY`.
+
+- **a11-dev:** use `node scripts/house-plan.mjs --org <uuid> --plan agency --brands <N> --name "<workspace name>" --apply`.
+- **Production:** only with the owner's explicit approval, run one RDS Data API transaction against `PapaProdStack`'s `DbClusterArn` using `DbAdminSecretArn` that mirrors `services/api/src/house-plan.ts`: set `app.org_id`, lock the workspace row (`SELECT name, status FROM organisations WHERE id = $1 FOR UPDATE`), verify exact workspace name, `status = 'active'`, no active Stripe subscription in `org_billing`, and no unexpired Checkout in `org_billing_setup`, upsert `org_house_plan (org_id, plan, brand_limit)` with `ended_at = NULL`, clear `read_only_since` / retention fields on `org_billing`, and insert the matching `audit_events` row (`action = 'billing.house_plan_set'`, `target_type = 'organisation'`). To revoke a house plan, set `ended_at = now()` (keep the row so no free trial can follow) and log `billing.house_plan_removed`. Never commit personal emails or workspace IDs to the repository.
+
 ## Alarms, budget and backups
 
 - `PapaDevStack` and `PapaProdStack` hold the alarms: API server errors, function errors and throttles, dead-letter queues, and image jobs that failed, were stopped or passed their 5-minute limit. Each alarm emails the address in the Parameter Store value `/papa/alarm-email`, which CloudFormation reads at deploy time.
