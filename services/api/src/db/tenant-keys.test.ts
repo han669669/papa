@@ -93,7 +93,8 @@ it("forces tenant policies and checks the app grants from the migrations on ever
           WHERE grantee = 'papa_app' AND table_schema = 'public' AND table_name = t.relname
           ORDER BY privilege_type) AS grants
       FROM pg_class t
-      LEFT JOIN pg_policies p ON p.tablename = t.relname AND p.schemaname = 'public' AND p.cmd = 'ALL'
+      LEFT JOIN pg_policies p ON p.tablename = t.relname AND p.schemaname = 'public'
+        AND p.cmd = 'ALL' AND p.permissive = 'PERMISSIVE'
       WHERE t.relnamespace = 'public'::regnamespace AND t.relkind IN ('r', 'p')
         AND (t.relname = 'organisations' OR EXISTS (
           SELECT 1 FROM pg_attribute WHERE attrelid = t.oid AND attname = 'org_id'
@@ -103,7 +104,7 @@ it("forces tenant policies and checks the app grants from the migrations on ever
     const tables = Object.values(schema).filter((t) => "orgId" in t || t === schema.organisations);
     expect(rows.map((r) => r.name)).toEqual(tables.map((t) => getTableName(t)).sort());
     const limited: Record<string, string[]> = {
-      org_house_plan: ["SELECT"], trial_cards: ["INSERT", "SELECT"], audit_events: ["DELETE", "INSERT", "SELECT"],
+      org_house_plan: ["SELECT"], trial_cards: ["INSERT", "SELECT"], audit_events: ["INSERT", "SELECT"],
       org_billing: ["INSERT", "SELECT", "UPDATE"], org_billing_setup: ["INSERT", "SELECT", "UPDATE"],
       plan_mail: ["INSERT", "SELECT", "UPDATE"],
     };

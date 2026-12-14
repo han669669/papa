@@ -415,12 +415,6 @@ export interface AgentGrantRecord {
   revokedAt: string | null;
 }
 
-/** Activity is kept for 12 months. Migration 0015 holds the same figure. */
-export const AUDIT_KEEP_MONTHS = 12;
-/** One daily clean-up removes at most 500 entries a transaction, 40 times; the rest waits for the next day. */
-const AUDIT_PRUNE_BATCH = 500;
-const AUDIT_PRUNE_ROUNDS = 40;
-
 // One tool call can write several events through different services. Keep its verified
 // identity scoped to this request, never on the shared store or in tool arguments.
 const mcpActor = new AsyncLocalStorage<{ actorSub: string; aiAppName: string }>();
@@ -1578,9 +1572,6 @@ export interface PapaStore {
   recordResearchRequest(orgId: string, actorSub: string): Promise<void>;
   /** Record the result of a request for a fresh link. The first link belongs to export.create. */
   recordExportDownload(orgId: string, exportId: string, asked: ExportRequester, outcome: ExportOutcome): Promise<void>;
-  /** Removes Activity entries older than 12 months, in every workspace. Answers how many went. */
-  pruneAuditEvents(): Promise<number>;
-
   listVisualReferences(orgId: string, brandId?: string, productId?: string, selection?: string[]): Promise<VisualReferenceRecord[]>;
   getVisualReference(orgId: string, refId: string): Promise<VisualReferenceRecord | null>;
   createVisualReference(
@@ -3736,15 +3727,6 @@ export class MemoryPapaStore implements PapaStore {
 
   async recordExportDownload(orgId: string, exportId: string, asked: ExportRequester, outcome: ExportOutcome): Promise<void> {
     this.logAudit(orgId, "export.download", "export_request", exportId, outcome, asked);
-  }
-
-  async pruneAuditEvents(): Promise<number> {
-    const cut = new Date();
-    cut.setUTCMonth(cut.getUTCMonth() - AUDIT_KEEP_MONTHS);
-    const kept = this.audits.filter((a) => new Date(a.createdAt) >= cut);
-    const gone = this.audits.length - kept.length;
-    this.audits = kept;
-    return gone;
   }
 
   private enqueueOutbox(
@@ -7657,28 +7639,6 @@ export class PgPapaStore implements PapaStore {
     await withTenantTx(this.db, orgId, async (tx) => {
       await insertAudit(tx, { orgId, action: "export.download", targetType: "export_request", targetId: exportId, outcome, metadata: asked });
     });
-  }
-
-  async pruneAuditEvents(): Promise<number> {
-    // No workspace is set. Inside this transaction only, the retention policies (migration 0015) show this
-    // role the entries of every workspace that are older than 12 months, and nothing newer.
-    // It removes a limited number per transaction, so one answer from the database stays small.
-    let total = 0;
-    for (let round = 0; round < AUDIT_PRUNE_ROUNDS; round += 1) {
-      const gone = await this.db.transaction(async (tx) => {
-        await tx.execute(sql`SELECT set_config('app.audit_retention', 'on', true)`);
-        const rows = await tx
-          .delete(auditEvents)
-          .where(
-            sql`${auditEvents.id} IN (SELECT id FROM audit_events WHERE created_at < now() - make_interval(months => ${AUDIT_KEEP_MONTHS}::int) LIMIT ${AUDIT_PRUNE_BATCH}::int)`,
-          )
-          .returning({ id: auditEvents.id });
-        return rows.length;
-      });
-      total += gone;
-      if (gone < AUDIT_PRUNE_BATCH) break;
-    }
-    return total;
   }
 
   async listVisualReferences(orgId: string, brandId?: string, productId?: string, selection?: string[]): Promise<VisualReferenceRecord[]> {

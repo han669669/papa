@@ -145,8 +145,8 @@ export class PapaStack extends Stack {
     let dbClusterArn: string;
     let dbSecretArn: string;
     let grantDataApi: (grantee: iam.IGrantable) => void;
-    // a11-dev only: the express cluster's address and resource id, for the migration runner's IAM sign-in.
-    let devDb: { endpoint: string; resourceId: string } | undefined;
+    let iamDb: { endpoint: string; resourceId: string };
+    let prodDb: rds.DatabaseCluster | undefined;
 
     if (!isProd) {
       // CloudFormation's AWS::RDS::DBCluster handler returns RDS 500 with WithExpressConfiguration in ap-southeast-2,
@@ -241,7 +241,7 @@ export class PapaStack extends Stack {
         ]),
       });
       clusterLookup.node.addDependency(expressCluster);
-      devDb = {
+      iamDb = {
         endpoint: clusterLookup.getResponseField("DBClusters.0.Endpoint"),
         resourceId: clusterLookup.getResponseField("DBClusters.0.DbClusterResourceId"),
       };
@@ -301,6 +301,7 @@ export class PapaStack extends Stack {
         defaultDatabaseName: "papa",
         credentials: rds.Credentials.fromGeneratedSecret("papa_admin"),
         enableDataApi: true,
+        iamAuthentication: true,
         storageEncrypted: true,
         storageEncryptionKey: dataKey,
         serverlessV2MinCapacity: 0,
@@ -315,6 +316,8 @@ export class PapaStack extends Stack {
         removalPolicy,
       });
 
+      prodDb = dbCluster;
+      iamDb = { endpoint: dbCluster.clusterEndpoint.hostname, resourceId: dbCluster.clusterResourceIdentifier };
       dbClusterArn = dbCluster.clusterArn;
       dbSecretArn = dbCluster.secret!.secretArn;
       grantDataApi = (grantee: iam.IGrantable) => {
@@ -992,9 +995,8 @@ function handler(event) {
     // 11. What follows a step of the sign-in service (services/api/src/sign-in-events.ts): a new password forgets
     // the devices a person proved from their inbox, and a sign-in is written to Activity. The sign-in service
     // gives each step 5 seconds, and the database may be asleep, so that call only queues the person. The queue
-    // then calls the same function, which does the work, with retries. A daily schedule calls it to remove
-    // Activity entries older than 12 months. The names say PasswordReset because that came first; a new name
-    // would replace the queue and the function for no gain.
+    // then calls the same function, which does the work, with retries. Keep its existing PasswordReset name
+    // so the queue and the function stay in place.
     const passwordResetDlq = new sqs.Queue(this, "PasswordResetDlq", {
       encryption: sqs.QueueEncryption.KMS,
       encryptionMasterKey: dataKey,
@@ -1039,9 +1041,55 @@ function handler(event) {
     passwordResetFunction.addEventSource(new lambdaEvents.SqsEventSource(passwordResetQueue, { batchSize: 1 }));
     userPool.addTrigger(cognito.UserPoolOperation.POST_CONFIRMATION, passwordResetFunction);
     userPool.addTrigger(cognito.UserPoolOperation.POST_AUTHENTICATION, passwordResetFunction);
+
+    const grantDbConnect = (fn: lambda.Function, user: string) => {
+      fn.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ["rds-db:connect"],
+          resources: [
+            this.formatArn({
+              service: "rds-db",
+              resource: "dbuser",
+              resourceName: `${iamDb.resourceId}/${user}`,
+              arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+            }),
+          ],
+        }),
+      );
+    };
+
+    // The schedule gets its own IAM login and no Data API secret. Use the existing alarm
+    // topic for failed asynchronous invocations after Lambda has exhausted its retries.
+    const alarmTopic = new sns.Topic(this, "AlarmTopic", { enforceSSL: true });
+    const activityRetentionFunction = new lambdaNode.NodejsFunction(this, "ActivityRetentionFunction", {
+      entry: path.join(REPO_ROOT, "services/api/src/activity-retention.ts"),
+      depsLockFilePath: path.join(REPO_ROOT, "package-lock.json"),
+      runtime: lambda.Runtime.NODEJS_26_X,
+      architecture: lambda.Architecture.ARM_64,
+      memorySize: 256,
+      timeout: Duration.minutes(3),
+      logGroup: new logs.LogGroup(this, "ActivityRetentionLogs", { retention: logRetention, removalPolicy }),
+      deadLetterTopic: alarmTopic,
+      vpc: prodDb?.vpc,
+      environment: {
+        DB_HOST: iamDb.endpoint,
+        DB_NAME: "papa",
+        NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
+      },
+      bundling: {
+        format: lambdaNode.OutputFormat.ESM,
+        target: "node22",
+        mainFields: ["module", "main"],
+        sourceMap: true,
+        externalModules: ["pg-native"],
+        banner: "import { createRequire } from 'module'; const require = createRequire(import.meta.url);",
+      },
+    });
+    grantDbConnect(activityRetentionFunction, "papa_audit_prune");
+    prodDb?.connections.allowDefaultPortFrom(activityRetentionFunction);
     new events.Rule(this, "ActivityRetentionSchedule", {
       schedule: events.Schedule.rate(Duration.days(1)),
-      targets: [new eventTargets.LambdaFunction(passwordResetFunction, { event: events.RuleTargetInput.fromObject({ prune: true }) })],
+      targets: [new eventTargets.LambdaFunction(activityRetentionFunction, { event: events.RuleTargetInput.fromObject({ prune: true }) })],
     });
     // A deleted workspace is kept 30 days. The API function holds the rights to its files, so it removes it.
     new events.Rule(this, "ClosedWorkspaceRemovalSchedule", {
@@ -1112,7 +1160,7 @@ function handler(event) {
     // services/api/src/db/migrations once. The trigger runs it whenever its bundle changes (a new file changes it),
     // before the functions that read the database are updated. A failed migration fails the deploy, which rolls back.
     // Production stays manual, with the owner's approval.
-    if (devDb) {
+    if (!isProd) {
       const migrationsDir = path.join(REPO_ROOT, "services/api/src/db/migrations");
       const migrateFunction = new lambdaNode.NodejsFunction(this, "MigrateFunction", {
         entry: path.join(REPO_ROOT, "services/api/src/migrate.ts"),
@@ -1123,7 +1171,7 @@ function handler(event) {
         timeout: Duration.minutes(3),
         logGroup: new logs.LogGroup(this, "MigrateLogGroup", { retention: logRetention, removalPolicy }),
         environment: {
-          DB_HOST: devDb.endpoint,
+          DB_HOST: iamDb.endpoint,
           DB_NAME: "papa",
           DB_OWNER_USER: "postgres",
           // Node on Lambda trusts the Amazon RDS certificates only from this bundle.
@@ -1144,19 +1192,7 @@ function handler(event) {
           },
         },
       });
-      migrateFunction.addToRolePolicy(
-        new iam.PolicyStatement({
-          actions: ["rds-db:connect"],
-          resources: [
-            this.formatArn({
-              service: "rds-db",
-              resource: "dbuser",
-              resourceName: `${devDb.resourceId}/postgres`,
-              arnFormat: ArnFormat.COLON_RESOURCE_NAME,
-            }),
-          ],
-        }),
-      );
+      grantDbConnect(migrateFunction, "postgres");
       // The free "house" plan (scripts/house-plan.mjs). Only the owner of the database may write that table, and
       // the owner signs in with IAM only, from inside AWS. The script calls this function, so it runs from any
       // computer with AWS access to the stack. No other function, route or schedule may invoke it.
@@ -1170,7 +1206,7 @@ function handler(event) {
         timeout: Duration.minutes(3),
         logGroup: new logs.LogGroup(this, "HousePlanLogGroup", { retention: logRetention, removalPolicy }),
         environment: {
-          DB_HOST: devDb.endpoint,
+          DB_HOST: iamDb.endpoint,
           DB_NAME: "papa",
           DB_OWNER_USER: "postgres",
           NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
@@ -1184,24 +1220,12 @@ function handler(event) {
           banner: "import { createRequire } from 'module'; const require = createRequire(import.meta.url);",
         },
       });
-      housePlanFunction.addToRolePolicy(
-        new iam.PolicyStatement({
-          actions: ["rds-db:connect"],
-          resources: [
-            this.formatArn({
-              service: "rds-db",
-              resource: "dbuser",
-              resourceName: `${devDb.resourceId}/postgres`,
-              arnFormat: ArnFormat.COLON_RESOURCE_NAME,
-            }),
-          ],
-        }),
-      );
+      grantDbConnect(housePlanFunction, "postgres");
       new CfnOutput(this, "HousePlanFunctionName", { value: housePlanFunction.functionName });
       new triggers.Trigger(this, "MigrateTrigger", {
         handler: migrateFunction,
         executeOnHandlerChange: true,
-        executeBefore: [apiFunction, renderWorker, searchIndexer, passwordResetFunction, housePlanFunction],
+        executeBefore: [apiFunction, renderWorker, searchIndexer, passwordResetFunction, housePlanFunction, activityRetentionFunction],
         timeout: Duration.minutes(3),
       });
     }
@@ -1213,7 +1237,6 @@ function handler(event) {
 
     // Alarms. Each one emails the operator through one encrypted topic. CloudFormation reads the
     // address from Parameter Store at deploy time, so it is never in this public repository or in a build log.
-    const alarmTopic = new sns.Topic(this, "AlarmTopic", { enforceSSL: true });
     // enforceSSL replaces the default topic policy, so CloudWatch needs its own permission to publish.
     alarmTopic.addToResourcePolicy(
       new iam.PolicyStatement({
@@ -1401,6 +1424,7 @@ function handler(event) {
     new CfnOutput(this, "MediaBucketName", { value: mediaBucket.bucketName });
     new CfnOutput(this, "ApiFunctionName", { value: apiFunction.functionName });
     new CfnOutput(this, "PixelFunctionName", { value: pixelFunction.functionName });
+    new CfnOutput(this, "ActivityRetentionFunctionName", { value: activityRetentionFunction.functionName });
     new CfnOutput(this, "PasswordResetFunctionName", { value: passwordResetFunction.functionName });
     new CfnOutput(this, "RenderQueueUrl", { value: renderQueue.queueUrl });
   }
