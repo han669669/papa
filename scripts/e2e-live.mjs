@@ -786,9 +786,9 @@ try {
   });
 
   await step("activity: a sign-in is on record, and the daily clean-up removes only entries older than 12 months", async () => {
-    const fn = outputs.PasswordResetFunctionName;
+    const signInFn = outputs.PasswordResetFunctionName;
     const wired = aws("cognito-idp", "describe-user-pool", "--user-pool-id", POOL).UserPool.LambdaConfig?.PostAuthentication ?? "";
-    expect(fn && wired.endsWith(`:function:${fn}`), "the sign-in service does not call the function after a sign-in");
+    expect(signInFn && wired.endsWith(`:function:${signInFn}`), "the sign-in service does not call the function after a sign-in");
     // The sign-in is written from a queue, so allow it a moment.
     let signIns = [];
     for (let i = 0; i < 30 && signIns.length === 0; i += 1) {
@@ -801,7 +801,11 @@ try {
     expect(signIns.every((e) => e.metadata?.actorSub === jwtClaims(webToken).sub), "a sign-in in Activity names another person");
 
     // The clean-up runs by itself once a day: an enabled schedule calls the function.
-    const fnArn = aws("lambda", "get-function-configuration", "--function-name", fn).FunctionArn;
+    const fn = outputs.ActivityRetentionFunctionName;
+    expect(fn && fn !== signInFn, "Activity clean-up needs its own function");
+    const config = aws("lambda", "get-function-configuration", "--function-name", fn);
+    expect(config.Environment?.Variables?.DB_HOST && !config.Environment.Variables.DB_SECRET_ARN, "Activity clean-up needs IAM sign-in");
+    const fnArn = config.FunctionArn;
     const rules = aws("events", "list-rule-names-by-target", "--target-arn", fnArn).RuleNames ?? [];
     const daily = rules.map((name) => aws("events", "describe-rule", "--name", name)).filter((rule) => rule.State === "ENABLED" && rule.ScheduleExpression === "rate(1 day)");
     expect(daily.length === 1, `the daily clean-up schedule is not there: ${rules.length} rule(s) call the function`);

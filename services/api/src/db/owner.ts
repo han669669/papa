@@ -1,5 +1,4 @@
-// Signs in to the a11-dev database as its owner. The express cluster takes IAM sign-in only, so the owner cannot
-// use the Data API (docs/deploy.md). Only a function whose role may "connect" as the owner can do this.
+// Aurora checks rds-db:connect for the cluster resource ID and the exact database user.
 import { Sha256 } from "@aws-crypto/sha256-js";
 import { defaultProvider } from "@aws-sdk/credential-provider-node";
 import { SignatureV4 } from "@smithy/signature-v4";
@@ -29,9 +28,13 @@ async function iamToken(host: string, port: number, user: string, region: string
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A connection as the owner, from DB_HOST, DB_OWNER_USER and DB_NAME. The caller ends it. */
-export async function connectAsOwner(): Promise<pg.Client> {
+export function connectAsOwner(): Promise<pg.Client> {
+  return connectWithIam(process.env.DB_OWNER_USER ?? "postgres");
+}
+
+/** Use a short-lived token for the caller's database role. The caller ends the connection. */
+export async function connectWithIam(user: string): Promise<pg.Client> {
   const host = process.env.DB_HOST;
-  const user = process.env.DB_OWNER_USER ?? "postgres";
   const region = process.env.AWS_REGION ?? "ap-southeast-2";
   if (!host) throw new Error("DB_HOST is not set.");
   // The cluster pauses when idle. The first sign-in can fail while it resumes, so try five times: about a minute

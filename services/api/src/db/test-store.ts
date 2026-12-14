@@ -11,6 +11,8 @@ export async function withStore(test: (store: PgPapaStore, pg: PGlite) => Promis
     const db = new URL("./", import.meta.url);
     const read = (file: string) => readFileSync(new URL(file, db), "utf8");
     await pg.exec("CREATE ROLE papa_app");
+    // Aurora supplies the IAM login group. PGlite only needs the group itself.
+    await pg.exec("CREATE ROLE rds_iam");
     await pg.exec(read("rls-init.sql"));
     for (const file of readdirSync(new URL("migrations/", db)).sort()) {
       if (file.endsWith(".sql")) await pg.exec(read("migrations/" + file));

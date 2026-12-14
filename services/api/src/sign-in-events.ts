@@ -4,7 +4,7 @@ import { createAwsKmsVault } from "./security/kms-vault.js";
 import { PgPapaStore, type PapaStore } from "./store/repository.js";
 
 /**
- * What follows a step of the sign-in service, and the daily clean-up of Activity. One function, three callers.
+ * What follows a step of the sign-in service. One function, two callers.
  *
  * 1. The sign-in service calls it right after "Forgot your password?" ends well (its post-confirmation step)
  *    and right after a sign-in (its post-authentication step). It has 5 seconds, and the database may be
@@ -12,7 +12,6 @@ import { PgPapaStore, type PapaStore } from "./store/repository.js";
  * 2. The queue calls it again. That call forgets the person's remembered devices after a new password, or
  *    writes "Signed in" to Activity. A call that fails goes back on the queue; one that fails every time
  *    lands in the dead-letter queue, which raises an alarm.
- * 3. A daily schedule calls it with `{ prune: true }` to remove Activity entries older than 12 months.
  *
  * A sign-in that cannot be queued is still a sign-in: the fault is logged under SIGN_IN_NOT_QUEUED, which
  * raises an alarm, and the person gets in. A new password that cannot be queued fails loudly, as before.
@@ -35,25 +34,14 @@ export interface QueueEvent {
   Records: Array<{ body?: string }>;
 }
 
-export interface ScheduleEvent {
-  prune: true;
-}
-
 export interface SignInEventDeps {
   enqueue(userSub: string, kind: QueuedKind): Promise<void>;
-  store: Pick<PapaStore, "clearTrustedDevices" | "recordSignIn" | "pruneAuditEvents">;
+  store: Pick<PapaStore, "clearTrustedDevices" | "recordSignIn">;
   warn?: (line: string) => void;
-  note?: (line: string) => void;
 }
 
 export function createSignInEventHandler(deps: SignInEventDeps) {
-  return async <E extends SignInServiceEvent | QueueEvent | ScheduleEvent>(event: E): Promise<E> => {
-    if ("prune" in event && event.prune === true) {
-      const removed = await deps.store.pruneAuditEvents();
-      (deps.note ?? console.log)(`activity_pruned ${removed}`);
-      return event;
-    }
-
+  return async <E extends SignInServiceEvent | QueueEvent>(event: E): Promise<E> => {
     if ("Records" in event && Array.isArray(event.Records)) {
       for (const record of event.Records) {
         const body = JSON.parse(record.body ?? "{}") as { userSub?: unknown; kind?: unknown };
@@ -82,7 +70,7 @@ export function createSignInEventHandler(deps: SignInEventDeps) {
 
 let live: ReturnType<typeof createSignInEventHandler> | undefined;
 
-export async function handler<E extends SignInServiceEvent | QueueEvent | ScheduleEvent>(event: E): Promise<E> {
+export async function handler<E extends SignInServiceEvent | QueueEvent>(event: E): Promise<E> {
   try {
     return await run(event);
   } catch (err) {
@@ -93,7 +81,7 @@ export async function handler<E extends SignInServiceEvent | QueueEvent | Schedu
   }
 }
 
-async function run<E extends SignInServiceEvent | QueueEvent | ScheduleEvent>(event: E): Promise<E> {
+async function run<E extends SignInServiceEvent | QueueEvent>(event: E): Promise<E> {
   if (!live) {
     const region = process.env.AWS_REGION ?? "ap-southeast-2";
     const dbClusterArn = process.env.DB_CLUSTER_ARN;

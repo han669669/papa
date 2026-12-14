@@ -26,7 +26,7 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 ## Hand-over
 
 1. Try `visual_reference_import` (PR #187) for real. Use a fresh MCP session in Han's dev workspace. Import The Ordinary packshot and logo. Verify both before closing the setup part of Next 2.
-2. Run the live test after each dev deploy. See Current system facts for keys and limits. PR #205 merged as `c2116c2` and deployed to a11-dev. The live test is running.
+2. Run the live test after each dev deploy. See Current system facts for keys and limits. PR #206 merged as `78ef376` and deployed to a11-dev. The live test is running.
 3. Run The Ordinary Niacinamide 10% + Zinc 1% under the full method. Save the front label with `product_update`. Research buyers, generate 24 ideas and use a fresh critic. Show the label lines with the copy. Correct misreads and wait for Han's approval before rendering. Check every word at full size and 4x before his Studio review.
 4. Pause for his verdict. Then run Twinings English Breakfast (80 tea bags). Check the flat box face as well as the print.
 5. Check all remaining claims, especially Partly and Not checked, and the full journey including client review. Use all five widths and three engines in `AGENTS.md` section 3. Han sets the order of fixes.
@@ -40,8 +40,8 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 | Work | On a11-dev | Still to prove or do |
 |---|---|---|
 | Export uploads (Next 4) | PR #197, 14-12-2026, 75 of 76 with images on a11-dev. All 11 image and export checks passed. Activity records one result for the upload and first link together. Only completed exports appear in history. A failed request for a fresh link leaves the file available. | Compare the person and app on web and MCP requests. |
-| Tenant foreign keys (Next 9a) | In work on `feat/tenant-composite-fks`. | After migration 0042, check all 16 keys on dev, run the live test and check permanent removal. |
-| Signed-in client reviewers (Next 7d) | PR #205 deployed. Live test running. | On dev, invite as Owner and Admin. Check zero brands, then one. Check Review, Account and workspace switching. Approve and request changes. Check Activity, team email, MCP reads and plan locks. |
+| Activity clean-up (Next 9b) | PR #207 in review, not live. | After migration 0043, verify the daily schedule and IAM sign-in on dev. Check the 13-month entry goes and the 11-month entry stays. |
+| Tenant foreign keys (Next 9a) | PR #206 deployed. Live test running. | Check all 16 keys on dev and check permanent removal. |
 | Brand checks (Next 3) | PR #199 deployed to a11-dev. | Check both brand settings in the app and MCP and inspect a draft without a logo (promise ledger rows 16 and 17). |
 | Stripe billing, plans and brand limits | Steps 1 to 10 live. Checkout and plans (#124 to #131), access and limits (#133 to #142, #190), retention and mail (#144 to #156), sign-up and house plan (#188, #189, #191). | PR #197's only failure was a transient `dispute_opened` email check (1 owed, 0 sent). It passed on PR #198. Live Stripe and opening paid plans need separate approval. See the launch map. |
 | Engine port | Both engines use Nano Banana 3. Steps 1 to 6 (#173, #176 to #180, #182), prompt and failure fixes (#184, #185). Contract in `docs/plans/2026-12-05-engine-port.md` section 8. | One real draft passed on 13-12-2026. Its label read correctly by eye. Shape and saved-label checks were unavailable. Prove OCR, brand font and the full method on both products. |
@@ -53,7 +53,7 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 2. **Start from a product link.** Verify setup per Hand-over 1. Then build a separate MCP tool for a short-lived, single-use link. Today AI can only check `byok_status`. The customer signs in on Papa., confirms by email for a risky act and adds fal.ai and Parallel there. Return only "key saved". Refuse keys in chat, tell the person to replace them and keep keys out of tool inputs and replies.
 8. Narrow CDK bootstrap and deploy permissions before production exists.
-9. Review the whole codebase for security and quality. For 9b, isolate lost-phone recovery so the API loses `AdminSetUserMFAPreference`. For 9c, review the Activity clean-up sign-in.
+9. Review the whole codebase for security and quality. For 9c, isolate lost-phone recovery so the API loses `AdminSetUserMFAPreference`.
 
 **After launch** (09-12-2026). Read merged site changes first. Get Han's approval before publishing site or public copy.
 
@@ -82,6 +82,7 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 ## Done and live on a11-dev
 
+- Signed-in client reviewers (Next 7d). PR #205, 65 of 65 without images, 14-12-2026. AgentMail delivered 14 real emails with 0 database fallbacks. On dev, still invite as Owner and Admin. Check zero brands, then one. Check Review, Account and workspace switching. Approve and request changes. Check Activity, team email, MCP reads and plan locks.
 - Selected brands for Members (Next 7c). PR #204, 65 of 65 without images, 14-12-2026. AgentMail delivered 14 real emails with 0 database fallbacks. On dev, still choose one brand, then none. Check the app, MCP, search, direct links, Activity and client review emails. Promote the Member and check all brands return.
 - Ownership transfer (Next 7b). PR #203, 65 of 65 without images, 14-12-2026. AgentMail delivered 14 real emails with 0 database fallbacks. In People, an Owner chooses another active Member, Admin or Owner in the same open workspace. A fresh six-digit code goes to the Owner's verified inbox. Type TRANSFER to confirm. Papa. gives the colleague ownership and makes the sender an Admin in one transaction with Activity. Ordinary role changes exclude Owner. On dev, check the code works once for that colleague only. Check both roles after reload, the Activity entry and both email notices. A failed notice must leave the transfer in place. Check that the former Owner can leave and that Account still protects a sole Owner elsewhere.
 - Workspace switching (Next 7a). PR #202, 65 of 65 without images, 14-12-2026. AgentMail delivered 14 real emails with 0 database fallbacks. On dev, switch between two workspaces in the app and through MCP. Check that a Member can continue with existing access and approve only where they are an Owner or Admin. Verify that a missing choice stops a write. Revoke one grant and check discovery and access again.
@@ -136,7 +137,7 @@ Buying media, publishing to ad accounts, invented claims, generic image generati
 - Use AgentMail only for dev tests. Send its key only to `api.agentmail.to`. Set `PAPA_AGENTMAIL_INBOX` for multiple inboxes. Read only expected recipients, senders, fixed code sentences or Papa. links. Check real invite, step-up, recovery, reset and billing mail. Database fallback codes prove less than real delivery.
 - Before visible pushes test 320, 390, 768, 1024 and 1440px in Chromium, WebKit and Firefox. Measure screenshots at 4x. `scripts/e2e-engines.mjs` also checks onboarding, Settings, demo and five site pages for overflow, images and page errors. `PAPA_E2E_ENGINES=yes` makes missing engines fail. Hosted sign-in can crash Linux WebKit, so this step skips `/sign-in`.
 
-### Tenant key audit (9a, migration 0042 in work)
+### Tenant key audit (9a, migration 0042)
 
 The migration chain through 0041 has 24 tables with `org_id`. All enable and force row security. The 23 workspace tables use `app.org_id`. The global `trial_cards` register uses only the Stripe webhook policy and survives workspace removal. The workspace root is `organisations.id`.
 
@@ -155,7 +156,7 @@ Each link below starts with `org_id` on both sides after 0042. The parent column
 - The other workspace tables are `org_memberships`, `org_invites`, `brands`, `provider_credentials`, `agent_grants`, `audit_events`, `jobs`, `search_outbox`, `deleted_items`, `org_billing`, `org_billing_setup`, `org_house_plan` and `plan_mail`.
 - Deleting a product clears only `product_id` on facts and visual references. Deleting a brief clears only `batch_id` on exports. These rules need PostgreSQL 15 or later. The SQL names the column because Drizzle cannot. A brief blocks deletion of its campaign. All other links in the table cascade.
 - Migration 0042 supplies the early grants previously made outside the scripts. It keeps membership, workspace and share discovery read-only and treats an empty workspace setting as unset on visual references and the search outbox. PGlite checks the policies and `papa_app` grants from SQL alone.
-- Separate policies allow invite lookup and scheduled reads for removal, plan checks and mail. Activity retention can also delete events older than 12 months. Its database sign-in is tracked under 9c.
+- Separate policies allow invite lookup and scheduled reads for removal, plan checks and mail. Migration 0043 (9b, in work) gives `papa_audit_prune` access to the IDs and dates of Activity entries older than 12 months and permission to delete only those entries. It removes direct deletion from `papa_app`. Permanent workspace removal still clears Activity by cascade.
 
 ### Sign-up, roles and recovery
 
