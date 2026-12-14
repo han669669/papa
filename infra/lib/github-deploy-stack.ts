@@ -32,6 +32,7 @@ const COMMON_CFN_EXEC_ACTIONS = [
   "rds:*",
   "route53:ChangeResourceRecordSets",
   "route53:ChangeTagsForResource",
+  "route53:CreateHostedZone",
   "route53:GetChange",
   "route53:GetHostedZone",
   "route53:ListHostedZones",
