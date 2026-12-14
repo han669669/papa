@@ -28,9 +28,4 @@
 
 - **`a11-dev`:** Never run `cdk deploy` locally against `a11-dev`. Merge the change to `main` and let the `Deploy a11-dev` workflow deploy `PapaDnsStack`, `PapaDevStack`, and both static sites (see `AGENTS.md` section 3).
 - **Moving the domain to production (owner approval required):** Change `domainStage` in `infra/cdk.json` to `prod`, merge to `main` so `Deploy a11-dev` releases the dev aliases and writes any new ACM validation CNAMEs in `PapaDnsStack`, then deploy `PapaProdStack` manually per `docs/deploy.md`.
-- **Switching Cognito from the prefix domain to `auth.heypapa.pro` (one-time pre-deploy step):** Cognito allows only one domain per User Pool, and CloudFormation creates the replacement domain before deleting the old one. Wait for the `auth.heypapa.pro` ACM certificate in `us-east-1` to reach `ISSUED` after `PapaDnsStack` deploys, delete the old prefix domain once via AWS CLI, then run `cdk deploy PapaProdStack` and `scripts/deploy-static.sh PapaProdStack` so the web app builds with `VITE_PAPA_COGNITO_DOMAIN=https://auth.heypapa.pro`:
-
-  ```bash
-  aws cognito-idp delete-user-pool-domain --region ap-southeast-2 \
-    --user-pool-id <ProdUserPoolId> --domain papa-prod-a11studio
-  ```
+- **Switching Cognito from the prefix domain to `auth.heypapa.pro`:** Cognito allows one prefix domain and one custom domain on the same User Pool at the same time, so CloudFormation creates `auth.heypapa.pro` while `papa-prod-a11studio` stays live and removes the prefix during cleanup (preserving rollback safety). Wait for the `auth.heypapa.pro` ACM certificate in `us-east-1` to reach `ISSUED` after `PapaDnsStack` deploys, run `cdk deploy PapaProdStack`, then run `PAPA_ALLOW_PROD=yes scripts/deploy-static.sh PapaProdStack` so the web app builds with `VITE_PAPA_COGNITO_DOMAIN=https://auth.heypapa.pro`.
