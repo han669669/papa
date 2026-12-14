@@ -138,8 +138,8 @@ async function setup(options: { off?: boolean; plan?: string; extraBrands?: numb
   await have(subscription(org.id, options.over, options.plan, options.extraBrands));
   const preview = (target: Partial<Target>, who: string | null = "owner") => call("billing/change/preview", who, target);
   const shown = async (target: Target) => (await (await preview(target)).json()) as Seen & { at: string; endsTrial: boolean };
-  const change = (target: Target, seen: Seen, who: string | null = "owner") =>
-    call("billing/change", who, { ...target, when: seen.when, amount: seen.amount, prorationDate: seen.prorationDate });
+  const change = (target: Target, seen: Seen & { at?: string }, who: string | null = "owner") =>
+    call("billing/change", who, { ...target, when: seen.when, amount: seen.amount, prorationDate: seen.prorationDate, ...(seen.at ? { at: seen.at } : {}) });
   const kept = async () => (await store.getOrgBilling(org.id))!;
   const join = async (sub: string, role: "admin" | "member") => {
     const invite = await store.createInvite(org.id, "owner", { email: `${sub}@example.test`, role });
@@ -309,6 +309,27 @@ describe("a change of plan", () => {
     expect(res.status).toBe(402);
     expect(await errorOf(res)).toBe("payment_failed");
     expect((await t.kept()).plan).toBe("solo");
+  });
+
+  it("refuses a downgrade when the renewal date rolled forward after preview", async () => {
+    const t = await setup({ plan: "team" });
+    await t.proveDevice();
+    const solo: Target = { plan: "solo", extraBrands: 0 };
+    const seen = await t.shown(solo);
+    expect(seen.when).toBe("period_end");
+    t.subs.set(
+      "sub_1",
+      subscription(
+        t.org.id,
+        {
+          items: { data: [{ quantity: 1, current_period_end: PERIOD_END + 30 * 86_400, price: { lookup_key: "papa_team_monthly_usd" } }] },
+        },
+        "team",
+      ),
+    );
+    const res = await t.call("billing/change", "owner", { ...solo, when: seen.when, amount: seen.amount, prorationDate: seen.prorationDate, at: seen.at });
+    expect(res.status).toBe(409);
+    expect(await errorOf(res)).toBe("amount_changed");
   });
 
   it("more in the free trial ends the trial and charges the full month", async () => {

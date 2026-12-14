@@ -6999,12 +6999,12 @@ export class PgPapaStore implements PapaStore {
       const owed = mails?.(row ? billingRecord(row) : null, billing) ?? [];
       if (owed.length) await tx.insert(planMail).values(owed.map((m) => ({ orgId, kind: m.kind, key: m.key, facts: m.facts }))).onConflictDoNothing();
       await tx.insert(orgBilling).values({ orgId, ...values }).onConflictDoUpdate({ target: orgBilling.orgId, set: values });
-      // A plan that is on again ends the 90 days of a read-only workspace: they start from the top if it ends later.
+      // A plan that is on again ends the 90 days of a read-only workspace and clears the completed Checkout
+      // session. A late event for an ended subscription must never clear a newer open Checkout session.
       if (!planHasEnded(billing, null)) {
         await tx.update(orgBilling).set({ readOnlySince: null, readOnlySubscriptionId: null, readOnlyFirstMailAt: null, readOnlyLastMailAt: null }).where(eq(orgBilling.orgId, orgId));
+        await tx.update(orgBillingSetup).set({ checkoutSessionId: null, checkoutExpiresAt: null, updatedAt: new Date() }).where(eq(orgBillingSetup.orgId, orgId));
       }
-      // The Checkout did its work: Stripe's message about its plan is here. A later purchase starts fresh.
-      await tx.update(orgBillingSetup).set({ checkoutSessionId: null, checkoutExpiresAt: null, updatedAt: new Date() }).where(eq(orgBillingSetup.orgId, orgId));
       return "saved";
     });
   }

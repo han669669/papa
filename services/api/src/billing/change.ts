@@ -120,7 +120,7 @@ export async function changePlan(
   deps: { store: Pick<PapaStore, "withOrgBillingLock">; stripe: StripePlanChange; now?: () => number },
   orgId: string,
   target: Target,
-  shown: { when: When; amount: number; prorationDate: number },
+  shown: { when: When; amount: number; prorationDate: number; at?: string },
 ): Promise<ChangeAnswer> {
   const nowSeconds = Math.floor((deps.now?.() ?? Date.now()) / 1000);
   // A minute of grace for a clock that differs.
@@ -152,8 +152,11 @@ export async function changePlan(
       }
       const { subscription, when, endTrial } = judged;
       subscriptionId = subscription.id;
-      // Not the change the Owner saw: it would start at another time.
+      // Not the change the Owner saw: it would start at another time or renewal date.
       if (when !== shown.when) return { answer: { ok: false, error: "amount_changed" } };
+      if (when === "period_end" && shown.at !== judged.now.currentPeriodEnd) {
+        return { answer: { ok: false, error: "amount_changed" } };
+      }
       const { amount } = await deps.stripe.preview({ subscription, target, when, prorationDate, endTrial });
       if (amount !== shown.amount) return { answer: { ok: false, error: "amount_changed" } };
       // The same press again is the same change to Stripe, never a second charge.

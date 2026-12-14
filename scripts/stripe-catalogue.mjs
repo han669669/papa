@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Makes Papa.'s Stripe products and prices. It creates what is missing and never deletes.
 // Run:
-//   STRIPE_SECRET_KEY=... node scripts/stripe-catalogue.mjs            (dry run: prints the difference)
-//   STRIPE_SECRET_KEY=... node scripts/stripe-catalogue.mjs --apply    (makes the changes)
-// Sandbox only. Every live key is refused; the go-live pull request adds the live run, with the owner's written yes.
+//   STRIPE_SECRET_KEY=... node scripts/stripe-catalogue.mjs               (sandbox dry run)
+//   STRIPE_SECRET_KEY=... node scripts/stripe-catalogue.mjs --apply       (sandbox apply)
+//   STRIPE_SECRET_KEY=... node scripts/stripe-catalogue.mjs --live        (live dry run; restricted rk_live_ key only)
+//   STRIPE_SECRET_KEY=... node scripts/stripe-catalogue.mjs --live --apply (live apply; requires owner approval)
 /* global fetch, URLSearchParams */
 import { pathToFileURL } from "node:url";
 
@@ -20,11 +21,17 @@ export const CATALOGUE = [
   { key: "extra_brand", name: "Extra brand", amount: 2500, lookupKey: "papa_extra_brand_monthly_usd" },
 ];
 
-export function keyMode(key) {
-  const match = /^(?:sk|rk)_(test|live)_/.exec(key ?? "");
+export function keyMode(key, { live = false } = {}) {
+  const match = /^(sk|rk)_(test|live)_/.exec(key ?? "");
   if (!match) return { ok: false, reason: "STRIPE_SECRET_KEY is not set, or is not a Stripe secret key." };
-  if (match[1] === "live") return { ok: false, reason: "This is a live key. This script runs in the sandbox only." };
-  return { ok: true };
+  const [, prefix, env] = match;
+  if (live) {
+    if (env !== "live") return { ok: false, reason: "--live requires a live key (rk_live_...)." };
+    if (prefix !== "rk") return { ok: false, reason: "--live requires a restricted key (rk_live_...), not a full sk_live_ key." };
+    return { ok: true, mode: "live" };
+  }
+  if (env === "live") return { ok: false, reason: "This is a live key. Pass --live explicitly with a restricted rk_live_ key." };
+  return { ok: true, mode: "sandbox" };
 }
 
 function priceFaults(item, price, productId) {
@@ -138,18 +145,20 @@ async function apply(key, actions) {
 
 async function main() {
   const args = new Set(process.argv.slice(2));
-  const unknown = [...args].filter((arg) => arg !== "--apply");
+  const allowed = new Set(["--apply", "--live"]);
+  const unknown = [...args].filter((arg) => !allowed.has(arg));
   if (unknown.length) {
-    console.error(`Unknown argument: ${unknown.join(", ")}. The only flag is --apply.`);
+    console.error(`Unknown argument: ${unknown.join(", ")}. Allowed flags: --apply, --live.`);
     process.exit(1);
   }
+  const live = args.has("--live");
   const key = process.env.STRIPE_SECRET_KEY;
-  const mode = keyMode(key);
+  const mode = keyMode(key, { live });
   if (!mode.ok) {
     console.error(mode.reason);
     process.exit(1);
   }
-  console.log(`Stripe catalogue, sandbox, ${args.has("--apply") ? "apply" : "dry run"}`);
+  console.log(`Stripe catalogue, ${mode.mode}, ${args.has("--apply") ? "apply" : "dry run"}`);
   const { actions, conflicts } = plan(await readState(key));
   if (conflicts.length) {
     for (const line of conflicts) console.error(`conflict: ${line}`);

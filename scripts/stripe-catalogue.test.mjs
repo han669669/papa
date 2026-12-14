@@ -107,12 +107,17 @@ describe("the Stripe catalogue", () => {
 describe("the key", () => {
   const key = (prefix) => `${prefix}_${"x".repeat(24)}`;
   it("a sandbox key runs", () => {
-    expect(keyMode(key("sk_test"))).toEqual({ ok: true });
-    expect(keyMode(key("rk_test"))).toEqual({ ok: true });
+    expect(keyMode(key("sk_test"))).toEqual({ ok: true, mode: "sandbox" });
+    expect(keyMode(key("rk_test"))).toEqual({ ok: true, mode: "sandbox" });
   });
-  it("every live key is refused", () => {
+  it("every live key is refused without --live", () => {
     expect(keyMode(key("sk_live")).ok).toBe(false);
     expect(keyMode(key("rk_live")).ok).toBe(false);
+  });
+  it("--live accepts only a restricted live key", () => {
+    expect(keyMode(key("rk_live"), { live: true })).toEqual({ ok: true, mode: "live" });
+    expect(keyMode(key("sk_live"), { live: true }).ok).toBe(false);
+    expect(keyMode(key("rk_test"), { live: true }).ok).toBe(false);
   });
   it("no key or something else is refused", () => {
     expect(keyMode(undefined).ok).toBe(false);
