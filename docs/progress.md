@@ -12,76 +12,67 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 ## The road to production, and after
 
-**Today.** `a11-dev` runs merged work. Production has no stack, customers or live Stripe keys. Purchases use the sandbox only.
+**Today.** `a11-dev` runs all pre-launch code (Next 1 to 9, PRs #194 to #212), Aurora backup restore proof, real alarm proof, `CDKToolkit-PapaDev` least-privilege re-bootstrap, and Hand-over QA (The Ordinary Product 1, Twinings Product 2, Devin MCP connector proof, Studio, Share, Reject, and 76 of 76 live E2E with images on PR #211). Production has no stack, customers or live Stripe keys. Purchases use the sandbox only.
 
-1. Finish Hand-over and the export checks, then the remaining steps in Next 2 to 7. Every promise needs a Yes with proof or a corrected site claim. Settle outstanding owner decisions.
-2. Check the remaining dev cases for Account (6b), workspace switching (7a), ownership transfer (7b), selected brands (7c) and signed-in reviews (7d). Complete Next 8 and 9. Backup restore and a real alarm from a real fault are proved (14-12-2026).
-3. Run the full live test with images on the exact release commit. Production starts empty. Remove test workspaces on `a11-dev` only with Han's approval at that point.
-4. **Get Han's approval for each launch step.** Deploy `PapaProdStack` manually per `docs/deploy.md`. Keep `signUpOpen: false`. Check the bot challenge on both the form and direct sign-up.
-5. Set up live Stripe in the Papa. account. Before opening live Stripe, run [Stripe's go-live checklist](https://docs.stripe.com/get-started/checklist/go-live) alongside Papa.'s launch list. The catalogue needs a PR and written approval for live mode. Store the live key and webhook secret in Secrets Manager. Point Stripe at production.
-6. Give the connector its short `heypapa.pro` address. Create Han's account with the AWS CLI. Remind him to buy once with a real card, cancel in the trial and spend five minutes checking the site and app on his iPhone and Mac.
-7. Open Checkout, `PAID_PLANS_OPEN` and `signUpOpen` together in one approved PR. After launch, submit the directories, follow up the spend cap and usage ledger, then Next 1a to 1c and remaining gaps.
-8. Watch alarm mail daily. Check plan and payment alarms the same day. Run `aws cloudwatch describe-alarms --state-value ALARM --region ap-southeast-2`. Every production deploy needs fresh approval and a full image run first.
-
-## Hand-over
-
-1. Try `visual_reference_import` (PR #187) for real. Use a fresh MCP session in Han's dev workspace. Import The Ordinary packshot and logo. Verify both before closing the setup part of Next 2.
-2. Run the live test after each dev deploy. See Current system facts for keys and limits. PR #207 (`67c679e`) and PR #208 (`75d8adb`) passed 65 of 65 without images on a11-dev.
-3. Run The Ordinary Niacinamide 10% + Zinc 1% under the full method. Save the front label with `product_update`. Research buyers, generate 24 ideas and use a fresh critic. Show the label lines with the copy. Correct misreads and wait for Han's approval before rendering. Check every word at full size and 4x before his Studio review.
-4. Pause for his verdict. Then run Twinings English Breakfast (80 tea bags). Check the flat box face as well as the print.
-5. Check all remaining claims, especially Partly and Not checked, and the full journey including client review. Use all five widths and three engines in `AGENTS.md` section 3. Han sets the order of fixes.
-6. Before the key link in Next 2, compare a web change with one from a connected app in Activity on dev. Check the name stays after disconnection. Send Han a short plan before building the link.
-7. Check Studio, Share and Reject on dev (PRs #163, #164, #181, #183). Move verified items to Done.
-8. Logo placement is a hard requirement (PR #192). See Done.
-9. Headline style per idea is live (PR #194). See Done.
+1. **Get Han's approval for each launch step.** Re-bootstrap `papaprod` with `ProdCfnExecPolicyArn` (see `docs/deploy.md`), then deploy `PapaProdStack` manually (`signUpOpen: false` first). Check the bot challenge on both the form and direct sign-up, and verify the 7-day production media bucket lifecycle rule.
+2. **Live Stripe.** Set up live Stripe in the Papa. account alongside [Stripe's go-live checklist](https://docs.stripe.com/get-started/checklist/go-live). The live catalogue needs an approved PR and written approval for live mode. Store the live key and webhook secret in AWS Secrets Manager and point Stripe webhooks at production.
+3. **Owner launch-day checks.** Add the API custom domain and OAuth resource config in CDK to give the connector its short `heypapa.pro` address (today dev uses the API Gateway endpoint). Create Han's production account via the AWS CLI. Run one full live image test on the exact release commit if code changed. Remind Han to buy once with a real card (then cancel in the trial) and spend five minutes checking the site and app on his iPhone and Mac. Remove test workspaces on `a11-dev` only with Han's approval.
+4. **Open paid plans.** Flip Checkout, `PAID_PLANS_OPEN` and `signUpOpen` together in one approved PR.
+5. **After launch.** Submit the short connector address to Claude and ChatGPT directories, test remaining personal AI apps (ChatGPT, Grok, Claude Code cloud, Codex), follow up the spend cap and usage ledger, build marketing site upgrades (Next 1a to 1c), and tackle Engine v2 ad craft and remaining gaps in `docs/promise-ledger.md`.
+6. **Operate.** Watch alarm mail daily. Check plan and payment alarms the same day. Run `aws cloudwatch describe-alarms --state-value ALARM --region ap-southeast-2`. Every production deploy needs fresh approval and a full image run first.
 
 ## In work
 
 | Work | On a11-dev | Still to prove or do |
 |---|---|---|
-| Export uploads (Next 4) | PR #197, 14-12-2026, 75 of 76 with images on a11-dev. All 11 image and export checks passed. Activity records one result for the upload and first link together. Only completed exports appear in history. A failed request for a fresh link leaves the file available. | Compare the person and app on web and MCP requests. |
-| MCP key setup link (Next 2) | PR #209 (`afc5e74`) merged and deploying to a11-dev. | Run the live test on dev and verify `key_setup_link`, workspace switch, Settings -> Keys focus, inbox-code check and single-use consumption. |
-| CDK bootstrap and deploy permissions (Next 8) | PR #210 (`1424765`) merged; `PapaGithubDeployStack` deployed, `CDKToolkit-PapaDev` re-bootstrapped with `DevCfnExecPolicyArn` (removing `AdministratorAccess` from `cdk-papadev-cfn-exec-role`), and `Deploy a11-dev` (`1424765`) succeeded under the narrowed policy. | Re-bootstrap `papaprod` with `ProdCfnExecPolicyArn` before the first production deploy. |
-| Step 5 & Pricing redesign | Branch `feat/step5-pricing-redesign` in review, not live. | Step 5 panel (`WorkflowSteps.astro`) updated to dark spec-and-final proof tile (`1817 × 2272`, PNG + JPEG, ZIP with `manifest.json`, no second render); Pricing (`pricing.astro`) updated with 3-row spec cards and a light 4-column guarantee strip below. |
-| Security and quality review (Next 9) | PR #211 (`7f419f0`) merged. Fixed five real findings (MCP `byok_status` Owner/Admin guard, read-only AI grant revocation, render-worker SSRF/streaming fetch via `fetchPublicImage`, strict HTTP(S) URL parsing in Parallel results, and safe error-name-only logging). | Run live E2E with `PAPA_E2E_IMAGES=yes` on a11-dev to verify `fetchPublicImage` against real fal.ai renders. |
-| Brand checks (Next 3) | PR #199 deployed to a11-dev. | Check both brand settings in the app and MCP and inspect a draft without a logo (promise ledger rows 16 and 17). |
-| Stripe billing, plans and brand limits | Steps 1 to 10 live. Checkout and plans (#124 to #131), access and limits (#133 to #142, #190), retention and mail (#144 to #156), sign-up and house plan (#188, #189, #191). | PR #197's only failure was a transient `dispute_opened` email check (1 owed, 0 sent). It passed on PR #198. Live Stripe and opening paid plans need separate approval. See the launch map. |
-| Engine port | Both engines use Nano Banana 3. Steps 1 to 6 (#173, #176 to #180, #182), prompt and failure fixes (#184, #185). Contract in `docs/plans/2026-12-05-engine-port.md` section 8. | One real draft passed on 13-12-2026. Its label read correctly by eye. Shape and saved-label checks were unavailable. Prove OCR, brand font and the full method on both products. |
-| Proof inside the real AI apps | Claude web and desktop share the connector. Han proved discovery, sign-in, Full access, Connected AI, Activity and the tool list on 11-12-2026. He typed "Papa." himself. Claude Code cloud can use it too. | Test the launch name, ChatGPT and Devin (web and desktop), Grok, Claude Code and Codex. Grok's client identity is unclear. Record works, needs a change or cannot connect for each. |
-| Studio and Reject | #163, #174, #181, #183. The live test checks that clients cannot see rejected drafts. | Check AI images, review counts, spares, reasons, Undo, Done rows and New markers in signed-in Studio. The demo has no briefs to test folding. |
-| Copy a review link again | #164. Han tested Copy on 12-12-2026. The live test checks the returned path. | Check old, inactive and current links on Share. |
+| Production launch and live Stripe | All pre-launch code (PRs #194 to #212) and sandbox billing Steps 1 to 10 live and verified on `a11-dev` (76 of 76 with images on PR #211). | Approval-gated launch sequence: re-bootstrap `papaprod` with `ProdCfnExecPolicyArn`, deploy `PapaProdStack` (`signUpOpen: false`), live Stripe setup + checklist, short `heypapa.pro` connector, owner real-card + iPhone/Mac checks, then open `PAID_PLANS_OPEN` and `signUpOpen`. |
+| Proof inside remaining AI apps | Claude web/desktop proven by Han (11-12-2026). Devin proven live on `a11-dev` (14-12-2026: 41 tools, Full access, full Product 1 and Product 2 runs). | After launch: test the launch name, ChatGPT and Grok (web and desktop), Claude Code cloud and Codex. Grok's client identity is unclear. Record works, needs a change or cannot connect for each. |
 
 ## Next, in this order
 
-2. **Start from a product link.** Verify setup per Hand-over 1.
+**Before opening production (each step needs Han's explicit approval):**
 
-**After launch** (09-12-2026). Read merged site changes first. Get Han's approval before publishing site or public copy.
+1. Re-bootstrap `papaprod` with `ProdCfnExecPolicyArn`, deploy `PapaProdStack` (`signUpOpen: false` first), verify the bot challenge and the 7-day media bucket rule.
+2. Live Stripe setup alongside [Stripe's go-live checklist](https://docs.stripe.com/get-started/checklist/go-live) (approved PR for live catalogue, live keys and webhook secret in AWS Secrets Manager).
+3. Add API custom domain and OAuth resource config in CDK for the short `heypapa.pro` connector address, create Han's account via AWS CLI, and complete owner launch-day checks (one real-card purchase then cancel, plus 5-minute iPhone and Mac look).
+4. One approved PR flipping `PAID_PLANS_OPEN` and `signUpOpen` to `true`.
 
+**After launch** (09-12-2026; do not block launch). Read merged site changes first. Get Han's approval before publishing site or public copy.
+
+- **Directories and AI apps.** Submit the short address to Claude Connectors Directory and ChatGPT's app directory. Test ChatGPT, Grok, Claude Code cloud and Codex.
+- **Spend cap and usage ledger.** Design and build after live billing is running (needs owner approval).
+- **Engine v2 ad craft.** Raise ad taste, visual hierarchy, and attention-guiding design and copy to paid-quality standards (see Known gaps and `docs/promise-ledger.md` row 1).
 - **1a.** Build `/mcp` tabs in Papa.'s style, using usebogi.com/mcp as a reference. Cover Claude, ChatGPT, Grok Bot, Devin, Claude Code, Codex and Another AI app. Exclude Cursor. Give three steps, one copy button, limits, Owner approval and both human reviews. Publish proven apps only. Propose removing a failed tab and logo or marking it "not yet".
 - **1b.** In "A workflow you can depend on", show one product across five cards from setup to drafts, checks, approval and final. Check the showcase cake box for a photo, six drafts and a final. If missing, tell Han which current images to animate per card first. Keep layouts fixed. Play once on entry, with the end state for reduced motion. Send a short recording and five screenshots after three-engine checks. Wait for his yes before merge.
 - **1c.** Pair that with a series showing the real photo, AI scene and final with the client's words. Use only Han's showcase work. Verify all three images, cite facts and show both reviews. Use "Your real product, your own words. AI builds the scene." Propose "Your real product. AI only builds the room." only after code and real output prove unchanged pixels. Verify the original Reddit threads before quoting figures or comments.
 
 ## Needs the owner
 
-- Connect Papa. in Devin and test each remaining personal app. Refresh or reconnect once if Claude caches old tools. Check the signed-in Studio grid.
-- Review product 1 and set the permanent scene rule. Decide the order of claim fixes. Approve the spend cap and usage ledger after billing.
-- Give each production approval and do both launch checks above. Hosted Checkout's CAPTCHA prevents a robot completing a card purchase. A sandbox card works on dev.
-- After launch, submit the short address to Claude Connectors Directory (claude.ai/directory/manage) and ChatGPT's app directory. OpenAI checks identity and `/.well-known/openai-apps-challenge`. Until review, Claude warns before tools run. People can choose "Always allow".
+- Give explicit approval for each production launch step (re-bootstrap `papaprod`, deploy `PapaProdStack`, live Stripe setup, and opening `PAID_PLANS_OPEN` + `signUpOpen`).
+- On launch day: complete one real-card purchase (then cancel in the trial; Hosted Checkout's CAPTCHA blocks automated card completion) and spend five minutes checking the site and app on iPhone and Mac.
+- After launch: decide when to prioritise Engine v2 ad craft and open claim fixes in `docs/promise-ledger.md`, approve the spend cap and usage ledger, test ChatGPT and Grok on personal devices, and submit the short `heypapa.pro` address to Claude Connectors Directory (`claude.ai/directory/manage`) and ChatGPT's app directory (OpenAI checks identity and `/.well-known/openai-apps-challenge`; until review, Claude warns before tools run and users can choose "Always allow").
 
 ## Known gaps, not yet planned
 
-- **Engine v2 ad craft (Product 1 verdict, 14-12-2026).** In Han's 14-12-2026 hand-over run of The Ordinary Niacinamide 10% + Zinc 1% (6 drafts on a11-dev), all deterministic checks (label OCR, logo, contrast) passed and 2 of 6 drafts were approved as salvageable, but ad taste, visual hierarchy, and attention-guiding design and copy still need significant Engine v2 work before paid-quality standards (open rows in `docs/promise-ledger.md` remain open).
+- **Engine v2 ad craft (Product 1 & Product 2 verdicts, 14-12-2026).** In Han's 14-12-2026 hand-over runs on `a11-dev` — Product 1 (The Ordinary Niacinamide 10% + Zinc 1%, 6 drafts: 2 approved as salvageable, 4 rejected) and Product 2 (Twinings English Breakfast 80 tea bags, 6 drafts: 0 approved, 6 rejected with `ai_look` / `words`) — hard checks completed without critical defects, but Twinings had `LABEL_PARTLY_READ` and most drafts had `PRODUCT_LOCK_UNMEASURED`; the human gate worked as designed, while ad taste, visual hierarchy, and attention-guiding design and copy still need significant Engine v2 work before paid-quality standards (open rows in `docs/promise-ledger.md` remain open).
 - **Logos.** The model can invent one. Check Image only by eye. Consider detecting print outside the product in the backdrop band. The prompt cannot name logos safely (see Rendering).
-- **Label and shape.** CI uses Ubuntu Tesseract. Test in the Lambda image when possible. Until then check a real draft after each pixel image change. The ratio check tolerates 35%. Grain, gradients or staging touching the frame can make the difference box unmeasurable (`PRODUCT_LOCK_UNMEASURED`). Only a person catches those mismatches. Product isolation and box-face checks are missing.
+- **Label and shape.** CI uses Ubuntu Tesseract. Test in the Lambda image when possible. Until then check a real draft after each pixel image change. The ratio check tolerates 35%. Grain, gradients or staging touching the frame can make the difference box unmeasurable (`PRODUCT_LOCK_UNMEASURED` — seen on both The Ordinary and Twinings on 14-12-2026). Only a person catches those mismatches. Product isolation and box-face checks are missing.
 - **Unused pixel tools.** Check sizes after label work (`lock_measure`, `pack_check`, `cap_check`). Other unused tools include `box_print`, `detail_merge`, `exposure`, `food_grade`, `paper_clean`, `patch_merge`, `print_patch`, `shape_fix` and `tone_match`.
 - **Failed images.** A small (`MIN_HEAD`) or unplaced headline needs a manual retry. A worker killed at 240s cannot record failure. The fal.ai request times out at 150s. A stuck queued draft can retry after 15 minutes. The state machine lacks a failure step.
 - **Browser.** Verify #166 on dev. A failed local image download leaves a 60s link that can expire in a new tab. A failed brand list can show sample data silently. Client review shows the brief title. Check refined wording in the image.
-- **Policy.** Nobody enforces banned product types from Acceptable use. Members see all brands. Markets do not yet govern claims.
+- **Policy.** Nobody enforces banned product types from Acceptable use. Markets do not yet govern claims.
 - **Stripe.** Hourly checks miss disputes. After Stripe's three days of retries, lost events could leave access wrong. A deleted Stripe customer cannot be matched to close `open_disputes`. Only test clean-up deletes a current workspace's customer and clears the row.
 - **Deletion race.** A Checkout paid as deletion starts can arrive too late to cancel. Restore keeps it. Permanent removal ends it when Stripe answers.
 - **Operations.** Interrupted runs can strand workspaces when Cognito users disappear. At least two were reported on 10-12-2026. RLS needs the id or membership. There is no database-owner listing and removal script. (Aurora backup restore and real fault alarm both proved on 14-12-2026.)
 
 ## Done and live on a11-dev
+
+- Step 5 and Pricing redesign. PR #212 (`12e7223`), deployed to `a11-dev`, 14-12-2026. Step 5 (`WorkflowSteps.astro`) updated to dark spec-and-final proof tile (`1817 × 2272`, `4:5 Meta`, PNG + JPEG, ZIP with `manifest.json`, zero second render); Pricing (`pricing.astro`) updated with 3-row spec cards (`Active brands`, `Unlimited` seats, `Extra brand`) and a light 4-column guarantee strip below. Verified across 45/45 Playwright checks (3 engines × 5 widths × 3 routes) and 0 open cubic findings; `/llms.txt` already carried all matching facts.
+- Hand-over QA: Product 1 (The Ordinary), Product 2 (Twinings), Devin MCP proof, Studio, Share and Reject. 14-12-2026 on `a11-dev` via `papa-c47f` (Devin MCP, 41 tools, Full access). Imported official packshots and logos via `visual_reference_import` (`1080×1080` + `1000×401` for The Ordinary; `1600×1600` + `1280×285` for Twinings), saved front-label text via `product_update`, rendered 6 drafts each at `1817×2272` (4:5, Nano Banana 3 at 2K minimal thinking) and checked all 12 at full size and 4x. The Ordinary: 2/6 approved and promoted to finals without a second render, 4 rejected; Share link created and revoked (`shareId`). Twinings: 0/6 approved, 6 rejected with `rejectKinds`, human gate blocked promotion.
+- Security and quality review (Next 9). PR #211 (`7f419f0`), 76 of 76 with images on `a11-dev`, 14-12-2026. AgentMail delivered 14 real emails with 0 database fallbacks. Fixed five real findings: MCP `byok_status` Owner/Admin guard, read-only AI grant revocation, render-worker SSRF/streaming fetch via `fetchPublicImage` (verified live against fal.ai renders), strict HTTP(S) URL parsing in Parallel results, and safe error-name-only logging.
+- CDK bootstrap and deploy permissions (Next 8). PR #210 (`1424765`), 65 of 65 without images on `a11-dev`, 14-12-2026. AgentMail delivered 14 real emails with 0 database fallbacks. `PapaGithubDeployStack` deployed, `CDKToolkit-PapaDev` re-bootstrapped with `DevCfnExecPolicyArn` (removing `AdministratorAccess` from `cdk-papadev-cfn-exec-role`), and `Deploy a11-dev` succeeded under the narrowed policy.
+- MCP key setup link (Next 2). PR #209 (`afc5e74`), live on `a11-dev`, 14-12-2026 (verified by 65/65 on PR #210 and 76/76 with images on PR #211). Adds 10-minute single-use `key_setup_link` (Owner/Admin with write grant) opening Settings -> Keys with inbox/device check.
+- Export uploads (Next 4). PR #197, 14-12-2026, 75 of 76 with images on `a11-dev` (all 11 image and export checks passed; the single transient `dispute_opened` email check passed on PR #198). Activity records one result for upload and first link together; only completed exports appear in history.
 
 - Real fault alarm proof. 14-12-2026: three real unhandled `PixelFunction` errors crossed the `PapaDevStack-PixelErrorAlarm` threshold (3.0 in 5 minutes), moved the alarm from `OK` to `ALARM` at `2026-12-14T06:21:33Z`, and ran the SNS `AlarmTopic` action.
 - Aurora backup restore proof. 14-12-2026: restored automated snapshot `rds:papa-dev-db-2026-12-13-18-24` to temporary Serverless v2 cluster `papa-dev-restore-proof`, verified schema and 35 applied migrations via RDS Data API SQL query, and deleted the temporary instance and cluster.
@@ -105,7 +96,10 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 ## Decisions the owner made
 
-**14-12-2026.** Han approved Next 2 (`key_setup_link` MCP tool): 10-minute, single-use hashed token in tenant-scoped `key_setup_links`, Owner or Admin with a write grant only, web Settings -> Keys completion enforcing the existing inbox/device check, and never accepting or returning provider keys in chat or MCP.
+- **14-12-2026.** Han chose Step 5 Option B (dark proof tile) and Pricing Option C with a light 4-column guarantee strip below the four plan cards (shipped in PR #212).
+- **14-12-2026.** After judging Product 1 (The Ordinary: 2/6 approved as salvageable, 4 rejected) and Product 2 (Twinings: 0/6 approved, 6 rejected), Han confirmed deterministic checks pass and the human gate works, while Engine v2 creative taste, visual hierarchy and copy craft remain below paid-quality standards and can be tackled in a dedicated Engine v2 stage.
+- **14-12-2026.** Keep `AGENTS.md`, `docs/progress.md` and supporting docs continuously updated so any current or future agent can resume cleanly without losing context; automate all AWS operations through the AWS CLI.
+- **14-12-2026.** Han approved Next 2 (`key_setup_link` MCP tool): 10-minute, single-use hashed token in tenant-scoped `key_setup_links`, Owner or Admin with a write grant only, web Settings -> Keys completion enforcing the existing inbox/device check, and never accepting or returning provider keys in chat or MCP.
 
 **13-12-2026.** Han approved all eight below. Keep approved wording as drafted.
 
