@@ -599,7 +599,31 @@ function handler(event) {
       },
     });
 
-    // Workspace emails. The function may send only from the one address. The API names this configuration set on
+    const mfaRecoveryFunction = new lambdaNode.NodejsFunction(this, "MfaRecoveryFunction", {
+      entry: path.join(REPO_ROOT, "services/api/src/mfa-recovery.ts"),
+      depsLockFilePath: path.join(REPO_ROOT, "package-lock.json"),
+      runtime: lambda.Runtime.NODEJS_26_X,
+      architecture: lambda.Architecture.ARM_64,
+      memorySize: 512,
+      timeout: Duration.seconds(30),
+      logGroup: new logs.LogGroup(this, "MfaRecoveryLogs", { retention: logRetention, removalPolicy }),
+      environment: {
+        COGNITO_USER_POOL_ID: userPool.userPoolId,
+        COGNITO_WEB_CLIENT_ID: webClient.userPoolClientId,
+        DB_CLUSTER_ARN: dbClusterArn,
+        DB_SECRET_ARN: dbSecretArn,
+        DB_NAME: "papa",
+      },
+      bundling: {
+        format: lambdaNode.OutputFormat.ESM,
+        target: "node22",
+        mainFields: ["module", "main"],
+        sourceMap: true,
+      },
+    });
+    grantDataApi(mfaRecoveryFunction);
+
+    // Workspace emails. Both functions may send only from the one address. The API names this configuration set on
     // each send and sends no mail without it; IAM has no condition that can require a set.
     // The set keeps bounced and complaining addresses off later mail and needs TLS to the receiving server.
     if (props.mail) {
@@ -613,33 +637,41 @@ function handler(event) {
         suppressionReasons: ses.SuppressionReasons.BOUNCES_AND_COMPLAINTS,
         tlsPolicy: ses.ConfigurationSetTlsPolicy.REQUIRE,
       });
-      apiFunction.addEnvironment("MAIL_FROM_ADDRESS", props.mail.fromAddress);
-      apiFunction.addEnvironment("MAIL_CONFIGURATION_SET", mailSet.configurationSetName);
-      apiFunction.addToRolePolicy(
-        new iam.PolicyStatement({
-          actions: ["ses:SendEmail"],
-          resources: [
-            `arn:${this.partition}:ses:${this.region}:${this.account}:identity/${props.mail.domain}`,
-            `arn:${this.partition}:ses:${this.region}:${this.account}:configuration-set/${mailSet.configurationSetName}`,
-          ],
-          conditions: { StringEquals: { "ses:FromAddress": props.mail.fromAddress } },
-        }),
-      );
+      for (const fn of [apiFunction, mfaRecoveryFunction]) {
+        fn.addEnvironment("MAIL_FROM_ADDRESS", props.mail.fromAddress);
+        fn.addEnvironment("MAIL_CONFIGURATION_SET", mailSet.configurationSetName);
+        fn.addToRolePolicy(
+          new iam.PolicyStatement({
+            actions: ["ses:SendEmail"],
+            resources: [
+              `arn:${this.partition}:ses:${this.region}:${this.account}:identity/${props.mail.domain}`,
+              `arn:${this.partition}:ses:${this.region}:${this.account}:configuration-set/${mailSet.configurationSetName}`,
+            ],
+            conditions: { StringEquals: { "ses:FromAddress": props.mail.fromAddress } },
+          }),
+        );
+      }
     }
 
-    // Reads whether a person has a second sign-in step on, for the Owner and Admin rule, and switches a lost
-    // authenticator app off for a person with a recovery code. This pool only.
+    // The API still reads sign-in settings and signs people out when deleting accounts.
     apiFunction.addToRolePolicy(
       new iam.PolicyStatement({
         actions: [
           "cognito-idp:AdminGetUser",
-          "cognito-idp:AdminSetUserMFAPreference",
-          // The "This was not me" link: end every sign-in and ask for a new password.
           "cognito-idp:AdminUserGlobalSignOut",
-          "cognito-idp:AdminResetUserPassword",
-          // The daily removal of accounts whose email address was never confirmed.
           "cognito-idp:ListUsers",
           "cognito-idp:AdminDeleteUser",
+        ],
+        resources: [userPool.userPoolArn],
+      }),
+    );
+    mfaRecoveryFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: [
+          "cognito-idp:AdminGetUser",
+          "cognito-idp:AdminSetUserMFAPreference",
+          "cognito-idp:AdminUserGlobalSignOut",
+          "cognito-idp:AdminResetUserPassword",
         ],
         resources: [userPool.userPoolArn],
       }),
@@ -673,6 +705,8 @@ function handler(event) {
       // The lock for a workspace that never had a plan. Set here and nowhere else. On for a11-dev, where a card
       // is a sandbox card (owner, 09-12-2026). Production has no such line and stays off until the go-live pull request.
       apiFunction.addEnvironment("BILLING_LOCK", "on");
+      // Owner resets check the same plan state in Aurora without calling Stripe.
+      mfaRecoveryFunction.addEnvironment("BILLING_LOCK", "on");
       apiFunction.addToRolePolicy(
         new iam.PolicyStatement({
           actions: ["ssm:GetParameter"],
@@ -713,6 +747,32 @@ function handler(event) {
       },
       defaultIntegration: new integrations.HttpLambdaIntegration("ApiIntegration", apiFunction),
     });
+
+    // Only these POSTs can switch off an authenticator. Asking for an undo link stays on the API.
+    const recoveryIntegration = new apigwv2.HttpIntegration(this, "MfaRecoveryIntegration", {
+      httpApi,
+      integrationType: apigwv2.HttpIntegrationType.AWS_PROXY,
+      integrationUri: mfaRecoveryFunction.functionArn,
+      payloadFormatVersion: apigwv2.PayloadFormatVersion.VERSION_2_0,
+    });
+    const recoveryPaths = {
+      Recover: "/v1/mfa/recover",
+      Undo: "/v1/mfa/undo",
+      OwnerReset: "/v1/orgs/{orgId}/members/{userSub}/reset-mfa",
+    };
+    for (const [name, route] of Object.entries(recoveryPaths)) {
+      // HttpLambdaIntegration leaves literal {orgId} and {userSub} in the permission.
+      // Match the actual path segments and restrict invocation to POST on this API.
+      mfaRecoveryFunction.addPermission(name, {
+        principal: new iam.ServicePrincipal("apigateway.amazonaws.com"),
+        sourceArn: httpApi.arnForExecuteApi("POST", route.replace(/\{[^}]+\}/g, "*"), "$default"),
+      });
+      new apigwv2.CfnRoute(this, `Mfa${name}Route`, {
+        apiId: httpApi.apiId,
+        routeKey: `POST ${route}`,
+        target: `integrations/${recoveryIntegration.integrationId}`,
+      });
+    }
 
     // Stripe's messages come with no sign-in, so the route has its own limit: a flood cannot use up the function.
     const stripeWebhookRoute = httpApi.addRoutes({

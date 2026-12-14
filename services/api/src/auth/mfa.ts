@@ -1,8 +1,6 @@
 import { createHash, randomBytes, randomInt } from "node:crypto";
 import {
   AdminGetUserCommand,
-  AdminResetUserPasswordCommand,
-  AdminSetUserMFAPreferenceCommand,
   AdminUserGlobalSignOutCommand,
   CognitoIdentityProviderClient,
 } from "@aws-sdk/client-cognito-identity-provider";
@@ -86,8 +84,10 @@ export interface MfaRecovery {
   lockOutStrangers(userSub: string): Promise<boolean>;
 }
 
-export function createCognitoMfaRecovery(opts: { region: string; userPoolId: string }): MfaRecovery {
-  const client = new CognitoIdentityProviderClient({ region: opts.region });
+export function createCognitoDirectory(
+  opts: { region: string; userPoolId: string },
+  client = new CognitoIdentityProviderClient({ region: opts.region }),
+): Pick<MfaRecovery, "findEmail" | "findUserSub" | "signOutEverywhere"> {
   async function signOutEverywhere(userSub: string) {
     await client.send(new AdminUserGlobalSignOutCommand({ UserPoolId: opts.userPoolId, Username: userSub }));
   }
@@ -102,34 +102,10 @@ export function createCognitoMfaRecovery(opts: { region: string; userPoolId: str
         throw err;
       }
     },
-    async switchOff(userSub) {
-      await client.send(
-        new AdminSetUserMFAPreferenceCommand({
-          UserPoolId: opts.userPoolId,
-          Username: userSub,
-          SoftwareTokenMfaSettings: { Enabled: false, PreferredMfa: false },
-        }),
-      );
-    },
     async findEmail(userSub, options) {
       const user = await client.send(new AdminGetUserCommand({ UserPoolId: opts.userPoolId, Username: userSub }));
       if (options?.verifiedOnly && !user.UserAttributes?.some((a) => a.Name === "email_verified" && a.Value === "true")) return null;
       return user.UserAttributes?.find((a) => a.Name === "email")?.Value ?? null;
-    },
-    async lockOutStrangers(userSub) {
-      // The password first: a sign-in made with the old one after the sign-out would stay.
-      let asked = true;
-      try {
-        await client.send(new AdminResetUserPasswordCommand({ UserPoolId: opts.userPoolId, Username: userSub }));
-      } catch (err) {
-        // Only the fault that no retry repairs: the sign-in service has no confirmed address to send a code to.
-        // Any other fault is thrown, so the link stays good and nothing is half done.
-        if (!(err instanceof Error) || err.name !== "InvalidParameterException") throw err;
-        console.error("mfa_password_reset_refused", err.name);
-        asked = false;
-      }
-      await signOutEverywhere(userSub);
-      return asked;
     },
   };
 }
