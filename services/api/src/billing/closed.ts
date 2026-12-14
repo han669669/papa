@@ -155,11 +155,13 @@ export function createStripePlanEnd(secretKey: () => Promise<string>, readSubscr
           if (now.body?.status !== "released" && now.body?.status !== "canceled") throw fail("the end of a schedule", released.status);
         }
       }
-      const res = await call("POST", `subscriptions/${subscription.id}`, [
+      const fields: Array<[string, string]> = [
         ["cancel_at_period_end", end ? "true" : "false"],
         // An empty value takes the note away.
         [`metadata[${ENDED_BY_DELETE}]`, end ? "1" : ""],
-      ]);
+      ];
+      if (!end && typeof subscription.cancel_at === "number" && subscription.cancel_at > 0) fields.push(["cancel_at", ""]);
+      const res = await call("POST", `subscriptions/${subscription.id}`, fields);
       if (!res.ok) throw fail("the end of a plan", res.status);
     },
     async cancelNow(subscriptionId) {
