@@ -11,7 +11,7 @@
 ## One-time manual steps
 
 1. **Registrar.** The owner set the four name servers of the hosted zone at the registrar.
-2. **Certificates.** CloudFront reads certificates only from `us-east-1` (where an organisation policy blocks CloudFormation), and `ProdCfnExecPolicy` grants read-only ACM access, so both certificates were requested once by hand:
+2. **Certificates.** CloudFront reads certificates only from `us-east-1` (where an organisation policy blocks CloudFormation), and `ProdCfnExecPolicy` grants read-only ACM access, so both certificates were requested once by hand with owner approval (`heypapa.pro`/`www`/`app` on 4 December 2026; `api.heypapa.pro` on 14 December 2026):
 
    ```bash
    aws acm request-certificate --region us-east-1 --domain-name heypapa.pro \

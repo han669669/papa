@@ -734,11 +734,11 @@ function handler(event) {
     if (stripeSecretNames.length) {
       apiFunction.addEnvironment("STRIPE_SECRET_KEY_NAME", stripeSecretNames[0]!);
       apiFunction.addEnvironment("STRIPE_WEBHOOK_SECRET_NAME", stripeSecretNames[1]!);
-      // The switch for purchases (Checkout and Stripe's page). On for a11-dev, with the sandbox only. The web app
-      // has no button for it yet. Production stays off until the go-live pull request.
+      // The switch for purchases (Checkout and Stripe's page). On for dev (sandbox) and prod (live, owner-approved
+      // 14-12-2026 for Han's launch-day real-card test while `signUpOpen` and `PAID_PLANS_OPEN` stay false).
       apiFunction.addEnvironment("BILLING_CHECKOUT", "on");
-      // The lock for a workspace that never had a plan. Set here and nowhere else. On for a11-dev, where a card
-      // is a sandbox card (owner, 09-12-2026). Production has no such line and stays off until the go-live pull request.
+      // The lock for a workspace that never had a plan. Set here and nowhere else (owner, 09-12-2026 on dev;
+      // 14-12-2026 on prod alongside live Stripe secrets while public sign-up stays closed).
       apiFunction.addEnvironment("BILLING_LOCK", "on");
       // Owner resets check the same plan state in Aurora without calling Stripe.
       mfaRecoveryFunction.addEnvironment("BILLING_LOCK", "on");
