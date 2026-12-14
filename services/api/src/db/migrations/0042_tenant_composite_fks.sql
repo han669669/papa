@@ -5,12 +5,13 @@ SET LOCAL search_path = pg_catalog, public;
 
 -- A unique constraint also has a pg_index entry. Reuse an eligible index
 -- even if the original installation gave it a different name.
+-- Memberships use the existing (org_id, user_sub) key for brand assignments.
 DO $$
 DECLARE
   parent text;
 BEGIN
   FOREACH parent IN ARRAY ARRAY[
-    'org_memberships', 'brands', 'brand_products', 'campaigns', 'creative_batches', 'creatives'
+    'brands', 'brand_products', 'campaigns', 'creative_batches', 'creatives'
   ] LOOP
     IF NOT EXISTS (
       SELECT 1 FROM pg_index i

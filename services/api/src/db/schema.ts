@@ -34,7 +34,7 @@ export const orgMemberships = pgTable(
     removedAt: timestamp("removed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
-  (t) => [unique().on(t.orgId, t.userSub), uniqueIndex("uq_org_memberships_org_id_id").on(t.orgId, t.id)],
+  (t) => [unique().on(t.orgId, t.userSub)],
 );
 
 export const orgInvites = pgTable("org_invites", {
