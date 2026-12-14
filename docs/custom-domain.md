@@ -22,11 +22,5 @@
 
 ## Deploy
 
-```bash
-cd infra
-# The DNS stack first: the stage stack imports the zone from it.
-npx cdk deploy PapaDnsStack PapaDevStack
-cd .. && scripts/deploy-static.sh PapaDevStack
-```
-
-To move the domain to production, change `domainStage` to `prod`, deploy the dev stage (releases the aliases), then deploy the production stage.
+- **`a11-dev`:** Never run `cdk deploy` locally against `a11-dev`. Merge the change to `main` and let the `Deploy a11-dev` workflow deploy `PapaDnsStack`, `PapaDevStack`, and both static sites (see `AGENTS.md` section 3).
+- **Moving the domain to production (owner approval required):** Change `domainStage` in `infra/cdk.json` to `prod`, merge to `main` so `Deploy a11-dev` releases the dev aliases, then deploy `PapaProdStack` manually per `docs/deploy.md`.
