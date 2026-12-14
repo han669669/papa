@@ -74,9 +74,9 @@ jobs:
       - name: Build the shared package
         run: npm run build -w @papa/domain
 
-      - name: Deploy the stack
+      - name: Deploy the stacks
         working-directory: infra
-        run: npx cdk deploy PapaDevStack --require-approval never
+        run: npx cdk deploy PapaDnsStack PapaDevStack --require-approval never
 
       - name: Publish the workspace and the marketing site
         run: scripts/deploy-static.sh PapaDevStack
