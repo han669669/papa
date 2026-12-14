@@ -9,16 +9,16 @@ import { MemoryPapaStore } from "./store/repository.js";
 describe("Security and quality review regressions (Next 9)", () => {
   it("refuses MCP byok_status for Members even on an owner_equivalent workspace grant", async () => {
     const store = new MemoryPapaStore(createTestEnvelopeVault());
-    const org = await store.createOrg("owner-sub", "owner@example.com", { name: "Vault Org" });
-    await store.upsertByokKey(org.id, "owner-sub", "fal", "fal_secret_live_9999");
+    const org = await store.createOrg("owner-sub", "owner@example.com", { name: "Vault Org", slug: "vault-org" });
+    await store.storeByokKey(org.id, "owner-sub", { provider: "fal", apiKey: "fal_secret_live_9999" });
     await store.createAgentGrant(org.id, "owner-sub", {
-      clientName: "Claude",
       clientIdUrl: "https://claude.ai/oauth/client.json",
       scopeMode: "owner_equivalent",
     });
     const inv = await store.createInvite(org.id, "owner-sub", { email: "member@example.com", role: "member" });
     if (inv === "forbidden" || inv === "rate_limited") throw new Error("invite failed");
-    await store.acceptInvite("member-sub", "member@example.com", inv.rawToken);
+    const accepted = await store.acceptInvite(inv.rawToken, "member-sub", "member@example.com");
+    expect(accepted.ok).toBe(true);
 
     const app = createApp({
       stage: "test",
@@ -62,13 +62,12 @@ describe("Security and quality review regressions (Next 9)", () => {
 
   it("allows Owners to revoke AI app grants on read-only (plan_ended) workspaces", async () => {
     const store = new MemoryPapaStore(createTestEnvelopeVault());
-    const org = await store.createOrg("owner-sub", "owner@example.com", { name: "Ended Org" });
+    const org = await store.createOrg("owner-sub", "owner@example.com", { name: "Ended Org", slug: "ended-org" });
     const grant = await store.createAgentGrant(org.id, "owner-sub", {
-      clientName: "Claude",
       clientIdUrl: "https://claude.ai/oauth/client.json",
       scopeMode: "owner_equivalent",
     });
-    await store.upsertOrgBilling(org.id, {
+    await store.updateOrgBilling(org.id, { id: "evt_ended_1", type: "test" }, async () => ({
       stripeCustomerId: "cus_ended_1",
       stripeSubscriptionId: "sub_ended_1",
       plan: "team",
@@ -77,8 +76,7 @@ describe("Security and quality review regressions (Next 9)", () => {
       cancelAtPeriodEnd: false,
       trialEnd: null,
       extraBrands: 0,
-      openDisputes: 0,
-    });
+    }));
 
     const app = createApp({
       stage: "test",
@@ -88,11 +86,10 @@ describe("Security and quality review regressions (Next 9)", () => {
       billing: {
         stripe: {
           createCustomer: async () => "cus_1",
-          createCheckoutSession: async () => ({ id: "cs_1", url: "https://checkout.stripe.test/cs_1", expiresAt: 0 }),
-          expireCheckout: async () => {},
+          createCheckoutSession: async (input) => ({ id: "cs_1", url: "https://checkout.stripe.test/cs_1", expiresAt: input.expiresAt }),
+          closeCheckoutSession: async () => "expired",
           createPortalSession: async () => "https://billing.stripe.test/p/1",
         },
-        prices: { solo: "price_s", team: "price_t", agency: "price_a" },
       },
       verifyToken: async (token) => (token === "owner" ? { sub: "owner-sub", scope: "papa/org" } : null),
     });
@@ -102,8 +99,8 @@ describe("Security and quality review regressions (Next 9)", () => {
       headers: { authorization: "Bearer owner" },
     });
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { grant: { status: string } };
-    expect(body.grant.status).toBe("revoked");
+    const body = (await res.json()) as { revoked: boolean };
+    expect(body.revoked).toBe(true);
   });
 
   it("blocks SSRF private/metadata addresses in render-worker defaultFetchImageBytes", async () => {
