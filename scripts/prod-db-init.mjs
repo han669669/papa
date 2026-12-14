@@ -303,19 +303,20 @@ function main() {
   const check = executeSql({
     clusterArn,
     secretArn: appSecretArn,
-    sql: "SELECT current_user, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb FROM pg_roles WHERE rolname = current_user",
+    sql: "SELECT current_user, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, (SELECT count(*) FROM pg_auth_members m WHERE m.member = pg_roles.oid) FROM pg_roles WHERE rolname = current_user",
   }).records?.[0];
   const user = check?.[0]?.stringValue;
   const isSuper = check?.[1]?.booleanValue;
   const bypass = check?.[2]?.booleanValue;
   const createRole = check?.[3]?.booleanValue;
   const createDb = check?.[4]?.booleanValue;
-  if (user !== "papa_app" || isSuper !== false || bypass !== false || createRole !== false || createDb !== false) {
+  const memberCount = Number(check?.[5]?.longValue ?? -1);
+  if (user !== "papa_app" || isSuper !== false || bypass !== false || createRole !== false || createDb !== false || memberCount !== 0) {
     throw new Error(
-      `Unexpected runtime role verification: user=${user} rolsuper=${isSuper} rolbypassrls=${bypass} rolcreaterole=${createRole} rolcreatedb=${createDb}`,
+      `Unexpected runtime role verification: user=${user} rolsuper=${isSuper} rolbypassrls=${bypass} rolcreaterole=${createRole} rolcreatedb=${createDb} memberships=${memberCount}`,
     );
   }
-  console.log("Verified runtime Data API connection as papa_app (rolsuper=false, rolbypassrls=false).");
+  console.log("Verified runtime Data API connection as papa_app (rolsuper=false, rolbypassrls=false, memberships=0).");
 }
 
 main();
