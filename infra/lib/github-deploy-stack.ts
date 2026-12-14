@@ -30,7 +30,13 @@ const COMMON_CFN_EXEC_ACTIONS = [
   "lambda:*",
   "logs:*",
   "rds:*",
-  "route53:*",
+  "route53:ChangeResourceRecordSets",
+  "route53:ChangeTagsForResource",
+  "route53:GetChange",
+  "route53:GetHostedZone",
+  "route53:ListHostedZones",
+  "route53:ListResourceRecordSets",
+  "route53:ListTagsForResource",
   "s3:*",
   "secretsmanager:*",
   "ses:*",
@@ -84,6 +90,7 @@ const ACCOUNT_AND_IDENTITY_DENY_ACTIONS = [
   "iam:UpdateLoginProfile",
   "iam:UpdateOpenIDConnectProviderThumbprint",
   "organizations:*",
+  "route53:DeleteHostedZone",
 ];
 
 export interface PapaGithubDeployStackProps extends StackProps {

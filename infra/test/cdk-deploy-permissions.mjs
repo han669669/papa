@@ -80,6 +80,8 @@ test("Neither CFN execution policy allows wildcard *:*, iam:*, or omits required
         assert.ok(!actions.includes("*"), `${prefix} must not Allow action "*"`);
         assert.ok(!actions.includes("*:*"), `${prefix} must not Allow action "*:*"`);
         assert.ok(!actions.includes("iam:*"), `${prefix} must not Allow wildcard "iam:*"`);
+        assert.ok(!actions.includes("route53:*"), `${prefix} must not Allow wildcard "route53:*"`);
+        assert.ok(!actions.includes("route53:DeleteHostedZone"), `${prefix} must not Allow route53:DeleteHostedZone`);
       }
     }
 
@@ -91,12 +93,26 @@ test("Neither CFN execution policy allows wildcard *:*, iam:*, or omits required
     assert.equal(attachStmt?.Effect, "Allow");
     assert.deepEqual(toArray(attachStmt.Action), ["iam:AttachRolePolicy"]);
     assert.ok(stringifyResources(attachStmt.Resource).every((r) => r.includes(`role/${ownStack}-*`)));
-    const allowedPolicyArns = JSON.stringify(attachStmt.Condition?.ArnEquals?.["iam:PolicyARN"] ?? "");
-    assert.ok(allowedPolicyArns.includes("service-role/AWSLambdaBasicExecutionRole"));
+    const expectedManagedPolicies =
+      ownStack === "PapaDevStack"
+        ? ["service-role/AWSLambdaBasicExecutionRole"]
+        : ["service-role/AWSLambdaBasicExecutionRole", "service-role/AWSLambdaVPCAccessExecutionRole"];
+    const actualPolicyArns = toArray(attachStmt.Condition?.ArnEquals?.["iam:PolicyARN"]).map((v) => JSON.stringify(v));
+    assert.equal(
+      actualPolicyArns.length,
+      expectedManagedPolicies.length,
+      `${prefix} must allow exact managed-policy count (${expectedManagedPolicies.length})`,
+    );
+    for (const suffix of expectedManagedPolicies) {
+      assert.ok(
+        actualPolicyArns.some((arn) => arn.includes(suffix)),
+        `${prefix} must allow attaching ${suffix}`,
+      );
+    }
 
     const identityDeny = statements.find((s) => s.Sid === "DenyAccountAndIdentityEscalation");
     assert.equal(identityDeny?.Effect, "Deny", `${prefix} needs DenyAccountAndIdentityEscalation`);
-    for (const action of requiredIdentityDenies) {
+    for (const action of [...requiredIdentityDenies, "route53:DeleteHostedZone"]) {
       assert.ok(toArray(identityDeny.Action).includes(action), `${prefix} must deny ${action}`);
     }
 
@@ -116,6 +132,7 @@ test("Neither CFN execution policy allows wildcard *:*, iam:*, or omits required
     );
     assert.equal(tagDeny?.Effect, "Deny", `${prefix} needs tag-based cross-stage Deny`);
     assert.deepEqual(toArray(tagDeny.Action), ["*"]);
+    assert.deepEqual(toArray(tagDeny.Resource), ["*"]);
     assert.equal(tagDeny.Condition?.StringEquals?.["aws:ResourceTag/papa:stack"], forbiddenStack);
 
     const stageDeny = statements.find(

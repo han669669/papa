@@ -297,6 +297,7 @@ export class PapaStack extends Stack {
       });
 
       const dbCluster = new rds.DatabaseCluster(this, "Database", {
+        // PapaProdStack does not exist yet; fixing the identifier before first deploy avoids later replacement.
         clusterIdentifier: "papa-prod-db",
         engine: rds.DatabaseClusterEngine.auroraPostgres({
           version: rds.AuroraPostgresEngineVersion.of("17.11", "17"),
