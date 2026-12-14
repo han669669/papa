@@ -113,6 +113,12 @@ it("denies app deletion and cross-workspace retention reads but preserves worksp
     expect((await pg.query("SELECT id FROM audit_events")).rows).toHaveLength(3);
   }));
 
+it("stops after 40 full batches even when more expired entries remain", async () => {
+  const query = vi.fn().mockResolvedValue({ rows: Array(500).fill({}) });
+  expect(await pruneAuditEvents({ query })).toBe(20_000);
+  expect(query).toHaveBeenCalledTimes(40);
+});
+
 it("only connects for the schedule, uses the dedicated login and closes on failure", async () => {
   await expect(handler({})).rejects.toThrow("Expected an Activity clean-up request");
   expect(connectWithIam).not.toHaveBeenCalled();

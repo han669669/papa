@@ -94,7 +94,9 @@ it("forces tenant policies and checks the app grants from the migrations on ever
           ORDER BY privilege_type) AS grants
       FROM pg_class t
       LEFT JOIN pg_policies p ON p.tablename = t.relname AND p.schemaname = 'public'
-        AND p.cmd = 'ALL' AND p.permissive = 'PERMISSIVE'
+        AND p.cmd = 'ALL'
+        AND NOT (p.tablename = 'audit_events' AND p.policyname = 'audit_events_retention_limit'
+          AND p.roles = ARRAY['papa_audit_prune']::name[] AND p.permissive = 'RESTRICTIVE')
       WHERE t.relnamespace = 'public'::regnamespace AND t.relkind IN ('r', 'p')
         AND (t.relname = 'organisations' OR EXISTS (
           SELECT 1 FROM pg_attribute WHERE attrelid = t.oid AND attname = 'org_id'

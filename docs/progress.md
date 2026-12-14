@@ -40,7 +40,7 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 | Work | On a11-dev | Still to prove or do |
 |---|---|---|
 | Export uploads (Next 4) | PR #197, 14-12-2026, 75 of 76 with images on a11-dev. All 11 image and export checks passed. Activity records one result for the upload and first link together. Only completed exports appear in history. A failed request for a fresh link leaves the file available. | Compare the person and app on web and MCP requests. |
-| Activity clean-up (Next 9b) | In work on `feat/activity-cleanup-db-role`. | After migration 0043, verify the daily schedule and IAM sign-in on dev. Check the 13-month entry goes and the 11-month entry stays. |
+| Activity clean-up (Next 9b) | PR #207 in review, not live. | After migration 0043, verify the daily schedule and IAM sign-in on dev. Check the 13-month entry goes and the 11-month entry stays. |
 | Tenant foreign keys (Next 9a) | PR #206 deployed. Live test running. | Check all 16 keys on dev and check permanent removal. |
 | Brand checks (Next 3) | PR #199 deployed to a11-dev. | Check both brand settings in the app and MCP and inspect a draft without a logo (promise ledger rows 16 and 17). |
 | Stripe billing, plans and brand limits | Steps 1 to 10 live. Checkout and plans (#124 to #131), access and limits (#133 to #142, #190), retention and mail (#144 to #156), sign-up and house plan (#188, #189, #191). | PR #197's only failure was a transient `dispute_opened` email check (1 owed, 0 sent). It passed on PR #198. Live Stripe and opening paid plans need separate approval. See the launch map. |
@@ -108,7 +108,7 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 5. Keep deleted files recoverable for seven extra days in production's versioned S3 bucket. Disclose that on Privacy before launch.
 6. Keep the launch wording behind `PAID_PLANS_OPEN` in `llms.txt.ts` (`plansAtLaunch`) and `pricing.astro`.
 7. Keep "Plan and billing", plan changes and refusals, the trial screen and post-Checkout copy in `plan-summary.ts`, `PlanAndBilling.tsx`, `BillingReturnPage.tsx` and `StartPlan.tsx`.
-8. Give Activity clean-up a dedicated database sign-in during the pre-launch security review (9b).
+8. Defer a dedicated database sign-in for Activity clean-up to the pre-launch security review. It uses the main sign-in today.
 
 - **13-12-2026.** Keep the six `renderPlanMail` emails, `DISPUTE_NOTE`, `DISPUTE_MESSAGE`, delete and remove-for-good prompts, fair-use messages (`briefLimitMessage` and `BRIEF_LIMIT_NOTE`) and the US$0.07 line in plain words. Changes need fresh approval. Sign-in mail comes from "Papa. <han@heypapa.pro>". Han approved about US$8 per month per stage for WAF.
 - **13-12-2026.** The customer's AI art director chooses case and optional accent per idea. People may override. Show exact case before approval. Keep the site promise. Block unplaced logos. Show partial label reads with a warning.
