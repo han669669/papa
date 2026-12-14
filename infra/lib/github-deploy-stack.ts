@@ -1,4 +1,4 @@
-import { CfnOutput, CfnParameter, Duration, Stack, type StackProps } from "aws-cdk-lib";
+import { ArnFormat, CfnOutput, CfnParameter, Duration, Stack, type StackProps } from "aws-cdk-lib";
 import * as budgets from "aws-cdk-lib/aws-budgets";
 import * as iam from "aws-cdk-lib/aws-iam";
 import * as ssm from "aws-cdk-lib/aws-ssm";
@@ -8,6 +8,54 @@ import type { Construct } from "constructs";
 export const ALARM_EMAIL_PARAMETER = "/papa/alarm-email";
 
 const GITHUB_ISSUER = "token.actions.githubusercontent.com";
+
+const CDK_CLI_BOOTSTRAP_ROLES = [
+  "deploy-role",
+  "file-publishing-role",
+  "image-publishing-role",
+  "lookup-role",
+] as const;
+
+const COMMON_CFN_EXEC_ACTIONS = [
+  "acm:DescribeCertificate",
+  "acm:ListCertificates",
+  "apigateway:*",
+  "cloudformation:*",
+  "cloudfront:*",
+  "cloudwatch:*",
+  "cognito-idp:*",
+  "ecr:*",
+  "events:*",
+  "iam:*",
+  "kms:*",
+  "lambda:*",
+  "logs:*",
+  "rds:*",
+  "route53:*",
+  "s3:*",
+  "secretsmanager:*",
+  "ses:*",
+  "sns:*",
+  "sqs:*",
+  "ssm:*",
+  "states:*",
+  "wafv2:*",
+];
+
+const PROD_ONLY_CFN_EXEC_ACTIONS = ["aoss:*", "ec2:*"];
+
+const ACCOUNT_AND_IDENTITY_DENY_ACTIONS = [
+  "account:*",
+  "aws-portal:*",
+  "billing:*",
+  "budgets:*",
+  "ce:*",
+  "iam:CreateAccessKey",
+  "iam:CreateLoginProfile",
+  "iam:CreateUser",
+  "iam:UpdateLoginProfile",
+  "organizations:*",
+];
 
 export interface PapaGithubDeployStackProps extends StackProps {
   repository: { owner: string; ownerId: number; name: string; id: number };
@@ -31,6 +79,123 @@ export class PapaGithubDeployStack extends Stack {
       clientIds: ["sts.amazonaws.com"],
     });
 
+    const bootstrapRoleArns = (qualifier: "papadev" | "papaprod") =>
+      CDK_CLI_BOOTSTRAP_ROLES.map((suffix) =>
+        this.formatArn({
+          service: "iam",
+          region: "",
+          resource: "role",
+          resourceName: `cdk-${qualifier}-${suffix}-*`,
+        }),
+      );
+
+    const denyAccountAndIdentity = new iam.PolicyStatement({
+      sid: "DenyAccountAndIdentityEscalation",
+      effect: iam.Effect.DENY,
+      actions: ACCOUNT_AND_IDENTITY_DENY_ACTIONS,
+      resources: ["*"],
+    });
+
+    const denyDeployInfra = new iam.PolicyStatement({
+      sid: "DenyDeployInfraModification",
+      effect: iam.Effect.DENY,
+      actions: [
+        "cloudformation:CreateChangeSet",
+        "cloudformation:DeleteStack",
+        "cloudformation:ExecuteChangeSet",
+        "cloudformation:SetStackPolicy",
+        "cloudformation:UpdateStack",
+        "iam:*",
+      ],
+      resources: [
+        this.formatArn({ service: "iam", region: "", resource: "role", resourceName: "*PapaGithubDeployStack*" }),
+        this.formatArn({ service: "iam", region: "", resource: "policy", resourceName: "*PapaGithubDeployStack*" }),
+        this.formatArn({ service: "iam", region: "", resource: "role", resourceName: "AccountFullAccessRole" }),
+        this.formatArn({ service: "iam", region: "", resource: "oidc-provider", resourceName: GITHUB_ISSUER }),
+        this.formatArn({ service: "cloudformation", resource: "stack", resourceName: "PapaGithubDeployStack/*" }),
+      ],
+    });
+
+    const stageIsolationResources = (otherStage: "dev" | "prod") => {
+      const stackName = otherStage === "prod" ? "PapaProdStack" : "PapaDevStack";
+      const bucketPrefix = otherStage === "prod" ? "papaprodstack" : "papadevstack";
+      const qualifier = otherStage === "prod" ? "papaprod" : "papadev";
+      return [
+        this.formatArn({ service: "cloudformation", resource: "stack", resourceName: `${stackName}/*` }),
+        this.formatArn({ service: "iam", region: "", resource: "role", resourceName: `cdk-${qualifier}-*` }),
+        this.formatArn({ service: "iam", region: "", resource: "role", resourceName: `${stackName}-*` }),
+        this.formatArn({ service: "iam", region: "", resource: "policy", resourceName: `${stackName}-*` }),
+        `arn:${this.partition}:s3:::${bucketPrefix}-*`,
+        `arn:${this.partition}:s3:::${bucketPrefix}-*/*`,
+        this.formatArn({ service: "ssm", resource: "parameter", resourceName: `papa/${otherStage}/*` }),
+        this.formatArn({
+          service: "secretsmanager",
+          resource: "secret",
+          resourceName: `/papa/${otherStage}/*`,
+          arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+        }),
+        this.formatArn({
+          service: "secretsmanager",
+          resource: "secret",
+          resourceName: `papa/${otherStage}/*`,
+          arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+        }),
+        this.formatArn({
+          service: "rds",
+          resource: "cluster",
+          resourceName: `papa-${otherStage}-*`,
+          arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+        }),
+        this.formatArn({
+          service: "rds",
+          resource: "db",
+          resourceName: `papa-${otherStage}-*`,
+          arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+        }),
+        this.formatArn({ service: "kms", resource: "alias", resourceName: `papa-${otherStage}-*` }),
+      ];
+    };
+
+    const devCfnExecPolicy = new iam.ManagedPolicy(this, "DevCfnExecPolicy", {
+      description:
+        "Least-privilege CloudFormation execution policy for CDK qualifier papadev (PapaDevStack and PapaDnsStack).",
+      statements: [
+        new iam.PolicyStatement({
+          sid: "AllowDevStackServices",
+          actions: COMMON_CFN_EXEC_ACTIONS,
+          resources: ["*"],
+        }),
+        denyAccountAndIdentity,
+        denyDeployInfra,
+        new iam.PolicyStatement({
+          sid: "DenyProductionResources",
+          effect: iam.Effect.DENY,
+          actions: ["*"],
+          resources: stageIsolationResources("prod"),
+        }),
+      ],
+    });
+
+    const prodCfnExecPolicy = new iam.ManagedPolicy(this, "ProdCfnExecPolicy", {
+      description:
+        "Least-privilege CloudFormation execution policy for CDK qualifier papaprod (PapaProdStack and PapaDnsStack).",
+      statements: [
+        new iam.PolicyStatement({
+          sid: "AllowProdStackServices",
+          actions: [...COMMON_CFN_EXEC_ACTIONS, ...PROD_ONLY_CFN_EXEC_ACTIONS].sort(),
+          resources: ["*"],
+        }),
+        denyAccountAndIdentity,
+        denyDeployInfra,
+        new iam.PolicyStatement({
+          sid: "DenyDevResources",
+          effect: iam.Effect.DENY,
+          actions: ["*"],
+          resources: stageIsolationResources("dev"),
+        }),
+      ],
+    });
+
     const devRole = new iam.Role(this, "DevDeployRole", {
       description: "GitHub Actions deploy role for Papa a11-dev (main branch only).",
       maxSessionDuration: Duration.hours(1),
@@ -41,18 +206,11 @@ export class PapaGithubDeployStack extends Stack {
         },
       }),
     });
-    // Isolated CDK bootstrap qualifier so this role cannot assume production deploy roles.
+    // Isolated CDK CLI bootstrap roles only: CloudFormation assumes cfn-exec-role, not this role.
     devRole.addToPolicy(
       new iam.PolicyStatement({
         actions: ["sts:AssumeRole"],
-        resources: [
-          this.formatArn({
-            service: "iam",
-            region: "",
-            resource: "role",
-            resourceName: "cdk-papadev-*",
-          }),
-        ],
+        resources: bootstrapRoleArns("papadev"),
       }),
     );
 
@@ -81,6 +239,7 @@ export class PapaGithubDeployStack extends Stack {
       }),
     );
 
+    // Production deploys are manual (docs/deploy.md); keep ProdDeployRole minimal without static-site sync rights.
     const prodRole = new iam.Role(this, "ProdDeployRole", {
       description: "GitHub Actions deploy role for Papa a11-prod (production environment only).",
       maxSessionDuration: Duration.hours(1),
@@ -94,14 +253,7 @@ export class PapaGithubDeployStack extends Stack {
     prodRole.addToPolicy(
       new iam.PolicyStatement({
         actions: ["sts:AssumeRole"],
-        resources: [
-          this.formatArn({
-            service: "iam",
-            region: "",
-            resource: "role",
-            resourceName: "cdk-papaprod-*",
-          }),
-        ],
+        resources: bootstrapRoleArns("papaprod"),
       }),
     );
 
@@ -132,5 +284,7 @@ export class PapaGithubDeployStack extends Stack {
 
     new CfnOutput(this, "DevDeployRoleArn", { value: devRole.roleArn });
     new CfnOutput(this, "ProdDeployRoleArn", { value: prodRole.roleArn });
+    new CfnOutput(this, "DevCfnExecPolicyArn", { value: devCfnExecPolicy.managedPolicyArn });
+    new CfnOutput(this, "ProdCfnExecPolicyArn", { value: prodCfnExecPolicy.managedPolicyArn });
   }
 }
