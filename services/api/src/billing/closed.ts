@@ -155,13 +155,13 @@ export function createStripePlanEnd(secretKey: () => Promise<string>, readSubscr
           if (now.body?.status !== "released" && now.body?.status !== "canceled") throw fail("the end of a schedule", released.status);
         }
       }
-      const fields: Array<[string, string]> = [
+      // Stripe rejects passing both `cancel_at_period_end` and `cancel_at` in the same request;
+      // setting `cancel_at_period_end=false` clears a period-end cancellation cleanly on its own.
+      const res = await call("POST", `subscriptions/${subscription.id}`, [
         ["cancel_at_period_end", end ? "true" : "false"],
         // An empty value takes the note away.
         [`metadata[${ENDED_BY_DELETE}]`, end ? "1" : ""],
-      ];
-      if (!end && typeof subscription.cancel_at === "number" && subscription.cancel_at > 0) fields.push(["cancel_at", ""]);
-      const res = await call("POST", `subscriptions/${subscription.id}`, fields);
+      ]);
       if (!res.ok) throw fail("the end of a plan", res.status);
     },
     async cancelNow(subscriptionId) {
