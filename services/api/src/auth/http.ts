@@ -85,7 +85,7 @@ export function createHttpApp(config: HttpConfig) {
     if (err instanceof EmailCodeRequiredError) return c.json({ error: "email_code_required", message: err.message }, 403);
     if (err instanceof RecoveryCodesRequiredError) return c.json({ error: "recovery_codes_required", message: err.message }, 403);
     if (err instanceof HTTPException) return err.getResponse();
-    console.error(err);
+    console.error("unhandled_api_error", err instanceof Error ? err.name : "unknown");
     return c.text("Internal Server Error", 500);
   });
 
@@ -149,7 +149,8 @@ export function createHttpApp(config: HttpConfig) {
     // changes nothing of the work.
     const download = c.req.method === "POST" && first === "exports" && rest.length === 1;
     const linkOff = c.req.method === "POST" && first === "shares" && rest.length === 3 && rest[2] === "revoke";
-    if (c.req.method === "DELETE" || download || linkOff) return next();
+    const grantOff = c.req.method === "POST" && first === "agent-grants" && rest.length === 3 && rest[2] === "revoke";
+    if (c.req.method === "DELETE" || download || linkOff || grantOff) return next();
     return gap === "disputed" ? c.json({ error: "payment_disputed", message: DISPUTE_MESSAGE }, 402) : c.json({ error: "plan_ended", message: NO_PLAN_MESSAGE }, 402);
   });
 

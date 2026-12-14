@@ -41,7 +41,8 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 |---|---|---|
 | Export uploads (Next 4) | PR #197, 14-12-2026, 75 of 76 with images on a11-dev. All 11 image and export checks passed. Activity records one result for the upload and first link together. Only completed exports appear in history. A failed request for a fresh link leaves the file available. | Compare the person and app on web and MCP requests. |
 | MCP key setup link (Next 2) | PR #209 (`afc5e74`) merged and deploying to a11-dev. | Run the live test on dev and verify `key_setup_link`, workspace switch, Settings -> Keys focus, inbox-code check and single-use consumption. |
-| CDK bootstrap and deploy permissions (Next 8) | Branch `feat/narrow-cdk-deploy-permissions` in review, not live. | Deploy `PapaGithubDeployStack` and re-bootstrap `papadev` and `papaprod` with `DevCfnExecPolicyArn` and `ProdCfnExecPolicyArn`. |
+| CDK bootstrap and deploy permissions (Next 8) | PR #210 (`1424765`) merged; deploying `PapaGithubDeployStack` and re-bootstrapping `papadev`. | Verify `papadev` re-bootstrap and live test; re-bootstrap `papaprod` before first production deploy. |
+| Security and quality review (Next 9) | Branch `fix/security-quality-review` in review, not live. | Five real findings fixed (MCP `byok_status` Owner/Admin guard, read-only AI grant revocation, render-worker SSRF/streaming fetch via `fetchPublicImage`, strict HTTP(S) URL parsing in Parallel results, and safe error-name-only logging). |
 | Brand checks (Next 3) | PR #199 deployed to a11-dev. | Check both brand settings in the app and MCP and inspect a draft without a logo (promise ledger rows 16 and 17). |
 | Stripe billing, plans and brand limits | Steps 1 to 10 live. Checkout and plans (#124 to #131), access and limits (#133 to #142, #190), retention and mail (#144 to #156), sign-up and house plan (#188, #189, #191). | PR #197's only failure was a transient `dispute_opened` email check (1 owed, 0 sent). It passed on PR #198. Live Stripe and opening paid plans need separate approval. See the launch map. |
 | Engine port | Both engines use Nano Banana 3. Steps 1 to 6 (#173, #176 to #180, #182), prompt and failure fixes (#184, #185). Contract in `docs/plans/2026-12-05-engine-port.md` section 8. | One real draft passed on 13-12-2026. Its label read correctly by eye. Shape and saved-label checks were unavailable. Prove OCR, brand font and the full method on both products. |
@@ -52,7 +53,6 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 ## Next, in this order
 
 2. **Start from a product link.** Verify setup per Hand-over 1.
-9. Review the whole codebase for security and quality.
 
 **After launch** (09-12-2026). Read merged site changes first. Get Han's approval before publishing site or public copy.
 

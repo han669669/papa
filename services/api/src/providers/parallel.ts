@@ -42,8 +42,17 @@ export function createParallelClient(fetchImpl: typeof fetch = fetch): ParallelC
         const data = (await res.json()) as {
           results?: Array<{ title?: string; url?: string; excerpts?: string[] }>;
         };
+        const isHttpUrl = (raw: unknown): raw is string => {
+          if (typeof raw !== "string") return false;
+          try {
+            const parsed = new URL(raw);
+            return parsed.protocol === "https:" || parsed.protocol === "http:";
+          } catch {
+            return false;
+          }
+        };
         const results: ParallelSearchSnippet[] = (data.results ?? [])
-          .filter((r) => typeof r.url === "string" && r.url.startsWith("http"))
+          .filter((r) => isHttpUrl(r.url))
           .slice(0, maxResults)
           .map((r) => ({
             title: String(r.title ?? "").slice(0, 200),

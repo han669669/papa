@@ -6,6 +6,7 @@ import { createDataApiDb } from "./db/rls.js";
 import { createFalClient, FalContentRefusedError, FalKeyRefusedError, type FalClient } from "./providers/fal.js";
 import { buildDraftPrompt, RENDER_SYSTEM_PROMPT } from "./recipe/house.js";
 import { createAwsKmsVault } from "./security/kms-vault.js";
+import { fetchPublicImage } from "./services/image-import.js";
 import { briefOf, copyOf, finalIsOfCurrentDraft, PgPapaStore, RenderRefusedError, sourceForFinal, type PapaStore } from "./store/repository.js";
 
 const MAX_IMAGE_BYTES = 12_000_000;
@@ -26,25 +27,12 @@ export interface RenderWorkerDeps {
   fetchImageBytes(url: string): Promise<{ bytes: Uint8Array; contentType: string }>;
 }
 
-async function defaultFetchImageBytes(url: string): Promise<{ bytes: Uint8Array; contentType: string }> {
-  const parsed = new URL(url);
-  if (parsed.protocol !== "https:") {
-    throw new Error("Render image URL must use HTTPS.");
+export async function defaultFetchImageBytes(url: string): Promise<{ bytes: Uint8Array; contentType: string }> {
+  const { bytes, contentType } = await fetchPublicImage(url, { maxBytes: MAX_IMAGE_BYTES, timeoutMs: 30_000 });
+  if (bytes.byteLength === 0) {
+    throw new Error("Rendered image was empty.");
   }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30_000);
-  try {
-    const res = await fetch(url, { signal: controller.signal });
-    if (!res.ok) throw new Error(`Image download failed (${res.status}).`);
-    const buf = new Uint8Array(await res.arrayBuffer());
-    if (buf.byteLength === 0 || buf.byteLength > MAX_IMAGE_BYTES) {
-      throw new Error(`Image size ${buf.byteLength} exceeds safe limit.`);
-    }
-    const contentType = res.headers.get("content-type")?.split(";")[0]?.trim() || "image/png";
-    return { bytes: buf, contentType };
-  } finally {
-    clearTimeout(timer);
-  }
+  return { bytes, contentType };
 }
 
 /** The product's name and label lines for the prompt. Customer text, so it only names the product and its print. */

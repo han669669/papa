@@ -114,6 +114,7 @@ export interface ImportFetchOptions {
   /** For tests: the name lookup. Defaults to the system's. */
   lookup?: Lookup;
   maxBytes?: number;
+  timeoutMs?: number;
 }
 
 function fetchOnce(url: URL, options: ImportFetchOptions, deadline: number): Promise<{ status: number; location?: string; contentType: string; bytes?: Uint8Array }> {
@@ -177,12 +178,18 @@ function fetchOnce(url: URL, options: ImportFetchOptions, deadline: number): Pro
 /** Fetches the image, following at most 3 redirects, each one checked as the first address was. */
 export async function fetchPublicImage(raw: string, options: ImportFetchOptions = {}): Promise<FetchedImage> {
   let url = checkImportUrl(raw);
-  const deadline = Date.now() + TIMEOUT_MS;
+  const deadline = Date.now() + (options.timeoutMs ?? TIMEOUT_MS);
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const res = await fetchOnce(url, options, deadline);
     if (res.bytes) return { bytes: res.bytes, contentType: res.contentType as ImportImageType, finalUrl: url.toString() };
     if (!res.location) throw new ImportRefusedError("fetch_failed", `The address answered HTTP ${res.status} with no new address.`);
-    url = checkImportUrl(new URL(res.location, url).toString());
+    let next: string;
+    try {
+      next = new URL(res.location, url).toString();
+    } catch {
+      throw new ImportRefusedError("bad_url", "The redirect address is not valid.");
+    }
+    url = checkImportUrl(next);
   }
   throw new ImportRefusedError("too_many_redirects", "The address sent the request on more than 3 times.");
 }

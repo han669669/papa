@@ -333,7 +333,7 @@ function buildApi(config: ApiConfig) {
     // An app that came through the sign-in layer is a client of the user pool. An Owner connects the app's link.
     // When the list cannot be read, the client keeps its own id: it then matches no link an Owner connected.
     const clientId = await appLinkOf(config.oauth, verified.clientId).catch((err: unknown) => {
-      console.error(err);
+      console.error("mcp_grant_auth_failed", err instanceof Error ? err.name : "unknown");
       return verified.clientId;
     });
     let payload: unknown;
@@ -549,7 +549,7 @@ function buildApi(config: ApiConfig) {
       throw err;
     }
     // The person learns of it even when a stranger read the code from a lock screen. A fault must not lose the codes.
-    if (first && inbox) await inbox.mailLink(user.sub, "app_added", UNDO_LINK_TTL_MS).catch((err: unknown) => console.error(err));
+    if (first && inbox) await inbox.mailLink(user.sub, "app_added", UNDO_LINK_TTL_MS).catch((err: unknown) => console.error("mfa_app_added_mail_failed", err instanceof Error ? err.name : "unknown"));
     return c.json({ codes });
   });
 

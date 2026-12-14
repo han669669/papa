@@ -84,7 +84,7 @@ export function mountRecoveryRoutes(http: ReturnType<typeof createHttpApp>, conf
     config.hasMfa?.forget?.(userSub);
     // The other codes end here, so the old paper list cannot switch the new app off; the person gets new codes
     // with the new app. Activity names the use only once the app is off. A fault here must not hide that it is off.
-    await store.finishMfaRecovery(userSub).catch((err: unknown) => console.error(err));
+    await store.finishMfaRecovery(userSub).catch((err: unknown) => console.error("mfa_recovery_finish_failed", err instanceof Error ? err.name : "unknown"));
     return c.json({ ok: true });
   });
 
