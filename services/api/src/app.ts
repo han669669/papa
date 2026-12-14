@@ -1828,10 +1828,10 @@ function buildApi(config: ApiConfig) {
     const target = planTarget(body);
     if (!target) return c.json(badTarget, 400);
     const { when, amount, prorationDate, at } = body ?? {};
-    if ((when !== "now" && when !== "period_end") || typeof amount !== "number" || !Number.isSafeInteger(amount) || typeof prorationDate !== "number" || !Number.isSafeInteger(prorationDate) || prorationDate <= 0 || (at !== undefined && typeof at !== "string")) {
-      return c.json({ error: "invalid_request", message: "when, amount and prorationDate are the ones the preview gave." }, 400);
+    if ((when !== "now" && when !== "period_end") || typeof amount !== "number" || !Number.isSafeInteger(amount) || typeof prorationDate !== "number" || !Number.isSafeInteger(prorationDate) || prorationDate <= 0 || (when === "period_end" ? typeof at !== "string" || at.length === 0 : at !== undefined && typeof at !== "string")) {
+      return c.json({ error: "invalid_request", message: "when, amount, prorationDate and (for period_end) at are the ones the preview gave." }, 400);
     }
-    const answer = await changePlan({ store: store!, stripe: config.billing.change, now: config.billing.now }, member.orgId, target, { when, amount, prorationDate, at });
+    const answer = await changePlan({ store: store!, stripe: config.billing.change, now: config.billing.now }, member.orgId, target, { when, amount, prorationDate, at: typeof at === "string" ? at : undefined });
     if (answer.ok) return changeDone(c, member.orgId, answer.kept);
     if (answer.error === "forbidden") return c.json({ error: "forbidden" }, 403);
     if (answer.error === "try_again") return c.json({ error: "try_again", message: "Stripe did not answer. Try again." }, 502);

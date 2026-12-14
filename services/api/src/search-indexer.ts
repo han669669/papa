@@ -105,7 +105,7 @@ export function createOpenSearchSink(endpoint: string, region: string): SearchIn
     async deleteOrgDocuments(index, orgId) {
       // OpenSearch Serverless does not support _delete_by_query; search IDs and bulk-delete instead.
       const encodedIndex = encodeURIComponent(index);
-      for (let page = 0; page < 20; page += 1) {
+      for (let page = 0; page <= 20; page += 1) {
         const res = await signedRequest(
           "POST",
           `/${encodedIndex}/_search`,
@@ -120,18 +120,21 @@ export function createOpenSearchSink(endpoint: string, region: string): SearchIn
             },
           }),
         );
-        const data = (await res.json().catch(() => ({}))) as {
+        const data = (await res.json()) as {
           hits?: { hits?: Array<{ _id?: string }> };
         };
         const ids = (data.hits?.hits ?? [])
           .map((h) => h._id)
           .filter((id): id is string => typeof id === "string" && id.length > 0);
         if (ids.length === 0) return;
+        if (page === 20) {
+          throw new Error("OpenSearch org purge hit page limit before clearing all documents");
+        }
         const ndjson = ids
           .map((id) => JSON.stringify({ delete: { _index: index, _id: id } }))
           .join("\n") + "\n";
         const bulkRes = await signedRequest("POST", "/_bulk", ndjson, "application/x-ndjson");
-        const bulkData = (await bulkRes.json().catch(() => ({}))) as {
+        const bulkData = (await bulkRes.json()) as {
           errors?: boolean;
           items?: Array<{ delete?: { status?: number } }>;
         };
@@ -146,7 +149,6 @@ export function createOpenSearchSink(endpoint: string, region: string): SearchIn
         }
         if (ids.length < 100) return;
       }
-      throw new Error("OpenSearch org purge hit page limit before clearing all documents");
     },
   };
 }

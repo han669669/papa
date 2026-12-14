@@ -59,10 +59,10 @@ Production needs the owner's approval each time. It is deployed manually from `i
 ```bash
 cd infra && npx cdk deploy PapaProdStack
 cd .. && node scripts/prod-db-init.mjs --apply
-scripts/deploy-static.sh PapaProdStack
+PAPA_ALLOW_PROD=yes scripts/deploy-static.sh PapaProdStack
 ```
 
-Repeat `scripts/deploy-static.sh PapaProdStack` after changing `domainStage` to `prod` so both static sites carry the `heypapa.pro` URLs.
+Repeat `PAPA_ALLOW_PROD=yes scripts/deploy-static.sh PapaProdStack` after changing `domainStage` to `prod` so both static sites carry the `heypapa.pro` URLs.
 
 ## Alarms, budget and backups
 

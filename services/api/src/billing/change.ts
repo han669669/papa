@@ -154,7 +154,7 @@ export async function changePlan(
       subscriptionId = subscription.id;
       // Not the change the Owner saw: it would start at another time or renewal date.
       if (when !== shown.when) return { answer: { ok: false, error: "amount_changed" } };
-      if (when === "period_end" && shown.at && shown.at !== judged.now.currentPeriodEnd) {
+      if (when === "period_end" && shown.at !== judged.now.currentPeriodEnd) {
         return { answer: { ok: false, error: "amount_changed" } };
       }
       const { amount } = await deps.stripe.preview({ subscription, target, when, prorationDate, endTrial });

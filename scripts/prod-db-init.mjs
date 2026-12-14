@@ -123,7 +123,12 @@ function splitSqlStatements(sql) {
   }
   const tail = current.trim();
   if (tail) statements.push(tail);
-  return statements.filter((s) => !/^(?:BEGIN|COMMIT)$/i.test(s));
+  const stripLeadingComments = (s) =>
+    s.replace(/^(?:\s*(?:--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/))+/g, "").trim();
+  return statements.filter((s) => {
+    const bare = stripLeadingComments(s);
+    return bare.length > 0 && !/^(?:BEGIN|COMMIT)$/i.test(bare);
+  });
 }
 
 function executeSql({ clusterArn, secretArn, sql, parameters, transactionId }) {
@@ -259,9 +264,9 @@ function main() {
   executeSql({
     clusterArn,
     secretArn: adminSecretArn,
-    sql: `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'papa_app') THEN CREATE ROLE papa_app LOGIN NOBYPASSRLS PASSWORD '${escapedPassword}'; ELSE ALTER ROLE papa_app WITH LOGIN NOBYPASSRLS PASSWORD '${escapedPassword}'; END IF; END $$`,
+    sql: `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'papa_app') THEN CREATE ROLE papa_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${escapedPassword}'; ELSE ALTER ROLE papa_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${escapedPassword}'; END IF; END $$`,
   });
-  console.log("Verified role papa_app (LOGIN, NOBYPASSRLS).");
+  console.log("Verified role papa_app (LOGIN, NOSUPERUSER, NOBYPASSRLS).");
 
   if (!hasBase) {
     const baseSql = readFileSync(path.join(DB_DIR, "rls-init.sql"), "utf8");
@@ -298,14 +303,19 @@ function main() {
   const check = executeSql({
     clusterArn,
     secretArn: appSecretArn,
-    sql: "SELECT current_user, rolbypassrls FROM pg_roles WHERE rolname = current_user",
+    sql: "SELECT current_user, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb FROM pg_roles WHERE rolname = current_user",
   }).records?.[0];
   const user = check?.[0]?.stringValue;
-  const bypass = check?.[1]?.booleanValue;
-  if (user !== "papa_app" || bypass !== false) {
-    throw new Error(`Unexpected runtime role verification: user=${user} rolbypassrls=${bypass}`);
+  const isSuper = check?.[1]?.booleanValue;
+  const bypass = check?.[2]?.booleanValue;
+  const createRole = check?.[3]?.booleanValue;
+  const createDb = check?.[4]?.booleanValue;
+  if (user !== "papa_app" || isSuper !== false || bypass !== false || createRole !== false || createDb !== false) {
+    throw new Error(
+      `Unexpected runtime role verification: user=${user} rolsuper=${isSuper} rolbypassrls=${bypass} rolcreaterole=${createRole} rolcreatedb=${createDb}`,
+    );
   }
-  console.log("Verified runtime Data API connection as papa_app (rolbypassrls=false).");
+  console.log("Verified runtime Data API connection as papa_app (rolsuper=false, rolbypassrls=false).");
 }
 
 main();

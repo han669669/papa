@@ -138,8 +138,8 @@ async function setup(options: { off?: boolean; plan?: string; extraBrands?: numb
   await have(subscription(org.id, options.over, options.plan, options.extraBrands));
   const preview = (target: Partial<Target>, who: string | null = "owner") => call("billing/change/preview", who, target);
   const shown = async (target: Target) => (await (await preview(target)).json()) as Seen & { at: string; endsTrial: boolean };
-  const change = (target: Target, seen: Seen, who: string | null = "owner") =>
-    call("billing/change", who, { ...target, when: seen.when, amount: seen.amount, prorationDate: seen.prorationDate });
+  const change = (target: Target, seen: Seen & { at?: string }, who: string | null = "owner") =>
+    call("billing/change", who, { ...target, when: seen.when, amount: seen.amount, prorationDate: seen.prorationDate, ...(seen.at ? { at: seen.at } : {}) });
   const kept = async () => (await store.getOrgBilling(org.id))!;
   const join = async (sub: string, role: "admin" | "member") => {
     const invite = await store.createInvite(org.id, "owner", { email: `${sub}@example.test`, role });

@@ -1128,7 +1128,7 @@ try {
       // Team alone for a month, in US dollars. Stripe adds the tax of the test customer's place, so the sum is a
       // range: under the price of Team with one extra brand, which is what a wrong change would cost.
       expect(next.http === 200 && next.when === "period_end" && next.currency === "usd" && next.amount >= 12900 && next.amount < 12900 + 2500, `the preview of less gave ${next.http} ${next.error ?? next.when} ${next.amount} ${next.currency}`);
-      const waits = await ask("", { ...less, when: next.when, amount: next.amount, prorationDate: next.prorationDate });
+      const waits = await ask("", { ...less, when: next.when, amount: next.amount, prorationDate: next.prorationDate, at: next.at });
       expect(waits.http === 200 && waits.billing?.extraBrands === 1 && waits.billing.pending?.extraBrands === 0 && waits.billing.pending.at === next.at, `less gave ${waits.http} ${waits.error ?? JSON.stringify(waits.billing?.pending)}`);
       const scheduled = await lines();
       expect(scheduled.at.schedule && scheduled.items === after.items, "at Stripe nothing waits, or the plan changed at once");
