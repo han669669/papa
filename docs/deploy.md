@@ -46,6 +46,7 @@ Both execution policies allow only the AWS services the stacks deploy and explic
 Deploy the policy stack and re-bootstrap each qualifier with its exported policy ARN (replace `<account>` and `<policy-arn>` with the stack outputs; never commit account IDs):
 
 ```bash
+cd infra
 npx cdk deploy PapaGithubDeployStack
 npx cdk bootstrap aws://<account>/ap-southeast-2 --qualifier papadev --cloudformation-execution-policies <DevCfnExecPolicyArn>
 npx cdk bootstrap aws://<account>/ap-southeast-2 --qualifier papaprod --cloudformation-execution-policies <ProdCfnExecPolicyArn>
@@ -53,7 +54,7 @@ npx cdk bootstrap aws://<account>/ap-southeast-2 --qualifier papaprod --cloudfor
 
 ## Production: manual
 
-Production needs the owner's approval each time. It is deployed manually with `npx cdk deploy PapaProdStack`, not from a workflow, so `ProdDeployRole` carries no static-site sync permissions.
+Production needs the owner's approval each time. It is deployed manually from `infra/` with `npx cdk deploy PapaProdStack`, not from a workflow, so `ProdDeployRole` carries no static-site sync permissions.
 
 ## Alarms, budget and backups
 

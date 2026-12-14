@@ -26,7 +26,6 @@ const COMMON_CFN_EXEC_ACTIONS = [
   "cognito-idp:*",
   "ecr:*",
   "events:*",
-  "iam:*",
   "kms:*",
   "lambda:*",
   "logs:*",
@@ -44,16 +43,46 @@ const COMMON_CFN_EXEC_ACTIONS = [
 
 const PROD_ONLY_CFN_EXEC_ACTIONS = ["aoss:*", "ec2:*"];
 
+const STACK_ROLE_IAM_ACTIONS = [
+  "iam:CreateRole",
+  "iam:DeleteRole",
+  "iam:DeleteRolePolicy",
+  "iam:DetachRolePolicy",
+  "iam:GetRole",
+  "iam:GetRolePolicy",
+  "iam:ListAttachedRolePolicies",
+  "iam:ListInstanceProfilesForRole",
+  "iam:ListRolePolicies",
+  "iam:PassRole",
+  "iam:PutRolePolicy",
+  "iam:TagRole",
+  "iam:UntagRole",
+  "iam:UpdateAssumeRolePolicy",
+  "iam:UpdateRole",
+  "iam:UpdateRoleDescription",
+];
+
 const ACCOUNT_AND_IDENTITY_DENY_ACTIONS = [
   "account:*",
   "aws-portal:*",
   "billing:*",
   "budgets:*",
   "ce:*",
+  "iam:AddClientIDToOpenIDConnectProvider",
+  "iam:AddUserToGroup",
+  "iam:AttachGroupPolicy",
+  "iam:AttachUserPolicy",
   "iam:CreateAccessKey",
   "iam:CreateLoginProfile",
+  "iam:CreateOpenIDConnectProvider",
+  "iam:CreatePolicy",
+  "iam:CreatePolicyVersion",
   "iam:CreateUser",
+  "iam:PutGroupPolicy",
+  "iam:PutUserPolicy",
+  "iam:SetDefaultPolicyVersion",
   "iam:UpdateLoginProfile",
+  "iam:UpdateOpenIDConnectProviderThumbprint",
   "organizations:*",
 ];
 
@@ -120,26 +149,34 @@ export class PapaGithubDeployStack extends Stack {
       const stackName = otherStage === "prod" ? "PapaProdStack" : "PapaDevStack";
       const bucketPrefix = otherStage === "prod" ? "papaprodstack" : "papadevstack";
       const qualifier = otherStage === "prod" ? "papaprod" : "papadev";
+      const secretPatterns = [
+        `/papa/${otherStage}/*`,
+        `papa/${otherStage}/*`,
+        `${stackName}*`,
+        ...(otherStage === "dev" ? ["DevAppDbSecret*"] : []),
+      ];
       return [
         this.formatArn({ service: "cloudformation", resource: "stack", resourceName: `${stackName}/*` }),
         this.formatArn({ service: "iam", region: "", resource: "role", resourceName: `cdk-${qualifier}-*` }),
         this.formatArn({ service: "iam", region: "", resource: "role", resourceName: `${stackName}-*` }),
         this.formatArn({ service: "iam", region: "", resource: "policy", resourceName: `${stackName}-*` }),
+        this.formatArn({
+          service: "lambda",
+          resource: "function",
+          resourceName: `${stackName}-*`,
+          arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+        }),
         `arn:${this.partition}:s3:::${bucketPrefix}-*`,
         `arn:${this.partition}:s3:::${bucketPrefix}-*/*`,
         this.formatArn({ service: "ssm", resource: "parameter", resourceName: `papa/${otherStage}/*` }),
-        this.formatArn({
-          service: "secretsmanager",
-          resource: "secret",
-          resourceName: `/papa/${otherStage}/*`,
-          arnFormat: ArnFormat.COLON_RESOURCE_NAME,
-        }),
-        this.formatArn({
-          service: "secretsmanager",
-          resource: "secret",
-          resourceName: `papa/${otherStage}/*`,
-          arnFormat: ArnFormat.COLON_RESOURCE_NAME,
-        }),
+        ...secretPatterns.map((resourceName) =>
+          this.formatArn({
+            service: "secretsmanager",
+            resource: "secret",
+            resourceName,
+            arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+          }),
+        ),
         this.formatArn({
           service: "rds",
           resource: "cluster",
@@ -156,45 +193,84 @@ export class PapaGithubDeployStack extends Stack {
       ];
     };
 
-    const devCfnExecPolicy = new iam.ManagedPolicy(this, "DevCfnExecPolicy", {
-      description:
-        "Least-privilege CloudFormation execution policy for CDK qualifier papadev (PapaDevStack and PapaDnsStack).",
-      statements: [
-        new iam.PolicyStatement({
-          sid: "AllowDevStackServices",
-          actions: COMMON_CFN_EXEC_ACTIONS,
-          resources: ["*"],
-        }),
-        denyAccountAndIdentity,
-        denyDeployInfra,
-        new iam.PolicyStatement({
-          sid: "DenyProductionResources",
-          effect: iam.Effect.DENY,
-          actions: ["*"],
-          resources: stageIsolationResources("prod"),
-        }),
-      ],
-    });
+    const buildCfnExecPolicy = (
+      constructId: string,
+      stage: "dev" | "prod",
+      extraActions: string[],
+      allowedAttachManagedPolicyNames: string[],
+    ) => {
+      const ownStackName = stage === "dev" ? "PapaDevStack" : "PapaProdStack";
+      const otherStage = stage === "dev" ? "prod" : "dev";
+      const otherStackName = stage === "dev" ? "PapaProdStack" : "PapaDevStack";
+      const ownRoleArn = this.formatArn({
+        service: "iam",
+        region: "",
+        resource: "role",
+        resourceName: `${ownStackName}-*`,
+      });
+      return new iam.ManagedPolicy(this, constructId, {
+        description: `Least-privilege CloudFormation execution policy for CDK qualifier papa${stage} (${ownStackName} and PapaDnsStack).`,
+        statements: [
+          new iam.PolicyStatement({
+            sid: stage === "dev" ? "AllowDevStackServices" : "AllowProdStackServices",
+            actions: [...COMMON_CFN_EXEC_ACTIONS, ...extraActions].sort(),
+            resources: ["*"],
+          }),
+          new iam.PolicyStatement({
+            sid: "AllowOwnStackRoles",
+            actions: STACK_ROLE_IAM_ACTIONS,
+            resources: [ownRoleArn],
+          }),
+          new iam.PolicyStatement({
+            sid: "AllowLambdaManagedPolicyAttach",
+            actions: ["iam:AttachRolePolicy"],
+            resources: [ownRoleArn],
+            conditions: {
+              ArnEquals: {
+                "iam:PolicyARN": allowedAttachManagedPolicyNames.map(
+                  (name) => `arn:${this.partition}:iam::aws:policy/service-role/${name}`,
+                ),
+              },
+            },
+          }),
+          new iam.PolicyStatement({
+            sid: "AllowAwsServiceLinkedRoles",
+            actions: ["iam:CreateServiceLinkedRole"],
+            resources: [
+              this.formatArn({
+                service: "iam",
+                region: "",
+                resource: "role",
+                resourceName: "aws-service-role/*",
+              }),
+            ],
+          }),
+          denyAccountAndIdentity,
+          denyDeployInfra,
+          new iam.PolicyStatement({
+            sid: stage === "dev" ? "DenyProductionTaggedResources" : "DenyDevTaggedResources",
+            effect: iam.Effect.DENY,
+            actions: ["*"],
+            resources: ["*"],
+            conditions: {
+              StringEquals: { "aws:ResourceTag/papa:stack": otherStackName },
+            },
+          }),
+          new iam.PolicyStatement({
+            sid: stage === "dev" ? "DenyProductionResources" : "DenyDevResources",
+            effect: iam.Effect.DENY,
+            actions: ["*"],
+            resources: stageIsolationResources(otherStage),
+          }),
+        ],
+      });
+    };
 
-    const prodCfnExecPolicy = new iam.ManagedPolicy(this, "ProdCfnExecPolicy", {
-      description:
-        "Least-privilege CloudFormation execution policy for CDK qualifier papaprod (PapaProdStack and PapaDnsStack).",
-      statements: [
-        new iam.PolicyStatement({
-          sid: "AllowProdStackServices",
-          actions: [...COMMON_CFN_EXEC_ACTIONS, ...PROD_ONLY_CFN_EXEC_ACTIONS].sort(),
-          resources: ["*"],
-        }),
-        denyAccountAndIdentity,
-        denyDeployInfra,
-        new iam.PolicyStatement({
-          sid: "DenyDevResources",
-          effect: iam.Effect.DENY,
-          actions: ["*"],
-          resources: stageIsolationResources("dev"),
-        }),
-      ],
-    });
+    const devCfnExecPolicy = buildCfnExecPolicy("DevCfnExecPolicy", "dev", [], ["AWSLambdaBasicExecutionRole"]);
+    const prodCfnExecPolicy = buildCfnExecPolicy("ProdCfnExecPolicy", "prod", PROD_ONLY_CFN_EXEC_ACTIONS, [
+      "AWSLambdaBasicExecutionRole",
+      "AWSLambdaVPCAccessExecutionRole",
+    ]);
 
     const devRole = new iam.Role(this, "DevDeployRole", {
       description: "GitHub Actions deploy role for Papa a11-dev (main branch only).",
