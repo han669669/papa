@@ -43,10 +43,24 @@ describe("the emails a message of Stripe owes", () => {
     expect(kinds(kept("active"), plan("active", { plan: "team" }))).toEqual(["plan_changed"]);
     expect(kinds(kept("active"), plan("active", { extraBrands: 2 }))).toEqual(["plan_changed"]);
     expect(kinds(kept("trialing"), plan("active"))).toEqual([]);
-    expect(kinds(kept("active"), plan("canceled", { plan: "team" }))).toEqual([]);
+    expect(kinds(kept("active"), plan("canceled", { plan: "team" }))).toEqual(["plan_canceled"]);
     expect(kinds(kept("active", { stripeSubscriptionId: "sub_0" }), plan("active", { plan: "team" }))).toEqual([]);
-    expect(kinds(kept("active"), plan("active", { cancelAtPeriodEnd: true }))).toEqual([]);
+    expect(kinds(kept("active"), plan("active", { cancelAtPeriodEnd: true }))).toEqual(["plan_canceled"]);
     expect(planMailsFor(kept("active"), plan("active", { plan: "team" }), "evt_9")[0]!.key).toBe("plan_changed:evt_9");
+  });
+
+  it("owes 'plan canceled' once when a plan is set to end or ends immediately", () => {
+    const trialEnd = planMailsFor(kept("trialing"), plan("trialing", { cancelAtPeriodEnd: true }), "evt_c1");
+    expect(trialEnd).toEqual([{ kind: "plan_canceled", key: "plan_canceled:evt_c1", facts: { plan: "solo", endsOn: "2027-01-31T00:00:00.000Z" } }]);
+    const paidEnd = planMailsFor(kept("active"), plan("active", { cancelAtPeriodEnd: true }), "evt_c2");
+    expect(paidEnd).toEqual([{ kind: "plan_canceled", key: "plan_canceled:evt_c2", facts: { plan: "solo", endsOn: "2027-01-31T00:00:00.000Z" } }]);
+    const customCancelAt = planMailsFor(kept("active"), plan("active", { cancelAtPeriodEnd: true, cancelAt: "2027-01-20T00:00:00.000Z" }), "evt_c2b");
+    expect(customCancelAt).toEqual([{ kind: "plan_canceled", key: "plan_canceled:evt_c2b", facts: { plan: "solo", endsOn: "2027-01-20T00:00:00.000Z" } }]);
+    const immediate = planMailsFor(kept("active"), plan("canceled"), "evt_c3");
+    expect(immediate).toEqual([{ kind: "plan_canceled", key: "plan_canceled:evt_c3", facts: { plan: "solo" } }]);
+    // Already scheduled to end: no duplicate email when another update or the final end arrives.
+    expect(kinds(kept("trialing", { cancelAtPeriodEnd: true }), plan("trialing", { cancelAtPeriodEnd: true }))).toEqual([]);
+    expect(kinds(kept("trialing", { cancelAtPeriodEnd: true }), plan("canceled", { cancelAtPeriodEnd: true }))).toEqual([]);
   });
 });
 
@@ -275,8 +289,16 @@ describe("the words of the emails about a plan", () => {
     expect(readOnly.subject).toBe("Your Papa. workspace becomes read-only on 7 February 2027");
     expect(readOnly.text).toContain("If it is not paid by 7 February 2027, the workspace becomes read-only");
     expect(readOnly.text).not.toContain("2 days");
-    for (const kind of ["trial_started", "payment_failed", "plan_changed", "dispute_opened", "charge_soon", "read_only_soon"] as const) {
-      expect(renderPlanMail({ ...base, kind, facts: { plan: "solo", trialEnd: "2027-01-31T00:00:00.000Z" } }).text).toContain(base.link);
+    const scheduledCancel = renderPlanMail({ ...base, kind: "plan_canceled", facts: { plan: "solo", endsOn: "2027-01-13T00:00:00.000Z" } });
+    expect(scheduledCancel.subject).toBe("Your Papa. plan is set to end");
+    expect(scheduledCancel.text).toContain("Solo plan for Fizz <b> is set to end on 13 January 2027");
+    expect(scheduledCancel.text).toContain("Nothing more will be charged.");
+    const endedCancel = renderPlanMail({ ...base, kind: "plan_canceled", facts: { plan: "solo" } });
+    expect(endedCancel.subject).toBe("Your Papa. plan has ended");
+    expect(endedCancel.text).toContain("Nothing more will be charged.");
+    expect(endedCancel.text).toContain("read-only");
+    for (const kind of ["trial_started", "payment_failed", "plan_changed", "plan_canceled", "dispute_opened", "charge_soon", "read_only_soon"] as const) {
+      expect(renderPlanMail({ ...base, kind, facts: { plan: "solo", trialEnd: "2027-01-31T00:00:00.000Z", endsOn: "2027-01-31T00:00:00.000Z" } }).text).toContain(base.link);
     }
   });
 

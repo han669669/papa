@@ -107,6 +107,8 @@ export interface OrgBillingInput {
   trialEnd: string | null;
   currentPeriodEnd: string;
   cancelAtPeriodEnd: boolean;
+  /** Exact scheduled end from Stripe `cancel_at`, when present (may differ from `currentPeriodEnd`). */
+  cancelAt?: string | null;
   /** What the plan becomes at the end of the paid month, as Stripe has it. Not there or null: no change waits. */
   pending?: { plan: OrgBillingInput["plan"]; extraBrands: number; at: string } | null;
 }
@@ -118,11 +120,13 @@ export interface OrgBillingRecord extends OrgBillingInput {
   updatedAt: string;
 }
 
-export type PlanMailKind = "trial_started" | "payment_failed" | "plan_changed" | "dispute_opened" | "charge_soon" | "read_only_soon";
+export type PlanMailKind = "trial_started" | "payment_failed" | "plan_changed" | "plan_canceled" | "dispute_opened" | "charge_soon" | "read_only_soon";
 export interface PlanMailFacts {
   plan?: OrgBillingInput["plan"];
   extraBrands?: number;
   trialEnd?: string;
+  /** The day a cancelled plan ends, when cancelled at period or trial end. */
+  endsOn?: string;
   /** The day a workspace with an open payment becomes read-only. */
   readOnlyOn?: string;
 }

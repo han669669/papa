@@ -41,6 +41,8 @@ export interface StripeSubscription {
   customer: string | { id: string };
   livemode: boolean;
   cancel_at_period_end: boolean;
+  /** Flexible billing / Customer Portal can schedule cancellation via `cancel_at` while leaving `cancel_at_period_end` false. */
+  cancel_at?: number | null;
   trial_end: number | null;
   metadata: Record<string, string>;
   /** The card object when the reader asks Stripe to expand it; else an id or nothing. */
@@ -136,6 +138,11 @@ export function disputeOf(dispute: StripeDispute): { orgId: string; customerId: 
   return { orgId: orgId.toLowerCase(), customerId: customer.id, id: dispute.id, open: disputeIsOpen(dispute) };
 }
 
+/** True when Stripe has scheduled this subscription to end (either via `cancel_at_period_end` or `cancel_at`). */
+export function subscriptionCancelsAtEnd(subscription: Pick<StripeSubscription, "cancel_at_period_end" | "cancel_at">): boolean {
+  return Boolean(subscription.cancel_at_period_end || (typeof subscription.cancel_at === "number" && subscription.cancel_at > 0));
+}
+
 /** What Papa. keeps of a subscription, or null when it is not one of Papa.'s plans for a workspace. */
 export function billingFromSubscription(subscription: StripeSubscription): { orgId: string; billing: OrgBillingInput } | null {
   const orgId = subscription.metadata?.papa_org_id;
@@ -156,7 +163,10 @@ export function billingFromSubscription(subscription: StripeSubscription): { org
       extraBrands: extra?.quantity ?? 0,
       trialEnd: subscription.trial_end ? new Date(subscription.trial_end * 1000).toISOString() : null,
       currentPeriodEnd: new Date(planItem.current_period_end * 1000).toISOString(),
-      cancelAtPeriodEnd: subscription.cancel_at_period_end,
+      cancelAtPeriodEnd: subscriptionCancelsAtEnd(subscription),
+      ...(typeof subscription.cancel_at === "number" && subscription.cancel_at > 0
+        ? { cancelAt: new Date(subscription.cancel_at * 1000).toISOString() }
+        : {}),
       pending: pendingChange(subscription, planItem.current_period_end, plan, extra?.quantity ?? 0),
     },
   };

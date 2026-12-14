@@ -1158,6 +1158,25 @@ try {
       await planMailOf("plan_changed", "Your Papa. plan has changed", ["Team plan with 1 extra brand: US$154 a month"]);
       // This card had a trial before, so the trial ended at once: no "trial started" email is owed.
       expect(inDb("app.org_id", orgId, "SELECT 1 FROM plan_mail WHERE org_id = :org::uuid AND kind = 'trial_started'", [["org", orgId]]).length === 0, "a trial that was ended at once owed a \"trial started\" email");
+      // Flexible billing / Customer Portal cancels via `cancel_at` with `cancel_at_period_end: false`:
+      // verify Papa. saves `cancel_at_period_end = true` and emails the Owner, then restore the subscription.
+      const beforeCancel = await stripe("GET", `subscriptions/${made.id}`);
+      const cancelAt = beforeCancel.items?.data?.[0]?.current_period_end;
+      expect(beforeCancel.http === 200 && typeof cancelAt === "number", "could not read subscription period end for cancel_at check");
+      expect((await stripe("POST", `subscriptions/${made.id}`, { cancel_at: String(cancelAt) })).http === 200, "could not set cancel_at at Stripe");
+      let canceledFlag = "";
+      for (const until = Date.now() + 90_000; Date.now() < until && canceledFlag !== "true"; ) {
+        canceledFlag = inDb("app.org_id", orgId, "SELECT cancel_at_period_end::text FROM org_billing WHERE org_id = :org::uuid", [["org", orgId]])[0]?.[0]?.stringValue ?? "";
+        if (canceledFlag !== "true") await new Promise((r) => setTimeout(r, 3000));
+      }
+      expect(canceledFlag === "true", `Stripe cancel_at did not set cancel_at_period_end = true (got "${canceledFlag}")`);
+      await planMailOf("plan_canceled", "Your Papa. plan is set to end", ["Nothing more will be charged."]);
+      expect((await stripe("POST", `subscriptions/${made.id}`, { cancel_at: "" })).http === 200, "could not clear cancel_at at Stripe");
+      for (const until = Date.now() + 90_000; Date.now() < until && canceledFlag !== "false"; ) {
+        canceledFlag = inDb("app.org_id", orgId, "SELECT cancel_at_period_end::text FROM org_billing WHERE org_id = :org::uuid", [["org", orgId]])[0]?.[0]?.stringValue ?? "";
+        if (canceledFlag !== "false") await new Promise((r) => setTimeout(r, 3000));
+      }
+      expect(canceledFlag === "false", `clearing cancel_at did not reset cancel_at_period_end = false (got "${canceledFlag}")`);
       // An enabled hourly schedule asks the API function for these emails, and the function takes that event
       // without a fault. Nothing is owed by now, so this proves the schedule and not a second try.
       const fn = outputs.ApiFunctionName;

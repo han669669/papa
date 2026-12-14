@@ -21,6 +21,14 @@ export function planMailsFor(before: OrgBillingRecord | null, after: OrgBillingI
   if (before && same && ON.has(before.status) && ON.has(after.status) && (before.plan !== after.plan || before.extraBrands !== after.extraBrands)) {
     mails.push({ kind: "plan_changed", key: `plan_changed:${eventId}`, facts: { plan: after.plan, extraBrands: after.extraBrands } });
   }
+  if (before && same && ON.has(before.status) && !before.cancelAtPeriodEnd) {
+    if (ON.has(after.status) && after.cancelAtPeriodEnd) {
+      const endsOn = after.cancelAt ?? (after.status === "trialing" ? (after.trialEnd ?? after.currentPeriodEnd) : after.currentPeriodEnd);
+      mails.push({ kind: "plan_canceled", key: `plan_canceled:${eventId}`, facts: { plan: after.plan, endsOn } });
+    } else if (after.status === "canceled") {
+      mails.push({ kind: "plan_canceled", key: `plan_canceled:${eventId}`, facts: { plan: after.plan } });
+    }
+  }
   return mails;
 }
 
