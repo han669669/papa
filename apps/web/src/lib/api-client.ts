@@ -376,6 +376,21 @@ export function readConnectRequest(): string | null {
 export function forgetConnectRequest(): void {
   storageSet(tabStore, CONNECT_KEY, null);
 }
+
+/** A single-use key setup link opened from an AI app. Leaves the address bar at once and waits through sign-in. */
+const KEY_SETUP_KEY = "papa_key_setup_token";
+export function rememberKeySetupToken(token: string): void {
+  storageSet(tabStore, KEY_SETUP_KEY, token);
+}
+export function hasKeySetupToken(): boolean {
+  return storageGet(tabStore, KEY_SETUP_KEY) !== null;
+}
+export function readKeySetupToken(): string | null {
+  return storageGet(tabStore, KEY_SETUP_KEY);
+}
+export function forgetKeySetupToken(): void {
+  storageSet(tabStore, KEY_SETUP_KEY, null);
+}
 /**
  * The client link of the AI app that made this request. Null when the request is too old or is not ours.
  * It throws when the answer did not come, so the screen can offer another try and keep the request.
@@ -813,6 +828,20 @@ export class PapaApiClient {
     return this.request<{ credential: { provider: "parallel" | "fal"; keyHint: string; updatedAt: string } }>(
       `/v1/orgs/${orgId}/byok/${provider}`,
       { method: "PUT", body: JSON.stringify({ apiKey }) },
+    );
+  }
+
+  resolveKeySetupLink(token: string) {
+    return this.request<{ orgId: string; provider: "parallel" | "fal"; expiresAt: string }>(
+      "/v1/key-setup/resolve",
+      { method: "POST", body: JSON.stringify({ token }) },
+    );
+  }
+
+  consumeKeySetupLink(token: string, provider: "parallel" | "fal", apiKey: string) {
+    return this.request<{ credential: { provider: "parallel" | "fal"; keyHint: string; updatedAt: string }; orgId: string }>(
+      "/v1/key-setup/consume",
+      { method: "POST", body: JSON.stringify({ token, provider, apiKey }) },
     );
   }
 

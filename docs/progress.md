@@ -15,7 +15,7 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 **Today.** `a11-dev` runs merged work. Production has no stack, customers or live Stripe keys. Purchases use the sandbox only.
 
 1. Finish Hand-over and the export checks, then the remaining steps in Next 2 to 7. Every promise needs a Yes with proof or a corrected site claim. Settle outstanding owner decisions.
-2. Check the remaining dev cases for Account (6b), workspace switching (7a), ownership transfer (7b), selected brands (7c) and signed-in reviews (7d). Complete Next 8 and 9. Prove a backup restore and an alarm from a real fault.
+2. Check the remaining dev cases for Account (6b), workspace switching (7a), ownership transfer (7b), selected brands (7c) and signed-in reviews (7d). Complete Next 8 and 9. Backup restore and a real alarm from a real fault are proved (14-12-2026).
 3. Run the full live test with images on the exact release commit. Production starts empty. Remove test workspaces on `a11-dev` only with Han's approval at that point.
 4. **Get Han's approval for each launch step.** Deploy `PapaProdStack` manually per `docs/deploy.md`. Keep `signUpOpen: false`. Check the bot challenge on both the form and direct sign-up.
 5. Set up live Stripe in the Papa. account. Before opening live Stripe, run [Stripe's go-live checklist](https://docs.stripe.com/get-started/checklist/go-live) alongside Papa.'s launch list. The catalogue needs a PR and written approval for live mode. Store the live key and webhook secret in Secrets Manager. Point Stripe at production.
@@ -26,7 +26,7 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 ## Hand-over
 
 1. Try `visual_reference_import` (PR #187) for real. Use a fresh MCP session in Han's dev workspace. Import The Ordinary packshot and logo. Verify both before closing the setup part of Next 2.
-2. Run the live test after each dev deploy. See Current system facts for keys and limits. PR #207 merged as `67c679e` and deployed to a11-dev. The live test is running.
+2. Run the live test after each dev deploy. See Current system facts for keys and limits. PR #207 (`67c679e`) and PR #208 (`75d8adb`) passed 65 of 65 without images on a11-dev.
 3. Run The Ordinary Niacinamide 10% + Zinc 1% under the full method. Save the front label with `product_update`. Research buyers, generate 24 ideas and use a fresh critic. Show the label lines with the copy. Correct misreads and wait for Han's approval before rendering. Check every word at full size and 4x before his Studio review.
 4. Pause for his verdict. Then run Twinings English Breakfast (80 tea bags). Check the flat box face as well as the print.
 5. Check all remaining claims, especially Partly and Not checked, and the full journey including client review. Use all five widths and three engines in `AGENTS.md` section 3. Han sets the order of fixes.
@@ -40,8 +40,7 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 | Work | On a11-dev | Still to prove or do |
 |---|---|---|
 | Export uploads (Next 4) | PR #197, 14-12-2026, 75 of 76 with images on a11-dev. All 11 image and export checks passed. Activity records one result for the upload and first link together. Only completed exports appear in history. A failed request for a fresh link leaves the file available. | Compare the person and app on web and MCP requests. |
-| Lost-phone recovery (Next 9c) | PR #208 in review, not live. | Verify recovery codes, "This was not me" and Owner reset through API Gateway on dev. |
-| Activity clean-up (Next 9b) | PR #207 deployed. Live test running. | Verify the daily schedule and IAM sign-in on dev. Check the 13-month entry goes and the 11-month entry stays. |
+| MCP key setup link (Next 2) | Branch `feat/mcp-key-setup-link` in review, not live. | Verify `key_setup_link`, workspace switch, Settings -> Keys focus, inbox-code check and single-use consumption on dev. |
 | Brand checks (Next 3) | PR #199 deployed to a11-dev. | Check both brand settings in the app and MCP and inspect a draft without a logo (promise ledger rows 16 and 17). |
 | Stripe billing, plans and brand limits | Steps 1 to 10 live. Checkout and plans (#124 to #131), access and limits (#133 to #142, #190), retention and mail (#144 to #156), sign-up and house plan (#188, #189, #191). | PR #197's only failure was a transient `dispute_opened` email check (1 owed, 0 sent). It passed on PR #198. Live Stripe and opening paid plans need separate approval. See the launch map. |
 | Engine port | Both engines use Nano Banana 3. Steps 1 to 6 (#173, #176 to #180, #182), prompt and failure fixes (#184, #185). Contract in `docs/plans/2026-12-05-engine-port.md` section 8. | One real draft passed on 13-12-2026. Its label read correctly by eye. Shape and saved-label checks were unavailable. Prove OCR, brand font and the full method on both products. |
@@ -51,7 +50,7 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 ## Next, in this order
 
-2. **Start from a product link.** Verify setup per Hand-over 1. Then build a separate MCP tool for a short-lived, single-use link. Today AI can only check `byok_status`. The customer signs in on Papa., confirms by email for a risky act and adds fal.ai and Parallel there. Return only "key saved". Refuse keys in chat, tell the person to replace them and keep keys out of tool inputs and replies.
+2. **Start from a product link.** Verify setup per Hand-over 1.
 8. Narrow CDK bootstrap and deploy permissions before production exists.
 9. Review the whole codebase for security and quality.
 
@@ -78,10 +77,14 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 - **Policy.** Nobody enforces banned product types from Acceptable use. Members see all brands. Markets do not yet govern claims.
 - **Stripe.** Hourly checks miss disputes. After Stripe's three days of retries, lost events could leave access wrong. A deleted Stripe customer cannot be matched to close `open_disputes`. Only test clean-up deletes a current workspace's customer and clears the row.
 - **Deletion race.** A Checkout paid as deletion starts can arrive too late to cancel. Restore keeps it. Permanent removal ends it when Stripe answers.
-- **Operations.** Prove backup restore and a real alarm. Interrupted runs can strand workspaces when Cognito users disappear. At least two were reported on 10-12-2026. RLS needs the id or membership. There is no database-owner listing and removal script.
+- **Operations.** Interrupted runs can strand workspaces when Cognito users disappear. At least two were reported on 10-12-2026. RLS needs the id or membership. There is no database-owner listing and removal script. (Aurora backup restore and real fault alarm both proved on 14-12-2026.)
 
 ## Done and live on a11-dev
 
+- Real fault alarm proof. 14-12-2026: three real unhandled `PixelFunction` errors crossed the `PapaDevStack-PixelErrorAlarm` threshold (3.0 in 5 minutes), moved the alarm from `OK` to `ALARM` at `2026-12-14T06:21:33Z`, and ran the SNS `AlarmTopic` action.
+- Aurora backup restore proof. 14-12-2026: restored automated snapshot `rds:papa-dev-db-2026-12-13-18-24` to temporary Serverless v2 cluster `papa-dev-restore-proof`, verified schema and 35 applied migrations via RDS Data API SQL query, and deleted the temporary instance and cluster.
+- Lost-phone recovery isolation (Next 9c). PR #208 (`75d8adb`), 65 of 65 without images on a11-dev, 14-12-2026. AgentMail delivered 14 real emails with 0 database fallbacks. The live test exercises recovery-code redemption, "This was not me" and Owner self-reset refusal through API Gateway to `MfaRecoveryFunction`; `ApiFunction` has neither Cognito reset permission.
+- Activity clean-up role (Next 9b). PR #207 (`67c679e`), 65 of 65 without images on a11-dev at `75d8adb`, 14-12-2026. AgentMail delivered 14 real emails with 0 database fallbacks. Direct Lambda invocation of `ActivityRetentionFunction` (`{"prune":true}`) succeeded over RDS IAM as `papa_audit_prune` (`{"removed":0}`).
 - Tenant foreign keys (Next 9a). PR #206, 65 of 65 without images, 14-12-2026. AgentMail delivered 14 real emails with 0 database fallbacks. See the tenant key audit for all 16 keys.
 - Signed-in client reviewers (Next 7d). PR #205, 65 of 65 without images, 14-12-2026. AgentMail delivered 14 real emails with 0 database fallbacks. On dev, still invite as Owner and Admin. Check zero brands, then one. Check Review, Account and workspace switching. Approve and request changes. Check Activity, team email, MCP reads and plan locks.
 - Selected brands for Members (Next 7c). PR #204, 65 of 65 without images, 14-12-2026. AgentMail delivered 14 real emails with 0 database fallbacks. On dev, still choose one brand, then none. Check the app, MCP, search, direct links, Activity and client review emails. Promote the Member and check all brands return.
@@ -99,6 +102,8 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 - Both sites, custom domain, `/llms.txt`, backup, budget and email alarms. #192 blocks an unplaceable logo in both treatments. Only unit tests force that defect. The image run passed 75 of 76 on 13-12-2026. #193 fixed the bot-check request in the test.
 
 ## Decisions the owner made
+
+**14-12-2026.** Han approved Next 2 (`key_setup_link` MCP tool): 10-minute, single-use hashed token in tenant-scoped `key_setup_links`, Owner or Admin with a write grant only, web Settings -> Keys completion enforcing the existing inbox/device check, and never accepting or returning provider keys in chat or MCP.
 
 **13-12-2026.** Han approved all eight below. Keep approved wording as drafted.
 
@@ -161,7 +166,7 @@ Each link below starts with `org_id` on both sides after 0042. The parent column
 
 ### Sign-up, roles and recovery
 
-- Recovery isolation (9c, in work). API Gateway sends only POST requests to `/v1/mfa/recover`, `/v1/mfa/undo` and `/v1/orgs/{orgId}/members/{userSub}/reset-mfa` directly to `MfaRecoveryFunction`. It uses the existing database and mail sender. Owner resets check the plan in Aurora. The main API still issues codes and undo links. It loses `AdminSetUserMFAPreference` and `AdminResetUserPassword` and cannot invoke the recovery Lambda.
+- Recovery isolation (9c, PR #208). API Gateway sends only POST requests to `/v1/mfa/recover`, `/v1/mfa/undo` and `/v1/orgs/{orgId}/members/{userSub}/reset-mfa` directly to `MfaRecoveryFunction`. It uses the existing database and mail sender. Owner resets check the plan in Aurora. The main API still issues codes and undo links. It loses `AdminSetUserMFAPreference` and `AdminResetUserPassword` and cannot invoke the recovery Lambda.
 - Production sign-up is closed even for invitees (`AllowAdminCreateUserOnly`, template proof only). Use `aws cognito-idp admin-create-user` there with approval. Dev is open. `UnconfirmedAccountsSchedule` deletes only `UNCONFIRMED` users aged seven days or more. Recheck before deletion, keep undated rows, continue on failure, alarm and retry daily after an 18s budget. Logs count only the last page for work left. `{"removeUnconfirmed":true,"only":"<address>"}` skips age only.
 - WAF (`SignUpFirewall` in `infra/lib/papa-stack.ts`) limits sign-up. `SignUpCaptcha` covers `/signup` for five minutes per solution. Ask for HTML like a browser (405 with `x-amzn-waf-action: captcha`, otherwise 204). Direct Cognito SignUp also faces the challenge in production. Dev allows direct test sign-up. Human completion and the production rule still need proof.
 - `SignUpRate` counts both paths per IP. Over 20 in five minutes can block tests with 403. Wait five minutes. Sign-in, password reset and AI login stay outside. Add rules only if attacked. Per stage from first deploy, US$5/month plus US$1 per rule (US$7 today), US$0.60 per million requests and US$0.40 per 1,000 puzzles.

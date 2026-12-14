@@ -72,6 +72,7 @@ import {
   creatives,
   exportRequests,
   jobs,
+  keySetupLinks,
   organisations,
   orgMemberships,
   memberBrandAccess,
@@ -403,6 +404,26 @@ export interface ByokKeySummary {
   keyHint: string;
   status: string;
   updatedAt: string;
+}
+
+export const KEY_SETUP_TOKEN_RE = /^papa_ks_[A-Za-z0-9_-]{32}$/;
+export const KEY_SETUP_LINK_TTL_MS = 10 * 60 * 1000;
+const KEY_SETUP_LINK_HOURLY_LIMIT = 10;
+
+export interface CreatedKeySetupLink {
+  id: string;
+  orgId: string;
+  provider: ProviderName;
+  token: string;
+  expiresAt: string;
+}
+
+export interface ResolvedKeySetupLink {
+  id: string;
+  orgId: string;
+  provider: ProviderName;
+  expiresAt: string;
+  usedAt: string | null;
 }
 
 export interface AgentGrantRecord {
@@ -1275,6 +1296,17 @@ export interface PapaStore {
 
   listByokKeys(orgId: string): Promise<ByokKeySummary[]>;
   storeByokKey(orgId: string, actorSub: string, input: StoreByokKeyInput): Promise<ByokKeySummary>;
+  /** Null when the workspace has hit the hourly limit for key setup links. */
+  createKeySetupLink(orgId: string, actorSub: string, provider: ProviderName): Promise<CreatedKeySetupLink | null>;
+  /** Resolves a key setup link by raw token (hashed before lookup). Null when unknown. */
+  resolveKeySetupLink(rawToken: string): Promise<ResolvedKeySetupLink | null>;
+  /** Atomically marks the setup link used and stores the encrypted BYOK key. Null if invalid, expired, or already used. */
+  storeByokKeyWithSetupLink(
+    orgId: string,
+    actorSub: string,
+    input: StoreByokKeyInput,
+    rawToken: string,
+  ): Promise<ByokKeySummary | null>;
   deleteByokKey(orgId: string, actorSub: string, provider: ProviderName): Promise<boolean>;
   getDecryptedByokKey(orgId: string, provider: ProviderName): Promise<string | null>;
 
@@ -1686,6 +1718,16 @@ export class MemoryPapaStore implements PapaStore {
   private visualRefs: VisualReferenceRecord[] = [];
   private outbox: SearchOutboxRecord[] = [];
   private byok = new Map<string, EncryptedEnvelope & { provider: ProviderName; status: string; updatedAt: string }>();
+  private keySetupLinksList: Array<{
+    id: string;
+    orgId: string;
+    provider: ProviderName;
+    issuedBySub: string;
+    tokenHash: string;
+    expiresAt: number;
+    usedAt: number | null;
+    createdAt: number;
+  }> = [];
   private grants: AgentGrantRecord[] = [];
   private batches: CreativeBatchRecord[] = [];
   private campaignsList: CampaignRecord[] = [];
@@ -2122,6 +2164,82 @@ export class MemoryPapaStore implements PapaStore {
     this.logAudit(orgId, "byok.store", "provider_credential", input.provider, "ok", {
       actorSub,
       keyHint: envelope.keyHint,
+    });
+    return { provider: input.provider, keyHint: envelope.keyHint, status: "active", updatedAt };
+  }
+
+  async createKeySetupLink(orgId: string, actorSub: string, provider: ProviderName): Promise<CreatedKeySetupLink | null> {
+    const now = Date.now();
+    const pruneBefore = now - 24 * 60 * 60 * 1000;
+    for (let i = this.keySetupLinksList.length - 1; i >= 0; i--) {
+      const row = this.keySetupLinksList[i]!;
+      if (row.orgId === orgId && row.expiresAt < pruneBefore) {
+        this.keySetupLinksList.splice(i, 1);
+      }
+    }
+    const windowStart = now - 60 * 60 * 1000;
+    const recent = this.keySetupLinksList.filter((l) => l.orgId === orgId && l.createdAt > windowStart).length;
+    if (recent >= KEY_SETUP_LINK_HOURLY_LIMIT) return null;
+    const id = randomUUID();
+    const token = `papa_ks_${randomBytes(24).toString("base64url")}`;
+    const tokenHash = hashShareToken(token);
+    const expiresAt = now + KEY_SETUP_LINK_TTL_MS;
+    this.keySetupLinksList.push({
+      id,
+      orgId,
+      provider,
+      issuedBySub: actorSub,
+      tokenHash,
+      expiresAt,
+      usedAt: null,
+      createdAt: now,
+    });
+    this.logAudit(orgId, "key.setup_link_issued", "provider_credential", provider, "ok", {
+      actorSub,
+      provider,
+    });
+    return { id, orgId, provider, token, expiresAt: new Date(expiresAt).toISOString() };
+  }
+
+  async resolveKeySetupLink(rawToken: string): Promise<ResolvedKeySetupLink | null> {
+    const tokenHash = hashShareToken(rawToken);
+    const row = this.keySetupLinksList.find((l) => l.tokenHash === tokenHash);
+    if (!row) return null;
+    return {
+      id: row.id,
+      orgId: row.orgId,
+      provider: row.provider,
+      expiresAt: new Date(row.expiresAt).toISOString(),
+      usedAt: row.usedAt === null ? null : new Date(row.usedAt).toISOString(),
+    };
+  }
+
+  async storeByokKeyWithSetupLink(
+    orgId: string,
+    actorSub: string,
+    input: StoreByokKeyInput,
+    rawToken: string,
+  ): Promise<ByokKeySummary | null> {
+    const tokenHash = hashShareToken(rawToken);
+    const now = Date.now();
+    const row = this.keySetupLinksList.find(
+      (l) => l.orgId === orgId && l.provider === input.provider && l.tokenHash === tokenHash && l.usedAt === null && l.expiresAt > now,
+    );
+    if (!row) return null;
+    row.usedAt = now;
+    let envelope: EncryptedEnvelope;
+    try {
+      envelope = await this.vault.encrypt(orgId, input.provider, input.apiKey);
+    } catch (error) {
+      row.usedAt = null;
+      throw error;
+    }
+    const updatedAt = new Date(now).toISOString();
+    this.byok.set(`${orgId}:${input.provider}`, { ...envelope, provider: input.provider, status: "active", updatedAt });
+    this.logAudit(orgId, "byok.store", "provider_credential", input.provider, "ok", {
+      actorSub,
+      keyHint: envelope.keyHint,
+      viaSetupLink: true,
     });
     return { provider: input.provider, keyHint: envelope.keyHint, status: "active", updatedAt };
   }
@@ -4724,6 +4842,131 @@ export class PgPapaStore implements PapaStore {
         targetId: input.provider,
         outcome: "ok",
         metadata: { actorSub, keyHint: envelope.keyHint },
+      });
+      return {
+        provider: input.provider,
+        keyHint: envelope.keyHint,
+        status: "active",
+        updatedAt: now.toISOString(),
+      };
+    });
+  }
+
+  async createKeySetupLink(orgId: string, actorSub: string, provider: ProviderName): Promise<CreatedKeySetupLink | null> {
+    return withTenantTx(this.db, orgId, async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`key_setup:${orgId}`}, 0))`);
+      const now = Date.now();
+      const pruneBefore = new Date(now - 24 * 60 * 60 * 1000);
+      await tx
+        .delete(keySetupLinks)
+        .where(and(eq(keySetupLinks.orgId, orgId), lt(keySetupLinks.expiresAt, pruneBefore)));
+      const windowStart = new Date(now - 60 * 60 * 1000);
+      const recent = await tx
+        .select({ id: keySetupLinks.id })
+        .from(keySetupLinks)
+        .where(and(eq(keySetupLinks.orgId, orgId), gt(keySetupLinks.createdAt, windowStart)));
+      if (recent.length >= KEY_SETUP_LINK_HOURLY_LIMIT) return null;
+      const token = `papa_ks_${randomBytes(24).toString("base64url")}`;
+      const tokenHash = hashShareToken(token);
+      const expiresAt = new Date(now + KEY_SETUP_LINK_TTL_MS);
+      const [row] = await tx
+        .insert(keySetupLinks)
+        .values({
+          orgId,
+          provider,
+          issuedBySub: actorSub,
+          tokenHash,
+          expiresAt,
+        })
+        .returning({ id: keySetupLinks.id });
+      await insertAudit(tx, {
+        orgId,
+        action: "key.setup_link_issued",
+        targetType: "provider_credential",
+        targetId: provider,
+        outcome: "ok",
+        metadata: { actorSub, provider },
+      });
+      return { id: row!.id, orgId, provider, token, expiresAt: expiresAt.toISOString() };
+    });
+  }
+
+  async resolveKeySetupLink(rawToken: string): Promise<ResolvedKeySetupLink | null> {
+    const tokenHash = hashShareToken(rawToken);
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.key_setup_token_hash', ${tokenHash}, true)`);
+      const [row] = await tx
+        .select()
+        .from(keySetupLinks)
+        .where(eq(keySetupLinks.tokenHash, tokenHash))
+        .limit(1);
+      if (!row) return null;
+      return {
+        id: row.id,
+        orgId: row.orgId,
+        provider: row.provider as ProviderName,
+        expiresAt: row.expiresAt.toISOString(),
+        usedAt: row.usedAt ? row.usedAt.toISOString() : null,
+      };
+    });
+  }
+
+  async storeByokKeyWithSetupLink(
+    orgId: string,
+    actorSub: string,
+    input: StoreByokKeyInput,
+    rawToken: string,
+  ): Promise<ByokKeySummary | null> {
+    const tokenHash = hashShareToken(rawToken);
+    const envelope = await this.vault.encrypt(orgId, input.provider, input.apiKey);
+    return withTenantTx(this.db, orgId, async (tx) => {
+      const now = new Date();
+      const claimed = await tx
+        .update(keySetupLinks)
+        .set({ usedAt: now })
+        .where(
+          and(
+            eq(keySetupLinks.orgId, orgId),
+            eq(keySetupLinks.provider, input.provider),
+            eq(keySetupLinks.tokenHash, tokenHash),
+            isNull(keySetupLinks.usedAt),
+            gt(keySetupLinks.expiresAt, now),
+          ),
+        )
+        .returning({ id: keySetupLinks.id });
+      if (claimed.length === 0) return null;
+      await tx
+        .insert(providerCredentials)
+        .values({
+          orgId,
+          provider: input.provider,
+          encryptedKeyB64: envelope.encryptedKeyB64,
+          encryptedDataKeyB64: envelope.encryptedDataKeyB64,
+          ivB64: envelope.ivB64,
+          authTagB64: envelope.authTagB64,
+          keyHint: envelope.keyHint,
+          status: "active",
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: [providerCredentials.orgId, providerCredentials.provider],
+          set: {
+            encryptedKeyB64: envelope.encryptedKeyB64,
+            encryptedDataKeyB64: envelope.encryptedDataKeyB64,
+            ivB64: envelope.ivB64,
+            authTagB64: envelope.authTagB64,
+            keyHint: envelope.keyHint,
+            status: "active",
+            updatedAt: now,
+          },
+        });
+      await insertAudit(tx, {
+        orgId,
+        action: "byok.store",
+        targetType: "provider_credential",
+        targetId: input.provider,
+        outcome: "ok",
+        metadata: { actorSub, keyHint: envelope.keyHint, viaSetupLink: true },
       });
       return {
         provider: input.provider,
