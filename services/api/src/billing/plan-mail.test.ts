@@ -54,6 +54,8 @@ describe("the emails a message of Stripe owes", () => {
     expect(trialEnd).toEqual([{ kind: "plan_canceled", key: "plan_canceled:evt_c1", facts: { plan: "solo", endsOn: "2027-01-31T00:00:00.000Z" } }]);
     const paidEnd = planMailsFor(kept("active"), plan("active", { cancelAtPeriodEnd: true }), "evt_c2");
     expect(paidEnd).toEqual([{ kind: "plan_canceled", key: "plan_canceled:evt_c2", facts: { plan: "solo", endsOn: "2027-01-31T00:00:00.000Z" } }]);
+    const customCancelAt = planMailsFor(kept("active"), plan("active", { cancelAtPeriodEnd: true, cancelAt: "2027-01-20T00:00:00.000Z" }), "evt_c2b");
+    expect(customCancelAt).toEqual([{ kind: "plan_canceled", key: "plan_canceled:evt_c2b", facts: { plan: "solo", endsOn: "2027-01-20T00:00:00.000Z" } }]);
     const immediate = planMailsFor(kept("active"), plan("canceled"), "evt_c3");
     expect(immediate).toEqual([{ kind: "plan_canceled", key: "plan_canceled:evt_c3", facts: { plan: "solo" } }]);
     // Already scheduled to end: no duplicate email when another update or the final end arrives.

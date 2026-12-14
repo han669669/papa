@@ -117,6 +117,7 @@ describe("the plan of a deleted workspace", () => {
     expect((await t.remove()).status).toBe(200);
     expect(t.sub.metadata[ENDED_BY_DELETE]).toBeUndefined();
     expect(t.sub.cancel_at_period_end).toBe(false);
+    expect(t.sub.cancel_at).toBe(1_799_846_356);
   });
 
   it("lets go of a change that waits, which Stripe would refuse the end for", async () => {

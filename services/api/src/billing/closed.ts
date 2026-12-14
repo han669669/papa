@@ -49,7 +49,7 @@ async function livePlan(deps: Deps, orgId: string, billing: Kept): Promise<Strip
 
 /** Papa.'s copy came from this note. A subscription that does not carry it is not touched. */
 const isOwn = (subscription: StripeSubscription, orgId: string) => subscription.metadata?.papa_org_id?.toLowerCase() === orgId.toLowerCase();
-const setByDelete = (subscription: StripeSubscription) => subscriptionCancelsAtEnd(subscription) && subscription.metadata?.[ENDED_BY_DELETE] === "1";
+const setByDelete = (subscription: StripeSubscription) => subscription.cancel_at_period_end && subscription.metadata?.[ENDED_BY_DELETE] === "1";
 
 /**
  * The step of a delete, run by the store under the workspace's lock before it closes the workspace: no
@@ -155,15 +155,11 @@ export function createStripePlanEnd(secretKey: () => Promise<string>, readSubscr
           if (now.body?.status !== "released" && now.body?.status !== "canceled") throw fail("the end of a schedule", released.status);
         }
       }
-      const fields: Array<[string, string]> = [
+      const res = await call("POST", `subscriptions/${subscription.id}`, [
         ["cancel_at_period_end", end ? "true" : "false"],
         // An empty value takes the note away.
         [`metadata[${ENDED_BY_DELETE}]`, end ? "1" : ""],
-      ];
-      if (!end && typeof subscription.cancel_at === "number" && subscription.cancel_at > 0) {
-        fields.push(["cancel_at", ""]);
-      }
-      const res = await call("POST", `subscriptions/${subscription.id}`, fields);
+      ]);
       if (!res.ok) throw fail("the end of a plan", res.status);
     },
     async cancelNow(subscriptionId) {

@@ -164,6 +164,9 @@ export function billingFromSubscription(subscription: StripeSubscription): { org
       trialEnd: subscription.trial_end ? new Date(subscription.trial_end * 1000).toISOString() : null,
       currentPeriodEnd: new Date(planItem.current_period_end * 1000).toISOString(),
       cancelAtPeriodEnd: subscriptionCancelsAtEnd(subscription),
+      ...(typeof subscription.cancel_at === "number" && subscription.cancel_at > 0
+        ? { cancelAt: new Date(subscription.cancel_at * 1000).toISOString() }
+        : {}),
       pending: pendingChange(subscription, planItem.current_period_end, plan, extra?.quantity ?? 0),
     },
   };

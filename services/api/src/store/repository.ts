@@ -107,6 +107,8 @@ export interface OrgBillingInput {
   trialEnd: string | null;
   currentPeriodEnd: string;
   cancelAtPeriodEnd: boolean;
+  /** Exact scheduled end from Stripe `cancel_at`, when present (may differ from `currentPeriodEnd`). */
+  cancelAt?: string | null;
   /** What the plan becomes at the end of the paid month, as Stripe has it. Not there or null: no change waits. */
   pending?: { plan: OrgBillingInput["plan"]; extraBrands: number; at: string } | null;
 }
