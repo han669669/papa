@@ -145,8 +145,8 @@ export function createHttpApp(config: HttpConfig) {
     // A client is told nothing about money.
     if (member.role === "client_reviewer") return c.json({ error: "view_only", message: VIEW_ONLY_MESSAGE }, 403);
     if (gap === "none") return c.json({ error: "plan_required", message: NO_PLAN_MESSAGE }, 402);
-    // Taking something away (a delete, or a review link switched off), and a download: an export, which
-    // changes nothing of the work.
+    // Taking something away (a delete, a review link switched off, or an AI app's grant switched off), and a
+    // download: an export, which changes nothing of the work.
     const download = c.req.method === "POST" && first === "exports" && rest.length === 1;
     const linkOff = c.req.method === "POST" && first === "shares" && rest.length === 3 && rest[2] === "revoke";
     const grantOff = c.req.method === "POST" && first === "agent-grants" && rest.length === 3 && rest[2] === "revoke";

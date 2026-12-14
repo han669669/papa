@@ -259,7 +259,7 @@ const WORKSPACE_TOOLS: Array<{
   },
   {
     name: "byok_status",
-    description: "List configured BYOK provider key hints (never returns raw API keys).",
+    description: "List configured BYOK provider key hints for workspace Owners and Admins with a write grant (never returns raw API keys).",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {

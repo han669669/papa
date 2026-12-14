@@ -117,8 +117,15 @@ export interface ImportFetchOptions {
   timeoutMs?: number;
 }
 
+function formatByteLimit(maxBytes: number): string {
+  if (maxBytes % (1024 * 1024) === 0) return `${maxBytes / (1024 * 1024)} MB`;
+  if (maxBytes % 1_000_000 === 0) return `${maxBytes / 1_000_000} MB`;
+  return `${maxBytes} bytes`;
+}
+
 function fetchOnce(url: URL, options: ImportFetchOptions, deadline: number): Promise<{ status: number; location?: string; contentType: string; bytes?: Uint8Array }> {
   const maxBytes = options.maxBytes ?? IMPORT_MAX_BYTES;
+  const tooLargeMsg = `The image is larger than ${formatByteLimit(maxBytes)}.`;
   return new Promise((resolvePromise, reject) => {
     const remaining = deadline - Date.now();
     if (remaining <= 0) return reject(new ImportRefusedError("fetch_failed", "The address did not answer in time."));
@@ -149,7 +156,7 @@ function fetchOnce(url: URL, options: ImportFetchOptions, deadline: number): Pro
         const declared = Number(res.headers["content-length"] ?? 0);
         if (declared > maxBytes) {
           res.destroy();
-          return reject(new ImportRefusedError("too_large", "The image is larger than 15 MB."));
+          return reject(new ImportRefusedError("too_large", tooLargeMsg));
         }
         const chunks: Buffer[] = [];
         let size = 0;
@@ -157,7 +164,7 @@ function fetchOnce(url: URL, options: ImportFetchOptions, deadline: number): Pro
           size += chunk.length;
           if (size > maxBytes) {
             res.destroy();
-            reject(new ImportRefusedError("too_large", "The image is larger than 15 MB."));
+            reject(new ImportRefusedError("too_large", tooLargeMsg));
             return;
           }
           chunks.push(chunk);
@@ -187,7 +194,7 @@ export async function fetchPublicImage(raw: string, options: ImportFetchOptions 
     try {
       next = new URL(res.location, url).toString();
     } catch {
-      throw new ImportRefusedError("bad_url", "The redirect address is not valid.");
+      throw new ImportRefusedError("fetch_failed", "The address sent a redirect to an address that is not valid.");
     }
     url = checkImportUrl(next);
   }
