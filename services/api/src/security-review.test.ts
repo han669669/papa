@@ -18,7 +18,7 @@ describe("Security and quality review regressions (Next 9)", () => {
     const inv = await store.createInvite(org.id, "owner-sub", { email: "member@example.com", role: "member" });
     if (inv === "forbidden" || inv === "rate_limited") throw new Error("invite failed");
     const accepted = await store.acceptInvite(inv.rawToken, "member-sub", "member@example.com");
-    expect(accepted.ok).toBe(true);
+    expect(accepted).toMatchObject({ orgId: org.id, role: "member" });
 
     const app = createApp({
       stage: "test",
@@ -50,7 +50,7 @@ describe("Security and quality review regressions (Next 9)", () => {
     expect(memberRes.status).toBe(200);
     const memberBody = (await memberRes.json()) as { result: { isError?: boolean; content: Array<{ text: string }> } };
     expect(memberBody.result.isError).toBe(true);
-    expect(memberBody.result.content[0]?.text).toContain("forbidden");
+    expect(memberBody.result.content[0]?.text).toContain("Only workspace owners and admins");
     expect(memberBody.result.content[0]?.text).not.toContain("9999");
 
     const ownerRes = await callByok("owner-mcp");
