@@ -52,9 +52,8 @@ new PapaStack(app, "PapaDevStack", {
 
 new PapaStack(app, "PapaProdStack", {
   stage: "prod",
-  // Sign-up is closed on production until launch. Set it to true in the pull request that opens paid plans,
-  // with `PAID_PLANS_OPEN` on the site.
-  signUpOpen: false,
+  // Public sign-up and paid plans opened together at launch (owner decision, 14-12-2026).
+  signUpOpen: true,
   domain: domainStage === "prod" ? domain : undefined,
   mail: { domain: zoneName, fromAddress: `han@${zoneName}` },
   env: { region },

@@ -3,6 +3,7 @@ import { PAID_PLANS_OPEN } from "../data/launch";
 import BaseLayout from "../layouts/BaseLayout.astro";
 
 const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "https://app.heypapa.pro";
+const signInUrl = `${workspaceUrl.replace(/\/$/, "")}/sign-in`;
 
 const plans = [
   {
@@ -90,7 +91,7 @@ const plans = [
 
           <div class="mt-auto pt-6">
             <a
-              href={plan.name === "Agency Scale" ? "/contact" : workspaceUrl}
+              href={plan.name === "Agency Scale" ? "/contact" : signInUrl}
               class:list={["btn w-full", plan.highlight ? "btn-chalk" : "btn-line"]}
             >
               <span class="centred-label">{plan.name === "Agency Scale" ? "Talk to us" : "Get started"}</span>
