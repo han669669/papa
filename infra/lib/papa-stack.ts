@@ -100,6 +100,7 @@ export class PapaStack extends Stack {
     super(scope, id, props);
 
     const isProd = props.stage === "prod";
+    Tags.of(this).add("papa:stack", id);
     const removalPolicy = isProd ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY;
     const logRetention = isProd ? logs.RetentionDays.THREE_MONTHS : logs.RetentionDays.ONE_MONTH;
 
@@ -109,6 +110,7 @@ export class PapaStack extends Stack {
       enableKeyRotation: true,
       removalPolicy,
     });
+    dataKey.addAlias(`alias/papa-${props.stage}-data`);
 
     // 2. Private S3 bucket for opaque-key customer media (SSE-KMS).
     const mediaBucket = new s3.Bucket(this, "MediaBucket", {
@@ -295,11 +297,15 @@ export class PapaStack extends Stack {
       });
 
       const dbCluster = new rds.DatabaseCluster(this, "Database", {
+        // PapaProdStack does not exist yet; fixing the identifier before first deploy avoids later replacement.
+        clusterIdentifier: "papa-prod-db",
         engine: rds.DatabaseClusterEngine.auroraPostgres({
           version: rds.AuroraPostgresEngineVersion.of("17.11", "17"),
         }),
         defaultDatabaseName: "papa",
-        credentials: rds.Credentials.fromGeneratedSecret("papa_admin"),
+        credentials: rds.Credentials.fromGeneratedSecret("papa_admin", {
+          secretName: "/papa/prod/db-admin",
+        }),
         enableDataApi: true,
         iamAuthentication: true,
         storageEncrypted: true,

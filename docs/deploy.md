@@ -37,9 +37,24 @@ After a deploy, run the live test: `PAPA_E2E_STACK=PapaDevStack npm run test:e2e
 - **Baseline:** files up to `0005_share_view_only.sql` were applied by hand before the function existed. Its first run records them without running them.
 - **Production: manual.** Apply a new file as the database owner before the code that needs it merges, with the owner's approval. Each file is additive and safe to run again.
 
+## Bootstrap and deploy permissions
+
+`PapaGithubDeployStack` defines two least-privilege CloudFormation execution policies (`DevCfnExecPolicy` and `ProdCfnExecPolicy`) and narrows `DevDeployRole` and `ProdDeployRole` to assume only the four CDK CLI bootstrap roles (`deploy-role`, `file-publishing-role`, `image-publishing-role`, `lookup-role`), never `cfn-exec-role`.
+
+Both execution policies allow only the AWS services the stacks deploy and explicitly deny account, billing, and IAM user/access-key escalation, modification of `PapaGithubDeployStack` or `AccountFullAccessRole`, and cross-stage access (`papadev` cannot touch `PapaProdStack` or `/papa/prod/*`; `papaprod` cannot touch `PapaDevStack` or `/papa/dev/*`).
+
+Deploy the policy stack and re-bootstrap each qualifier with its exported policy ARN (replace `<account>` and `<policy-arn>` with the stack outputs; never commit account IDs):
+
+```bash
+cd infra
+npx cdk deploy PapaGithubDeployStack
+npx cdk bootstrap aws://<account>/ap-southeast-2 --qualifier papadev --cloudformation-execution-policies <DevCfnExecPolicyArn>
+npx cdk bootstrap aws://<account>/ap-southeast-2 --qualifier papaprod --cloudformation-execution-policies <ProdCfnExecPolicyArn>
+```
+
 ## Production: manual
 
-Production needs the owner's approval each time. It is not deployed from a workflow.
+Production needs the owner's approval each time. It is deployed manually from `infra/` with `npx cdk deploy PapaProdStack`, not from a workflow, so `ProdDeployRole` carries no static-site sync permissions.
 
 ## Alarms, budget and backups
 
