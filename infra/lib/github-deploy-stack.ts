@@ -36,6 +36,7 @@ const COMMON_CFN_EXEC_ACTIONS = [
   "route53:GetChange",
   "route53:GetHostedZone",
   "route53:ListHostedZones",
+  "route53:ListQueryLoggingConfigs",
   "route53:ListResourceRecordSets",
   "route53:ListTagsForResource",
   "s3:*",
