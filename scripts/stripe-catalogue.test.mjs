@@ -6,6 +6,7 @@ const product = (item, over = {}) => ({
   name: item.name,
   active: true,
   tax_code: "txcd_10103001",
+  images: ["https://heypapa.pro/apple-touch-icon.png"],
   metadata: { papa_catalogue: item.key },
   ...over,
 });
@@ -60,13 +61,17 @@ describe("the Stripe catalogue", () => {
     expect(actions).toEqual([expect.objectContaining({ type: "create-price", key: "team", product: "prod_team" })]);
   });
 
-  it("a product with another name or tax code is corrected, never made twice", () => {
+  it("a product with another name, tax code or image is corrected, never made twice", () => {
     const state = full();
-    state.products[0] = product(CATALOGUE[0], { name: "Solo plan", tax_code: "txcd_99999999" });
+    state.products[0] = product(CATALOGUE[0], { name: "Solo plan", tax_code: "txcd_99999999", images: [] });
     const { actions, conflicts } = plan(state);
     expect(conflicts).toEqual([]);
     expect(actions).toEqual([
-      expect.objectContaining({ type: "update-product", key: "solo", fields: { name: "Solo", tax_code: "txcd_10103001" } }),
+      expect.objectContaining({
+        type: "update-product",
+        key: "solo",
+        fields: { name: "Solo", tax_code: "txcd_10103001", "images[0]": "https://heypapa.pro/apple-touch-icon.png" },
+      }),
     ]);
   });
 
