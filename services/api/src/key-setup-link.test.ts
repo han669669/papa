@@ -381,7 +381,7 @@ describe("key_setup_link MCP tool and REST flow", () => {
     expect(await store.getDecryptedByokKey(orgA.id, "parallel")).toBeNull();
   });
 
-  it("enforces RLS isolation, hashed-at-rest storage, and atomic single-use in Postgres (PGlite as papa_app)", async () => {
+  it("enforces RLS isolation, hashed-at-rest storage, and single-use conditional claim in Postgres (PGlite as papa_app)", async () => {
     await withStore(async (store, pg) => {
       // Idempotent migration retry check
       await pg.exec("RESET ROLE");

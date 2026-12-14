@@ -2170,6 +2170,13 @@ export class MemoryPapaStore implements PapaStore {
 
   async createKeySetupLink(orgId: string, actorSub: string, provider: ProviderName): Promise<CreatedKeySetupLink | null> {
     const now = Date.now();
+    const pruneBefore = now - 24 * 60 * 60 * 1000;
+    for (let i = this.keySetupLinksList.length - 1; i >= 0; i--) {
+      const row = this.keySetupLinksList[i]!;
+      if (row.orgId === orgId && row.expiresAt < pruneBefore) {
+        this.keySetupLinksList.splice(i, 1);
+      }
+    }
     const windowStart = now - 60 * 60 * 1000;
     const recent = this.keySetupLinksList.filter((l) => l.orgId === orgId && l.createdAt > windowStart).length;
     if (recent >= KEY_SETUP_LINK_HOURLY_LIMIT) return null;
@@ -2220,7 +2227,13 @@ export class MemoryPapaStore implements PapaStore {
     );
     if (!row) return null;
     row.usedAt = now;
-    const envelope = await this.vault.encrypt(orgId, input.provider, input.apiKey);
+    let envelope: EncryptedEnvelope;
+    try {
+      envelope = await this.vault.encrypt(orgId, input.provider, input.apiKey);
+    } catch (error) {
+      row.usedAt = null;
+      throw error;
+    }
     const updatedAt = new Date(now).toISOString();
     this.byok.set(`${orgId}:${input.provider}`, { ...envelope, provider: input.provider, status: "active", updatedAt });
     this.logAudit(orgId, "byok.store", "provider_credential", input.provider, "ok", {
@@ -4843,6 +4856,10 @@ export class PgPapaStore implements PapaStore {
     return withTenantTx(this.db, orgId, async (tx) => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`key_setup:${orgId}`}, 0))`);
       const now = Date.now();
+      const pruneBefore = new Date(now - 24 * 60 * 60 * 1000);
+      await tx
+        .delete(keySetupLinks)
+        .where(and(eq(keySetupLinks.orgId, orgId), lt(keySetupLinks.expiresAt, pruneBefore)));
       const windowStart = new Date(now - 60 * 60 * 1000);
       const recent = await tx
         .select({ id: keySetupLinks.id })

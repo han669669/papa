@@ -50,7 +50,7 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 ## Next, in this order
 
-2. **Start from a product link.** Verify setup per Hand-over 1. The `key_setup_link` MCP tool (10-minute, single-use link to Settings -> Keys) is in work on `feat/mcp-key-setup-link`.
+2. **Start from a product link.** Verify setup per Hand-over 1.
 8. Narrow CDK bootstrap and deploy permissions before production exists.
 9. Review the whole codebase for security and quality.
 
@@ -83,7 +83,7 @@ Last update: 14-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 - Real fault alarm proof. 14-12-2026: three real unhandled `PixelFunction` errors crossed the `PapaDevStack-PixelErrorAlarm` threshold (3.0 in 5 minutes), moved the alarm from `OK` to `ALARM` at `2026-12-14T06:21:33Z`, and ran the SNS `AlarmTopic` action.
 - Aurora backup restore proof. 14-12-2026: restored automated snapshot `rds:papa-dev-db-2026-12-13-18-24` to temporary Serverless v2 cluster `papa-dev-restore-proof`, verified schema and 35 applied migrations via RDS Data API SQL query, and deleted the temporary instance and cluster.
-- Lost-phone recovery isolation (Next 9c). PR #208 (`75d8adb`), 65 of 65 without images on a11-dev, 14-12-2026. AgentMail delivered 14 real emails with 0 database fallbacks. Recovery-code redemption, "This was not me" and Owner reset route directly from API Gateway to `MfaRecoveryFunction`; `ApiFunction` has neither Cognito reset permission.
+- Lost-phone recovery isolation (Next 9c). PR #208 (`75d8adb`), 65 of 65 without images on a11-dev, 14-12-2026. AgentMail delivered 14 real emails with 0 database fallbacks. The live test exercises recovery-code redemption, "This was not me" and Owner self-reset refusal through API Gateway to `MfaRecoveryFunction`; `ApiFunction` has neither Cognito reset permission.
 - Activity clean-up role (Next 9b). PR #207 (`67c679e`), 65 of 65 without images on a11-dev at `75d8adb`, 14-12-2026. AgentMail delivered 14 real emails with 0 database fallbacks. Direct Lambda invocation of `ActivityRetentionFunction` (`{"prune":true}`) succeeded over RDS IAM as `papa_audit_prune` (`{"removed":0}`).
 - Tenant foreign keys (Next 9a). PR #206, 65 of 65 without images, 14-12-2026. AgentMail delivered 14 real emails with 0 database fallbacks. See the tenant key audit for all 16 keys.
 - Signed-in client reviewers (Next 7d). PR #205, 65 of 65 without images, 14-12-2026. AgentMail delivered 14 real emails with 0 database fallbacks. On dev, still invite as Owner and Admin. Check zero brands, then one. Check Review, Account and workspace switching. Approve and request changes. Check Activity, team email, MCP reads and plan locks.
@@ -166,7 +166,7 @@ Each link below starts with `org_id` on both sides after 0042. The parent column
 
 ### Sign-up, roles and recovery
 
-- Recovery isolation (9c, in work). API Gateway sends only POST requests to `/v1/mfa/recover`, `/v1/mfa/undo` and `/v1/orgs/{orgId}/members/{userSub}/reset-mfa` directly to `MfaRecoveryFunction`. It uses the existing database and mail sender. Owner resets check the plan in Aurora. The main API still issues codes and undo links. It loses `AdminSetUserMFAPreference` and `AdminResetUserPassword` and cannot invoke the recovery Lambda.
+- Recovery isolation (9c, PR #208). API Gateway sends only POST requests to `/v1/mfa/recover`, `/v1/mfa/undo` and `/v1/orgs/{orgId}/members/{userSub}/reset-mfa` directly to `MfaRecoveryFunction`. It uses the existing database and mail sender. Owner resets check the plan in Aurora. The main API still issues codes and undo links. It loses `AdminSetUserMFAPreference` and `AdminResetUserPassword` and cannot invoke the recovery Lambda.
 - Production sign-up is closed even for invitees (`AllowAdminCreateUserOnly`, template proof only). Use `aws cognito-idp admin-create-user` there with approval. Dev is open. `UnconfirmedAccountsSchedule` deletes only `UNCONFIRMED` users aged seven days or more. Recheck before deletion, keep undated rows, continue on failure, alarm and retry daily after an 18s budget. Logs count only the last page for work left. `{"removeUnconfirmed":true,"only":"<address>"}` skips age only.
 - WAF (`SignUpFirewall` in `infra/lib/papa-stack.ts`) limits sign-up. `SignUpCaptcha` covers `/signup` for five minutes per solution. Ask for HTML like a browser (405 with `x-amzn-waf-action: captcha`, otherwise 204). Direct Cognito SignUp also faces the challenge in production. Dev allows direct test sign-up. Human completion and the production rule still need proof.
 - `SignUpRate` counts both paths per IP. Over 20 in five minutes can block tests with 403. Wait five minutes. Sign-in, password reset and AI login stay outside. Add rules only if attacked. Per stage from first deploy, US$5/month plus US$1 per rule (US$7 today), US$0.60 per million requests and US$0.40 per 1,000 puzzles.

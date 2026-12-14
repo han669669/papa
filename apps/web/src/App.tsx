@@ -805,6 +805,7 @@ export function App() {
   >([]);
   const [parallelKeyInput, setParallelKeyInput] = useState("");
   const [falKeyInput, setFalKeyInput] = useState("");
+  const [savingKeyProvider, setSavingKeyProvider] = useState<ProviderName | null>(null);
   const falKeyInputRef = useRef<HTMLInputElement | null>(null);
   const parallelKeyInputRef = useRef<HTMLInputElement | null>(null);
   const focusedKeySetupTokenRef = useRef<string | null>(null);
@@ -2436,6 +2437,7 @@ export function App() {
   }, [pendingKeySetup, tab, activeOrgId, yourRole, accessToken]);
 
   async function handleSaveKey(provider: ProviderName, raw: string, clear: () => void) {
+    if (savingKeyProvider !== null) return;
     const trimmed = raw.trim();
     if (trimmed.length < 8) return;
     const sid = authSessionRef.current;
@@ -2450,6 +2452,7 @@ export function App() {
         setAuthStatusNote("Sign in to save keys.");
         return;
       }
+      setSavingKeyProvider(provider);
       try {
         const api = new PapaApiClient(liveConfig.apiUrl, accessToken);
         const res = useSetupLink
@@ -2479,8 +2482,17 @@ export function App() {
           setAuthStatusNote("Enter the code from your email to save your key.");
           return;
         }
+        if (
+          err instanceof ApiRequestError &&
+          (err.code === "plan_required" || err.code === "plan_ended" || err.code === "payment_disputed")
+        ) {
+          setAuthStatusNote(err.message || "This workspace needs an active plan before you can save a key.");
+          return;
+        }
         setAuthStatusNote("Couldn't save the key. Try again.");
         return;
+      } finally {
+        if (authSessionRef.current === sid) setSavingKeyProvider(null);
       }
     }
     setByok((prev) => [
@@ -4702,6 +4714,7 @@ export function App() {
                         size="default"
                         leadingIcon={KeyRound}
                         className="shrink-0"
+                        disabled={savingKeyProvider !== null}
                         onClick={() =>
                           void handleSaveKey("fal", falKeyInput, () => setFalKeyInput(""))
                         }
@@ -4736,6 +4749,7 @@ export function App() {
                         size="default"
                         leadingIcon={KeyRound}
                         className="shrink-0"
+                        disabled={savingKeyProvider !== null}
                         onClick={() =>
                           void handleSaveKey("parallel", parallelKeyInput, () =>
                             setParallelKeyInput(""),
