@@ -231,9 +231,10 @@ async function run() {
     const path = `${billing(org)}/change`;
     const target = { plan: "team", extraBrands: 0 };
     let previous = 0;
-    for (const [label, fixture, fallback, code] of [
+    for (const [label, fixture, fallback, code, fallbackCode = code] of [
       ["declined card", "pm_card_chargeDeclined", "pm_card_chargeCustomerFail", "payment_failed"],
-      ["insufficient funds", "pm_card_chargeDeclinedInsufficientFunds", "pm_card_authenticationRequiredChargeDeclinedInsufficientFunds", "payment_failed"],
+      // The fallback needs authentication before Stripe can attempt the charge.
+      ["insufficient funds", "pm_card_chargeDeclinedInsufficientFunds", "pm_card_authenticationRequiredChargeDeclinedInsufficientFunds", "payment_failed", "authentication_required"],
       ["3D Secure", "pm_card_authenticationRequired", "pm_card_authenticationRequiredOnSetup", "authentication_required"],
     ]) {
       stage = `${label} fixture attachment`;
@@ -247,7 +248,8 @@ async function run() {
       const quote = await until(async () => (await papa(`${path}/preview`, target)).body, (q) => q.prorationDate > previous);
       previous = quote.prorationDate;
       check(matchesPreview(quote, method.card));
-      check(safeRefusal(await papa(path, confirmation(target, quote)), code));
+      const expectedCode = direct ? code : fallbackCode;
+      check(safeRefusal(await papa(path, confirmation(target, quote)), expectedCode));
       if (label === "insufficient funds") {
         const charges = (await stripe(`charges?customer=${customer}&limit=5&expand[]=data.payment_intent`)).data;
         const intents = direct ? [] : (await stripe(`payment_intents?customer=${customer}&limit=5`)).data;
