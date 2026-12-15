@@ -18,6 +18,8 @@ const draft = (over: Partial<Parameters<typeof buildDraftPrompt>[0]> = {}) =>
 
 describe("house recipe prompts", () => {
   it("quotes each label line in reading order, as data, so the model copies the print", () => {
+    expect(RENDER_SYSTEM_PROMPT).toContain("copy its shape, proportions, materials, colours and every printed word exactly");
+    expect(RENDER_SYSTEM_PROMPT).toContain("Add no other text, letters or numbers anywhere");
     const p = draft({ scene: "The bar on a desk", labelText: 'Oaty\n  Oat bar "crunchy"  \n\n120  g e' });
     expect(p).toContain(`The front label reads, line by line in reading order: "Oaty", "Oat bar \\"crunchy\\"", "120  g e".`);
     expect(p).toContain("never add, drop, move or respell a word.");
@@ -32,22 +34,38 @@ describe("house recipe prompts", () => {
 
   it("builds a HEADLINE draft from the recipe: product, scene, look, room for words, suffix", () => {
     const p = draft({ scene: "Lunch, sorted. The bar stands on a desk" });
-    expect(p.startsWith("Premium studio product photograph for a static social ad. Image 1 is the product photo: Oat bar.")).toBe(true);
+    expect(p.startsWith("Image 1 is the product photo: Oat bar.")).toBe(true);
     expect(p).toContain("Do not copy image 1's background or its light.");
     expect(p).not.toContain("The front label reads");
-    expect(p).toContain("Scene: The bar stands on a desk. A seamless warm cream sweep");
+    expect(p).toContain("Scene: The bar stands on a desk.");
     expect(p).not.toContain("Lunch, sorted.");
     expect(p).toContain("down to 42% of the height, as plain, even, empty backdrop");
     expect(p).toContain("sits below 45% of the height");
-    expect(p).toContain("No other objects. No hands.");
-    expect(p).toContain("clean cut faces, no crumbs anywhere");
+    expect(p).toContain("Show only the objects described. No hands.");
+    expect(p).toContain("free of loose crumbs");
     expect(p.endsWith(RENDER_SUFFIX)).toBe(true);
   });
 
-  it("opens a native look as a phone photo", () => {
-    const p = draft({ look: "phone_photo" });
-    expect(p.startsWith("Real phone photo, honest and unposed")).toBe(true);
-    expect(p).toContain("A real phone photo, honest and unposed:");
+  it.each([
+    ["warm_studio", "85mm", "scrim"],
+    ["colour_block", "90mm", "hard key"],
+    ["real_surface", "50mm", "Raking daylight"],
+    ["phone_photo", "26mm equivalent", "deep focus"],
+    ["top_down", "60mm", "sensor parallel"],
+  ] as const)("keeps the %s camera and lighting in both treatments without leaking approved copy", (look, lens, cue) => {
+    for (const treatment of ["headline", "wild"] as const) {
+      const p = draft({ treatment, look, labelText: "GO\n120 g", scene: "GO GOLDEN hour. Cafe\u0301 time.", copy: ["GO", "Café time."] });
+      expect(p).toContain('reading order: "GO", "120 g"');
+      expect(p).toContain("GOLDEN hour.");
+      expect(p).not.toMatch(/GO GOLDEN|Café time|premium studio|glossy AI|cinematic|glamorization/i);
+      expect(p).toContain("No drip, spill or stain on the product or a prop.");
+      expect(p).toContain("Do not paint a button, a call to action, a URL, a price or invented text");
+      for (const detail of [lens, cue, "f/", "Focus sharply across the front label", "scene's own light", "contact shadow", "4:5 portrait"]) {
+        expect(p).toContain(detail);
+      }
+      expect(p.includes("keeps its real size")).toBe(treatment === "headline");
+      expect(p.includes("Scale is free")).toBe(treatment === "wild");
+    }
   });
 
   it("uses the default look when the batch has none", () => {
@@ -56,12 +74,12 @@ describe("house recipe prompts", () => {
 
   it("builds a WILD draft with no words, free scale and the wild suffix", () => {
     const p = draft({ treatment: "wild", copy: [] });
-    expect(p).toContain("for a static social ad with no words");
+    expect(p).toContain("No words, letters or numbers anywhere in the picture except the product's own print");
     expect(p).toContain("Concept: The bar stands on a desk beside one open wrapper.");
-    expect(p).toContain("Scale and the extras are free");
-    expect(p).toContain("No human faces.");
+    expect(p).toContain("Scale is free");
+    expect(p).toContain("No human faces or hands.");
     expect(p).not.toContain("down to 42% of the height");
-    expect(p).toContain("plain, empty strip of backdrop along the top edge");
+    expect(p).toContain("top fifth of the picture plain, empty backdrop");
     expect(p.endsWith(RENDER_SUFFIX_WILD)).toBe(true);
     expect(p).not.toContain("keeps its real size");
   });
@@ -71,9 +89,8 @@ describe("render prompts and Nano Banana 3's content check", () => {
   // fal.ai answered HTTP 422 content_policy_violation to every a11-dev render while the prompt asked for room for
   // "a logo added later" or "words added later" beside the system prompt's "copy every printed word exactly" (13-12-2026).
   it("never tells the model that words, a logo or a watermark come later", () => {
-    for (const treatment of ["headline", "wild"] as const) {
-      const p = draft(treatment === "wild" ? { treatment, copy: [] } : { treatment });
-      for (const text of [p, RENDER_SYSTEM_PROMPT]) {
+    for (const look of LookSchema.options) {
+      for (const text of [draft({ look }), draft({ look, treatment: "wild", copy: [] }), RENDER_SYSTEM_PROMPT]) {
         // "logos" in the system prompt's ban was refused too (13-12-2026); neither it nor any hint that a logo or words come afterwards may return.
         expect(text).not.toMatch(/\blater\b|afterwards|added after|watermark|for (a|the) logo|for (the )?words|logo (is|goes|comes|will)/i);
       }
@@ -138,7 +155,7 @@ describe("render worker with the house recipe", () => {
     await store.updateProduct(org.id, "user-a", product.id, { labelText: "Oaty\nOat bar" });
     const job1 = (await store.queueRenderJob(org.id, "user-a", draftCreative.id)) as RenderJobRecord;
     await processRenderMessage(deps, { orgId: org.id, jobId: job1.id, creativeId: draftCreative.id });
-    expect(calls[0]?.prompt).toContain("One bold flat colour backdrop");
+    expect(calls[0]?.prompt).toContain(LOOKS.colour_block);
     expect(calls[0]?.prompt).toContain('The front label reads, line by line in reading order: "Oaty", "Oat bar".');
     // Image 1 of the draft is the product photo, and the house rule goes as the system instruction.
     expect(calls[0]?.image).toBe(`data:image/png;base64,${Buffer.from([1]).toString("base64")}`);

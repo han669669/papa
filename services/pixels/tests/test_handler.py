@@ -91,6 +91,23 @@ class TestPixelsHandler(unittest.TestCase):
                 with self.subTest(invalid=invalid), self.assertRaises(handler.Refused):
                     handler.house_compose(src, dst, "Lunch, sorted.", **invalid)
 
+    def test_house_headline_needs_logo_contrast_and_preserves_label_pixels(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src, dst, logo = (os.path.join(td, n) for n in ("src.png", "dst.png", "mark.png"))
+            scene = np.full((1280, 1024, 3), 245, dtype=np.uint8)
+            # A high-frequency print pattern in the product area.
+            scene[700:900, 400:600:2] = 20
+            Image.fromarray(scene).save(src)
+            Image.new("RGB", (240, 80), "white").save(logo)
+            res = handler.house_compose(src, dst, "Tea for the day", "Ten bags", logo)
+            self.assertTrue(res["copy_exact"])
+            self.assertFalse(res["logo_placed"])
+            self.assertEqual(res["defects"][-1]["code"], "LOGO_NOT_PLACED")
+            self.assertEqual(res["defects"][-1]["severity"], "critical")
+            self.assertIn("APCA", res["defects"][-1]["message"])
+            with Image.open(dst) as out:
+                np.testing.assert_array_equal(np.asarray(out)[700:900, 400:600], scene[700:900, 400:600])
+
     def test_house_compose_sets_logo_and_words_or_reports_why_not(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             src, dst, logo = (os.path.join(td, n) for n in ("src.png", "dst.png", "logo.jpg"))

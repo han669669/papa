@@ -66,10 +66,8 @@ each line (and each accent word, in --accent-color), and needs at least 40. On t
 line of an approved final gave 43. The message says what white and near-black words would give, so choose light or dark
 words (and the matching logo) from it, or move the words onto another tone.
 
-A logo you can see (owner, 30-11-2026, Intact engine 1 batch: on a busy ice cave top the logo "can't really be seen at
-all"): with the logo alone (engine 1), the script stops when the box behind the logo has fine detail on more than 15% of
-its pixels (the ice cave top had 40%, the plain tops of the other drafts 0 to 2%), or when the logo's main ink gives
-under Lc 40 against the median backdrop colour behind it (the black logo on the dark pool gave 0, the white one 104).
+In both treatments the logo needs a quiet backdrop (at most 15% fine detail) and at least Lc 40
+between its main ink and the median backdrop colour behind it.
 """
 import argparse
 import math
@@ -85,8 +83,8 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageStat
 FORMATS = ["JPEG", "PNG", "WEBP"]
 MAX_LINES = 3
 MAX_COLUMN_LINES = 4  # a narrow column beside the product (the Examples page: "Thick as butter on toast. Not this." in 4 lines)
-MIN_LC = 40  # APCA lightness contrast that every line of words needs (owner, 26-11-2026), and the logo alone (30-11-2026)
-LOGO_BUSY = 0.15  # the largest share of fine detail behind a logo set alone (engine 1): the busy ice cave top gave 40%
+MIN_LC = 40  # APCA lightness contrast for every line of words and the logo
+LOGO_BUSY = 0.15  # the largest share of fine detail behind a logo
 FOOT_MARGIN = 0.025  # the footnote is small: it may sit closer to the bottom edge than --min-margin (owner, 20-11-2026, the mirror ad)
 GOOGLE_CSS = "https://fonts.googleapis.com/css2?family={family}:wght@{wght}"
 FONT_HOST = "fonts.gstatic.com"
@@ -158,7 +156,7 @@ def non_latin(text):
 
 
 def wrap(draw, words, font, width):
-    """Greedy wrap; None when one word alone is wider than the box. A "|" word forces a line break."""
+    """Fit whole words, then balance a two-line block unless the writer set the break."""
     lines, cur = [], ""
     for w in words:
         if w == "|":
@@ -176,7 +174,22 @@ def wrap(draw, words, font, width):
             cur = w
     if cur:
         lines.append(cur)
-    return lines
+    if len(lines) != 2 or "|" in words:
+        return lines
+
+    # Greedy wrapping found the latest possible break. Try earlier breaks at this same type size.
+    best = lines
+    best_score = (stub(lines), abs(draw.textlength(lines[0], font=font) - draw.textlength(lines[1], font=font)))
+    for split in range(len(lines[0].split()) - 1, 0, -1):
+        pair = [" ".join(words[:split]), " ".join(words[split:])]
+        right = draw.textlength(pair[1], font=font)
+        if right > width:
+            break
+        left = draw.textlength(pair[0], font=font)
+        score = (stub(pair), abs(left - right))
+        if left <= width and score < best_score:
+            best, best_score = pair, score
+    return best
 
 
 def cap_height(font, line="H"):
@@ -394,9 +407,7 @@ def place_logo(a, W, H, m):
 
 
 def logo_check(im, logo, lx, ly):
-    """Engine 1 (owner, 30-11-2026, Intact batch: the logo "can't really be seen at all" on a busy ice cave top): the logo
-    needs a plain backdrop with contrast. Stops when the backdrop box behind the logo has fine detail on more than
-    LOGO_BUSY of its pixels, or when the logo's main ink colour gives under MIN_LC APCA against the median backdrop colour."""
+    """Check the backdrop at the actual logo position before pasting it."""
     box = (lx, ly, lx + logo.width - 1, ly + logo.height - 1)
     share = busy_share(im, box)
     if share > LOGO_BUSY:
@@ -616,10 +627,11 @@ def main(argv=None):
             name = a.color if fill == color else a.accent_color
             sys.exit(f"the words are hard to read: {name} on the backdrop under them ({'%02X%02X%02X' % back}) gives APCA Lc {abs(lc):.0f}, under {MIN_LC}. "
                      f"White words would give Lc {abs(light):.0f}, near-black words Lc {abs(dark):.0f}: set --color (or --accent-color) to a light or a dark kit colour "
-                     "(with the matching logo), or move the words onto a tone with more contrast")
+                     "or move the words onto a tone with more contrast")
     if a.footnote:
         foot(im, a, sub_path, color, bx0, bx0 + bw)
     if logo:
+        logo_check(src, logo, lx, ly)
         im.paste(logo, (lx, ly), logo)
     im.save(a.out, quality=95)
     for n in (note, sub_note):
