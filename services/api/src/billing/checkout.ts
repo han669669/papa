@@ -71,8 +71,8 @@ const keyOf = (...parts: Array<string | number>) => `papa_${createHash("sha256")
 /** What a person of the workspace may see of the plan. No Stripe id. */
 export function publicBilling(billing: OrgBillingRecord | null) {
   if (!billing) return null;
-  const { plan, status, extraBrands, trialEnd, currentPeriodEnd, cancelAtPeriodEnd } = billing;
-  return { plan, status, extraBrands, trialEnd, currentPeriodEnd, cancelAtPeriodEnd, pending: billing.pending ?? null };
+  const { plan, status, extraBrands, trialEnd, currentPeriodEnd, cancelAtPeriodEnd, cancelAt } = billing;
+  return { plan, status, extraBrands, trialEnd, currentPeriodEnd, cancelAtPeriodEnd, ...(cancelAt ? { cancelAt } : {}), pending: billing.pending ?? null };
 }
 
 /**

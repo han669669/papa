@@ -6,6 +6,7 @@ export interface PlanState {
   trialEnd: string | null;
   currentPeriodEnd: string;
   cancelAtPeriodEnd: boolean;
+  cancelAt?: string | null;
   /** What the plan becomes at the end of the paid month. Null or not there: no change waits. */
   pending?: { plan: string; extraBrands: number; at: string } | null;
 }
@@ -147,6 +148,8 @@ export function planSummary(billing: PlanState, isOwner: boolean, readOnly = fal
   // A plan that ended, or that is read-only, shows no price: nothing is charged for it.
   const price = known && !ended ? `US$${known.usd} a month${extra}, plus tax` : null;
   const kept = " The workspace is read-only: you can see, download and delete your work.";
+  const periodEnd = billing.status === "trialing" ? billing.trialEnd ?? billing.currentPeriodEnd : billing.currentPeriodEnd;
+  const endsOn = billing.cancelAtPeriodEnd ? day(billing.cancelAt ?? periodEnd) : null;
   let state: string;
   // A dispute is said first: it holds the workspace whatever the plan's state, and no card or new plan ends it.
   if (readOnly && disputed) state = DISPUTE_NOTE;
@@ -155,13 +158,15 @@ export function planSummary(billing: PlanState, isOwner: boolean, readOnly = fal
   else if (readOnly) state = `This plan is not paid.${kept} ${isOwner ? "Update your card." : "The Owner can update the card."}`;
   // Only the Owner can act on the card, so only the Owner is told to.
   else if (needsCard) state = isOwner ? "The last payment did not go through. Update your card." : "The last payment did not go through. The Owner can update the card.";
-  else if (billing.status === "trialing") {
-    const until = day(billing.trialEnd ?? billing.currentPeriodEnd);
-    state = billing.cancelAtPeriodEnd ? `Free until ${until}. The plan ends then and nothing is charged.` : `Free until ${until}. The first payment is on that day.`;
+  else if (endsOn && billing.cancelAt && Date.parse(billing.cancelAt) > Date.parse(periodEnd)) {
+    // A custom end beyond this period can still have a payment before cancellation.
+    state = `The plan ends on ${endsOn}. The next payment is on ${day(periodEnd)}.`;
+  } else if (billing.status === "trialing") {
+    state = endsOn ? `Free until ${endsOn}. The plan ends then and nothing is charged.` : `Free until ${day(periodEnd)}. The first payment is on that day.`;
   } else if (billing.status === "active") {
-    const on = day(billing.currentPeriodEnd);
-    state = billing.cancelAtPeriodEnd ? `The plan ends on ${on}. Nothing more is charged.` : `The next payment is on ${on}.`;
+    state = endsOn ? `The plan ends on ${endsOn}. Nothing more is charged.` : `The next payment is on ${day(periodEnd)}.`;
   } else state = isOwner ? "Stripe is checking this plan. Open Stripe's page for the details." : "Stripe is checking this plan.";
+  if (endsOn && !over && (readOnly || needsCard)) state += ` The plan ends on ${endsOn}.`;
   return { name, price, state, needsCard, ended };
 }
 
