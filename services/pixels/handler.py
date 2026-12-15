@@ -180,85 +180,40 @@ def verify_reference_image(path: str) -> dict[str, Any]:
     }
 
 
-def _foreground_aspect_ratio(img: Image.Image) -> tuple[float, float]:
-    """Estimate foreground subject bounding-box aspect ratio (w/h) and tonal std."""
-    ratio, std, _ = _foreground_box(img)
-    return ratio, std
-
-
-def _foreground_box(img: Image.Image) -> tuple[float, float, bool]:
-    """Foreground bounding-box aspect ratio (w/h), tonal std, and whether the box touches the frame.
-
-    Downsamples large images to <=512px max side to bound memory, using alpha mask when transparent.
-    A box that touches the frame is not one product: a table edge, a wall line or a prop runs out of the picture.
-    """
-    thumb = img.copy()
-    thumb.thumbnail((512, 512), Image.Resampling.BILINEAR)
-    rgba = thumb.convert("RGBA")
-    arr_rgba = np.asarray(rgba, dtype=np.float32)
-    alpha = arr_rgba[:, :, 3]
-    rgb = arr_rgba[:, :, :3]
-    # Composite onto white for tonal std when transparent
-    if float(alpha.min()) < 250.0:
-        a = (alpha / 255.0)[:, :, None]
-        comp = rgb * a + 128.0 * (1.0 - a)
-        gray = 0.299 * comp[:, :, 0] + 0.587 * comp[:, :, 1] + 0.114 * comp[:, :, 2]
-        ys, xs = np.where(alpha >= 16.0)
-        std = max(float(gray.std()), float(alpha.std()))
-        if ys.size < 16 or xs.size < 16:
-            return 0.0, std, False
-        bw = int(xs.max() - xs.min() + 1)
-        bh = int(ys.max() - ys.min() + 1)
-        return bw / max(1, bh), std, _touches_frame(xs, ys, alpha.shape)
-
-    gray = 0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]
-    std = float(gray.std())
-    border = np.concatenate([gray[0, :], gray[-1, :], gray[:, 0], gray[:, -1]])
-    bg = float(np.median(border))
-    diff = np.abs(gray - bg)
-    thresh = max(12.0, float(diff.mean() + 0.75 * diff.std()))
-    ys, xs = np.where(diff >= thresh)
-    if ys.size < 16 or xs.size < 16:
-        return 0.0, std, False
-    bw = int(xs.max() - xs.min() + 1)
-    bh = int(ys.max() - ys.min() + 1)
-    return bw / max(1, bh), std, _touches_frame(xs, ys, gray.shape)
-
-
-def _touches_frame(xs: np.ndarray, ys: np.ndarray, shape: tuple[int, ...]) -> bool:
-    h, w = shape[0], shape[1]
-    return bool(xs.min() <= 0 or ys.min() <= 0 or xs.max() >= w - 1 or ys.max() >= h - 1)
-
-
 def check_product_lock_proportions(creative_path: str, reference_path: str) -> dict[str, Any]:
-    """Deterministic product-lock check comparing creative foreground silhouette aspect ratio against reference."""
+    """Compare complete silhouettes. Ambiguous measurements go to human review."""
     c_w, c_h = verify_four_by_five(creative_path)
     ref_meta = verify_reference_image(reference_path)
-    with Image.open(creative_path, formats=FORMATS) as c_img, Image.open(reference_path, formats=FORMATS) as r_img:
-        r_upright = ImageOps.exif_transpose(r_img)
-        # Use 90% central canvas so large full-frame product shots are not clipped
-        mx, my = int(c_w * 0.05), int(c_h * 0.05)
-        hero_crop = c_img.crop((mx, my, c_w - mx, c_h - my))
-        hero_ratio, hero_std, hero_touches = _foreground_box(hero_crop)
-        ref_ratio, ref_std = _foreground_aspect_ratio(r_upright)
-    ratio_delta = 1.0 if (hero_ratio <= 0.0 or ref_ratio <= 0.0) else abs(hero_ratio - ref_ratio) / max(ref_ratio, 1e-6)
-    passes = hero_std >= 4.0 and ref_std >= 2.0 and hero_ratio > 0.0 and ref_ratio > 0.0 and ratio_delta <= 0.35
-    # A staged scene (a surface, a wall, props) has foreground out to the frame, so the box is the whole set and not the
-    # product. Then the shape is not measured here, and a person or the AI checks it against the product photo.
-    # A pass on the whole set's box proves nothing either, so every frame-touching scene is unmeasured (cubic, PR #160).
-    measured = not hero_touches
-    passes = passes and measured
+    with Image.open(creative_path, formats=FORMATS) as scene, Image.open(reference_path, formats=FORMATS) as photo:
+        creative = scene_check.thumbnail(scene)
+        reference = scene_check.thumbnail(ImageOps.exif_transpose(photo))
+    hero = scene_check.outline(creative)
+    original = scene_check.outline(reference, reference=True)
+    hero_ratio = hero.ratio if hero else 0.0
+    ref_ratio = original.ratio if original else 0.0
+    measured = hero is not None and original is not None
+    ratio_delta = abs(hero_ratio / ref_ratio - 1) if measured else 1.0
+    warnings = []
+    if scene_check.backdrop_mark(creative, hero):
+        warnings.append(("BACKDROP_MARK", "Check the upper backdrop for unexpected lettering or a logo from the image model."))
+    passes = False
+    if measured:
+        warnings.extend(scene_check.geometry_warnings(hero, original))
+        # Tighten only for two near-rectangular frontal views. A side face can add width.
+        frontal = min(hero.fill, original.fill) > .96
+        passes = ratio_delta <= (.25 if frontal else .35)
     return {
         "ok": True,
         "passes_product_lock": passes,
         "measured": measured,
+        "defects": [_defect(code, "warning", message) for code, message in warnings],
         "creative_size": [c_w, c_h],
         "reference_size": [ref_meta["width"], ref_meta["height"]],
         "hero_aspect_ratio": round(hero_ratio, 4),
         "reference_aspect_ratio": round(ref_ratio, 4),
         "aspect_ratio_delta": round(ratio_delta, 4),
-        "hero_detail_std": round(hero_std, 2),
-        "reference_detail_std": round(ref_std, 2),
+        "hero_detail_std": round(float(creative[:, :, :3].mean(2).std()), 2),
+        "reference_detail_std": round(float(reference[:, :, :3].mean(2).std()), 2),
     }
 
 
@@ -346,7 +301,9 @@ if TOOLS_DIR not in sys.path:
     sys.path.insert(0, TOOLS_DIR)
 import headline as headline_tool  # noqa: E402
 import label_read as label_read_tool  # noqa: E402
+import pass2  # noqa: E402
 import photo_finish as photo_finish_tool  # noqa: E402
+import scene_check  # noqa: E402
 
 # House layout (creative-playbook 7.6): the logo centred at the top, the words in the plain band under it, in the
 # display style the owner approved (capitals, heavy weight, tight leading, a bold subline).
@@ -382,9 +339,15 @@ def _run_tool(main: Any, argv: list[str]) -> tuple[bool, str]:
     return True, out.getvalue()
 
 
-def house_finish(src_path: str, dst_path: str) -> tuple[int, int]:
-    """The a11-adgen real-camera finish (creative-playbook 7.7), with a fixed grain seed so a re-run gives the same picture."""
+def house_finish(src_path: str, dst_path: str, look: str | None = None) -> tuple[int, int]:
+    """Use measured corrections for new renders. Older callers request the seeded camera finish."""
     width, height = verify_four_by_five(src_path)
+    if look is not None:
+        if look not in ("warm_studio", "colour_block", "real_surface", "phone_photo", "top_down"):
+            raise Refused("Unsupported photographic look.")
+        with Image.open(src_path, formats=FORMATS) as scene:
+            pass2.adjust(scene.convert("RGB"), look).save(dst_path, format="PNG")
+        return width, height
     ok, report = _run_tool(photo_finish_tool.main, ["--in", src_path, "--out", dst_path, "--seed", "7"])
     if not ok:
         raise Refused(f"The photo finish refused the picture: {report}")
@@ -885,7 +848,7 @@ def lambda_handler(event: dict[str, Any], _context: Any = None) -> dict[str, Any
                 if not is_opaque_key(out_key):
                     raise Refused("Invalid opaque output_key.")
                 dst = os.path.join(td, "dst.png")
-                width, height = house_finish(src, dst)
+                width, height = house_finish(src, dst, event.get("look"))
                 s3.upload_file(dst, bucket, out_key, ExtraArgs={"ContentType": "image/png"})
                 return {"ok": True, "key": key, "output_key": out_key, "width": width, "height": height}
 

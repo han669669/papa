@@ -1,0 +1,175 @@
+"""Small synthetic packshots. No image provider, network or customer files."""
+import os
+import tempfile
+import unittest
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+import handler
+
+
+INK = (30, 55, 100)
+FRONT = (220, 360, 420, 680)
+
+
+def carton(colour=230):
+    image = Image.new("RGB", (640, 800), (colour,) * 3)
+    ImageDraw.Draw(image).rectangle(FRONT, fill=INK)
+    return image
+
+
+def bottle(offset=0, tilt=0):
+    image = Image.new("RGB", (640, 800), "white")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((220, 400, 420, 720), fill=INK)
+    x = 320 + offset
+    draw.polygon([(x - 50 + tilt, 300), (x + 50 + tilt, 300), (x + 50, 400), (x - 50, 400)], fill=INK)
+    return image
+
+
+class TestScene(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.src = os.path.join(directory.name, "scene.png")
+        self.ref = os.path.join(directory.name, "reference.png")
+
+    def check(self, image, reference):
+        image.save(self.src)
+        reference.save(self.ref)
+        return handler.check_product_lock_proportions(self.src, self.ref)
+
+    def test_texture_sweep_soft_shadow_and_prop_at_frame_edge(self):
+        y, x = np.mgrid[:800, :640]
+        shadow = 60 * np.exp(-((x - 440) / 140) ** 2 - ((y - 680) / 18) ** 2)
+        grey = 235 - 80 * x / 640 - shadow + np.random.default_rng(8).normal(0, 6, x.shape)
+        image = Image.fromarray(grey.clip(0, 255).astype("uint8")).convert("RGB")
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((0, 450, 100, 660), fill="brown")
+        draw.rectangle(FRONT, fill=INK)
+        result = self.check(image, carton())
+        self.assertTrue(result["measured"])
+        self.assertTrue(result["passes_product_lock"])
+        self.assertLess(result["aspect_ratio_delta"], .02)
+        self.assertEqual(result["defects"], [])
+
+    def test_two_similar_objects_are_ambiguous(self):
+        image = carton()
+        ImageDraw.Draw(image).rectangle((20, 360, 190, 680), fill=INK)
+        self.assertFalse(self.check(image, carton())["measured"])
+        self.assertFalse(self.check(carton(), image)["measured"])
+
+    def test_thin_cast_shadow_does_not_add_width(self):
+        image = carton()
+        ImageDraw.Draw(image).rectangle((420, 674, 600, 680), fill="#646464")
+        result = self.check(image, carton())
+        self.assertTrue(result["passes_product_lock"])
+        self.assertLess(result["aspect_ratio_delta"], .02)
+
+    def test_open_outline_never_measures_the_print_panel_alone(self):
+        image = Image.new("RGB", (640, 800), "white")
+        draw = ImageDraw.Draw(image)
+        draw.line([(220, 620), (220, 360), (420, 360), (420, 620)], fill=INK, width=4)
+        draw.rectangle((250, 430, 390, 550), fill=INK)
+        self.assertFalse(self.check(image, carton())["measured"])
+
+    def test_frontal_carton_thirty_percent_too_wide(self):
+        image = carton()
+        ImageDraw.Draw(image).rectangle((190, 360, 450, 680), fill=INK)
+        result = self.check(image, carton())
+        self.assertTrue(result["measured"])
+        self.assertFalse(result["passes_product_lock"])
+
+    def test_severe_taper_compared_to_rectangular_reference(self):
+        image = Image.new("RGB", (640, 800), "white")
+        ImageDraw.Draw(image).polygon([(260, 360), (380, 360), (420, 680), (220, 680)], fill=INK)
+        result = self.check(image, carton())
+        self.assertTrue(result["passes_product_lock"])
+        self.assertEqual(result["defects"][0]["code"], "BOX_FACE_DISTORTED")
+        self.assertEqual(result["defects"][0]["severity"], "warning")
+        self.assertEqual(self.check(image, image)["defects"], [])
+
+    def test_only_a_changed_cap_warns(self):
+        for image in (bottle(offset=32), bottle(tilt=26)):
+            result = self.check(image, bottle())
+            self.assertTrue(result["passes_product_lock"])
+            self.assertEqual(result["defects"][0]["code"], "CAP_MISALIGNED")
+            self.assertEqual(self.check(image, image)["defects"], [])
+
+    def test_reserved_band_catches_letters_and_symbols_before_composition(self):
+        font = ImageFont.truetype(handler.FONT_PATH, 36)
+        for mark in ("X", "SAMPLE", None):
+            image = carton()
+            draw = ImageDraw.Draw(image)
+            if mark:
+                draw.text((240, 60), mark, fill=INK, font=font)
+            else:
+                draw.ellipse((70, 70, 130, 130), outline=INK, width=9)
+            result = self.check(image, carton())
+            self.assertTrue(result["passes_product_lock"])
+            self.assertEqual(result["defects"][0]["code"], "BACKDROP_MARK")
+        image = carton()
+        ImageDraw.Draw(image).text((240, 420), "SAMPLE", fill="white", font=font)
+        self.assertEqual(self.check(image, carton())["defects"], [])
+
+    def finish(self, image, look):
+        image.save(self.src)
+        handler.house_finish(self.src, self.ref, look)
+        with Image.open(self.ref) as result:
+            return np.array(result)
+
+    def test_clean_paper_and_uncertain_measurements_are_unchanged(self):
+        for image in (carton(), Image.new("RGB", (640, 800), "#404040")):
+            np.testing.assert_array_equal(self.finish(image, "warm_studio"), np.asarray(image))
+
+    def test_refuses_unknown_looks(self):
+        for look in ("warm_stduio", "", 7, ["phone_photo"]):
+            with self.assertRaises(handler.Refused):
+                self.finish(carton(), look)
+
+    def test_skip_studio_boundary_in_either_direction_and_narrow_bands(self):
+        for axis in (0, 1):
+            image = np.array(carton())
+            band = image[:240].swapaxes(0, axis)
+            band[:len(band) // 2] -= 30
+            np.testing.assert_array_equal(self.finish(Image.fromarray(image), "warm_studio"), image)
+        # A narrow band above a tall product is too small for a broad light estimate.
+        image = Image.new("RGB", (640, 800), "#e6e6e6")
+        ImageDraw.Draw(image).rectangle((220, 120, 420, 680), fill=INK)
+        rgb = np.array(image)
+        y, x = np.mgrid[:800, :640]
+        rgb -= (30 * np.exp(-((x - 320) ** 2 + (y - 45) ** 2) / 500)).astype(np.uint8)[:, :, None]
+        np.testing.assert_array_equal(self.finish(Image.fromarray(rgb), "colour_block"), rgb)
+
+    def test_only_measured_studio_clouds_lift(self):
+        image = np.array(carton())
+        y, x = np.mgrid[:800, :640]
+        cloud = 32 * np.exp(-((x - 300) ** 2 + (y - 100) ** 2) / 750)
+        image -= cloud.astype(np.uint8)[:, :, None]
+        for look in ("warm_studio", "colour_block"):
+            result = self.finish(Image.fromarray(image), look)
+            self.assertGreater(result[100, 300, 0], image[100, 300, 0])
+            self.assertLessEqual(np.abs(result.astype(int) - image).max(), 10)
+            np.testing.assert_array_equal(result[240:], image[240:])
+        for look in ("phone_photo", "real_surface", "top_down"):
+            np.testing.assert_array_equal(self.finish(Image.fromarray(image), look), image)
+
+    def test_exposure_preserves_highlights_product_and_every_label_word(self):
+        image = Image.new("RGB", (1817, 2272), "#404040")
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((10, 10, 40, 40), fill=(254, 229, 128))
+        draw.rectangle((640, 1060, 1170, 1730), fill="#101010")
+        draw.rectangle((680, 1230, 1130, 1570), fill="white")
+        font = ImageFont.truetype(handler.FONT_PATH, 36)
+        label = "English Breakfast\nBlack Tea Leaves\nMorning Blend"
+        draw.multiline_text((700, 1270), label, fill="black", font=font, spacing=24)
+        result = self.finish(image, "real_surface")
+        self.assertTrue(64 < result[300, 300, 0] <= 70)
+        self.assertEqual(result.max(), 255)
+        self.assertEqual(tuple(result[20, 20]), (254, 229, 128))
+        np.testing.assert_array_equal(result[1060:1731, 640:1171], np.asarray(image)[1060:1731, 640:1171])
+        for path in (self.src, self.ref):
+            read = handler.label_read_tool.read_label(path, label)
+            self.assertEqual(read["verdict"], "pass", read)
+            self.assertEqual(read["read"], read["total"])

@@ -4,10 +4,11 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import { canPromoteToFinal, OUTPUT_TARGETS } from "@papa/domain";
+import { canPromoteToFinal, OUTPUT_TARGETS, type QaDefect } from "@papa/domain";
 import { createCognitoMfaChecker, hashDeviceToken, hashInboxCode, hashRecoveryCode, newUndoToken, readUndoToken } from "./auth/mfa.js";
 import { createApp, type VerifiedToken } from "./app.js";
 import { withTenantTx, type PapaDb } from "./db/rls.js";
+import { withStore } from "./db/test-store.js";
 import { handleMcpMessage } from "./mcp/server.js";
 import { processRenderMessage } from "./render-worker.js";
 import { FalContentRefusedError, FalKeyRefusedError } from "./providers/fal.js";
@@ -21,6 +22,28 @@ import { isRemovalEvent, removeExpiredDeletedItems, removeExpiredOrgs } from "./
 import { INVITES_PER_DAY, MemoryPapaStore, PgPapaStore, withMcpActor, ORG_KEEP_DAYS, withoutEarlierFinals, type CampaignRecord, type ChangeRequestRecord, type CreatedBatch, type CreativeRecord, type MembershipRecord, type RenderJobRecord } from "./store/repository.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+it("keeps PostgreSQL image checks across reviews and rejects QA for a replaced image", () =>
+  withStore(async (store) => {
+    const { id: orgId } = await store.createOrg("owner", "owner@example.test", { name: "Studio", slug: "studio" });
+    const { id: brandId } = await store.createBrand(orgId, "owner", { name: "Tea", slug: "tea" });
+    const product = await store.createProduct(orgId, "owner", { brandId, name: "Tea", slug: "tea", summary: "Tea" });
+    const { draft } = await store.createBatch(orgId, "owner", {
+      brandId, productId: product!.id, treatment: "wild", title: "Tea", prompt: "A carton", verifiedFactIds: [],
+    }) as CreatedBatch;
+    const render = async (key: string, defects: QaDefect[]) => {
+      const job = await store.queueRenderJob(orgId, "owner", draft.id) as RenderJobRecord;
+      expect(await store.claimRenderJob(orgId, job.id)).toBe(true);
+      await store.completeRenderJob(orgId, job.id, draft.id, key, defects, defects.length ? "fail" : "pass");
+    };
+    const review = (reviewedMediaKey: string) => store.recordQaResult(orgId, "owner", draft.id, { reviewedMediaKey, defects: [] });
+    const mismatch: QaDefect = { code: "LABEL_TEXT_MISMATCH", severity: "critical", message: "Wrong words." };
+    await render("first.png", [mismatch]);
+    expect(await review("first.png")).toMatchObject({ qaStatus: "fail", qaDefects: [mismatch] });
+    await render("second.png", []);
+    expect(await review("first.png")).toBe("stale");
+    expect(await review("second.png")).toMatchObject({ qaStatus: "pass", qaDefects: [] });
+  }), 20000);
 
 /** Reads a tools/call answer: the data of a good call, or the refusal a tool gave as an `isError` result. */
 function mcpAnswer<T>(body: unknown): { error?: { code: string; message: string }; rpcError?: { code: number; message: string }; data?: T } {
@@ -523,10 +546,26 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     });
     expect(approveRes.status).toBe(200);
 
+    const reviewedMediaKey = "media/launch-hero.png";
+    for (const [key, status] of [[undefined, 400], ["media/old.png", 409]] as const) {
+      const unseen = await app.request(`https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/qa`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+        body: JSON.stringify({ reviewedMediaKey: key, defects: [], apcaLc: 75 }),
+      });
+      expect(unseen.status).toBe(status);
+    }
+    const automaticCode = await app.request(`https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/qa`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+      body: JSON.stringify({ reviewedMediaKey, defects: [{ code: "LABEL_TEXT_MISMATCH", severity: "warning", message: "Review again." }], apcaLc: 75 }),
+    });
+    expect(automaticCode.status).toBe(400);
+
     const lowContrastQa = await app.request(`https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/qa`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
-      body: JSON.stringify({ defects: [], apcaLc: 28.5 }),
+      body: JSON.stringify({ reviewedMediaKey, defects: [], apcaLc: 28.5 }),
     });
     expect(lowContrastQa.status).toBe(200);
     const lowQaBody = (await lowContrastQa.json()) as { creative: { qaStatus: string } };
@@ -542,7 +581,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const passQa = await app.request(`https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/qa`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
-      body: JSON.stringify({ defects: [], apcaLc: 72.4 }),
+      body: JSON.stringify({ reviewedMediaKey, defects: [], apcaLc: 72.4 }),
     });
     expect(passQa.status).toBe(200);
 
@@ -567,7 +606,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const noApcaQa = await app.request(`https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/qa`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
-      body: JSON.stringify({ defects: [] }),
+      body: JSON.stringify({ reviewedMediaKey, defects: [] }),
     });
     expect(noApcaQa.status).toBe(200);
     const noApcaBody = (await noApcaQa.json()) as { creative: { qaStatus: string } };
@@ -1607,6 +1646,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       productId: prodA.id,
       treatment: "wild",
       title: "Product Lock Test",
+      look: "real_surface",
       prompt: "Cold brew can on limestone pedestal",
       verifiedFactIds: [],
     })) as CreatedBatch;
@@ -1641,6 +1681,15 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const postCreatives = await store.listCreatives(orgA.id, createdBatch.batch.id);
     expect(postCreatives[0]?.qaStatus).toBe("fail");
     expect(postCreatives[0]?.qaDefects.map((d) => d.code)).toContain("PRODUCT_LOCK_MISMATCH");
+    const reviewDraft = async (defects: QaDefect[]) => {
+      const reviewedMediaKey = (await store.listCreatives(orgA.id, createdBatch.batch.id))[0]!.mediaKey!;
+      const result = await store.recordQaResult(orgA.id, "user-a", createdBatch.draft.id, { reviewedMediaKey, defects, apcaLc: 75 });
+      if (!result || result === "stale") throw new Error("Expected a review on the current image");
+      return result;
+    };
+    const reviewedShape = await reviewDraft([]);
+    expect(reviewedShape?.qaStatus).toBe("fail");
+    expect(reviewedShape?.qaDefects.map((d) => d.code)).toContain("PRODUCT_LOCK_MISMATCH");
 
     // A staged scene that code cannot measure gives a warning to check by eye, not a critical mismatch.
     const sceneJob = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id)) as RenderJobRecord;
@@ -1700,8 +1749,11 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
         },
         async invokePixels(payload) {
           labelActions.push(String(payload.action));
-          if (payload.action === "photo_finish_s3") finishedFrom.push(payload.key);
-          if (payload.action === "check_product_lock_s3") return { ok: true, passes_product_lock: true };
+          if (payload.action === "photo_finish_s3") finishedFrom.push([payload.key, payload.look]);
+          if (payload.action === "check_product_lock_s3") return {
+            ok: true, passes_product_lock: true,
+            defects: [{ code: "BACKDROP_MARK", severity: "warning", message: "Check the upper backdrop." }],
+          };
           return { ok: true, placeable: true };
         },
       },
@@ -1709,17 +1761,23 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     );
     expect(labelRenders).toBe(1);
     expect(labelActions).not.toContain("label_lock_s3");
-    expect(finishedFrom).toEqual([rawUploads[0]]);
+    expect(finishedFrom).toEqual([[rawUploads[0], "real_surface"]]);
     const labelCreative = (await store.listCreatives(orgA.id, createdBatch.batch.id))[0];
     expect(labelCreative?.qaStatus).toBe("pass");
+    expect(labelCreative?.qaDefects.find((d) => d.code === "BACKDROP_MARK")?.severity).toBe("warning");
+    const withReview = await reviewDraft([{ code: "D11", severity: "critical", message: "Check the label." }]);
+    expect(withReview?.qaStatus).toBe("fail");
+    const revised = await reviewDraft([]);
+    expect(revised?.qaStatus).toBe("pass");
+    expect(revised?.qaDefects.filter((d) => d.code === "BACKDROP_MARK")).toHaveLength(1);
+    expect(revised?.qaDefects.some((d) => d.code === "D11")).toBe(false);
     expect(labelCreative?.qaDefects.find((d) => d.code === "LABEL_UNCHECKED")?.severity).toBe("warning");
     expect(labelCreative?.qaDefects.find((d) => d.code === "LABEL_UNCHECKED")?.message).toContain("No label words are saved");
     expect(labelActions).not.toContain("read_label_s3");
 
-    // With label words saved, Papa reads the label. Wrong words make it render once more (owner: "Hide it and make it
-    // again"); wrong words again fail the draft.
+    // Saved words are checked after Pass 2. A mismatch blocks the draft without another paid call.
     await store.updateProduct(orgA.id, "user-a", prodA.id, { labelText: "Cold Brew Coffee\nSmooth and Bold\nSingle Origin Beans" });
-    const runWithLabelReads = async (verdicts: Array<Record<string, unknown>>) => {
+    const runWithLabel = async (verdict: Record<string, unknown>) => {
       let renders = 0;
       const reads: Array<Record<string, unknown>> = [];
       const job = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id)) as RenderJobRecord;
@@ -1742,7 +1800,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
           async invokePixels(payload) {
             if (payload.action === "read_label_s3") {
               reads.push(payload);
-              return verdicts[Math.min(reads.length, verdicts.length) - 1]!;
+              return verdict;
             }
             if (payload.action === "check_product_lock_s3") return { ok: true, passes_product_lock: true };
             return { ok: true, placeable: true };
@@ -1756,22 +1814,26 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const mismatch = { ok: true, verdict: "mismatch", read: 2, total: 8, respelled: [["coffee", "cofee"], ["smooth", "smoth"]], at_end: [] };
     const passing = { ok: true, verdict: "pass", read: 8, total: 8, respelled: [], at_end: [] };
 
-    const fixed = await runWithLabelReads([mismatch, passing]);
-    expect(fixed.renders).toBe(2);
-    expect(fixed.reads).toHaveLength(2);
+    const fixed = await runWithLabel(passing);
+    expect(fixed.renders).toBe(1);
+    expect(fixed.reads).toHaveLength(1);
     expect(fixed.reads[0]?.label_text).toBe("Cold Brew Coffee\nSmooth and Bold\nSingle Origin Beans");
     expect(fixed.creative?.qaStatus).toBe("pass");
     expect(fixed.creative?.qaDefects.map((d) => d.code)).not.toContain("LABEL_TEXT_MISMATCH");
     expect(fixed.creative?.qaDefects.map((d) => d.code)).not.toContain("LABEL_UNCHECKED");
 
-    const failed = await runWithLabelReads([mismatch, mismatch]);
-    expect(failed.renders).toBe(2);
+    const failed = await runWithLabel(mismatch);
+    expect(failed.renders).toBe(1);
+    expect(failed.reads).toHaveLength(1);
     expect(failed.creative?.qaStatus).toBe("fail");
     const wrongWords = failed.creative?.qaDefects.find((d) => d.code === "LABEL_TEXT_MISMATCH");
     expect(wrongWords?.severity).toBe("critical");
     expect(wrongWords?.message).toContain('"cofee" for "coffee"');
+    const reviewedLabel = await reviewDraft([]);
+    expect(reviewedLabel?.qaStatus).toBe("fail");
+    expect(reviewedLabel?.qaDefects).toContainEqual(wrongWords);
 
-    const partly = await runWithLabelReads([{ ok: true, verdict: "partial", read: 5, total: 8, respelled: [], at_end: [] }]);
+    const partly = await runWithLabel({ ok: true, verdict: "partial", read: 5, total: 8, respelled: [], at_end: [] });
     expect(partly.renders).toBe(1);
     expect(partly.creative?.qaStatus).toBe("pass");
     expect(partly.creative?.qaDefects.find((d) => d.code === "LABEL_PARTLY_READ")?.message).toContain("5 of 8");
@@ -2687,10 +2749,17 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const viaMcp = (await tool("creative_refine", { ...mcpArgs, rulesVersion })).data!.creative;
     expect(viaMcp).toMatchObject({ refinementRound: 1, refinedScene: mcpArgs.scene, refinedHeadline: null });
     expect((await tool("creative_refine", { ...mcpArgs, rulesVersion })).error?.message).toMatch(/being made/);
+    const review = (reviewedMediaKey: string) => tool("creative_record_qa", {
+      creativeId: second2.draft.id, rulesVersion, reviewedMediaKey, apcaLc: 75, defects: [],
+    });
+    expect((await review(viaMcp.previousMediaKey!)).error?.code).toBe("refused");
     await renderNext();
     expect((await tool("creative_refine", { ...mcpArgs, rulesVersion })).error?.message).toMatch(/had its round/);
     const forAgent = (await tool("creative_media_url", { creativeId: second2.draft.id, version: "previous" })).data!;
     expect(forAgent.mediaKey).toBe(viaMcp.previousMediaKey);
+    expect((await review(forAgent.mediaKey)).error?.code).toBe("refused");
+    const currentImage = (await tool("creative_media_url", { creativeId: second2.draft.id })).data!;
+    expect((await review(currentImage.mediaKey)).data?.creative.mediaKey).toBe(currentImage.mediaKey);
     // An AI app fetches a step later, so its link lasts 300 seconds.
     expect([forAgent.expiresInSeconds, linkLives.at(-1)]).toEqual([300, 300]);
     expect((await tool("creative_media_url", { creativeId: second2.draft.id, version: "first" })).error?.code).toBe("invalid_arguments");

@@ -48,7 +48,7 @@ Check what each surface reflects from the camera position. Move the source sidew
 
 **First glance at phone size.** Say what caught your eye, what the product is and what the ad offers. Look for evenly spaced clones, sterile symmetry, equal micro-contrast on every plane, plastic highlights on paper, floating bases, lifted HDR shadows and oversaturated colour. These are prompts for judgement. A single cue cannot establish how an image was made.
 
-**Full size beside the reference.** Follow the light across product, surface and prop. Check the closure, perspective, material, every label line and the edge of each glyph. Check for invented marks. If the image fails, simplify the scene or change the viewpoint. Protect label detail by keeping the existing seeded finish before OCR and placing type afterwards. Avoid extra blur, sharpening or grain. A person chooses the finished draft. The final copies that image.
+**Full size beside the reference.** Follow the light across product, surface and prop. Check the closure, perspective, material, every label line and the edge of each glyph. Check for invented marks. If the image fails, simplify the scene or change the viewpoint. Keep the product clear of scene corrections. Run OCR on the label before placing type and the logo. Avoid extra blur, sharpening or grain. A person chooses the finished draft. The final copies that image.
 
 ## Reading and evidence
 

@@ -9,6 +9,7 @@ import {
   copyIsExcluded,
   CreateInviteInputSchema,
   deriveQaStatus,
+  isRenderDefect,
   OUTPUT_TARGETS,
   type AddBrandFactInput,
   type ApprovalState,
@@ -766,6 +767,31 @@ function renderIsRunning(productionState: string, updatedAt: string | Date): boo
   return productionState === "queued" && Date.now() - new Date(updatedAt).getTime() < RENDER_STUCK_AFTER_MS;
 }
 
+function canReviewImage(creative: { mediaKey: string | null; productionState: string }, input: RecordQaResultInput): boolean {
+  return creative.mediaKey === input.reviewedMediaKey &&
+    (creative.productionState === "review_ready" || creative.productionState === "completed");
+}
+
+function reviewedDefects(stored: QaDefect[], treatment: string, input: RecordQaResultInput): QaDefect[] {
+  const defects = [...stored.filter(isRenderDefect), ...input.defects];
+  if (treatment === "headline") {
+    if (typeof input.apcaLc !== "number") {
+      defects.push({
+        code: "APCA_MISSING",
+        severity: "critical",
+        message: "HEADLINE creative requires a measured APCA contrast score (apcaLc >= 40.0).",
+      });
+    } else if (input.apcaLc < 40) {
+      defects.push({
+        code: "APCA_LOW_CONTRAST",
+        severity: "critical",
+        message: `Headline APCA contrast Lc ${input.apcaLc.toFixed(1)} is below the required 40.0 minimum.`,
+      });
+    }
+  }
+  return defects;
+}
+
 export interface RenderJobRecord {
   id: string;
   orgId: string;
@@ -1348,7 +1374,7 @@ export interface PapaStore {
     actorSub: string,
     creativeId: string,
     input: RecordQaResultInput,
-  ): Promise<CreativeRecord | null>;
+  ): Promise<CreativeRecord | "stale" | null>;
   setCreativeApproval(
     orgId: string,
     actorSub: string,
@@ -2466,25 +2492,11 @@ export class MemoryPapaStore implements PapaStore {
     actorSub: string,
     creativeId: string,
     input: RecordQaResultInput,
-  ): Promise<CreativeRecord | null> {
+  ): Promise<CreativeRecord | "stale" | null> {
     const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
     if (!creative) return null;
-    const defects = [...input.defects];
-    if (creative.treatment === "headline") {
-      if (typeof input.apcaLc !== "number") {
-        defects.push({
-          code: "APCA_MISSING",
-          severity: "critical",
-          message: "HEADLINE creative requires a measured APCA contrast score (apcaLc >= 40.0).",
-        });
-      } else if (input.apcaLc < 40) {
-        defects.push({
-          code: "APCA_LOW_CONTRAST",
-          severity: "critical",
-          message: `Headline APCA contrast Lc ${input.apcaLc.toFixed(1)} is below the required 40.0 minimum.`,
-        });
-      }
-    }
+    if (!canReviewImage(creative, input)) return "stale";
+    const defects = reviewedDefects(creative.qaDefects, creative.treatment, input);
     creative.qaDefects = defects;
     creative.qaStatus = deriveQaStatus(defects);
     creative.updatedAt = new Date().toISOString();
@@ -5422,31 +5434,19 @@ export class PgPapaStore implements PapaStore {
     actorSub: string,
     creativeId: string,
     input: RecordQaResultInput,
-  ): Promise<CreativeRecord | null> {
+  ): Promise<CreativeRecord | "stale" | null> {
     return withTenantTx(this.db, orgId, async (tx) => {
+      // Serialise with render completion so a review cannot overwrite a new image's checks.
       const [existing] = await tx
         .select()
         .from(creatives)
         .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)))
-        .limit(1);
+        .limit(1)
+        .for("update");
       if (!existing) return null;
+      if (!canReviewImage(existing, input)) return "stale";
 
-      const defects: QaDefect[] = [...input.defects];
-      if (existing.treatment === "headline") {
-        if (typeof input.apcaLc !== "number") {
-          defects.push({
-            code: "APCA_MISSING",
-            severity: "critical",
-            message: "HEADLINE creative requires a measured APCA contrast score (apcaLc >= 40.0).",
-          });
-        } else if (input.apcaLc < 40) {
-          defects.push({
-            code: "APCA_LOW_CONTRAST",
-            severity: "critical",
-            message: `Headline APCA contrast Lc ${input.apcaLc.toFixed(1)} is below the required 40.0 minimum.`,
-          });
-        }
-      }
+      const defects = reviewedDefects(existing.qaDefects as QaDefect[], existing.treatment, input);
       const qaStatus = deriveQaStatus(defects);
       const [updated] = await tx
         .update(creatives)

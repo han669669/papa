@@ -384,16 +384,17 @@ const WORKSPACE_TOOLS: Array<{
   },
   {
     name: "creative_record_qa",
-    description: "Record deterministic QA defects and APCA contrast score on a creative. Critical defects block final promotion.",
+    description: "Record the critic's D and F defects and measured APCA contrast. Papa keeps its automatic checks. Skip a draft that already failed them. Critical defects block final promotion.",
     inputSchema: {
       type: "object",
       properties: {
         creativeId: { type: "string" },
+        reviewedMediaKey: { type: "string", description: "The mediaKey from creative_media_url for the image you reviewed." },
         defects: { type: "array", items: { type: "object" } },
         apcaLc: { type: "number" },
         rulesVersion: { type: "string", description: "From rules_get." },
       },
-      required: ["creativeId", "rulesVersion"],
+      required: ["creativeId", "reviewedMediaKey", "rulesVersion"],
       additionalProperties: false,
     },
   },
@@ -1097,9 +1098,12 @@ export async function handleMcpMessage(
       if (isReadOnly) return toolError(id, "forbidden", "Agent grant is read-only.");
       const creativeId = typeof args.creativeId === "string" ? args.creativeId : "";
       if (!UUID_RE.test(creativeId)) return toolError(id, "invalid_arguments", "creativeId must be a valid UUID.");
-      const parsed = RecordQaResultInputSchema.safeParse({ defects: args.defects, apcaLc: args.apcaLc });
+      const parsed = RecordQaResultInputSchema.safeParse(args);
       if (!parsed.success) return toolError(id, "invalid_arguments", issueText(parsed.error.issues[0]));
       const creative = await ctx.store.recordQaResult(ctx.orgId, ctx.actorSub, creativeId, parsed.data);
+      if (creative === "stale") {
+        return toolError(id, "refused", "Review the current image once it is ready. Pass the mediaKey from creative_media_url as reviewedMediaKey.");
+      }
       if (!creative) return toolError(id, "invalid_arguments", "Creative not found in active organisation.");
       return textResult(id, { creative });
     }

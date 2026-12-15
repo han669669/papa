@@ -396,8 +396,22 @@ export const RefineCreativeInputSchema = z
   });
 export type RefineCreativeInput = z.infer<typeof RefineCreativeInputSchema>;
 
+// The render worker owns these findings for the life of the image, including older drafts.
+// A new review replaces only the reviewer's findings and its APCA measurement.
+const renderCodes = new Set([
+  "LABEL_TEXT_MISMATCH", "LABEL_PARTLY_READ", "LABEL_UNCHECKED",
+  "PRODUCT_LOCK_MISMATCH", "PRODUCT_LOCK_UNMEASURED", "CAP_MISALIGNED", "BOX_FACE_DISTORTED", "BACKDROP_MARK",
+  "BRAND_FONT_MISSING", "BRAND_FONT_NOT_USED", "LOGO_MISSING", "LOGO_NOT_PLACED",
+  "COPY_MISMATCH", "COPY_LOW_CONTRAST", "COPY_ON_EDGE", "COPY_DOES_NOT_FIT", "COPY_ON_PRODUCT", "COPY_NOT_PLACED",
+]);
+
+export function isRenderDefect(defect: QaDefect): boolean {
+  return renderCodes.has(defect.code);
+}
+
 export const RecordQaResultInputSchema = z.object({
-  defects: z.array(QaDefectSchema).default([]),
+  reviewedMediaKey: z.string().min(1).max(200),
+  defects: z.array(QaDefectSchema.refine((d) => !isRenderDefect(d), "Papa records this code automatically.")).default([]),
   apcaLc: z.number().min(0).max(120).optional(),
 });
 export type RecordQaResultInput = z.infer<typeof RecordQaResultInputSchema>;
