@@ -17,6 +17,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { openInbox } from "./e2e-inbox.mjs";
+import { billingFetch } from "./e2e-billing-fetch.mjs";
+import { fillCognitoForm, hostedUsername } from "./e2e-cognito.mjs";
 
 const STACK = process.env.PAPA_E2E_STACK ?? "PapaDevStack";
 const REGION = process.env.AWS_REGION ?? "ap-southeast-2";
@@ -122,30 +124,17 @@ async function mcp(token, org, body) {
   }
   return { status: res.status, headers: res.headers, json };
 }
-const rest = (token, path, init = {}) =>
-  fetch(`${API}${path}`, {
+const rest = (token, path, init = {}, request = fetch) =>
+  request(`${API}${path}`, {
     ...init,
     headers: { "content-type": "application/json", authorization: `Bearer ${token}`, ...(init.headers ?? {}) },
   });
 
 async function fillHostedUi(page, as = { email, password }) {
-  const user = page.locator('input[name="username"]:visible').first();
-  await user.waitFor({ timeout: 30000 });
-  await user.fill(as.email);
-  const pass = page.locator('input[name="password"]:visible').first();
-  if (!(await pass.isVisible().catch(() => false))) {
-    await page.locator('button[type="submit"]:visible, input[type="submit"]:visible').first().click();
-    await pass.waitFor({ timeout: 30000 });
-  }
-  await pass.fill(as.password);
-  await page.locator('button[type="submit"]:visible, input[type="submit"]:visible').first().click();
-  // After the Owner has set up an authenticator app, the sign-in service asks for a code at every sign-in.
-  if (as.email === email && ownerSecret) {
-    const code = page.locator('input[name="code"]:visible').first();
-    await code.waitFor({ timeout: 30000 });
-    await code.fill(await freshCode());
-    await page.locator('button[type="submit"]:visible, input[type="submit"]:visible').first().click();
-  }
+  await page.waitForURL((url) => isCognitoHost(url.hostname), { waitUntil: "domcontentloaded", timeout: 45000 });
+  const authUrl = new URL(page.url());
+  await fillCognitoForm(page, as, as.email === email && ownerSecret ? freshCode : undefined);
+  return authUrl;
 }
 
 /** The secret of the test Owner's authenticator app, once it is set up. */
@@ -272,7 +261,7 @@ async function openAppSetup(page) {
   // The heading shows for a moment before the round trip to the sign-in service, so wait for the key, which shows only after it.
   const ready = page.getByText("Cannot scan? Type this key");
   for (let i = 0; i < 90 && !(await ready.isVisible().catch(() => false)); i += 1) {
-    if (i > 4 && isCognitoHost(new URL(page.url()).hostname) && (await page.locator('input[name="username"]:visible').count())) await fillHostedUi(page);
+    if (i > 4 && isCognitoHost(new URL(page.url()).hostname) && await hostedUsername(page).isVisible()) await fillHostedUi(page);
     await page.waitForTimeout(500);
   }
   return heading;
@@ -348,8 +337,8 @@ try {
       expect(sampleShown, "the watch missed the sample workspace on the plain address");
       sampleShown = false;
       await p.goto(`${WEB}/sign-in`);
-      await p.waitForURL((u) => isCognitoHost(u.hostname), { timeout: 30000 });
-      await p.waitForTimeout(500);
+      await p.waitForURL((u) => isCognitoHost(u.hostname), { waitUntil: "domcontentloaded", timeout: 45000 });
+      await hostedUsername(p).waitFor({ timeout: 45000 });
       expect(!sampleShown, "the sample workspace showed before the sign-in page");
     } finally {
       await ctx.close();
@@ -357,10 +346,8 @@ try {
   });
 
   await step("web: Cognito hosted sign-in returns to /auth/callback and goes live", async () => {
-    await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await page.waitForURL((u) => isCognitoHost(u.hostname), { timeout: 30000 });
-    const authUrl = new URL(page.url());
-    await fillHostedUi(page);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click({ timeout: 45000 });
+    const authUrl = await fillHostedUi(page);
     await page.waitForURL((u) => u.origin === new URL(WEB).origin && !u.pathname.startsWith("/auth/callback"), { timeout: 45000 });
     await page.getByRole("button", { name: "Sign out", exact: true }).waitFor({ timeout: 30000 });
     return { pkce: authUrl.searchParams.get("code_challenge_method") ?? "see authorize redirect" };
@@ -675,7 +662,6 @@ try {
       const p = await fresh.newPage();
       await p.goto(WEB);
       await p.getByRole("button", { name: "Sign in", exact: true }).click();
-      await p.waitForURL((u) => isCognitoHost(u.hostname), { timeout: 30000 });
       await fillHostedUi(p);
       await p.waitForURL((u) => u.origin === new URL(WEB).origin && !u.pathname.startsWith("/auth/callback"), { timeout: 45000 });
       await p.getByText("Live", { exact: true }).first().waitFor({ timeout: 30000 });
@@ -1050,12 +1036,19 @@ try {
     const key = aws("secretsmanager", "get-secret-value", "--secret-id", "STRIPE_PAPA_SANDBOX_SECRET_KEY").SecretString.trim();
     expect(key.startsWith("sk_test_"), "the key is not a sandbox key");
     const stripe = async (method, path, form) => {
-      const res = await fetch(`https://api.stripe.com/v1/${path}`, {
+      const res = await billingFetch(`https://api.stripe.com/v1/${path}`, {
         method,
         headers: { authorization: `Bearer ${key}`, ...(form ? { "content-type": "application/x-www-form-urlencoded" } : {}) },
         body: form ? new URLSearchParams(form).toString() : undefined,
       });
-      return { http: res.status, ...(await res.json()) };
+      expect(res.ok, `Stripe ${method} returned ${res.status}`);
+      return { ...(await res.json()), http: res.status };
+    };
+    const request = (path, init) => rest(webToken, `/v1/orgs/${orgId}${path}`, init, billingFetch);
+    const state = async () => {
+      const res = await request("/billing");
+      expect(res.status === 200, `billing state returned ${res.status}`);
+      return res.json();
     };
     let customer;
     try {
@@ -1090,11 +1083,11 @@ try {
       const until = Date.now() + 90_000;
       while (Date.now() < until && plan?.status !== "active") {
         await new Promise((r) => setTimeout(r, 3000));
-        plan = (await (await rest(webToken, `/v1/orgs/${orgId}/billing`)).json()).billing;
+        plan = (await state()).billing;
       }
       expect(plan?.status === "active" && plan.plan === "solo", `the plan is ${plan?.status ?? "not there"} after 90 seconds`);
       // Stripe's message brought the plan: the workspace is open, and stays open for the rest of this test.
-      if (lockOn) expect((await (await rest(webToken, `/v1/orgs/${orgId}/billing`)).json()).locked === false, "a workspace with a paid plan is locked");
+      if (lockOn) expect((await state()).locked === false, "a workspace with a paid plan is locked");
       // Stripe itself: the trial is over and the first month is paid.
       const now = await stripe("GET", `subscriptions/${made.id}?expand[]=latest_invoice`);
       expect(now.status === "active" && now.trial_end <= Math.floor(Date.now() / 1000), `at Stripe the subscription is ${now.status}`);
@@ -1104,14 +1097,14 @@ try {
 
       // The Owner changes the plan. Each amount comes from Stripe, and the change is made for the amount shown.
       const ask = async (path, body) => {
-        const res = await rest(webToken, `/v1/orgs/${orgId}/billing/change${path}`, { method: "POST", body: JSON.stringify(body ?? {}) });
-        return { http: res.status, ...(await res.json()) };
+        const res = await request(`/billing/change${path}`, { method: "POST", body: JSON.stringify(body ?? {}) });
+        return { ...(await res.json()), http: res.status };
       };
       const lines = async () => {
         const at = await stripe("GET", `subscriptions/${made.id}?expand[]=latest_invoice`);
         return { at, items: at.items.data.map((i) => `${i.price.lookup_key} x${i.quantity}`).sort().join(", ") };
       };
-      const none = await fetch(`${API}/v1/orgs/${orgId}/billing/change/preview`, { method: "POST", body: '{"plan":"team","extraBrands":1}' });
+      const none = await billingFetch(`${API}/v1/orgs/${orgId}/billing/change/preview`, { method: "POST", body: '{"plan":"team","extraBrands":1}' });
       expect(none.status === 401, `a preview with no sign-in gave ${none.status}`);
       const more = { plan: "team", extraBrands: 1 };
       const seen = await ask("/preview", more);
@@ -1240,7 +1233,6 @@ try {
       // A dispute. Stripe's test card for one: the bank takes a payment of this customer back at once. The
       // workspace is read-only while it is open, with its plan still on, and open again when Stripe closes it.
       if (lockOn) {
-        const state = async () => (await (await rest(webToken, `/v1/orgs/${orgId}/billing`)).json());
         const waitFor = async (want, seconds) => {
           let now = await state();
           for (const until = Date.now() + seconds * 1000; Date.now() < until && now.disputed !== want; now = await state()) await new Promise((r) => setTimeout(r, 3000));
@@ -1252,10 +1244,10 @@ try {
         expect(paid.http === 200 && paid.status === "succeeded", `the payment to dispute gave ${paid.http} ${paid.status}`);
         const during = await waitFor(true, 90);
         expect(during.disputed === true && during.readOnly === true && during.locked === false && during.billing?.status === "active", `after 90 seconds a dispute reads disputed ${during.disputed}, readOnly ${during.readOnly}, plan ${during.billing?.status}`);
-        const refused = await rest(webToken, `/v1/orgs/${orgId}/brands`, { method: "POST", body: JSON.stringify({ name: "E2E dispute", slug: `e2e-dispute-${Date.now()}` }) });
+        const refused = await request("/brands", { method: "POST", body: JSON.stringify({ name: "E2E dispute", slug: `e2e-dispute-${Date.now()}` }) });
         expect(refused.status === 402 && (await refused.json()).error === "payment_disputed", `a new brand in a disputed workspace -> ${refused.status}`);
         await planMailOf("dispute_opened", "A payment for Papa. is in dispute", ["is in dispute", "read-only"]);
-        expect((await rest(webToken, `/v1/orgs/${orgId}/brands`)).status === 200, "a disputed workspace could not read its brands");
+        expect((await request("/brands")).status === 200, "a disputed workspace could not read its brands");
         // Stripe's test words for evidence that wins: the dispute closes.
         const dispute = (await stripe("GET", `disputes?payment_intent=${paid.id}`)).data?.[0];
         expect(dispute?.id, "Stripe shows no dispute for the payment");
@@ -1591,10 +1583,14 @@ try {
     })}`;
     const extPage = await context.newPage();
     try {
-      await extPage.goto(url);
+      await extPage.goto(url, { waitUntil: "domcontentloaded", timeout: 45000 });
       let answered = false;
+      let signedIn = false;
       for (let i = 0; i < 80 && !callback; i += 1) {
-        if (i === 4 && (await extPage.locator('input[name="username"]:visible').count())) await fillHostedUi(extPage);
+        if (!signedIn && isCognitoHost(new URL(extPage.url()).hostname) && await hostedUsername(extPage).isVisible()) {
+          await fillHostedUi(extPage);
+          signedIn = true;
+        }
         // The approval screen: the request has left the address bar, and no client link is typed anywhere.
         if (approve && !answered) {
           // A new tab holds no session of the web app, so the screen asks for a sign-in first. The sign-in service
@@ -2831,7 +2827,6 @@ try {
       await guestPage.getByText("You have an invite.", { exact: false }).first().waitFor({ timeout: 20000 });
       expect(!guestPage.url().includes("papa_inv_"), "the invite token stays in the address bar");
       await guestPage.getByRole("button", { name: "Sign in", exact: true }).click();
-      await guestPage.waitForURL((u) => isCognitoHost(u.hostname), { timeout: 30000 });
       await fillHostedUi(guestPage, guest);
       await guestPage.waitForURL((u) => u.origin === new URL(WEB).origin && !u.pathname.startsWith("/auth/callback"), { timeout: 45000 });
       // A phone has no "Live" label: the Sign out button says the person is in.

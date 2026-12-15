@@ -9,7 +9,7 @@
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const REGION = "ap-southeast-2";
 const STACK = process.env.PAPA_PROD_STACK ?? "PapaProdStack";
@@ -149,7 +149,7 @@ function executeSql({ clusterArn, secretArn, sql, parameters, transactionId }) {
   return awsJson(args);
 }
 
-function runInTransaction({ clusterArn, secretArn, statements }) {
+function runInTransaction({ clusterArn, secretArn, statements, migrationName }) {
   const { transactionId } = awsJson([
     "rds-data",
     "begin-transaction",
@@ -163,6 +163,13 @@ function runInTransaction({ clusterArn, secretArn, statements }) {
   try {
     for (const stmt of statements) {
       executeSql({ clusterArn, secretArn, sql: stmt, transactionId });
+    }
+    if (migrationName) {
+      executeSql({
+        clusterArn, secretArn, transactionId,
+        sql: "INSERT INTO schema_migrations (name) VALUES (:name)",
+        parameters: [{ name: "name", value: { stringValue: migrationName } }],
+      });
     }
     awsJson([
       "rds-data",
@@ -203,8 +210,54 @@ function stackOutputs() {
   return map;
 }
 
-function main() {
-  const args = new Set(process.argv.slice(2));
+async function ensureAppRole(clusterArn, adminSecretArn, appSecretArn) {
+  const exists = executeSql({
+    clusterArn,
+    secretArn: adminSecretArn,
+    sql: "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'papa_app')",
+  }).records?.[0]?.[0]?.booleanValue;
+  // Existing logins belong to the role administrator. Migrations must not
+  // reset their password or require permission to change role attributes.
+  if (exists === true) return;
+  if (exists !== false) throw new Error("Could not determine whether papa_app exists");
+
+  const { password } = JSON.parse(
+    awsJson(["secretsmanager", "get-secret-value", "--secret-id", appSecretArn]).SecretString,
+  );
+  if (typeof password !== "string" || password.length < 16) {
+    throw new Error("ProdAppDbSecret is missing a valid password");
+  }
+  // Keep the bootstrap password out of command-line arguments and CLI errors.
+  const { RDSDataClient, ExecuteStatementCommand } = await import("@aws-sdk/client-rds-data");
+  const client = new RDSDataClient({ region: REGION });
+  try {
+    await client.send(new ExecuteStatementCommand({
+      resourceArn: clusterArn,
+      secretArn: adminSecretArn,
+      database: "papa",
+      sql: `CREATE ROLE papa_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${password.replaceAll("'", "''")}'`,
+    }));
+  } catch {
+    throw new Error("Could not create the papa_app login. Check the database administrator's role permissions.");
+  } finally {
+    client.destroy();
+  }
+}
+
+function verifyAppRole(clusterArn, secretArn) {
+  const verified = executeSql({
+    clusterArn,
+    secretArn,
+    sql: `SELECT rolname = 'papa_app' AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls
+            AND NOT rolcreaterole AND NOT rolcreatedb AND NOT rolreplication
+            AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member = pg_roles.oid)
+          FROM pg_roles WHERE rolname = current_user`,
+  }).records?.[0]?.[0]?.booleanValue;
+  if (verified !== true) throw new Error("Expected the restricted papa_app login with NOBYPASSRLS and no memberships");
+}
+
+export async function main(argv) {
+  const args = new Set(argv);
   const unknown = [...args].filter((a) => a !== "--apply");
   if (unknown.length) {
     console.error(`Unknown argument: ${unknown.join(", ")}. Allowed flag: --apply.`);
@@ -254,19 +307,8 @@ function main() {
     return;
   }
 
-  const appSecret = JSON.parse(
-    awsJson(["secretsmanager", "get-secret-value", "--secret-id", appSecretArn]).SecretString,
-  );
-  if (typeof appSecret.password !== "string" || appSecret.password.length < 16) {
-    throw new Error("ProdAppDbSecret is missing a valid password");
-  }
-  const escapedPassword = appSecret.password.replaceAll("'", "''");
-  executeSql({
-    clusterArn,
-    secretArn: adminSecretArn,
-    sql: `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'papa_app') THEN CREATE ROLE papa_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${escapedPassword}'; ELSE ALTER ROLE papa_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${escapedPassword}'; END IF; END $$`,
-  });
-  console.log("Verified role papa_app (LOGIN, NOSUPERUSER, NOBYPASSRLS).");
+  await ensureAppRole(clusterArn, adminSecretArn, appSecretArn);
+  verifyAppRole(clusterArn, appSecretArn);
 
   if (!hasBase) {
     const baseSql = readFileSync(path.join(DB_DIR, "rls-init.sql"), "utf8");
@@ -290,33 +332,13 @@ function main() {
       clusterArn,
       secretArn: adminSecretArn,
       statements: splitSqlStatements(sql),
-    });
-    executeSql({
-      clusterArn,
-      secretArn: adminSecretArn,
-      sql: "INSERT INTO schema_migrations (name) VALUES (:name) ON CONFLICT DO NOTHING",
-      parameters: [{ name: "name", value: { stringValue: name } }],
+      migrationName: name,
     });
     console.log(`Applied ${name}.`);
   }
 
-  const check = executeSql({
-    clusterArn,
-    secretArn: appSecretArn,
-    sql: "SELECT current_user, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, (SELECT count(*) FROM pg_auth_members m WHERE m.member = pg_roles.oid) FROM pg_roles WHERE rolname = current_user",
-  }).records?.[0];
-  const user = check?.[0]?.stringValue;
-  const isSuper = check?.[1]?.booleanValue;
-  const bypass = check?.[2]?.booleanValue;
-  const createRole = check?.[3]?.booleanValue;
-  const createDb = check?.[4]?.booleanValue;
-  const memberCount = Number(check?.[5]?.longValue ?? -1);
-  if (user !== "papa_app" || isSuper !== false || bypass !== false || createRole !== false || createDb !== false || memberCount !== 0) {
-    throw new Error(
-      `Unexpected runtime role verification: user=${user} rolsuper=${isSuper} rolbypassrls=${bypass} rolcreaterole=${createRole} rolcreatedb=${createDb} memberships=${memberCount}`,
-    );
-  }
+  verifyAppRole(clusterArn, appSecretArn);
   console.log("Verified runtime Data API connection as papa_app (rolsuper=false, rolbypassrls=false, memberships=0).");
 }
 
-main();
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) await main(process.argv.slice(2));

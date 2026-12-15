@@ -1,10 +1,42 @@
 import { describe, expect, it, vi } from "vitest";
 import { createApp } from "./app.js";
+import { createMfaRecoveryApp } from "./auth/recovery-routes.js";
 import { createParallelClient } from "./providers/parallel.js";
 import { defaultFetchImageBytes } from "./render-worker.js";
 import { createTestEnvelopeVault } from "./security/kms-vault.js";
 import { ImportRefusedError } from "./services/image-import.js";
 import { MemoryPapaStore } from "./store/repository.js";
+
+function expectSecurityHeaders(response: Response) {
+  expect(response.headers.get("Strict-Transport-Security")).toBe("max-age=31536000");
+  expect(response.headers.get("X-Frame-Options")).toBe("SAMEORIGIN");
+  expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+}
+
+it("matches the static sites' security headers on both HTTP apps", async () => {
+  const api = createApp({ stage: "test", region: "ap-southeast-2" });
+  const recovery = createMfaRecoveryApp({});
+  const origin = "https://api.example.test";
+  const discovery = await api.request(origin + "/.well-known/oauth-protected-resource");
+  expect(discovery.status).toBe(200);
+  expectSecurityHeaders(discovery);
+  expect(await discovery.json()).toMatchObject({ resource: origin + "/mcp" });
+
+  const challenge = await api.request(origin + "/mcp", { method: "POST" });
+  expect(challenge.status).toBe(401);
+  expectSecurityHeaders(challenge);
+  expect(challenge.headers.get("WWW-Authenticate")).toContain(origin + "/.well-known/oauth-protected-resource");
+
+  for (const [response, status] of [
+    [await api.request("/v1/orgs", { method: "OPTIONS" }), 204],
+    [await api.request("/missing"), 404],
+    [await api.request("/v1/stripe/webhook", { method: "POST" }), 503],
+    [await recovery.request("/v1/mfa/undo", { method: "POST" }), 503],
+  ] as const) {
+    expect(response.status).toBe(status);
+    expectSecurityHeaders(response);
+  }
+});
 
 describe("Security and quality review regressions (Next 9)", () => {
   it("refuses MCP byok_status for Members even on an owner_equivalent workspace grant", async () => {
@@ -141,6 +173,7 @@ describe("Security and quality review regressions (Next 9)", () => {
         headers: { authorization: "Bearer owner" },
       });
       expect(res.status).toBe(500);
+      expectSecurityHeaders(res);
       expect(spy).toHaveBeenCalledWith("unhandled_api_error", "Error");
       const logged = spy.mock.calls.flat().map(String).join(" ");
       expect(logged).not.toContain("secret_token_should_never_log_12345");

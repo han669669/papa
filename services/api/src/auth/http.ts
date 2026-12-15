@@ -80,6 +80,14 @@ export function createHttpApp(config: HttpConfig) {
   const verifyToken = buildVerifier(config);
   const store = config.store;
 
+  // Match CloudFront's managed SecurityHeadersPolicy on both HTTP Lambdas.
+  app.use("*", async (c, next) => {
+    await next();
+    c.header("Strict-Transport-Security", "max-age=31536000");
+    c.header("X-Frame-Options", "SAMEORIGIN");
+    c.header("X-Content-Type-Options", "nosniff");
+  });
+
   app.onError((err, c) => {
     if (err instanceof AccountDeletedError) return c.json({ error: "unauthorized" }, 401);
     if (err instanceof EmailCodeRequiredError) return c.json({ error: "email_code_required", message: err.message }, 403);
