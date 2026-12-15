@@ -15,7 +15,7 @@ export const LOOKS: Record<Look, string> = {
     "Use inverse-square fall-off from this compact source, with the far side darker.",
   real_surface:
     "Use a 50mm lens at f/5.6 just above the product for a shallow three-quarter view. " +
-    "Raking daylight from a window on the right picks out the grain of the worktop. The shadow runs left and the far edge softens.",
+    "Raking daylight from a window on the right reveals the natural texture of the surface in the scene. The shadow runs left and the far edge softens.",
   phone_photo:
     "Take a handheld phone photograph with the main camera at 26mm equivalent, f/1.8. " +
     "Step back, keep the label near the optical axis and let the wider view show the everyday surface in deep focus. " +
@@ -30,7 +30,7 @@ export const DEFAULT_LOOK: Look = "warm_studio";
 const FORMAT =
   "Format: a 4:5 portrait static ad. No words, letters or numbers anywhere in the picture except the product's own print. " +
   "Do not paint a button, a call to action, a URL, a price or invented text. " +
-  "Keep objects clean and dry outside. Rest each on a surface with a tight contact shadow at the base.";
+  "No drip, spill or stain on the product or a prop. Rest each object on a surface with a tight contact shadow at the base.";
 
 export const RENDER_SUFFIX = FORMAT + " Every object keeps its real size next to the product.";
 export const RENDER_SUFFIX_WILD = FORMAT + " Scale is free. Preserve the product's own proportions.";

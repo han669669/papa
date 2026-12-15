@@ -58,6 +58,7 @@ describe("house recipe prompts", () => {
       expect(p).toContain('reading order: "GO", "120 g"');
       expect(p).toContain("GOLDEN hour.");
       expect(p).not.toMatch(/GO GOLDEN|Café time|premium studio|glossy AI|cinematic|glamorization/i);
+      expect(p).toContain("No drip, spill or stain on the product or a prop.");
       expect(p).toContain("Do not paint a button, a call to action, a URL, a price or invented text");
       for (const detail of [lens, cue, "f/", "Focus sharply across the front label", "scene's own light", "contact shadow", "4:5 portrait"]) {
         expect(p).toContain(detail);

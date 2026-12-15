@@ -130,10 +130,10 @@ const LABEL_TEXT_HELP =
   "Every line printed on the front label, in reading order, one line each, exactly as printed (spelling, case, accents, symbols such as % and +). Read it from the product photo and the product page. Papa quotes these lines in the render prompt so the model copies the print exactly, then reads the label on each draft and compares its words with them.";
 
 const SCENE_HELP =
-  "Describe only the picture in 3 to 5 sentences. Name the real surface, a colour that suits the pack, product position, one light effect matching the look and the plain upper backdrop. Keep copy separate.";
+  "Describe only the picture in 3 to 5 sentences. Name the real surface, a HEX colour that suits the pack, product position, one light effect matching the look and the plain upper backdrop. Keep copy separate.";
 const APPROVED_COPY = {
-  headline: { type: "string", description: "Exact approved line pointing to the picture. Aim for 6 words, at most 8." },
-  subline: { type: "string", description: "Exact approved supporting detail. At most 8 words and 14 with the headline." },
+  headline: { type: "string", description: "HEADLINE only. Exact approved line pointing to the picture. Aim for 6 words, at most 8." },
+  subline: { type: "string", description: "HEADLINE only. Exact approved supporting detail. At most 8 words and 14 with the headline." },
 };
 
 const brandAdRules = {

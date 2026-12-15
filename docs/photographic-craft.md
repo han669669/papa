@@ -6,26 +6,28 @@ Decide what a person should notice in one second. Give the eye one way into the 
 
 1. Find a real moment in buyer research and one product fact with a source. Write down what the viewer will see that connects them.
 2. Cover the headline. The scene should still suggest the point. Cover the scene. The line should still mean something. If a competitor could swap in its own product unchanged, look for a more specific idea.
-3. Put the concrete word early. Aim for six words or fewer in the headline. Give the subline one supporting fact or consequence. Keep to eight words per line of copy and fourteen in total. Read both aloud. Get approval of exact wording, case and any accent before rendering.
+3. For HEADLINE, put the concrete word early. Aim for six words or fewer in the headline. Give the subline one supporting fact or consequence. Keep to eight words per line of copy and fourteen in total. Read both aloud. Get approval of exact wording, case and any accent before rendering.
 4. Pick a look that fits the evidence. Change viewpoint, crop and light between ideas. Keep the visual reason for the ad. A new background colour alone seldom changes how it reads.
 
-For example, suppose the verified product is a carton of ten individually wrapped tea bags for commuters. Try **Tea for the train** with **Ten individually wrapped bags**. Show the closed carton beside the edge of an open travel bag. The zip leads to the carton. Leave out the mug, spoon and saucer. They suggest a different moment.
+For example, suppose the verified product is a carton of ten individually wrapped tea bags for commuters. Try **Tea for the train** with **Ten individually wrapped bags**. Show the closed carton beside the edge of an open travel bag. The zip leads to the carton. Keep the rest of the bench clear.
 
 ## Direct the photograph
 
-Give Nano Banana 3 a short scene in sentences. Name the real surface, one colour related to the packaging, the subject’s position and a visible consequence of the chosen light. Reserve space by describing the uninterrupted surface. Keep the ad copy in its own fields. Papa supplies the camera and light for each look, the reference photo’s role and the quoted label lines. Check the saved lines against the photo first, including punctuation, units and accents.
+Give Nano Banana 3 a short scene in sentences. Name the real surface, a HEX colour related to the packaging, the subject’s position and a visible consequence of the chosen light. Reserve space by describing the uninterrupted surface. Keep the ad copy in its own fields. Papa supplies the camera and light for each look, the reference photo’s role and the quoted label lines. Check the saved lines against the photo first, including punctuation, units and accents.
+
+For both treatments, show the person the saved label lines as text, correct any misread words and wait for their approval of the label before any render. For HEADLINE, do this at copy review and get approval for the ad wording too. WILD has a label review of its own.
 
 For the tea example with `real_surface`, a scene could read like this.
 
-> The closed carton stands low on a pale ash bench, its top below 45% of the frame. The open navy canvas bag at the left edge picks up the blue of the carton. Its zip leads towards the front face. Daylight from the right catches the weave and casts a short shadow left. The upper wall is plain warm grey.
+> The closed carton stands low on a pale ash bench, its top below 45% of the frame. The open navy canvas bag (#243B53) at the left edge picks up the blue of the carton. Its zip leads towards the front face. Daylight from the right catches the weave and casts a short shadow left. The upper wall is plain warm grey (#D6D1C9).
 
 Use precise positive descriptions. A long list of unwanted objects can still put those objects into the model’s context. Treat this as a prompting risk, not a guarantee about the model. Keep direct exclusions for hard constraints such as extra lettering, prices and buttons. Describe the empty area alone. Mentioning a later compositing step has caused provider refusals.
 
 | Look | Camera and light | Check the result |
 |---|---|---|
-| `warm_studio` | 85mm, f/8 at label height. Left window through a scrim, white bounce opposite. | A broad reflection bends around glass. The shaded contour stays distinct from the warm paper. |
+| `warm_studio` | 85mm, f/8 at label height. Left window through a scrim, white bounce opposite. | Keep the shaded contour distinct from the warm paper. On curved glass, a broad reflection follows the curve. |
 | `colour_block` | 90mm, f/8, slightly above. Small hard source high right. | One crisp cast shadow leads left and stays below the type. The backdrop separates the silhouette from the surface. |
-| `real_surface` | 50mm, f/5.6, just above the product. Right window skims the surface. | The grain gives scale near the base. The far edge recedes quietly. |
+| `real_surface` | 50mm, f/5.6, just above the product. Right window skims the surface. | The surface texture gives scale near the base. The far edge recedes quietly. |
 | `phone_photo` | Main camera, 26mm equivalent at f/1.8, left window. | The small sensor gives broad apparent focus. Step back to keep near corners in proportion. |
 | `top_down` | 60mm, f/8, sensor parallel to the table. Broad diffusion from the left. | The front lies flat and faces up. Choose this only for products that can lie safely in that position. |
 
