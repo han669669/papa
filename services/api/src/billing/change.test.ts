@@ -509,6 +509,32 @@ describe("Stripe's upgrade invoice and payment method", () => {
     }
   });
 
+  it("returns HTTP 402 authentication_required when Stripe requires action on the subscription", async () => {
+    const t = await setup();
+    await t.proveDevice();
+    const seen = await t.shown(team);
+    t.stripe.changeNow = createStripePlanChange(async () => "test", t.stripe.readSubscription).changeNow;
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/v1/prices") return Response.json({ data: [{ id: "price_test" }] });
+      if (path !== "/v1/subscriptions/sub_1" || init?.method !== "POST") throw new Error("Unexpected Stripe request");
+      return Response.json({ error: { code: "subscription_payment_intent_requires_action", type: "card_error" } }, { status: 402 });
+    });
+    try {
+      const response = await t.change(team, seen);
+      expect(response.status).toBe(402);
+      expect(await response.json()).toEqual({
+        error: "authentication_required",
+        message: "Your bank needs to confirm this payment. Complete the bank check on Stripe or use another card. Your plan is unchanged.",
+      });
+      expect(await t.kept()).toMatchObject({ plan: "solo", extraBrands: 0 });
+      const billing = await t.call("billing", "owner", undefined, "GET");
+      expect(await billing.json()).toMatchObject({ brands: { limit: 1 } });
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
   it("locks the quote and method in Postgres, keeping Solo and its cap on every refusal", async () => {
     await withStore(async (store) => {
       const t = await setup({}, store);

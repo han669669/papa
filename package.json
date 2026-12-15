@@ -20,7 +20,8 @@
     "synth": "npm run synth -w @papa/infra",
     "check:public": "node scripts/check-public-repo.mjs",
     "check": "npm run lint && npm run typecheck && npm test && npm run build && npm run synth && node --test infra/test/*.mjs && npm run check:public",
-    "test:e2e:live": "node scripts/e2e-live.mjs"
+    "test:e2e:live": "node scripts/e2e-live.mjs",
+    "test:e2e:billing": "node scripts/e2e-billing.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.24.0",
