@@ -10,8 +10,8 @@ export const PLAN_CHECK_EVERY_MS = DAY_MS;
 export const PLAN_CHECK_REST_MS = 3_600_000;
 /** Subscriptions that started at Stripe in this time are looked at, for a workspace whose first message never came. */
 export const PLAN_CHECK_NEW_MS = 2 * DAY_MS;
-/** No new workspace and no new read of Stripe's list after this long: the function has 30 seconds. */
-export const PLAN_CHECK_BUDGET_MS = 18_000;
+/** Stop starting work with 10 seconds left in the 30-second Lambda for an in-flight Stripe read. */
+export const PLAN_CHECK_BUDGET_MS = 20_000;
 /** Maximum workspaces across the due and recently created subscription passes together. */
 export const PLAN_CHECK_PAGE = 200;
 /** Independent cap on direct dispute reads, including multiple cases for the same workspace. */
@@ -96,7 +96,9 @@ async function checkDisputes(deps: PlanCheckDeps, start: number, until: number) 
   const midnight = Math.floor(start / DAY_MS) * DAY_MS;
   const slice = 180 * DAY_MS / 24;
   const before = midnight - (hour % 24) * slice;
-  const listDeadline = start + Math.floor((until - start) / 2);
+  // Allow for a cold store read. Keep the last quarter of the remaining time for direct dispute reads.
+  const listStart = now();
+  const listDeadline = until - Math.ceil(Math.max(0, until - listStart) / 4);
   const lists = await Promise.allSettled([
     deps.stripe.listDisputesSince(start - DISPUTE_STALE_MS, listDeadline),
     deps.stripe.listDisputesSince(before - slice, listDeadline, before),
@@ -183,9 +185,9 @@ export async function checkPlans(deps: PlanCheckDeps): Promise<{ checked: number
   const budget = deps.budgetMs ?? PLAN_CHECK_BUDGET_MS;
   const until = start + budget;
   const count = { checked: 0, corrected: 0, missing: 0, failed: 0, left: 0 };
-  // A targeted plan check must never scan other customers. Reserve two thirds for the plan passes.
+  // A targeted plan check must never scan other customers. Reserve at least a third for the plan passes.
   if (!deps.only) {
-    const disputes = await checkDisputes(deps, start, start + Math.floor(budget / 3));
+    const disputes = await checkDisputes(deps, start, start + Math.floor(2 * budget / 3));
     count.corrected = disputes.corrected;
     count.failed = disputes.failed;
   }

@@ -178,6 +178,40 @@ describe("hourly reconciliation in Postgres", () => {
     });
   });
 
+  it.each([3500, 5000])("finishes both Stripe lists after a %i ms store read and a cold key lookup", async (storeMs) => {
+    const t = await setup();
+    vi.spyOn(t.store, "listOpenDisputes").mockImplementation(async () => {
+      t.later(storeMs);
+      return [];
+    });
+    const list = vi.fn(createStripeDisputeLister(async () => {
+      // The two parallel lookups finish at the same time.
+      vi.setSystemTime(T0 + storeMs + 5000);
+      return "test";
+    }));
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ has_more: false, data: [] }));
+    const subscriptions = vi.fn(async () => ({ subscriptions: [], cut: false }));
+    try {
+      const count = await checkPlans({
+        store: t.store, live: false, note: (line) => t.notes.push(line),
+        stripe: {
+          listDisputesSince: list, fetchDispute: async () => null,
+          fetchSubscription: async () => null, endTrial: async () => {},
+          listSubscriptionsSince: subscriptions,
+        },
+      });
+      expect(count.failed).toBe(0);
+      expect(t.notes).not.toContain("plan_check_dispute_list_cut");
+      expect(list).toHaveBeenCalledTimes(2);
+      for (const [, deadline] of list.mock.calls) expect(deadline - Date.now()).toBeGreaterThanOrEqual(1000);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(subscriptions).toHaveBeenCalledOnce();
+    } finally {
+      fetch.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("covers all 180 days in UTC partitions even if the recent list hits its page cap", async () => {
     const t = await setup();
     const day = 86_400_000;
@@ -247,7 +281,8 @@ describe("hourly reconciliation in Postgres", () => {
       .mockResolvedValueOnce(Response.json({ has_more: true, data: [open, { ...open, id: "du_B", status: "won" }] }))
       .mockResolvedValueOnce(Response.json({ has_more: false, data: [{ ...open, status: "warning_needs_response" }, { ...open, charge: null }] }));
     try {
-      const list = createStripeDisputeLister(async () => "test");
+      const key = vi.fn(async () => "test");
+      const list = createStripeDisputeLister(key);
       expect(await list(T0, Date.now() + 5000, T0 + 60_000)).toEqual({ disputes: [{ orgId, id: open.id, livemode: false }], cut: false });
       const query = new URL(String(fetch.mock.calls[1]![0])).searchParams;
       expect(query.get("starting_after")).toBe("du_B");
@@ -256,8 +291,25 @@ describe("hourly reconciliation in Postgres", () => {
       expect(query.get("created[lt]")).toBe(String(SEC + 60));
       expect(await list(T0, Date.now())).toEqual({ disputes: [], cut: true });
       expect(fetch).toHaveBeenCalledTimes(2);
+      expect(key).toHaveBeenCalledOnce();
     } finally {
       fetch.mockRestore();
+    }
+  });
+
+  it("cuts a list if the key lookup leaves too little time for the first page", async () => {
+    const t = await setup();
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ has_more: false, data: [] }));
+    try {
+      const list = createStripeDisputeLister(async () => {
+        t.later(2600);
+        return "test";
+      });
+      expect(await list(T0, T0 + 3000)).toEqual({ disputes: [], cut: true });
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      fetch.mockRestore();
+      vi.useRealTimers();
     }
   });
 });
@@ -437,14 +489,16 @@ describe("the check of each plan against Stripe", () => {
     await t.told(subscription(t.org.id));
     await t.told(subscription(other.id, { id: "sub_2", customer: "cus_2" }));
     t.later(PLAN_CHECK_REST_MS + 1000);
-    let clock = 0;
     const count = await checkPlans({
       store: t.store,
       live: false,
       budgetMs: 35,
-      now: () => Date.now() + (clock += 10),
       stripe: {
-        fetchSubscription: async (id) => t.stripe.get(id) ?? null,
+        fetchSubscription: async (id) => {
+          // The first workspace consumes the budget, regardless of how often the clock is read.
+          t.later(35);
+          return t.stripe.get(id) ?? null;
+        },
         endTrial: async () => {},
         listDisputesSince: async () => ({ disputes: [], cut: false }),
         fetchDispute: async () => null,

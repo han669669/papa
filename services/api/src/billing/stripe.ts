@@ -340,11 +340,14 @@ async function stripePages<T extends { id: string }>(
 ) {
   const validId = resource === "disputes" ? DISPUTE_ID : SUBSCRIPTION_ID;
   query.set("limit", "100");
+  const minimumPageMs = 500;
+  if (untilMs - Date.now() < minimumPageMs) return { cut: true };
+  const key = await secretKey();
   for (let page = 0; page < 10; page++) {
     const left = untilMs - Date.now();
-    if (left < 500) break;
+    if (left < minimumPageMs) break;
     const res = await fetch(`https://api.stripe.com/v1/${resource}?${query}`, {
-      headers: { Authorization: `Bearer ${await secretKey()}`, "Stripe-Version": STRIPE_API_VERSION },
+      headers: { Authorization: `Bearer ${key}`, "Stripe-Version": STRIPE_API_VERSION },
       signal: AbortSignal.timeout(Math.min(10_000, left)),
     });
     // The answer is not logged: an error body can name a customer.
