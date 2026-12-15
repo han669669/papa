@@ -2,10 +2,12 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { withStore } from "../db/test-store.js";
+import { publicBilling } from "./checkout.js";
 import { createTestEnvelopeVault } from "../security/kms-vault.js";
 import { MemoryPapaStore } from "../store/repository.js";
 import { checkPlans, isPlanCheckEvent, PLAN_CHECK_EVERY_MS, PLAN_CHECK_REST_MS, samePlan } from "./plan-check.js";
-import { billingFromSubscription, type StripeSubscription } from "./stripe.js";
+import { billingFromSubscription, createStripeDisputeLister, type StripeDispute, type StripeSubscription } from "./stripe.js";
 
 /*
  * The ways the check can go wrong, each with a test below:
@@ -68,11 +70,134 @@ async function setup() {
           stripe.set(id, { ...stripe.get(id)!, status: "active", trial_end: SEC });
         },
         listSubscriptionsSince: async () => ({ subscriptions: [...stripe.values()], cut }),
+        listDisputesSince: async () => ({ disputes: [], cut: false }),
+        fetchDispute: async () => null,
       },
     }));
   const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
   return { store, org, stripe, down, ended, notes, told, check, later };
 }
+
+describe("hourly reconciliation in Postgres", () => {
+  it("refreshes the exact cancellation date without changing the paid month, then clears it on reactivation", async () => {
+    await withStore(async (store) => {
+      const org = await store.createOrg("owner", "owner@example.test", { name: "Fizz", slug: "fizz" });
+      const old = billingFromSubscription(subscription(org.id, { cancel_at_period_end: true }))!.billing;
+      await store.updateOrgBilling(org.id, null, async () => old);
+      const sub = subscription(org.id, { cancel_at: SEC + 100 });
+      const check = () => checkPlans({
+        store, live: false, only: org.id, note: () => {},
+        stripe: {
+          fetchSubscription: async () => sub, endTrial: async () => {},
+          listSubscriptionsSince: async () => { throw new Error("unexpected scan"); },
+          listDisputesSince: async () => { throw new Error("unexpected scan"); },
+          fetchDispute: async () => null,
+        },
+      });
+      expect(await check()).toMatchObject({ corrected: 1, failed: 0 });
+      expect(publicBilling(await store.getOrgBilling(org.id))).toMatchObject({
+        cancelAtPeriodEnd: true, cancelAt: new Date(T0 + 100_000).toISOString(), currentPeriodEnd: old.currentPeriodEnd,
+      });
+      expect(await check()).toMatchObject({ corrected: 0 });
+      sub.cancel_at = null;
+      expect(await check()).toMatchObject({ corrected: 1 });
+      expect(await store.getOrgBilling(org.id)).toMatchObject({ cancelAt: null, cancelAtPeriodEnd: false });
+      expect(await store.listPlanMailsDue()).toEqual([]);
+    });
+  });
+
+  it("recovers missed disputes independently of plan age, verifies ownership, and clears only confirmed closures", async () => {
+    await withStore(async (store, pg) => {
+      const org = await store.createOrg("owner", "owner@example.test", { name: "Fizz", slug: "fizz" });
+      const sub = subscription(org.id);
+      await store.updateOrgBilling(org.id, null, async () => billingFromSubscription(sub)!.billing);
+      const notes: string[] = [];
+      const make = (id: string, customer = "cus_1"): StripeDispute => ({
+        id, livemode: false, status: "needs_response", created: Math.floor(Date.now() / 1000),
+        charge: { customer: { id: customer, metadata: { papa_org_id: org.id } } },
+      });
+      const first = make("du_first");
+      const second = make("du_second");
+      const wrong = make("du_wrong", "cus_another");
+      const cases = new Map([first, second, wrong].map((d) => [d.id, d]));
+      let listed = [first, wrong];
+      let down = false;
+      const check = () => checkPlans({
+        store, live: false, note: (line) => notes.push(line),
+        stripe: {
+          fetchSubscription: async () => sub, endTrial: async () => {},
+          listSubscriptionsSince: async () => ({ subscriptions: [], cut: false }),
+          listDisputesSince: async () => ({
+            disputes: listed.map(({ id }) => ({ orgId: org.id, id, livemode: false })), cut: false,
+          }),
+          fetchDispute: async (id) => {
+            if (down) throw new Error("private@example.test du_first cus_1");
+            return cases.get(id) ?? null;
+          },
+        },
+      });
+      expect(await check()).toMatchObject({ checked: 0, corrected: 1, failed: 0 });
+      const before = await store.getOrgBilling(org.id);
+      expect(before?.openDisputes).toEqual([first.id]);
+      expect(await check()).toMatchObject({ corrected: 0, failed: 0 });
+      expect(await store.getOrgBilling(org.id)).toEqual(before);
+      expect(await store.listPlanMailsDue()).toHaveLength(1);
+      expect((await pg.query("SELECT * FROM org_billing")).rows).toEqual([]);
+
+      // The last hold must survive a failure to verify its replacement.
+      first.status = "won";
+      listed = [second];
+      cases.delete(second.id);
+      expect(await check()).toMatchObject({ corrected: 0, failed: 1 });
+      expect((await store.getOrgBilling(org.id))?.openDisputes).toEqual([first.id]);
+      cases.set(second.id, second);
+      first.status = "under_review";
+      first.created = Math.floor(Date.now() / 1000) - 3 * 86_400;
+      expect(await check()).toMatchObject({ corrected: 1, failed: 0 });
+      expect(notes).toContain(`plan_check_stale_dispute ${org.id} open`);
+      expect(await store.listPlanMailsDue()).toHaveLength(2);
+      // An old case may be absent from discovery or have no matching customer after deletion.
+      listed = [];
+      first.status = "lost";
+      first.charge = { customer: { deleted: true } };
+      expect(await check()).toMatchObject({ corrected: 1, failed: 0 });
+      expect((await store.getOrgBilling(org.id))?.openDisputes).toEqual([second.id]);
+      down = true;
+      expect(await check()).toMatchObject({ corrected: 0, failed: 1 });
+      expect(notes).toContain(`plan_check_stale_dispute ${org.id} unverified`);
+      down = false;
+      second.status = "won";
+      second.livemode = true;
+      expect(await check()).toMatchObject({ corrected: 0, failed: 1 });
+      expect((await store.getOrgBilling(org.id))?.openDisputes).toEqual([second.id]);
+      second.livemode = false;
+      expect(await check()).toMatchObject({ corrected: 1, failed: 0 });
+      expect((await store.getOrgBilling(org.id))?.openDisputes).toEqual([]);
+      expect(await check()).toMatchObject({ corrected: 0, failed: 0 });
+      expect(notes.join(" ")).not.toMatch(/du_|cus_|private|@/);
+    });
+  });
+
+  it("pages Stripe's expanded disputes and retains only matched open references", async () => {
+    const orgId = "00000000-0000-4000-8000-000000000012";
+    const open = { id: "du_A", livemode: false, status: "needs_response", charge: { customer: { id: "cus_1", metadata: { papa_org_id: orgId } } } };
+    const fetch = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ has_more: true, data: [open, { ...open, id: "du_B", status: "won" }] }))
+      .mockResolvedValueOnce(Response.json({ has_more: false, data: [{ ...open, status: "warning_needs_response" }, { ...open, charge: null }] }));
+    try {
+      const list = createStripeDisputeLister(async () => "test");
+      expect(await list(T0, Date.now() + 5000)).toEqual({ disputes: [{ orgId, id: open.id, livemode: false }], cut: false });
+      const query = new URL(String(fetch.mock.calls[1]![0])).searchParams;
+      expect(query.get("starting_after")).toBe("du_B");
+      expect(query.get("expand[]")).toBe("data.charge.customer");
+      expect(query.get("created[gte]")).toBe(String(SEC));
+      expect(await list(T0, Date.now())).toEqual({ disputes: [], cut: true });
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+});
 
 describe("the check of each plan against Stripe", () => {
   afterEach(() => vi.useRealTimers());
@@ -96,6 +221,7 @@ describe("the check of each plan against Stripe", () => {
   it.each([
     ["the state", { status: "past_due" }, "status"],
     ["the end of the plan", { cancel_at_period_end: true }, "cancelAtPeriodEnd"],
+    ["a flexible plan end", { cancel_at: SEC + 60 }, "cancelAtPeriodEnd,cancelAt"],
     ["the plan", { items: { data: [{ quantity: 1, current_period_end: SEC + 30 * 86_400, price: { lookup_key: "papa_team_monthly_usd" } }] } }, "plan"],
     ["the paid month", { items: { data: [{ quantity: 1, current_period_end: SEC + 60 * 86_400, price: { lookup_key: "papa_solo_monthly_usd" } }] } }, "currentPeriodEnd"],
     [
@@ -254,7 +380,13 @@ describe("the check of each plan against Stripe", () => {
       live: false,
       budgetMs: 35,
       now: () => Date.now() + (clock += 10),
-      stripe: { fetchSubscription: async (id) => t.stripe.get(id) ?? null, endTrial: async () => {}, listSubscriptionsSince: async () => { throw new Error("not reached"); } },
+      stripe: {
+        fetchSubscription: async (id) => t.stripe.get(id) ?? null,
+        endTrial: async () => {},
+        listDisputesSince: async () => ({ disputes: [], cut: false }),
+        fetchDispute: async () => null,
+        listSubscriptionsSince: async () => { throw new Error("not reached"); },
+      },
     });
     expect(count).toMatchObject({ checked: 1, left: 1 });
   });

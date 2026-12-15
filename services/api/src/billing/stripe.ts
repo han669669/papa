@@ -61,6 +61,7 @@ export interface StripeSchedule {
 /** A dispute as Stripe has it, read with the charge and its customer. */
 export interface StripeDispute {
   id: string;
+  created?: number;
   status: string;
   livemode: boolean;
   charge?: string | { customer?: string | { id?: string; deleted?: boolean; metadata?: Record<string, string> } | null } | null;
@@ -74,7 +75,7 @@ export interface StripeWebhookConfig {
   /** Ends the free trial of a subscription now. Stripe then charges the first month at once. */
   endTrial: (id: string) => Promise<void>;
   /** The dispute as Stripe has it now, with its charge and customer, or null when Stripe has none with this id. */
-  fetchDispute: (id: string) => Promise<StripeDispute | null>;
+  fetchDispute: (id: string, untilMs?: number) => Promise<StripeDispute | null>;
   now?: () => number;
 }
 
@@ -392,13 +393,44 @@ export function createStripeTrialEnder(secretKey: () => Promise<string>): Stripe
   };
 }
 
+/** Discovery only. Keep references to open cases, never evidence or other customer data. */
+export function createStripeDisputeLister(secretKey: () => Promise<string>) {
+  return async (sinceMs: number, untilMs: number) => {
+    const disputes: Array<{ orgId: string; id: string; livemode: boolean }> = [];
+    const query = new URLSearchParams({
+      limit: "100",
+      "created[gte]": String(Math.floor(sinceMs / 1000)),
+      "expand[]": "data.charge.customer",
+    });
+    for (let page = 0; page < 10; page++) {
+      const left = untilMs - Date.now();
+      if (left < 500) break;
+      const res = await fetch(`https://api.stripe.com/v1/disputes?${query}`, {
+        headers: { Authorization: `Bearer ${await secretKey()}`, "Stripe-Version": STRIPE_API_VERSION },
+        signal: AbortSignal.timeout(Math.min(10_000, left)),
+      });
+      if (!res.ok) throw new Error("Cannot list Stripe disputes.");
+      const body = (await res.json()) as { data: StripeDispute[]; has_more: boolean };
+      for (const dispute of body.data) {
+        const match = disputeOf(dispute);
+        if (match?.open) disputes.push({ orgId: match.orgId, id: match.id, livemode: dispute.livemode });
+      }
+      if (body.has_more === false) return { disputes, cut: false };
+      const last = body.data.at(-1)?.id;
+      if (!last || !DISPUTE_ID.test(last)) break;
+      query.set("starting_after", last);
+    }
+    return { disputes, cut: true };
+  };
+}
+
 /** Reads a dispute from Stripe with the stage's secret key, with its charge and that charge's customer. */
 export function createStripeDisputeReader(secretKey: () => Promise<string>): StripeWebhookConfig["fetchDispute"] {
-  return async (id) => {
+  return async (id, untilMs) => {
     if (!DISPUTE_ID.test(id)) return null;
     const res = await fetch(`https://api.stripe.com/v1/disputes/${id}?expand[]=charge.customer`, {
       headers: { Authorization: `Bearer ${await secretKey()}`, "Stripe-Version": STRIPE_API_VERSION },
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(untilMs === undefined ? 10_000 : Math.max(1, Math.min(10_000, untilMs - Date.now()))),
     });
     if (res.status === 404) return null;
     // The answer is not logged: an error body can name the customer.

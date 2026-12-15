@@ -217,6 +217,7 @@ function billingRecord(row: typeof orgBilling.$inferSelect): OrgBillingRecord {
     trialEnd: row.trialEnd ? row.trialEnd.toISOString() : null,
     currentPeriodEnd: row.currentPeriodEnd.toISOString(),
     cancelAtPeriodEnd: row.cancelAtPeriodEnd,
+    cancelAt: row.cancelAt?.toISOString() ?? null,
     pending:
       row.pendingPlan && row.pendingExtraBrands !== null && row.pendingAt
         ? { plan: row.pendingPlan as OrgBillingInput["plan"], extraBrands: row.pendingExtraBrands, at: row.pendingAt.toISOString() }
@@ -237,6 +238,7 @@ function billingValues(billing: OrgBillingInput) {
     trialEnd: billing.trialEnd ? new Date(billing.trialEnd) : null,
     currentPeriodEnd: new Date(billing.currentPeriodEnd),
     cancelAtPeriodEnd: billing.cancelAtPeriodEnd,
+    cancelAt: billing.cancelAt ? new Date(billing.cancelAt) : null,
     pendingPlan: billing.pending?.plan ?? null,
     pendingExtraBrands: billing.pending?.extraBrands ?? null,
     pendingAt: billing.pending ? new Date(billing.pending.at) : null,
@@ -1503,15 +1505,18 @@ export interface PapaStore {
   listPlansToCheck(checkedBefore: Date, writtenBefore: Date, limit: number): Promise<Array<{ orgId: string; subscriptionId: string }>>;
   /** Keeps now as the last moment the plan was compared with Stripe. */
   markPlanChecked(orgId: string): Promise<void>;
+  /** Disputes to verify even when the subscription is terminal or the customer has since changed. */
+  listOpenDisputes(limit: number): Promise<Array<{ orgId: string; ids: string[] }>>;
   /**
-   * Under the workspace's lock, as one unit: marks the message as handled, gives `next` the row as it is, and
+   * Under the same lock as withOrgBillingLock, including closed workspaces. Mark a webhook as handled
+   * (null for the hourly check), give `next` the row as it is, and
    * keeps the dispute `next` answers as open or as closed. Null, or a workspace with no row, keeps the row as
    * it is. The answers are those of `updateOrgBilling`. A dispute that was not open before owes the Owner
    * one email, kept in the same unit.
    */
   setOrgDispute(
     orgId: string,
-    event: { id: string; type: string },
+    event: { id: string; type: string } | null,
     next: (current: OrgBillingRecord | null) => Promise<{ id: string; open: boolean } | null>,
   ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace" | "no_plan">;
   getOrgBilling(orgId: string): Promise<OrgBillingRecord | null>;
@@ -3549,23 +3554,30 @@ export class MemoryPapaStore implements PapaStore {
     return run;
   }
 
+  async listOpenDisputes(limit: number) {
+    return [...this.billing.values()]
+      .filter((row) => row.openDisputes?.length)
+      .slice(0, limit)
+      .map((row) => ({ orgId: row.orgId, ids: [...(row.openDisputes ?? [])] }));
+  }
+
   async setOrgDispute(
     orgId: string,
-    event: { id: string; type: string },
+    event: { id: string; type: string } | null,
     next: (current: OrgBillingRecord | null) => Promise<{ id: string; open: boolean } | null>,
   ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace" | "no_plan"> {
     // One at a time for a workspace, as the row lock does in the database.
     const before = this.billingLocks.get(orgId) ?? Promise.resolve();
     const run = before.then(async () => {
-      if (this.stripeEventIds.has(event.id)) return "repeat" as const;
+      if (event && this.stripeEventIds.has(event.id)) return "repeat" as const;
       if (!this.orgs.has(orgId)) {
-        this.stripeEventIds.add(event.id);
+        if (event) this.stripeEventIds.add(event.id);
         return "unknown_workspace" as const;
       }
       // No plan is kept yet: nothing is marked, so the message can come again after the one that brings the plan.
       if (!this.billing.has(orgId)) return "no_plan" as const;
       const dispute = await next(this.billing.get(orgId) ?? null);
-      this.stripeEventIds.add(event.id);
+      if (event) this.stripeEventIds.add(event.id);
       if (!this.orgs.has(orgId)) return "unknown_workspace" as const;
       const row = this.billing.get(orgId);
       if (!dispute || !row) return "kept_as_is" as const;
@@ -7013,9 +7025,21 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
+  async listOpenDisputes(limit: number) {
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.plan_check', 'on', true)`);
+      return tx.select({ orgId: orgBilling.orgId, ids: orgBilling.openDisputes })
+        .from(orgBilling)
+        .where(sql`${orgBilling.openDisputes} <> '{}'`)
+        // A slow Stripe read must not leave the same customers at the back every hour.
+        .orderBy(sql`random()`)
+        .limit(limit);
+    });
+  }
+
   async setOrgDispute(
     orgId: string,
-    event: { id: string; type: string },
+    event: { id: string; type: string } | null,
     next: (current: OrgBillingRecord | null) => Promise<{ id: string; open: boolean } | null>,
   ): Promise<"saved" | "kept_as_is" | "repeat" | "unknown_workspace" | "no_plan"> {
     return withTenantTx(this.db, orgId, async (tx) => {
@@ -7024,9 +7048,11 @@ export class PgPapaStore implements PapaStore {
       const [row] = org ? await tx.select().from(orgBilling).where(eq(orgBilling.orgId, orgId)).limit(1) : [];
       // No plan is kept yet: nothing is marked, so the message can come again after the one that brings the plan.
       if (org && !row) return "no_plan";
-      await tx.execute(sql`SELECT set_config('app.stripe_webhook', 'on', true)`);
-      const marked = await tx.insert(stripeEvents).values({ eventId: event.id, type: event.type }).onConflictDoNothing().returning({ eventId: stripeEvents.eventId });
-      if (marked.length === 0) return "repeat";
+      if (event) {
+        await tx.execute(sql`SELECT set_config('app.stripe_webhook', 'on', true)`);
+        const marked = await tx.insert(stripeEvents).values({ eventId: event.id, type: event.type }).onConflictDoNothing().returning({ eventId: stripeEvents.eventId });
+        if (marked.length === 0) return "repeat";
+      }
       if (!org || !row) return "unknown_workspace";
       const dispute = await next(billingRecord(row));
       if (!dispute) return "kept_as_is";

@@ -292,10 +292,15 @@ describe("the words of the emails about a plan", () => {
     const scheduledCancel = renderPlanMail({ ...base, kind: "plan_canceled", facts: { plan: "solo", endsOn: "2027-01-13T00:00:00.000Z" } });
     expect(scheduledCancel.subject).toBe("Your Papa. plan is set to end");
     expect(scheduledCancel.text).toContain("Solo plan for Fizz <b> is set to end on 13 January 2027");
-    expect(scheduledCancel.text).toContain("Nothing more will be charged.");
+    expect(scheduledCancel.text).toContain("It will not renew after that date.");
     const endedCancel = renderPlanMail({ ...base, kind: "plan_canceled", facts: { plan: "solo" } });
     expect(endedCancel.subject).toBe("Your Papa. plan has ended");
-    expect(endedCancel.text).toContain("Nothing more will be charged.");
+    expect(endedCancel.text).toContain("It will not renew.");
+    for (const cancellation of [scheduledCancel, endedCancel]) {
+      expect(cancellation.text).toContain("Any overdue invoices still need to be paid.");
+      expect(cancellation.html).toContain("Any overdue invoices still need to be paid.");
+      expect(cancellation.text).not.toContain("Nothing more will be charged.");
+    }
     expect(endedCancel.text).toContain("read-only");
     for (const kind of ["trial_started", "payment_failed", "plan_changed", "plan_canceled", "dispute_opened", "charge_soon", "read_only_soon"] as const) {
       expect(renderPlanMail({ ...base, kind, facts: { plan: "solo", trialEnd: "2027-01-31T00:00:00.000Z", endsOn: "2027-01-31T00:00:00.000Z" } }).text).toContain(base.link);

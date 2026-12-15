@@ -1283,10 +1283,10 @@ function handler(event) {
       schedule: events.Schedule.rate(Duration.hours(1)),
       targets: [new eventTargets.LambdaFunction(apiFunction, { event: events.RuleTargetInput.fromObject({ planCheck: true }) })],
     });
-    // The check logs one of these words for each plan it had to correct, or that Stripe no longer has.
+    // Reuse the hourly alarm for stale disputes. No extra custom metric or alarm.
     const planCheckChanged = new logs.MetricFilter(this, "PlanCheckChangedFilter", {
       logGroup: apiLogGroup,
-      filterPattern: logs.FilterPattern.anyTerm("plan_check_corrected", "plan_check_missing"),
+      filterPattern: logs.FilterPattern.anyTerm("plan_check_corrected", "plan_check_missing", "plan_check_stale_dispute"),
       metricNamespace: `Papa/${props.stage}`,
       metricName: "PlanCheckChanged",
     });
@@ -1442,7 +1442,7 @@ function handler(event) {
     );
     alarm(
       "PlanCheckChangedAlarm",
-      "The check against Stripe had to correct a plan (a message from Stripe did not arrive, or arrived late), or Stripe no longer has a subscription that Papa. keeps.",
+      "The Stripe check corrected billing, found a missing subscription or found an open dispute it could not verify or that is at least three days old.",
       planCheckChanged.metric({ period: Duration.hours(1), statistic: "Sum" }),
     );
     alarm(

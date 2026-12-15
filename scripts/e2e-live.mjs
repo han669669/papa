@@ -1174,7 +1174,8 @@ try {
         if (canceledFlag !== "true") await new Promise((r) => setTimeout(r, 3000));
       }
       expect(canceledFlag === "true", `Stripe cancel_at did not set cancel_at_period_end = true (got "${canceledFlag}")`);
-      await planMailOf("plan_canceled", "Your Papa. plan is set to end", ["Nothing more will be charged."]);
+      const endsOn = new Date(cancelAt * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+      await planMailOf("plan_canceled", "Your Papa. plan is set to end", [`set to end on ${endsOn}.`, "It will not renew after that date.", "Any overdue invoices still need to be paid."]);
       expect((await stripe("POST", `subscriptions/${made.id}`, { cancel_at: "" })).http === 200, "could not clear cancel_at at Stripe");
       for (const until = Date.now() + 90_000; Date.now() < until && canceledFlag !== "false"; ) {
         canceledFlag = inDb("app.org_id", orgId, "SELECT cancel_at_period_end::text FROM org_billing WHERE org_id = :org::uuid", [["org", orgId]])[0]?.[0]?.stringValue ?? "";

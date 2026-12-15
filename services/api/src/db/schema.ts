@@ -547,6 +547,7 @@ export const orgBilling = pgTable("org_billing", {
   trialEnd: timestamp("trial_end", { withTimezone: true }),
   currentPeriodEnd: timestamp("current_period_end", { withTimezone: true }).notNull(),
   cancelAtPeriodEnd: boolean("cancel_at_period_end").notNull().default(false),
+  cancelAt: timestamp("cancel_at", { withTimezone: true }),
   // A change that waits for the end of the paid month. All three are set, or none. See 0023_billing_pending.sql.
   pendingPlan: text("pending_plan"),
   pendingExtraBrands: integer("pending_extra_brands"),

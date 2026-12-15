@@ -121,7 +121,7 @@ export async function keepPlanOnRestore(deps: Deps, orgId: string, billing: Kept
     if (ENDED.has(subscription.status)) return { plan: "ended", billing: now ?? { ...billing, status: subscription.status, pending: null } };
     if (!setByDelete(subscription)) return { plan: "carries_on", billing: now };
     await deps.end.setEnd(subscription, false);
-    return { plan: "carries_on", billing: now ? { ...now, cancelAtPeriodEnd: false } : null };
+    return { plan: "carries_on", billing: now ? { ...now, cancelAtPeriodEnd: false, cancelAt: null } : null };
   } catch (err) {
     console.error("stripe_plan_end_failed", "restore", err instanceof Error ? err.name : "unknown");
     return { plan: "ends", billing: null };

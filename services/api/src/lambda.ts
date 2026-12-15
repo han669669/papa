@@ -15,7 +15,7 @@ import { createStripePlanChange } from "./billing/change.js";
 import { createStripeBilling } from "./billing/checkout.js";
 import { createStripePlanEnd, endPlanOnRemoval } from "./billing/closed.js";
 import { createSecretReader } from "./billing/secrets.js";
-import { createStripeDisputeReader, createStripeSubscriptionLister, createStripeSubscriptionReader, createStripeTrialEnder } from "./billing/stripe.js";
+import { createStripeDisputeLister, createStripeDisputeReader, createStripeSubscriptionLister, createStripeSubscriptionReader, createStripeTrialEnder } from "./billing/stripe.js";
 import { checkPlans, isPlanCheckEvent } from "./billing/plan-check.js";
 import { createCognitoUnconfirmedAccounts, isUnconfirmedRemovalEvent, removeUnconfirmedAccounts } from "./auth/unconfirmed.js";
 import { createSesFirstDraftsMailer, createSesInviteMailer, createSesMfaMailer, createSesPlanMailer, createSesReadOnlyMailer, createSesReviewMailer } from "./providers/mail.js";
@@ -301,7 +301,11 @@ export const handler: typeof http = async (event, context) => {
     // A run with a fault logs one word, which reaches an alarm when three runs in a row have one.
     const count = await checkPlans({
       store,
-      stripe: { ...config.stripe, listSubscriptionsSince: createStripeSubscriptionLister(stripeSecret(stripeSecretKeyName)) },
+      stripe: {
+        ...config.stripe,
+        listSubscriptionsSince: createStripeSubscriptionLister(stripeSecret(stripeSecretKeyName)),
+        listDisputesSince: createStripeDisputeLister(stripeSecret(stripeSecretKeyName)),
+      },
       live: config.stage === "prod",
       only,
     }).catch((error: unknown) => {

@@ -1,6 +1,6 @@
 # Promise ledger: what the site says, and what Papa. does
 
-Last update: 14-12-2026. Claims come from home, How it works, Use with AI, Pricing, quick start and `/llms.txt`. Rows 16 and 17 cover quick start changes deployed to a11-dev in PR #199. Row 18 covers the Privacy change deployed in PR #200.
+Last update: 15-12-2026. Claims come from home, How it works, Use with AI, Pricing, quick start and `/llms.txt`. Pricing removes the alpha qualifier from the existing direct payment wording for fal.ai and Parallel to match `/llms.txt` (in review, not live). Rows 16 and 17 cover quick start changes deployed to a11-dev in PR #199. Row 18 covers the Privacy change deployed in PR #200.
 
 How to keep this file: when a claim or the product changes, change its row in the same pull request. A row turns "Yes" only with proof (a test, a live run, or a check at 4x). Any agent can take an Open item.
 

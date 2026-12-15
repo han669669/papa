@@ -41,6 +41,18 @@ describe("planSummary", () => {
     }
   });
 
+  it("uses Stripe's exact cancellation day in UTC ahead of the trial and paid period dates", () => {
+    const scheduled = { cancelAtPeriodEnd: true, cancelAt: "2027-01-05T23:59:59.000Z" };
+    expect(of(scheduled).state).toBe("The plan ends on 5 January 2027. Nothing more is charged.");
+    expect(of({ ...scheduled, status: "trialing", trialEnd: base.currentPeriodEnd }).state)
+      .toBe("Free until 5 January 2027. The plan ends then and nothing is charged.");
+    expect(of({ ...scheduled, status: "past_due" }).state).toContain("Update your card. The plan ends on 5 January 2027.");
+    expect(of({ ...scheduled, cancelAt: null }).state).toContain("8 January 2027");
+    expect(of({ ...scheduled, cancelAt: "2027-02-01T00:00:00.000Z" }).state)
+      .toBe("The plan ends on 1 February 2027. The next payment is on 8 January 2027.");
+    expect(of({ ...scheduled, cancelAtPeriodEnd: false }).state).toBe("The next payment is on 8 January 2027.");
+  });
+
   it("a person who cannot act on the card is not told to", () => {
     expect(of({ status: "past_due" }, false).state).toBe("The last payment did not go through. The Owner can update the card.");
     expect(of({ status: "past_due" }, false).needsCard).toBe(true);

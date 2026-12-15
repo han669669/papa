@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { OrgBillingInput, OrgBillingRecord, PapaStore } from "../store/repository.js";
 import { planMailsFor } from "./plan-mail.js";
-import { billingFromSubscription, planNext, planReader, type StripeSubscription, type StripeWebhookConfig } from "./stripe.js";
+import { billingFromSubscription, disputeIsOpen, disputeOf, planNext, planReader, type createStripeDisputeLister, type StripeSubscription, type StripeWebhookConfig } from "./stripe.js";
 
 const DAY_MS = 86_400_000;
 /** A plan is compared with Stripe once in this time. */
@@ -15,10 +15,14 @@ export const PLAN_CHECK_BUDGET_MS = 18_000;
 /** The most workspaces one run looks at, of both parts together. */
 export const PLAN_CHECK_PAGE = 200;
 const ENDED = new Set(["canceled", "incomplete_expired"]);
+const DISPUTE_CLOSED = new Set(["won", "lost", "prevented", "warning_closed"]);
+/** Alert after Stripe's three-day webhook retry window. Never release access on age alone. */
+const DISPUTE_STALE_MS = 3 * DAY_MS;
 
 export interface PlanCheckDeps {
-  store: Pick<PapaStore, "listPlansToCheck" | "markPlanChecked" | "updateOrgBilling" | "getOrgBilling" | "claimTrialCard">;
-  stripe: Pick<StripeWebhookConfig, "fetchSubscription" | "endTrial"> & {
+  store: Pick<PapaStore, "listPlansToCheck" | "markPlanChecked" | "updateOrgBilling" | "getOrgBilling" | "claimTrialCard" | "listOpenDisputes" | "setOrgDispute">;
+  stripe: Pick<StripeWebhookConfig, "fetchSubscription" | "endTrial" | "fetchDispute"> & {
+    listDisputesSince: ReturnType<typeof createStripeDisputeLister>;
     /** The subscriptions that started at Stripe since a moment, of every state. It stops at `untilMs`; `cut` says it stopped before the end. */
     listSubscriptionsSince: (sinceMs: number, untilMs: number) => Promise<{ subscriptions: StripeSubscription[]; cut: boolean }>;
   };
@@ -51,6 +55,7 @@ export function planDiffers(kept: OrgBillingRecord | null, stripe: OrgBillingInp
     trialEnd: at(kept.trialEnd) === at(stripe.trialEnd),
     currentPeriodEnd: at(kept.currentPeriodEnd) === at(stripe.currentPeriodEnd),
     cancelAtPeriodEnd: kept.cancelAtPeriodEnd === stripe.cancelAtPeriodEnd,
+    cancelAt: at(kept.cancelAt) === at(stripe.cancelAt),
     pending: a === null ? b === null : b !== null && a.plan === b.plan && a.extraBrands === b.extraBrands && at(a.at) === at(b.at),
   };
   return Object.keys(same).filter((name) => !same[name]);
@@ -59,6 +64,89 @@ export function planDiffers(kept: OrgBillingRecord | null, stripe: OrgBillingInp
 /** True when Papa. keeps the plan as Stripe has it. */
 export function samePlan(kept: OrgBillingRecord | null, stripe: OrgBillingInput): boolean {
   return planDiffers(kept, stripe).length === 0;
+}
+
+/** The list finds missed openings. Stored IDs also cover old cases and deleted or replaced customers. */
+async function checkDisputes(deps: PlanCheckDeps, start: number, until: number) {
+  const now = deps.now ?? Date.now;
+  const note = deps.note ?? console.log;
+  const result = { corrected: 0, failed: 0 };
+  const candidates = new Map<string, Map<string, boolean>>();
+  try {
+    const rows = await deps.store.listOpenDisputes(PLAN_CHECK_PAGE + 1);
+    for (const { orgId, ids } of rows) {
+      candidates.set(orgId, new Map(ids.map((id) => [id, true])));
+    }
+  } catch {
+    result.failed++;
+    note("plan_check_dispute_store_failed");
+  }
+  try {
+    // Leave at least half the dispute budget for direct reads, even if discovery is slow.
+    const list = await deps.stripe.listDisputesSince(start - 180 * DAY_MS, start + Math.floor((until - start) / 2));
+    if (list.cut) {
+      result.failed++;
+      note("plan_check_dispute_list_cut");
+    }
+    for (const { orgId, id, livemode } of list.disputes) {
+      if (livemode !== deps.live) continue;
+      const cases = candidates.get(orgId) ?? new Map<string, boolean>();
+      if (!cases.has(id)) cases.set(id, false);
+      candidates.set(orgId, cases);
+    }
+  } catch {
+    result.failed++;
+    note("plan_check_dispute_list_failed");
+  }
+
+  // Change the starting workspace each hour in case the deadline cuts a scan short.
+  // Within a workspace, recover missed openings before clearing old holds.
+  const workspaces = [...candidates.entries()];
+  const offset = Math.floor(start / 3_600_000) % Math.max(1, workspaces.length);
+  const cases = [...workspaces.slice(offset), ...workspaces.slice(0, offset)].flatMap(([orgId, ids]) =>
+    [...ids].reverse().map(([id, recorded]) => ({ orgId, id, recorded })),
+  );
+  const uncertain = new Set<string>();
+  for (const [index, { orgId, id, recorded }] of cases.entries()) {
+    if (index >= PLAN_CHECK_PAGE || now() >= until) {
+      result.failed++;
+      note("plan_check_dispute_scan_cut");
+      break;
+    }
+    let held = recorded;
+    if (recorded && uncertain.has(orgId)) continue;
+    try {
+      const outcome = await deps.store.setOrgDispute(orgId, null, async (current) => {
+        if (!current) return null;
+        held = current.openDisputes?.includes(id) ?? false;
+        const fresh = await deps.stripe.fetchDispute(id, until);
+        if (!fresh || fresh.id !== id || fresh.livemode !== deps.live) throw new Error("Cannot verify dispute.");
+        // A trusted stored id is enough to close a case, even after the customer was deleted.
+        if (DISPUTE_CLOSED.has(fresh.status)) return held ? { id, open: false } : null;
+        if (!disputeIsOpen(fresh)) {
+          if (held) throw new Error("Unknown dispute status.");
+          return null;
+        }
+        const match = disputeOf(fresh);
+        if (match?.orgId !== orgId || match.customerId !== current.stripeCustomerId) {
+          if (held) throw new Error("Cannot verify dispute customer.");
+          return null;
+        }
+        if (fresh.created && start - fresh.created * 1000 >= DISPUTE_STALE_MS) note(`plan_check_stale_dispute ${orgId} open`);
+        return held ? null : { id, open: true };
+      });
+      if (outcome === "saved") {
+        result.corrected++;
+        note(`plan_check_corrected ${orgId} openDisputes`);
+      }
+    } catch {
+      // Do not release the last hold when an apparent new dispute could not be checked.
+      if (!recorded) uncertain.add(orgId);
+      result.failed++;
+      note(held ? `plan_check_stale_dispute ${orgId} unverified` : `plan_check_dispute_failed ${orgId}`);
+    }
+  }
+  return result;
 }
 
 /**
@@ -73,8 +161,16 @@ export function samePlan(kept: OrgBillingRecord | null, stripe: OrgBillingInput)
 export async function checkPlans(deps: PlanCheckDeps): Promise<{ checked: number; corrected: number; missing: number; failed: number; left: number }> {
   const now = deps.now ?? Date.now;
   const note = deps.note ?? console.log;
-  const until = now() + (deps.budgetMs ?? PLAN_CHECK_BUDGET_MS);
+  const start = now();
+  const budget = deps.budgetMs ?? PLAN_CHECK_BUDGET_MS;
+  const until = start + budget;
   const count = { checked: 0, corrected: 0, missing: 0, failed: 0, left: 0 };
+  // A targeted plan check must never scan other customers. Reserve two thirds for the plan passes.
+  if (!deps.only) {
+    const disputes = await checkDisputes(deps, start, start + Math.floor(budget / 3));
+    count.corrected = disputes.corrected;
+    count.failed = disputes.failed;
+  }
   // The word for a correction of the hourly run sets off the alarm. A check of one workspace by hand does not.
   const word = deps.only ? "plan_check_only" : "plan_check_corrected";
 
