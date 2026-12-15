@@ -1,9 +1,11 @@
 /* global localStorage, sessionStorage */
 import { setTimeout as delay } from "node:timers/promises";
+import { errors } from "playwright";
 
 // Only public Stripe sandbox test numbers go through these hosted forms.
 const visa = "4242424242424242";
 const mastercard = "5555555555554444";
+const numberInput = '[autocomplete="cc-number"], #cardNumber, [name="cardnumber"], [name="number"]';
 
 export async function signIn(page, outputs, email, password) {
   const web = new URL(outputs.WebPublicUrl ?? outputs.WebUrl);
@@ -22,41 +24,82 @@ export async function signIn(page, outputs, email, password) {
 }
 
 function action(page, name) {
-  return page.getByRole("button", { name }).or(page.getByRole("link", { name })).first();
+  return page.getByRole("button", { name }).or(page.getByRole("link", { name })).filter({ visible: true }).first();
+}
+
+async function appears(locator, timeout = 1500) {
+  try {
+    await locator.waitFor({ timeout });
+    return true;
+  } catch (error) {
+    if (error instanceof errors.TimeoutError) return false;
+    throw error;
+  }
 }
 
 // Checkout uses native inputs. Portal can also render each Stripe Element in its own frame.
-async function field(page, selector, timeout = 0) {
+async function visibleField(page, selector) {
+  for (const frame of page.frames()) {
+    if (!/^https:\/\/([a-z0-9-]+\.)*stripe\.com\//.test(frame.url())) continue;
+    const input = frame.locator(selector).filter({ visible: true }).first();
+    if (await input.isVisible()) return input;
+  }
+}
+
+async function field(page, selector, timeout = 1500) {
   const until = Date.now() + timeout;
   do {
-    for (const frame of page.frames()) {
-      if (!/^https:\/\/([a-z0-9-]+\.)*stripe\.com\//.test(frame.url())) continue;
-      const input = frame.locator(selector).filter({ visible: true }).first();
-      if (await input.isVisible()) return input;
-    }
-    if (timeout) await delay(250);
+    const input = await visibleField(page, selector);
+    if (input) return input;
+    await delay(200);
   } while (Date.now() < until);
-  if (timeout) throw new Error("Stripe field missing");
+}
+
+async function requiredField(page, selector, timeout = 5000) {
+  const input = await field(page, selector, timeout);
+  if (!input) throw new Error("Stripe field missing");
+  return input;
+}
+
+async function cardNumber(page) {
+  // The form and Card label can appear before an already expanded Payment Element mounts.
+  const mounted = await field(page, numberInput, 5000);
+  if (mounted) return mounted;
+
+  const control = await field(page, [
+    '[data-testid="card-accordion-item-button"]',
+    'button:has(#payment-method-label-card)',
+    '[role="button"]:has(#payment-method-label-card)',
+    '[role="radio"]:has(#payment-method-label-card)',
+    'input[type="radio"][value="card"]',
+  ].join(", "), 5000);
+  if (control && !(await visibleField(page, numberInput))) {
+    const { radio, selected } = await control.evaluate((el) => ({
+      radio: el.matches('input[type="radio"]'),
+      selected: el.matches(':checked, [aria-checked="true"], [aria-expanded="true"], [aria-pressed="true"]') ||
+        !!el.querySelector('input:checked, [aria-checked="true"]'),
+    }));
+    if (!selected) {
+      if (radio) await control.check();
+      else await control.click();
+    }
+  }
+  return requiredField(page, numberInput, 20_000);
 }
 
 async function fillCard(page, number, email) {
-  const selector = '[autocomplete="cc-number"], #cardNumber, [name="cardnumber"], [name="number"]';
-  if (!(await field(page, selector))) {
-    const card = page.getByText("Card", { exact: true }).first();
-    if (await card.isVisible()) await card.click();
-  }
+  const pan = await cardNumber(page);
   const contact = await field(page, 'input[type="email"], #email');
   if (contact && await contact.isEditable()) await contact.fill(email);
-  const pan = await field(page, selector, 20_000);
   await pan.pressSequentially(number);
-  const expiry = await field(page, '[autocomplete="cc-exp"], #cardExpiry, [name="exp-date"], [name="expiry"]', 5000);
+  const expiry = await requiredField(page, '[autocomplete="cc-exp"], #cardExpiry, [name="exp-date"], [name="expiry"]');
   await expiry.pressSequentially("12" + String(new Date().getFullYear() + 4).slice(-2));
-  const cvc = await field(page, '[autocomplete="cc-csc"], #cardCvc, [name="cvc"]', 5000);
+  const cvc = await requiredField(page, '[autocomplete="cc-csc"], #cardCvc, [name="cvc"]');
   await cvc.pressSequentially("123");
   const country = await field(page, 'select[autocomplete="country"], #billingCountry, select[name="country"]');
   if (country) await country.selectOption("US");
   const manual = action(page, /enter address manually/i);
-  if (await manual.isVisible()) await manual.click();
+  if (await appears(manual)) await manual.click();
   for (const [selector, value] of [
     ['[autocomplete="cc-name"], #billingName, input[name="name"]', "Papa Sandbox"],
     ['#billingAddressLine1, [autocomplete="address-line1"]', "510 Townsend Street"],
@@ -79,7 +122,6 @@ export async function checkout(page, org, web, email, readCode, verifySession) {
   await action(page, /^Continue$/).click();
   await page.waitForURL((url) => url.origin === "https://checkout.stripe.com" && url.pathname.includes("/cs_test_"));
   await verifySession(new URL(page.url()).pathname);
-  await page.locator("form").first().waitFor();
   await fillCard(page, visa, email);
   await action(page, /^(Subscribe|Pay|Start subscription)( now| [^a-z].*)?$/i).click();
   await page.waitForURL((url) => url.origin === web && url.pathname === "/billing/return" && url.searchParams.get("workspace") === org.id, { timeout: 90_000 });
@@ -110,16 +152,17 @@ export async function changeCard(page, web, email, waitForCard) {
   const update = action(page, /^(Update|Change|Edit) (payment method|card)/i);
   const add = action(page, /^Add (a |new )?payment method/i);
   await update.or(add).first().waitFor();
-  if (await update.isVisible()) {
+  if (await appears(update)) {
     await update.click();
     const newCard = action(page, /^(Add|Use) (a )?(new |different )?(payment method|card)/i);
-    if (await newCard.waitFor({ timeout: 3500 }).then(() => true, () => false)) await newCard.click();
+    // Some views open the form directly and label its submit button "Add payment method".
+    if (await appears(newCard, 5000) && !(await field(page, numberInput, 5000))) await newCard.click();
   } else {
     await add.click();
   }
   await fillCard(page, mastercard, email);
   const use = page.getByRole("checkbox", { name: /default|subscriptions/i }).first();
-  if (await use.isVisible()) await use.check();
+  if (await appears(use)) await use.check();
   await action(page, /^(Add|Update|Save|Confirm)( payment method| card| changes)?$/i).click();
   await waitForCard();
   await backToPapa(page, web);
@@ -131,13 +174,25 @@ export async function toggleCancellation(page, web, cancel, waitForChange) {
   await portal(page, /^Card, invoices and cancel$/);
   const label = cancel ? /^Cancel (plan|subscription)$/i : /^(Renew|Reactivate|Resume|Keep) (plan|subscription)$/i;
   const open = action(page, label);
+  const overviewUrl = page.url();
+  const overview = await open.elementHandle();
   await open.click();
-  // The overview link opens a confirmation page or dialog. Some renewals need just the link.
-  const confirm = page.getByRole("button", { name: label }).or(page.getByRole("button", { name: /^Confirm( cancellation)?$/i })).last();
-  if (await confirm.waitFor({ timeout: 8000 }).then(() => true, () => false)) await confirm.click();
+  // A confirmation button can have the same name as the overview action. Renew can be one click.
+  const until = Date.now() + 8000;
+  while (Date.now() < until) {
+    const onOverview = page.url() === overviewUrl && await overview.isVisible();
+    const scope = onOverview ? page.getByRole("dialog") : page;
+    const confirm = scope.getByRole("button", { name: label })
+      .or(page.getByRole("button", { name: /^Confirm( cancellation)?$/i })).last();
+    if (await confirm.isVisible()) {
+      await confirm.click();
+      break;
+    }
+    await delay(200);
+  }
   await waitForChange();
   const skip = action(page, /^(Skip|No thanks|Done)$/i);
-  if (await skip.isVisible()) await skip.click();
+  if (await appears(skip, 3000)) await skip.click();
   await backToPapa(page, web);
   await action(page, /^Settings$/).click();
 }
