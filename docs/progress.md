@@ -1,6 +1,6 @@
 # Progress and scope
 
-Last update: 15-12-2026. Read `AGENTS.md` first. Any agent can take open work. Finish work in flight first. Check `main`, open PRs and the last deploy before starting.
+Last update: 16-12-2026. Read `AGENTS.md` first. Any agent can take open work. Finish work in flight first. Check `main`, open PRs and the last deploy before starting.
 
 **Goal.** Agencies and in-house teams make truthful, on-brand 4:5 ads for paid social. Han uses Papa. first and decides when to launch. Build what the site promises or correct the claim.
 
@@ -12,19 +12,21 @@ Last update: 15-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 ## The road to production, and after
 
-**Today.** Public launch is live on production (PR #221 `708b5f9`, 14-12-2026): `PAID_PLANS_OPEN = true`, `signUpOpen = true`, Pricing `Get started` buttons pointing to `/sign-in`, Subprocessors updated, and `PAPA_E2E_IMAGES=yes` run on `a11-dev` before deploy (74/76 passed, 11/11 image/QA/export checks passed, 14/14 real AgentMail emails delivered). All four production surfaces are live on Papa.'s domain (marketing site, workspace app, short MCP connector and custom Cognito sign-in; `papa_app` `NOBYPASSRLS` role, 45 migrations including `plan_canceled` confirmation email and Stripe `cancel_at` handling from PR #219/#220, Cognito WAF, 7-day media lifecycle, Aurora search at US$0 extra, 0 CloudWatch alarms). Live Stripe is wired and proven with a real card: Restricted Live Key (`STRIPE_PAPA_LIVE_SECRET_KEY`), Live Webhook pointed at the production webhook endpoint (`STRIPE_PAPA_LIVE_WEBHOOK_SECRET`, 16 Snapshot events), Customer Portal, Stripe Tax (SaaS, tax exclusive, 8% Malaysia Service Tax verified), live email receipts + 3D Secure + trial-over descriptor enabled, and all 4 live products (`Solo` US$49, `Team` US$129, `Agency` US$299, `Extra brand` US$25 monthly + tax) carrying the `Papa.` icon. Production MCP is verified end-to-end (`workspace_ping` `ok: true`).
+**Today.** On 15-12-2026, with Han's approval, PRs #223 to #228 (`eff1784`) went live on production. `PapaProdStack` deployed in 37.33 seconds. The static deploy published `heypapa.pro` and `app.heypapa.pro` and issued CloudFront invalidations. See **Production verification** for the migration, API headers and hourly plan check.
 
-1. **First after launch.** The billing and reliability tests passed on `a11-dev`. The hourly plan check needs a cold start fix and a separate live check.
-2. **Owner Mac check.** See item 1 in **Next, in this order**.
-3. **After launch.** Submit the short MCP connector address to Claude and ChatGPT directories, test remaining personal AI apps (ChatGPT, Grok, Claude Code cloud, Codex), follow up the spend cap and usage ledger, build marketing site upgrades (Next 1a to 1c), and tackle Engine v2 ad craft and remaining gaps in `docs/promise-ledger.md`.
-4. **Operate.** Watch alarm mail daily. Check plan and payment alarms the same day. Run `aws cloudwatch describe-alarms --state-value ALARM --region ap-southeast-2`. Every production deploy needs fresh approval and a full image run first.
+Public sign-up and paid plans opened on 14-12-2026 (PR #221, `708b5f9`). `PAID_PLANS_OPEN` and `signUpOpen` are true. Pricing sends users to `/sign-in`. The marketing site, workspace app, short MCP connector and custom Cognito sign-in use Papa.'s domain. Production has Cognito WAF, a seven-day media lifecycle and Aurora search at no extra cost. The production MCP check returned `workspace_ping` with `ok: true`.
+
+The launch checks verified live Stripe with a real card and confirmed 8% Malaysia Service Tax. The restricted key, webhook with 16 Snapshot events, Customer Portal, email receipts, 3D Secure and trial-over descriptor are active. Monthly prices before tax are Solo US$49, Team US$129, Agency US$299 and Extra brand US$25. All four products carry the Papa. icon.
+
+1. **Owner Mac check.** See item 1 in **Next, in this order**.
+2. **After launch.** Submit the short MCP connector address to Claude and ChatGPT directories, test remaining personal AI apps (ChatGPT, Grok, Claude Code cloud, Codex), follow up the spend cap and usage ledger, build marketing site upgrades (Next 1a to 1c), and tackle Engine v2 ad craft and remaining gaps in `docs/promise-ledger.md`.
+3. **Operate.** Watch alarm mail daily. Check plan and payment alarms the same day. Run `aws cloudwatch describe-alarms --state-value ALARM --region ap-southeast-2`. Every production deploy needs fresh approval and a full image run first.
 
 ## In work
 
-| Work | On a11-dev | Still to prove or do |
+| Work | Current status | Still to prove or do |
 |---|---|---|
-| Hourly plan check, dispute deadlines | PR #228 in review, not live. On 15-12-2026 the dev alarm fired after both dispute lists ran out of time before reaching Stripe. | After the dev deploy, invoke the API Lambda with `{"planCheck":true}` and check the run log for `failed 0` and no `plan_check_dispute_list_cut`. |
-| Production launch and live Stripe | PR #214–#221 merged (`708b5f9`) and deployed to `PapaProdStack` + production static sites on 14-12-2026 (`PAID_PLANS_OPEN = true`, `signUpOpen = true`, migration `0045`, 0 alarms). | Han's 5-minute Mac Safari check. |
+| Production launch and live Stripe | Public sign-up and paid plans are live. The 15-12-2026 production checks passed on `eff1784`. | Han's 5-minute Mac Safari check. |
 | Proof inside remaining AI apps | Claude web/desktop proven by Han (11-12-2026). Devin proven live on `a11-dev` and production MCP (14-12-2026). | After launch: test the launch name, ChatGPT and Grok (web and desktop), Claude Code cloud and Codex. Grok's client identity is unclear. Record works, needs a change or cannot connect for each. |
 
 ## Next, in this order
@@ -58,9 +60,19 @@ Last update: 15-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 - **Deletion race.** A Checkout paid as deletion starts can arrive too late to cancel. Restore keeps it. Permanent removal ends it when Stripe answers.
 - **Operations.** Interrupted runs can strand workspaces when Cognito users disappear. At least two were reported on 10-12-2026. RLS needs the id or membership. There is no database-owner listing and removal script. (Aurora backup restore and real fault alarm both proved on 14-12-2026.)
 
+## Production verification
+
+On 15-12-2026, production checks confirmed the release of PRs #223 to #228 at `eff1784`.
+
+- **Hourly plan check.** A cold API Lambda invocation with `{"planCheck":true}` returned status 200 in 1613.56 ms and logged `plan_check checked 0 changed 0 gone 0 failed 0 left 0`.
+- **Production database.** `node scripts/prod-db-init.mjs --apply` applied `0046_billing_cancel_at.sql` without a `42501` role error. Production is current through migration 0046 (46 schema steps including the base schema). The Data API verified `papa_app` with `rolsuper=false`, `rolbypassrls=false` and 0 role memberships.
+- **Production headers.** `heypapa.pro` (200), `app.heypapa.pro` (200), `api.heypapa.pro/health` (200) and `api.heypapa.pro/mcp` (405) all returned `Strict-Transport-Security: max-age=31536000`, `X-Frame-Options: SAMEORIGIN` and `X-Content-Type-Options: nosniff`. The pricing page had 0 matches for `In alpha,`.
+
 ## Done and live on a11-dev
 
-- **Priority 3, reliability and operational security.** PR #227 (`2172b49`), deployed and verified on `a11-dev` on 15-12-2026. All 65/65 checks passed without images, including Cognito sign-in and the billing dispute. AgentMail delivered 15 real emails with 0 database fallbacks. Live API responses included `Strict-Transport-Security: max-age=31536000`, `X-Frame-Options: SAMEORIGIN` and `X-Content-Type-Options: nosniff`. The migration script checks an existing `papa_app` login without altering it. Production verification still needs owner approval.
+- **Pre-deploy checks, 15-12-2026.** Before PRs #223 to #228 went live on production, `eff1784` passed 65/65 checks without images, then 75/76 with `PAPA_E2E_IMAGES=yes`. The only failure was a `page.waitForURL` timeout when joining by invitation. That step passed in the preceding run on the same commit. All 11/11 image, QA, export, MCP and refine steps passed. AgentMail delivered 15/15 real emails with 0 database fallbacks.
+- **Hourly plan check, PR #228 (`eff1784`).** A cold API Lambda invocation with `{"planCheck":true}` logged `failed 0` in 2.8 seconds on `a11-dev`.
+- **Priority 3, reliability and operational security.** PR #227 (`2172b49`), verified on `a11-dev` on 15-12-2026. All 65/65 checks passed without images, including Cognito sign-in and the billing dispute. AgentMail delivered 15 real emails with 0 database fallbacks. The API returned all three security headers.
 - **Priority 1B, Stripe sandbox and hosted Portal.** PR #225 (`5fc5935`) and PR #226 (`fd58145`), live-verified on `a11-dev` on 15-12-2026. All 8/8 billing stages passed without images using the corrected runner (`d857b39`). The run covered sandbox parity, Checkout, card replacement, stale confirmation, paid upgrade, cancellation and renewal, declines, insufficient funds and 3D Secure. All three Papa. emails arrived in AgentMail.
 - **Priority 1A, Design 1 upgrade confirmation.** PR #223 (`5627b0c`), live-verified on `a11-dev` on 15-12-2026. The billing suite checked the refreshed quote after card replacement, stale card refusal, the paid Agency invoice and brand limit, and the plan change email.
 - **Priority 2, billing copy and hourly dispute checks.** PR #224 (`63b3864`), live-verified on `a11-dev` on 15-12-2026. The Portal run confirmed the exact cancellation date in Settings and AgentMail, then renewal. The hourly check reconciles missed dispute events using the existing plan alarm.
@@ -163,7 +175,7 @@ Each link below starts with `org_id` on both sides after 0042. The parent column
 ### Sign-up, roles and recovery
 
 - Recovery isolation (9c, PR #208). API Gateway sends only POST requests to `/v1/mfa/recover`, `/v1/mfa/undo` and `/v1/orgs/{orgId}/members/{userSub}/reset-mfa` directly to `MfaRecoveryFunction`. It uses the existing database and mail sender. Owner resets check the plan in Aurora. The main API still issues codes and undo links. It loses `AdminSetUserMFAPreference` and `AdminResetUserPassword` and cannot invoke the recovery Lambda.
-- Production sign-up is closed even for invitees (`AllowAdminCreateUserOnly`, template proof only). Use `aws cognito-idp admin-create-user` there with approval. Dev is open. `UnconfirmedAccountsSchedule` deletes only `UNCONFIRMED` users aged seven days or more. Recheck before deletion, keep undated rows, continue on failure, alarm and retry daily after an 18s budget. Logs count only the last page for work left. `{"removeUnconfirmed":true,"only":"<address>"}` skips age only.
+- Sign-up is open on production and dev. `UnconfirmedAccountsSchedule` deletes only `UNCONFIRMED` users aged seven days or more. Recheck before deletion, keep undated rows, continue on failure, alarm and retry daily after an 18s budget. Logs count only the last page for work left. `{"removeUnconfirmed":true,"only":"<address>"}` skips age only.
 - WAF (`SignUpFirewall` in `infra/lib/papa-stack.ts`) limits sign-up. `SignUpCaptcha` covers `/signup` for five minutes per solution. Ask for HTML like a browser (405 with `x-amzn-waf-action: captcha`, otherwise 204). Direct Cognito SignUp also faces the challenge in production. Dev allows direct test sign-up. Human completion and the production rule still need proof.
 - `SignUpRate` counts both paths per IP. Over 20 in five minutes can block tests with 403. Wait five minutes. Sign-in, password reset and AI login stay outside. Add rules only if attacked. Per stage from first deploy, US$5/month plus US$1 per rule (US$7 today), US$0.60 per million requests and US$0.40 per 1,000 puzzles.
 - People are managed in the browser. Always keep one Owner. Invite links work once for one confirmed address within seven days. Show once to copy and email via SES. Limit 20 per workspace per 24h. Suppress bounces and complaints. Alarm at 5% and 0.25% respectively.
@@ -218,7 +230,7 @@ Each link below starts with `org_id` on both sides after 0042. The parent column
 
 ### Plans, prices and Checkout
 
-- Use only the Papa. account in "a11 Studio & han". Stripe sells through managed payments. Sandbox on dev, live only in production. `BILLING_CHECKOUT` and `BILLING_LOCK` are on in dev (sandbox) and in prod (live, owner-approved 14-12-2026 for launch-day real-card test while `signUpOpen` and `PAID_PLANS_OPEN` stay false). Purchases off means 503 on purchase and change routes, no billing lock and no Stripe action on deletion.
+- Use only the Papa. account in "a11 Studio & han". Stripe sells through managed payments. `BILLING_CHECKOUT` and `BILLING_LOCK` are on in dev (sandbox) and production (live). Han approved the real-card test on 14-12-2026 before public sign-up and paid plans opened. Purchases off means 503 on purchase and change routes, no billing lock and no Stripe action on deletion.
 - Dev reads `STRIPE_PAPA_SANDBOX_SECRET_KEY` and `STRIPE_PAPA_SANDBOX_WEBHOOK_SECRET` by name at runtime (Secrets Manager, about US$0.40 each/month, approved 09-12-2026). Production reads `STRIPE_PAPA_LIVE_SECRET_KEY` and `STRIPE_PAPA_LIVE_WEBHOOK_SECRET` by name at runtime (approved 14-12-2026). Neither stage can read the other's secrets. Never put keys in chat, files or PRs.
 - `node scripts/stripe-catalogue.mjs` uses `STRIPE_SECRET_KEY`. Dry run first. `--apply` fills gaps and corrects names or SaaS tax codes. Never delete or archive. A wrong price, currency or interval stops changes. The hand-made Solo was archived separately. `--live` requires a restricted `rk_live_...` key and refuses full `sk_live_...` keys (live catalogue applied 14-12-2026 with owner approval).
 - Monthly USD plus tax, unlimited seats. Solo $49 for one active brand, Team $129 for three, Agency $299 for ten, extra brand $25. Agency Scale by contact. Use lookup keys `papa_solo_monthly_usd`, `papa_team_monthly_usd`, `papa_agency_monthly_usd` and `papa_extra_brand_monthly_usd` across accounts.
