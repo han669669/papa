@@ -1129,6 +1129,7 @@ function buildApi(config: ApiConfig) {
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     const creative = await store!.recordQaResult(member.orgId, user.sub, creativeId, parsed.data);
     if (!creative) return c.json({ error: "not_found" }, 404);
+    if (creative === "stale") return c.json({ error: "stale_image", message: "Review the current image once it is ready." }, 409);
     return c.json({ creative });
   });
 

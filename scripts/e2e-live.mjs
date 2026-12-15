@@ -2429,14 +2429,17 @@ try {
     });
 
     await afterDraft("make: a draft that fails checks cannot become a final", async () => {
-      const qa = await post(`/creatives/${draft.id}/qa`, { defects: [{ code: "E2E_BLOCK", severity: "critical", message: "Made-up blocking defect." }] });
+      const qa = await post(`/creatives/${draft.id}/qa`, {
+        reviewedMediaKey: draft.mediaKey,
+        defects: [{ code: "E2E_BLOCK", severity: "critical", message: "Made-up blocking defect." }],
+      });
       expect(qa.status === 200 && qa.json.creative.qaStatus === "fail", `qa -> ${qa.status}`);
       const promote = await post(`/creatives/${draft.id}/promote-final`);
       expect(promote.status >= 400, `promote with failed checks -> ${promote.status}`);
     });
 
     await afterDraft("make: checks pass, approve, make the final", async () => {
-      const qa = await post(`/creatives/${draft.id}/qa`, { defects: [], apcaLc: 75 });
+      const qa = await post(`/creatives/${draft.id}/qa`, { reviewedMediaKey: draft.mediaKey, defects: [], apcaLc: 75 });
       expect(qa.json.creative?.qaStatus === "pass", `qa -> ${qa.status}`);
       const early = await post(`/creatives/${draft.id}/promote-final`);
       const seen = await get(`/creatives/${draft.id}/media`);

@@ -410,6 +410,7 @@ export function isRenderDefect(defect: QaDefect): boolean {
 }
 
 export const RecordQaResultInputSchema = z.object({
+  reviewedMediaKey: z.string().min(1).max(200),
   defects: z.array(QaDefectSchema.refine((d) => !isRenderDefect(d), "Papa records this code automatically.")).default([]),
   apcaLc: z.number().min(0).max(120).optional(),
 });

@@ -8,6 +8,7 @@ import { canPromoteToFinal, OUTPUT_TARGETS, type QaDefect } from "@papa/domain";
 import { createCognitoMfaChecker, hashDeviceToken, hashInboxCode, hashRecoveryCode, newUndoToken, readUndoToken } from "./auth/mfa.js";
 import { createApp, type VerifiedToken } from "./app.js";
 import { withTenantTx, type PapaDb } from "./db/rls.js";
+import { withStore } from "./db/test-store.js";
 import { handleMcpMessage } from "./mcp/server.js";
 import { processRenderMessage } from "./render-worker.js";
 import { FalContentRefusedError, FalKeyRefusedError } from "./providers/fal.js";
@@ -21,6 +22,28 @@ import { isRemovalEvent, removeExpiredDeletedItems, removeExpiredOrgs } from "./
 import { INVITES_PER_DAY, MemoryPapaStore, PgPapaStore, withMcpActor, ORG_KEEP_DAYS, withoutEarlierFinals, type CampaignRecord, type ChangeRequestRecord, type CreatedBatch, type CreativeRecord, type MembershipRecord, type RenderJobRecord } from "./store/repository.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+it("keeps PostgreSQL image checks across reviews and rejects QA for a replaced image", () =>
+  withStore(async (store) => {
+    const { id: orgId } = await store.createOrg("owner", "owner@example.test", { name: "Studio", slug: "studio" });
+    const { id: brandId } = await store.createBrand(orgId, "owner", { name: "Tea", slug: "tea" });
+    const product = await store.createProduct(orgId, "owner", { brandId, name: "Tea", slug: "tea", summary: "Tea" });
+    const { draft } = await store.createBatch(orgId, "owner", {
+      brandId, productId: product!.id, treatment: "wild", title: "Tea", prompt: "A carton", verifiedFactIds: [],
+    }) as CreatedBatch;
+    const render = async (key: string, defects: QaDefect[]) => {
+      const job = await store.queueRenderJob(orgId, "owner", draft.id) as RenderJobRecord;
+      expect(await store.claimRenderJob(orgId, job.id)).toBe(true);
+      await store.completeRenderJob(orgId, job.id, draft.id, key, defects, defects.length ? "fail" : "pass");
+    };
+    const review = (reviewedMediaKey: string) => store.recordQaResult(orgId, "owner", draft.id, { reviewedMediaKey, defects: [] });
+    const mismatch: QaDefect = { code: "LABEL_TEXT_MISMATCH", severity: "critical", message: "Wrong words." };
+    await render("first.png", [mismatch]);
+    expect(await review("first.png")).toMatchObject({ qaStatus: "fail", qaDefects: [mismatch] });
+    await render("second.png", []);
+    expect(await review("first.png")).toBe("stale");
+    expect(await review("second.png")).toMatchObject({ qaStatus: "pass", qaDefects: [] });
+  }), 20000);
 
 /** Reads a tools/call answer: the data of a good call, or the refusal a tool gave as an `isError` result. */
 function mcpAnswer<T>(body: unknown): { error?: { code: string; message: string }; rpcError?: { code: number; message: string }; data?: T } {
@@ -523,17 +546,26 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     });
     expect(approveRes.status).toBe(200);
 
+    const reviewedMediaKey = "media/launch-hero.png";
+    for (const [key, status] of [[undefined, 400], ["media/old.png", 409]] as const) {
+      const unseen = await app.request(`https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/qa`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
+        body: JSON.stringify({ reviewedMediaKey: key, defects: [], apcaLc: 75 }),
+      });
+      expect(unseen.status).toBe(status);
+    }
     const automaticCode = await app.request(`https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/qa`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
-      body: JSON.stringify({ defects: [{ code: "LABEL_TEXT_MISMATCH", severity: "warning", message: "Review again." }], apcaLc: 75 }),
+      body: JSON.stringify({ reviewedMediaKey, defects: [{ code: "LABEL_TEXT_MISMATCH", severity: "warning", message: "Review again." }], apcaLc: 75 }),
     });
     expect(automaticCode.status).toBe(400);
 
     const lowContrastQa = await app.request(`https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/qa`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
-      body: JSON.stringify({ defects: [], apcaLc: 28.5 }),
+      body: JSON.stringify({ reviewedMediaKey, defects: [], apcaLc: 28.5 }),
     });
     expect(lowContrastQa.status).toBe(200);
     const lowQaBody = (await lowContrastQa.json()) as { creative: { qaStatus: string } };
@@ -549,7 +581,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const passQa = await app.request(`https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/qa`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
-      body: JSON.stringify({ defects: [], apcaLc: 72.4 }),
+      body: JSON.stringify({ reviewedMediaKey, defects: [], apcaLc: 72.4 }),
     });
     expect(passQa.status).toBe(200);
 
@@ -574,7 +606,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const noApcaQa = await app.request(`https://api.example.test/v1/orgs/${org.id}/creatives/${draft.id}/qa`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: "Bearer owner-web" },
-      body: JSON.stringify({ defects: [] }),
+      body: JSON.stringify({ reviewedMediaKey, defects: [] }),
     });
     expect(noApcaQa.status).toBe(200);
     const noApcaBody = (await noApcaQa.json()) as { creative: { qaStatus: string } };
@@ -1649,8 +1681,12 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const postCreatives = await store.listCreatives(orgA.id, createdBatch.batch.id);
     expect(postCreatives[0]?.qaStatus).toBe("fail");
     expect(postCreatives[0]?.qaDefects.map((d) => d.code)).toContain("PRODUCT_LOCK_MISMATCH");
-    const reviewDraft = (defects: QaDefect[]) =>
-      store.recordQaResult(orgA.id, "user-a", createdBatch.draft.id, { defects, apcaLc: 75 });
+    const reviewDraft = async (defects: QaDefect[]) => {
+      const reviewedMediaKey = (await store.listCreatives(orgA.id, createdBatch.batch.id))[0]!.mediaKey!;
+      const result = await store.recordQaResult(orgA.id, "user-a", createdBatch.draft.id, { reviewedMediaKey, defects, apcaLc: 75 });
+      if (!result || result === "stale") throw new Error("Expected a review on the current image");
+      return result;
+    };
     const reviewedShape = await reviewDraft([]);
     expect(reviewedShape?.qaStatus).toBe("fail");
     expect(reviewedShape?.qaDefects.map((d) => d.code)).toContain("PRODUCT_LOCK_MISMATCH");
@@ -2713,10 +2749,17 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const viaMcp = (await tool("creative_refine", { ...mcpArgs, rulesVersion })).data!.creative;
     expect(viaMcp).toMatchObject({ refinementRound: 1, refinedScene: mcpArgs.scene, refinedHeadline: null });
     expect((await tool("creative_refine", { ...mcpArgs, rulesVersion })).error?.message).toMatch(/being made/);
+    const review = (reviewedMediaKey: string) => tool("creative_record_qa", {
+      creativeId: second2.draft.id, rulesVersion, reviewedMediaKey, apcaLc: 75, defects: [],
+    });
+    expect((await review(viaMcp.previousMediaKey!)).error?.code).toBe("refused");
     await renderNext();
     expect((await tool("creative_refine", { ...mcpArgs, rulesVersion })).error?.message).toMatch(/had its round/);
     const forAgent = (await tool("creative_media_url", { creativeId: second2.draft.id, version: "previous" })).data!;
     expect(forAgent.mediaKey).toBe(viaMcp.previousMediaKey);
+    expect((await review(forAgent.mediaKey)).error?.code).toBe("refused");
+    const currentImage = (await tool("creative_media_url", { creativeId: second2.draft.id })).data!;
+    expect((await review(currentImage.mediaKey)).data?.creative.mediaKey).toBe(currentImage.mediaKey);
     // An AI app fetches a step later, so its link lasts 300 seconds.
     expect([forAgent.expiresInSeconds, linkLives.at(-1)]).toEqual([300, 300]);
     expect((await tool("creative_media_url", { creativeId: second2.draft.id, version: "first" })).error?.code).toBe("invalid_arguments");
