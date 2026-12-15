@@ -45,9 +45,12 @@ async function appears(locator, timeout = 1500) {
 }
 
 // Checkout uses native inputs. Portal can also render each Stripe Element in its own frame.
+function stripeFrames(page) {
+  return page.frames().filter((frame) => /^https:\/\/([a-z0-9-]+\.)*stripe\.com\//.test(frame.url()));
+}
+
 async function visibleField(page, selector) {
-  for (const frame of page.frames()) {
-    if (!/^https:\/\/([a-z0-9-]+\.)*stripe\.com\//.test(frame.url())) continue;
+  for (const frame of stripeFrames(page)) {
     const input = frame.locator(selector).filter({ visible: true }).first();
     if (await input.isVisible()) return input;
   }
@@ -69,6 +72,27 @@ async function requiredField(page, selector, timeout = 5000) {
   return input;
 }
 
+async function selectCard(page, remaining) {
+  for (const frame of stripeFrames(page)) {
+    for (const control of await frame.locator(cardControlSelector).all()) {
+      // CSS visibility includes Stripe's zero-size button whose ::after covers the header.
+      const { available, radio, selected } = await control.evaluate((el) => ({
+        available: el.checkVisibility({ visibilityProperty: true }) && !el.matches(':disabled, [aria-disabled="true"]'),
+        radio: el.matches('input[type="radio"]'),
+        selected: el.matches(':checked, [aria-checked="true"], [aria-expanded="true"], [aria-pressed="true"]') ||
+          !!el.querySelector('input:checked, [aria-checked="true"]'),
+      }), undefined, { timeout: remaining() });
+      if (!available) continue;
+      if (selected) return false;
+      if (!(await control.isVisible())) await control.evaluate((el) => el.click(), undefined, { timeout: remaining() });
+      else if (radio) await control.check({ timeout: remaining() });
+      else await control.click({ timeout: remaining() });
+      return true;
+    }
+  }
+  return false;
+}
+
 async function cardNumber(page) {
   // On a cold load the accordion itself can appear well before the input, or after ten seconds.
   const deadline = Date.now() + 35_000;
@@ -77,19 +101,7 @@ async function cardNumber(page) {
   while (Date.now() < deadline) {
     const input = await visibleField(page, numberInput);
     if (input) return input;
-    const control = !clicked && await visibleField(page, cardControlSelector);
-    if (control) {
-      const { radio, selected } = await control.evaluate((el) => ({
-        radio: el.matches('input[type="radio"]'),
-        selected: el.matches(':checked, [aria-checked="true"], [aria-expanded="true"], [aria-pressed="true"]') ||
-          !!el.querySelector('input:checked, [aria-checked="true"]'),
-      }), undefined, { timeout: remaining() });
-      if (!selected) {
-        if (radio) await control.check({ timeout: remaining() });
-        else await control.click({ timeout: remaining() });
-        clicked = true;
-      }
-    }
+    if (!clicked) clicked = await selectCard(page, remaining);
     await delay(Math.min(200, remaining()));
   }
   throw new Error("Stripe field missing");
