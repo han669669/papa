@@ -133,8 +133,13 @@ async function fillCard(page, number, email) {
   }
   const state = await optional('select#billingAdministrativeArea, select[autocomplete="address-level1"]');
   if (state) await state.selectOption("CA");
-  const terms = await optional('input[type="checkbox"][required]');
+  // Keep the disposable Owner out of Link, even when its checkbox is marked required.
+  const link = await optional("input#enableStripePass");
+  if (link && await link.isChecked()) await link.uncheck();
+  const terms = await optional('input[type="checkbox"][required]:not(#enableStripePass)');
   if (terms) await terms.check();
+  const phone = await optional('#phoneNumber, input[name="phoneNumber"], input[autocomplete="tel"]');
+  if (phone && await phone.isEditable()) await phone.fill("4155550100"); // Reserved fictional NANP number.
 }
 
 export async function checkout(page, org, web, email, readCode, verifySession) {

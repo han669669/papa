@@ -6,7 +6,7 @@ const web = "https://workspace.test";
 const hosted = "https://checkout.stripe.com/cs_test_fixture";
 const returned = web + "/billing/return?workspace=fixture";
 
-function paymentForm(mode) {
+function paymentForm(mode, phone) {
   const cardControl = mode === "overlay" ? `
     <style>
       .header { position: relative; padding: 12px; }
@@ -28,11 +28,19 @@ function paymentForm(mode) {
   return `
     ${cardControl}
     <div id="fields"></div>
+    <input id="enableStripePass" type="checkbox" checked required>
+    <input id="phoneNumber" type="tel" ${phone === "readonly" ? "readonly" : ""}>
+    <input id="terms" type="checkbox" required>
     <button onclick="finish('name')">Subscribe</button>
     <button type="submit" data-testid="hosted-payment-submit-button" ${mode === "expanded" ? "hidden" : ""}
       onclick="finish('test-id')">Subscribe<span>Processing</span></button>
     <script>
       const card = document.querySelector("#card");
+      const link = document.querySelector("#enableStripePass");
+      const phone = document.querySelector("#phoneNumber");
+      link.onchange = () => {
+        if (${phone === "link"}) phone.hidden = !link.checked;
+      };
       let clicks = 0;
       function mount() {
         // Keep the button visible and unchanged while the Payment Element loads.
@@ -49,16 +57,22 @@ function paymentForm(mode) {
         if (card.getAttribute("aria-expanded") === "true") mount();
       }, ${mode === "cold" ? 11_000 : 0});
       function finish(button) {
-        location.href = "${returned}&button=" + button + "&clicks=" + clicks;
+        const result = new URL("${returned}");
+        result.searchParams.set("button", button);
+        result.searchParams.set("clicks", clicks);
+        result.searchParams.set("link", link.checked);
+        result.searchParams.set("terms", document.querySelector("#terms").checked);
+        result.searchParams.set("phone", phone.value === "4155550100" ? "fictional" : phone.value ? "other" : "empty");
+        location.href = result.href;
       }
     </script>`;
 }
 
 it.each([
-  { scenario: "activates a zero-size button whose overlay covers Card", mode: "overlay", button: "test-id", clicks: 1 },
-  { scenario: "selects a late accordion once and prefers the hosted submit button", mode: "cold", button: "test-id", clicks: 1 },
-  { scenario: "leaves Card expanded and falls back to the visible Subscribe button", mode: "expanded", button: "name", clicks: 0 },
-])("Checkout $scenario", async ({ mode, button, clicks }) => {
+  { scenario: "activates the zero-size Card button and fills the remaining phone field", mode: "overlay", phone: "checkout", button: "test-id", clicks: 1 },
+  { scenario: "selects a late accordion once and dismisses the Link phone field", mode: "cold", phone: "link", button: "test-id", clicks: 1 },
+  { scenario: "leaves Card expanded and skips a read-only phone field", mode: "expanded", phone: "readonly", button: "name", clicks: 0 },
+])("Checkout $scenario", async ({ mode, phone, button, clicks }) => {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
@@ -68,7 +82,7 @@ it.each([
       const html = (body) => route.fulfill({ contentType: "text/html", body });
       if (url === web + "/") return html(`
         <button>Start Team</button><input id="email-code"><a href="${hosted}">Continue</a>`);
-      if (url === hosted) return html(paymentForm(mode));
+      if (url === hosted) return html(paymentForm(mode, phone));
       if (url === "https://js.stripe.com/fields") return html(`
         <input id="cardNumber"><input id="cardExpiry"><input id="cardCvc">`);
       if (url.startsWith(returned)) return html(`
@@ -93,6 +107,9 @@ it.each([
     const params = new URL(page.url()).searchParams;
     expect(params.get("button")).toBe(button);
     expect(params.get("clicks")).toBe(String(clicks));
+    expect(params.get("link")).toBe("false");
+    expect(params.get("terms")).toBe("true");
+    expect(params.get("phone")).toBe(phone === "checkout" ? "fictional" : "empty");
   } finally {
     await browser.close();
   }
