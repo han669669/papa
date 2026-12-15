@@ -12,7 +12,7 @@ Last update: 16-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 ## The road to production, and after
 
-**Today.** On 15-12-2026, with Han's approval, PRs #223 to #228 (`eff1784`) went live on production. `PapaProdStack` deployed in 37.33 seconds. The static deploy published `heypapa.pro` and `app.heypapa.pro` and issued CloudFront invalidations. Production checks confirmed the migration, API headers and hourly plan check. See **Done and live on a11-dev** for the results.
+**Today.** On 15-12-2026, with Han's approval, PRs #223 to #228 (`eff1784`) went live on production. `PapaProdStack` deployed in 37.33 seconds. The static deploy published `heypapa.pro` and `app.heypapa.pro` and issued CloudFront invalidations. See **Production verification** for the migration, API headers and hourly plan check.
 
 Public sign-up and paid plans opened on 14-12-2026 (PR #221, `708b5f9`). `PAID_PLANS_OPEN` and `signUpOpen` are true. Pricing sends users to `/sign-in`. The marketing site, workspace app, short MCP connector and custom Cognito sign-in use Papa.'s domain. Production has Cognito WAF, a seven-day media lifecycle and Aurora search at no extra cost. The production MCP check returned `workspace_ping` with `ok: true`.
 
@@ -60,12 +60,18 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 - **Deletion race.** A Checkout paid as deletion starts can arrive too late to cancel. Restore keeps it. Permanent removal ends it when Stripe answers.
 - **Operations.** Interrupted runs can strand workspaces when Cognito users disappear. At least two were reported on 10-12-2026. RLS needs the id or membership. There is no database-owner listing and removal script. (Aurora backup restore and real fault alarm both proved on 14-12-2026.)
 
-## Done and live on a11-dev
+## Production verification
 
-- **Production release, 15-12-2026.** PRs #223 to #228 shipped together at `eff1784`. Before deployment, `a11-dev` passed 65/65 checks without images and 75/76 with `PAPA_E2E_IMAGES=yes`. All 11/11 image, QA, export, MCP and refine steps passed. AgentMail delivered 15/15 real emails with 0 database fallbacks.
-- **Hourly plan check, PR #228 (`eff1784`).** Cold API Lambda invocations with `{"planCheck":true}` logged `failed 0` on both `a11-dev` (2.8 seconds) and production (1613.56 ms). Production returned status 200 and logged `plan_check checked 0 changed 0 gone 0 failed 0 left 0`.
+On 15-12-2026, production checks confirmed the release of PRs #223 to #228 at `eff1784`.
+
+- **Hourly plan check.** A cold API Lambda invocation with `{"planCheck":true}` returned status 200 in 1613.56 ms and logged `plan_check checked 0 changed 0 gone 0 failed 0 left 0`.
 - **Production database.** `node scripts/prod-db-init.mjs --apply` applied `0046_billing_cancel_at.sql` without a `42501` role error. Production is current through migration 0046 (46 schema steps including the base schema). The Data API verified `papa_app` with `rolsuper=false`, `rolbypassrls=false` and 0 role memberships.
 - **Production headers.** `heypapa.pro` (200), `app.heypapa.pro` (200), `api.heypapa.pro/health` (200) and `api.heypapa.pro/mcp` (405) all returned `Strict-Transport-Security: max-age=31536000`, `X-Frame-Options: SAMEORIGIN` and `X-Content-Type-Options: nosniff`. The pricing page had 0 matches for `In alpha,`.
+
+## Done and live on a11-dev
+
+- **Pre-deploy checks, 15-12-2026.** Before PRs #223 to #228 went live on production, `eff1784` passed 65/65 checks without images, then 75/76 with `PAPA_E2E_IMAGES=yes`. The only failure was a `page.waitForURL` timeout when joining by invitation. That step passed in the preceding run on the same commit. All 11/11 image, QA, export, MCP and refine steps passed. AgentMail delivered 15/15 real emails with 0 database fallbacks.
+- **Hourly plan check, PR #228 (`eff1784`).** A cold API Lambda invocation with `{"planCheck":true}` logged `failed 0` in 2.8 seconds on `a11-dev`.
 - **Priority 3, reliability and operational security.** PR #227 (`2172b49`), verified on `a11-dev` on 15-12-2026. All 65/65 checks passed without images, including Cognito sign-in and the billing dispute. AgentMail delivered 15 real emails with 0 database fallbacks. The API returned all three security headers.
 - **Priority 1B, Stripe sandbox and hosted Portal.** PR #225 (`5fc5935`) and PR #226 (`fd58145`), live-verified on `a11-dev` on 15-12-2026. All 8/8 billing stages passed without images using the corrected runner (`d857b39`). The run covered sandbox parity, Checkout, card replacement, stale confirmation, paid upgrade, cancellation and renewal, declines, insufficient funds and 3D Secure. All three Papa. emails arrived in AgentMail.
 - **Priority 1A, Design 1 upgrade confirmation.** PR #223 (`5627b0c`), live-verified on `a11-dev` on 15-12-2026. The billing suite checked the refreshed quote after card replacement, stale card refusal, the paid Agency invoice and brand limit, and the plan change email.
