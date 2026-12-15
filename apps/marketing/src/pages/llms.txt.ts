@@ -41,11 +41,12 @@ Quick start:
 
 What Papa. does:
 
-- One workflow, from brand to final file: build brand context, develop creative directions, check each one, review and approve, download the finals.
+- Your real product, your own words. AI builds the scene. Set up the product, make drafts, check the details, choose the ad and download the final.
+- The Cat & Fiddle example uses a written brief and finished sample ads of a ten-flavour cheesecake. It illustrates the steps. The original photo and intermediate render are not shown.
 - Brand context is built once and used again: the product, one clear product photo, any logo and the facts you can prove. Each brand is kept apart from the others.
 - Two kinds of ad. Image only: your product in a scene, with a logo if you have one and no headline. Image with headline: the same, with your words on top; Papa. never changes them.
 - A brief makes 2, 6 or 10 drafts, each at full size, 1817 x 2272, ready for Meta. The draft you approve is the final file. There is no second render.
-- Papa. checks the product's shape, logo placement and how easy the words are to read. A draft that fails a check cannot become a final, and a client cannot approve it.
+- Papa. checks product shape where measurable, logo placement and headline contrast. Critical defects block approval and final files. Check the packaging against the original photo by eye.
 - Client review is one link. The client approves or asks for changes. No account needed.
 
 A person reviews, always:
@@ -56,8 +57,10 @@ A person reviews, always:
 
 From your AI, over MCP:
 
-- Connect Claude, ChatGPT, Grok Bot or Devin with a standard OAuth sign-in. The workspace owner approves each connection and can cut it off in one click. Every action an AI takes is logged.
-- Your AI can set up brands and products, add the facts you can prove, save a product photo, logo choice and words to leave out, run web research, write briefs, make drafts, record checks, save your approvals, download all approved finals at once, make and revoke client review links, and search the workspace.
+- Claude web and desktop and Devin are verified. Claude Code was tested in a development workspace. Claude Code cloud, Codex, ChatGPT and Grok Bot are not verified yet.
+- Add https://api.heypapa.pro/mcp in an accepted remote HTTP MCP app. Sign in with OAuth. The workspace Owner or Admin approves Read only or Full access. Ask the app to run workspace_ping and check for ok: true.
+- Read only lets the app look up work. Activity records changes. Disconnect in Settings under Connected AI.
+- With Full access your AI can set up brands and products, add the facts you can prove, save a product photo, logo choice and words to leave out, run web research, write briefs, make drafts, record checks, save your approvals, download all approved finals at once, make and revoke client review links, and search the workspace.
 - Provider keys, people, and plan and billing stay in the app. No AI can see a key, and an AI never sees another workspace.
 
 Who Papa. is for:

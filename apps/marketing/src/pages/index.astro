@@ -21,8 +21,6 @@ const fan = [
 
 const agents = [
   { name: "Claude", logo: "claude.svg" },
-  { name: "ChatGPT", logo: "openai.svg" },
-  { name: "Grok Bot", logo: "grok-bot.svg" },
   { name: "Devin", logo: "devin.svg" },
 ];
 
@@ -101,7 +99,7 @@ const brandCount = new Set(samples.map((s) => s.brand)).size;
         Make more <span class="whitespace-nowrap">on-brand</span> ads for every brand you manage.
       </h1>
       <p class="mx-auto mt-5 max-w-[34rem] text-[17px] leading-snug text-[#FBFAF7]/60">
-        Your brand. Your creative judgement. Production-ready ads.
+        Static 4:5 ads for food, drink, beauty and wellness brands.
       </p>
       <div class="mt-8 flex flex-wrap items-center justify-center gap-2">
         <a href="/pricing" class="when-signed-out btn btn-aqua"><span class="centred-label">Get started</span></a>
@@ -141,14 +139,14 @@ const brandCount = new Set(samples.map((s) => s.brand)).size;
             </article>
           ))}
         </div>
-        <p class="mt-4 max-w-[44rem] text-[13px] leading-snug text-[#6B6D66]">Brands shown only as examples of each product type. They are not Papa. customers and do not endorse Papa. Logos belong to their owners. Want yours removed? Email <a class="underline" href="mailto:han@heypapa.pro">han@heypapa.pro</a>.</p>
+        <p class="mt-4 max-w-[44rem] text-[13px] leading-snug text-[#6B6D66]">Brands shown only as examples of each product type. They are not Papa. customers and do not endorse Papa. Logos belong to their owners. Want yours removed? Email <a class="underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center" href="mailto:han@heypapa.pro">han@heypapa.pro</a>.</p>
       </section>
 
       <section class="pb-24 sm:pb-32">
         <div class="flex flex-col gap-5">
           <h2 class="display max-w-[14em]">{samples.length} sample ads. {brandCount} real brands.</h2>
           <div class="max-w-[22rem]">
-            <p class="lede">Snacks, cakes, drinks, skincare, and supplements, made with the same steps.</p>
+            <p class="lede">Snacks, cakes, drinks, skincare and supplements by a11 Studio.</p>
             <a href="/examples" class="btn btn-ink mt-4"><span class="centred-label">See all examples</span></a>
           </div>
         </div>
@@ -159,14 +157,14 @@ const brandCount = new Set(samples.map((s) => s.brand)).size;
             </div>
           ))}
         </div>
-        <p class="mt-4 text-[13px] text-[#6B6D66]">{sampleNote} Want yours removed? Email <a class="underline" href="mailto:han@heypapa.pro">han@heypapa.pro</a>.</p>
+        <p class="mt-4 text-[13px] text-[#6B6D66]">{sampleNote} Want yours removed? Email <a class="underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center" href="mailto:han@heypapa.pro">han@heypapa.pro</a>.</p>
       </section>
 
       <section class="pb-24 sm:pb-32">
         <div class="flex flex-col gap-5">
-          <h2 class="display max-w-[12em]">A workflow you can depend on. Every brand, every week.</h2>
+          <h2 class="display max-w-[12em]">A workflow you can depend on.</h2>
           <div class="max-w-[22rem]">
-            <p class="lede">Same steps, same standard, every time.</p>
+            <p class="lede">Follow one cheesecake from the brief to the final ad.</p>
             <a href="/product" class="btn btn-ink mt-4"><span class="centred-label">See how it works</span></a>
           </div>
         </div>
@@ -175,18 +173,30 @@ const brandCount = new Set(samples.map((s) => s.brand)).size;
       </section>
 
       <section class="pb-24 sm:pb-32">
-        <h2 class="display max-w-[12em]">Two kinds of ad.</h2>
-        <div class="mt-10 grid gap-2.5 lg:grid-cols-2">
-        <article class="tile p-5">
-          <AdCard image="catfiddle-cat-slice" alt={sample("catfiddle-cat-slice").alt} class="mx-auto max-w-[340px]" />
-          <h3 class="tile-title mt-6">Image only</h3>
-          <p class="tile-sub">Your product in a scene. A logo if you have one. No headline.</p>
-        </article>
-        <article class="tile p-5">
-          <AdCard image="catfiddle-theres-ten" alt={sample("catfiddle-theres-ten").alt} class="mx-auto max-w-[340px]" />
-          <h3 class="tile-title mt-6">Image with headline</h3>
-          <p class="tile-sub">The same, with your words on top. We never change them.</p>
-        </article>
+        <h2 class="display max-w-[15em]">Your real product, your own words. AI builds the scene.</h2>
+        <p class="lede mt-5 max-w-[34rem]">Two finished Cat &amp; Fiddle samples show different ways to sell the same cake. The first card describes the photo to supply.</p>
+        <ol class="mt-10 grid gap-8 md:grid-cols-3 md:gap-5">
+          <li>
+            <h3 class="tile-title">1. Real photo</h3>
+            <div class="mt-4 flex flex-col justify-between gap-8 rounded-[14px] bg-ink p-6 text-paper md:aspect-4/5">
+              <p class="text-sm text-aqua">Sample brief</p>
+              <p class="display-sm">Ten flavours.<br />One cheesecake.<br />A yellow box.</p>
+              <p class="text-sm text-paper/75">Source: Cat &amp; Fiddle sample ads</p>
+            </div>
+            <p class="tile-sub mt-4">Start with a clear photo of the cake and its box. Check the facts before you write.</p>
+          </li>
+          <li>
+            <h3 class="tile-title">2. AI scene</h3>
+            <AdCard image="catfiddle-cat-shadow" alt={sample("catfiddle-cat-shadow").alt} class="mt-4" />
+            <p class="tile-sub mt-4">A cat’s shadow falls across the table. This Image only ad uses a logo and no headline.</p>
+          </li>
+          <li>
+            <h3 class="tile-title">3. Final</h3>
+            <AdCard image="catfiddle-ten-opinions" alt={sample("catfiddle-ten-opinions").alt} class="mt-4" />
+            <p class="tile-sub mt-4">For Image with headline, you approve the exact words first. For both kinds, you choose the draft that becomes the final.</p>
+          </li>
+        </ol>
+        <div class="mt-12 grid gap-2.5 lg:grid-cols-2">
         <a href="/agencies" class="tile group flex min-h-[200px] flex-col justify-between p-5 transition-colors hover:bg-[#E9E6DF]">
           <div>
             <h3 class="tile-title">For agencies</h3>
@@ -206,8 +216,8 @@ const brandCount = new Set(samples.map((s) => s.brand)).size;
 
       <section class="py-16 text-center sm:py-24">
         <h2 class="display mx-auto max-w-[14em]">Agent native. Run Papa. from your AI.</h2>
-        <p class="lede mx-auto mt-5 max-w-[32rem]">Connect Claude, ChatGPT, Grok Bot, or Devin once. Your AI builds the brand, writes the brief, makes drafts, and sends the review link. You approve any headline and subline, then choose which drafts go on.</p>
-        <ul class="mx-auto mt-10 grid max-w-[44rem] grid-cols-2 gap-2.5 sm:grid-cols-4">
+        <p class="lede mx-auto mt-5 max-w-[32rem]">Connect Claude or Devin once. Your AI builds the brand, writes the brief, makes drafts, and sends the review link. You approve any headline and subline, then choose which drafts go on.</p>
+        <ul class="mx-auto mt-10 grid max-w-[22rem] grid-cols-2 gap-2.5">
           {agents.map((agent) => (
             <li class="tile flex flex-col items-center gap-4 px-4 py-8">
               <img src={`/logos/${agent.logo}`} alt="" width="40" height="40" loading="lazy" decoding="async" class="h-10 w-10" />

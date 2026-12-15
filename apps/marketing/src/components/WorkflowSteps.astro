@@ -1,5 +1,4 @@
 ---
-/** The five workflow steps, shown as tiles on the home page and the How it works page. */
 import AdCard from "./AdCard.astro";
 import { sample, type SampleImage } from "../data/samples";
 
@@ -8,67 +7,65 @@ interface Props {
 }
 const { class: cls } = Astro.props;
 
-const tick = `<svg class="h-4 w-4 shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="8" fill="currentColor"/><path d="m4.8 8.2 2.1 2.1 4.3-4.6" stroke="var(--tick, #FBFAF7)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-const draftGrid = ["catfiddle-theres-ten", "catfiddle-ten-opinions", "catfiddle-price", "catfiddle-cat-slice", "catfiddle-cat-shadow", "catfiddle-strawberry"] as const satisfies readonly SampleImage[];
-const reviewSet = [
-  { image: "bskin-light-enough", approved: true },
-  { image: "bskin-glow", approved: true },
-  { image: "bskin-six-weeks", approved: false },
-] as const satisfies readonly { image: SampleImage; approved: boolean }[];
-// Small, quiet marks for the review card: approved, and sent back with a note.
-const tickMini = `<svg class="h-3 w-3 shrink-0" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="m2.5 6.2 2.2 2.2 4.8-5" stroke="#1F7A7E" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-const tickAqua = `<svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="m2.5 7.2 2.8 2.8 6.2-6.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-const noteMini = `<svg class="h-3 w-3 shrink-0" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2 3.2c0-.66.54-1.2 1.2-1.2h5.6c.66 0 1.2.54 1.2 1.2v3.6c0 .66-.54 1.2-1.2 1.2H5.2L3 10V8h0c-.55 0-1-.45-1-1V3.2Z" stroke="#6B6D66" stroke-width="1.2" stroke-linejoin="round"/></svg>`;
+// Use two finished examples of the same cheesecake to illustrate a two-draft choice.
+const chosen = "catfiddle-ten-opinions";
+const directions = ["catfiddle-theres-ten", chosen] as const satisfies readonly SampleImage[];
+const checks = ["Box proportions", "Logo placement", "Headline contrast", "Approved wording"];
 ---
 
-<div class={cls}>
+<div class={cls} data-workflow>
   <div class="grid gap-2.5 lg:grid-cols-3">
     <article class="tile flex flex-col p-6 lg:min-h-[460px]">
-      <h3 class="tile-title">1. Build brand context</h3>
-      <p class="tile-sub">Your product photo, any logo and the facts you can prove.</p>
+      <h3 class="tile-title">1. Set up the product</h3>
+      <p class="tile-sub mt-1">Save a clear product photo, your logo and the facts you can prove.</p>
       <div class="mt-10 rounded-2xl bg-white p-4 lg:mt-auto">
         <div class="flex items-center gap-3.5">
-          <img src="/samples/irvins-once-you-start-480.webp" width="480" height="600" alt="" loading="lazy" decoding="async" class="h-16 w-[52px] rounded-lg object-cover" />
-          <div class="min-w-0">
-            <p class="text-[15px] font-medium leading-tight">Salted Egg Fish Skin</p>
-            <p class="mt-0.5 text-[14px] text-[#6B6D66]">IRVINS</p>
+          <img src="/samples/catfiddle-cat-ears-480.webp" width="480" height="600" alt={sample("catfiddle-cat-ears").alt} loading="lazy" decoding="async" class="w-16 shrink-0 rounded-lg" />
+          <div>
+            <p class="text-[15px] font-medium">Cat &amp; Fiddle</p>
+            <p class="mt-1 text-sm text-mute">Sample brief</p>
           </div>
-          <span class="ml-auto whitespace-nowrap inline-flex h-6 items-center rounded-full bg-[#F1EFEA] px-2.5 text-[12px]"><span class="centred-label">Photo locked</span></span>
         </div>
-        <ul class="mt-4 text-[14px]">
-          {["Product photo", "Logo", "Facts with sources"].map((fact) => (
-            <li class="flex items-center justify-between gap-3 border-t border-[#EFECE5] py-2.5 last:pb-0">
-              <span>{fact}</span>
-              <span class="inline-flex items-center gap-1 text-[13px] text-[#6B6D66]"><Fragment set:html={tick} />Saved</span>
-            </li>
+        <dl class="mt-4 text-sm">
+          {[
+            ["Product", "Cheesecake"],
+            ["Flavours", "Ten in one cake"],
+            ["Packaging", "Yellow box"],
+          ].map(([term, detail]) => (
+            <div data-reveal class="flex justify-between gap-3 border-t border-ink/10 py-2.5 last:pb-0">
+              <dt class="text-mute">{term}</dt>
+              <dd class="text-right">{detail}</dd>
+            </div>
           ))}
-        </ul>
+        </dl>
       </div>
     </article>
 
-    <article class="tile tile-dark flex flex-col p-6 pb-0 lg:min-h-[460px]">
-      <h3 class="tile-title">2. Develop creative directions</h3>
-      <p class="tile-sub">Describe the scene. If you add a headline, approve the words. Get 2, 6 or 10 drafts.</p>
-      <div class="mt-10 grid grid-cols-3 gap-2 text-[7px] lg:mt-auto" style="margin-bottom:-18%">
-        {draftGrid.map((image, i) => (
-          <AdCard image={image} alt={`Draft ${i + 1} of 6. ${sample(image).alt}`} class="!rounded-lg" />
+    <article class="tile tile-dark flex flex-col p-6 lg:min-h-[460px]">
+      <h3 class="tile-title">2. Make the drafts</h3>
+      <p class="tile-sub mt-1">Approve any headline and subline first. Choose 2, 6 or 10 drafts.</p>
+      <div class="mt-10 grid grid-cols-2 items-end gap-2 lg:mt-auto">
+        {directions.map((image, i) => (
+          <div data-reveal>
+            <AdCard image={image} alt={sample(image).alt} class="!rounded-lg" />
+            <p class="mt-2 text-sm text-paper/70">Draft {i + 1}</p>
+          </div>
         ))}
       </div>
     </article>
 
     <article class="tile tile-dark flex flex-col p-6 lg:min-h-[460px]">
-      <h3 class="tile-title">3. Papa. checks each one</h3>
-      <p class="tile-sub">A bent box or hard-to-read text is caught for you.</p>
+      <h3 class="tile-title">3. Check the details</h3>
+      <p class="tile-sub mt-1">Papa. flags problems it can measure. Compare the packaging with your photo by eye.</p>
       <div class="mt-10 lg:mt-auto">
         <div class="flex items-center gap-3.5">
-          <img src="/samples/catfiddle-ten-opinions-480.webp" width="480" height="600" alt="" loading="lazy" decoding="async" class="h-16 w-[52px] rounded-lg object-cover" />
-          <p class="text-[14px] text-[#FBFAF7]/55">Draft 2 of 6<br /><span class="text-[#FBFAF7]">Ready for review</span></p>
+          <AdCard image={chosen} alt={sample(chosen).alt} class="w-[52px] shrink-0 !rounded-lg" />
+          <p class="text-sm">Draft 2 of 2<br /><span class="text-paper/70">What to check</span></p>
         </div>
-        <ul class="mt-4 text-[14px] text-[#85CED1]" style="--tick:#0B0C0B">
-          {["Product matches the photo", "Logo is the real logo", "Headline is easy to read", "Text matches your words"].map((row) => (
-            <li class="flex items-center justify-between gap-3 border-t border-white/10 py-2.5 last:pb-0">
-              <span class="text-[#FBFAF7]/75">{row}</span>
-              <Fragment set:html={tick} />
+        <ul class="mt-4 text-sm">
+          {checks.map((row) => (
+            <li data-reveal class="flex items-center gap-3 border-t border-white/10 py-2.5 last:pb-0">
+              <span class="h-px w-3 bg-aqua"></span>{row}
             </li>
           ))}
         </ul>
@@ -78,59 +75,73 @@ const noteMini = `<svg class="h-3 w-3 shrink-0" viewBox="0 0 12 12" fill="none" 
 
   <div class="mt-2.5 grid gap-2.5 lg:grid-cols-3">
     <article class="tile flex flex-col p-6 lg:min-h-[420px]">
-      <h3 class="tile-title">4. Review and approve</h3>
-      <p class="tile-sub">Choose which drafts go on. Your client approves or asks for changes on one link. No account needed.</p>
-      <div class="mt-10 rounded-2xl bg-white p-4 lg:mt-auto">
-        <p class="text-[14px] text-[#6B6D66]">Client review</p>
-        <div class="mt-3 grid grid-cols-3 gap-2 text-[6px]">
-          {reviewSet.map(({ image, approved }) => (
-            <div class="relative">
-              <AdCard image={image} alt={`Ad ${approved ? "approved" : "sent back with changes"}. ${sample(image).alt}`} class="!rounded-md" />
-              <span class="absolute bottom-1 right-1 grid h-5 w-5 place-items-center rounded-full bg-white/85"><Fragment set:html={approved ? tickMini : noteMini} /></span>
-            </div>
-          ))}
-        </div>
-        <ul class="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-[#6B6D66]">
-          <li class="inline-flex items-center gap-1 whitespace-nowrap"><Fragment set:html={tickMini} />2 approved</li>
-          <li class="inline-flex items-center gap-1 whitespace-nowrap"><Fragment set:html={noteMini} />1 change asked</li>
-        </ul>
+      <h3 class="tile-title">4. Choose the ad</h3>
+      <p class="tile-sub mt-1">You decide which drafts go on. Clients can approve or ask for changes on one link, without an account.</p>
+      <div class="mt-10 grid grid-cols-2 gap-2 rounded-2xl bg-white p-4 lg:mt-auto">
+        {directions.map((image) => (
+          <div>
+            <AdCard image={image} alt={sample(image).alt} class="!rounded-lg" />
+            <p data-reveal class:list={["mt-2 text-[13px] font-medium", image === chosen ? "text-aqua-deep" : "text-mute"]}>
+              {image === chosen ? "Approved" : "Set aside"}
+            </p>
+          </div>
+        ))}
       </div>
     </article>
 
     <article class="tile tile-dark flex flex-col p-6 lg:col-span-2 lg:min-h-[420px]">
-      <h3 class="tile-title">5. Download the finals</h3>
-      <p class="tile-sub">The draft you approve is the full-size file, ready for Meta.</p>
+      <h3 class="tile-title">5. Download the final</h3>
+      <p class="tile-sub mt-1">Papa. copies the draft you approved. No second render or extra image charge.</p>
       <div class="mt-8 grid items-end gap-6 sm:grid-cols-[1fr_180px] lg:mt-auto lg:grid-cols-[1fr_196px]">
         <div class="min-w-0">
-          <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <p class="tabular-nums text-[34px] leading-none tracking-[-0.04em] text-[#FBFAF7] sm:text-[42px]">1817 × 2272</p>
-            <span class="text-[14px] font-medium text-[#85CED1]">4:5 Meta</span>
-          </div>
-          <p class="mt-2.5 text-[14px] text-[#FBFAF7]/60">Same pixels you approved. Zero extra fal.ai spend.</p>
-          <ul class="mt-5 text-[14px]" style="--tick:#0B0C0B">
+          <p class="text-sm text-aqua">Papa. output for Meta</p>
+          <p class="mt-2 text-[32px] leading-none tracking-[-0.04em] tabular-nums sm:text-[40px]">1817 × 2272</p>
+          <dl class="mt-5 text-sm">
             {[
+              ["Shape", "4:5"],
               ["Formats", "PNG + JPEG"],
               ["All at once", "ZIP with manifest.json"],
-              ["Second render", "None, copied directly"],
             ].map(([label, detail]) => (
-              <li class="flex items-center justify-between gap-4 border-t border-white/10 py-2.5 last:pb-0">
-                <span class="text-[#FBFAF7]/60">{label}</span>
-                <span class="inline-flex items-center gap-2 text-right text-[#FBFAF7]">
-                  <span>{detail}</span>
-                  <span class="text-[#85CED1]"><Fragment set:html={tick} /></span>
-                </span>
-              </li>
+              <div data-reveal class="flex justify-between gap-3 border-t border-white/10 py-2.5 last:pb-0">
+                <dt class="text-paper/70">{label}</dt>
+                <dd class="text-right">{detail}</dd>
+              </div>
             ))}
-          </ul>
+          </dl>
         </div>
-        <div class="mx-auto w-[164px] sm:mx-0 sm:w-full">
-          <AdCard image="allies-stopped-checking" alt="Sample Allies of Skin ad, approved" class="w-full !rounded-xl" />
-          <p class="mt-2.5 flex items-center justify-between whitespace-nowrap text-[13px] text-[#FBFAF7]/65">
-            <span class="inline-flex items-center gap-1.5 text-[#85CED1]"><Fragment set:html={tickAqua} />Approved final</span>
-            <span class="tabular-nums">4:5</span>
-          </p>
+        <div data-reveal class="mx-auto w-[164px] sm:mx-0 sm:w-full">
+          <AdCard image={chosen} alt={sample(chosen).alt} class="!rounded-xl" />
+          <p class="mt-2.5 text-[13px] text-aqua">Draft 2 · Approved final</p>
         </div>
       </div>
     </article>
   </div>
+  <p class="mt-4 text-[13px] text-mute">One cheesecake, two sample ads. This illustrates the steps with a11 Studio work.</p>
 </div>
+
+<style>
+  @media (prefers-reduced-motion: no-preference) {
+    .entered [data-reveal] {
+      animation: reveal 440ms ease-out backwards;
+    }
+    [data-reveal]:nth-child(2) { animation-delay: 110ms; }
+    [data-reveal]:nth-child(3) { animation-delay: 220ms; }
+    [data-reveal]:nth-child(4) { animation-delay: 330ms; }
+    @keyframes reveal {
+      from { opacity: 0.15; transform: translateY(6px); }
+    }
+  }
+</style>
+
+<script>
+  if (matchMedia("(prefers-reduced-motion: no-preference)").matches && "IntersectionObserver" in window) {
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        observer.unobserve(entry.target);
+        entry.target.classList.add("entered");
+      }
+    }, { threshold: 0.25 });
+    document.querySelectorAll("[data-workflow] article").forEach((card) => observer.observe(card));
+  }
+</script>
