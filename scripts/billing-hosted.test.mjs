@@ -1,6 +1,6 @@
 import { chromium } from "playwright";
 import { expect, it } from "vitest";
-import { checkout } from "./billing-hosted.mjs";
+import { changeCard, checkout, toggleCancellation } from "./billing-hosted.mjs";
 
 const web = "https://workspace.test";
 const hosted = "https://checkout.stripe.com/cs_test_fixture";
@@ -36,10 +36,13 @@ function paymentForm(mode, phone) {
       onclick="finish('test-id')">Subscribe<span>Processing</span></button>
     <script>
       const card = document.querySelector("#card");
+      const submit = document.querySelector('[data-testid="hosted-payment-submit-button"]');
       const link = document.querySelector("#enableStripePass");
       const phone = document.querySelector("#phoneNumber");
       link.onchange = () => {
         if (${phone === "link"}) phone.hidden = !link.checked;
+        // Stripe updates tax before it accepts a click on the enabled button.
+        setTimeout(() => submit.classList.add("SubmitButton--complete"), 600);
       };
       let clicks = 0;
       function mount() {
@@ -58,6 +61,7 @@ function paymentForm(mode, phone) {
       }, ${mode === "cold" ? 11_000 : 0});
       function finish(button) {
         const result = new URL("${returned}");
+        result.searchParams.set("ready", submit.classList.contains("SubmitButton--complete"));
         result.searchParams.set("button", button);
         result.searchParams.set("clicks", clicks);
         result.searchParams.set("link", link.checked);
@@ -106,6 +110,7 @@ it.each([
     });
     const params = new URL(page.url()).searchParams;
     expect(params.get("button")).toBe(button);
+    if (button === "test-id") expect(params.get("ready")).toBe("true");
     expect(params.get("clicks")).toBe(String(clicks));
     expect(params.get("link")).toBe("false");
     expect(params.get("terms")).toBe("true");
@@ -114,3 +119,66 @@ it.each([
     await browser.close();
   }
 }, 50_000);
+
+const portal = "https://billing.stripe.com/p/session";
+
+it.each([
+  { layout: "managed", task: "change card", plan: "overview-active-plan-fixture" },
+  { layout: "managed", task: "cancel", plan: "overview-active-plan-fixture" },
+  { layout: "managed", task: "renew", plan: "overview-canceled-subscription" },
+  { layout: "classic", task: "renew", plan: "overview-active-plan-fixture" },
+])("Portal $layout, $task", async ({ layout, task, plan }) => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(4000);
+    const card = task === "change card";
+    const cancel = task === "cancel";
+    // Exercise the plan test ID and subscription URL independently.
+    const details = card ? "/plan" : "/p/session/subscriptions/fixture";
+    const label = cancel ? "Cancel plan" : "Reactivate plan";
+    const actions = card
+      ? '<a href="/edit">Change payment method</a>'
+      : `<a href="/confirm" ${cancel ? 'data-testid="cancel-subscription-button"' : ""}>${label}</a>`;
+    const back = layout === "managed"
+      ? `<a href="${portal}">Back</a><a data-testid="return-url-link" href="${web}/back">Back</a>`
+      : `<a href="${web}/back">Return to Papa.</a>`;
+    const visits = [];
+    await page.route("**/*", (route) => {
+      const url = route.request().url();
+      const html = (body) => route.fulfill({ contentType: "text/html", body });
+      if (url === web + "/") return html(`
+        <button>Change the plan</button><button role="radio">Agency, monthly</button>
+        <button>See the cost</button><div>Visa ending in 4242</div>
+        <a href="${portal}">Change card on Stripe</a><a href="${portal}">Card, invoices and cancel</a>`);
+      if (url === web + "/back") return html(`
+        <button>Settings</button><div>Mastercard ending in 4444</div><button>Pay now</button>`);
+      const { pathname } = new URL(url);
+      visits.push(pathname);
+      if (url === portal) return html(`
+        <a data-testid="overview-invoices" href="/invoices">Invoices</a>
+        <a data-testid="${plan}" href="${details}">Team</a>
+        ${layout === "classic" ? actions : ""}`);
+      if (pathname === details) return html(actions + back);
+      if (pathname === "/edit") return html(`
+        <input id="cardNumber"><input id="cardExpiry"><input id="cardCvc">
+        <button onclick="location.href='/done'">Add payment method</button>`);
+      if (pathname === "/confirm") return html(`<button onclick="location.href='/done'">${label}</button>`);
+      if (pathname === "/done") return html(`<button>Done</button>${back}`);
+      return route.abort();
+    });
+    await page.goto(web);
+    const saved = () => page.waitForURL("https://billing.stripe.com/done");
+    if (card) await changeCard(page, web, "", saved);
+    else await toggleCancellation(page, web, cancel, saved);
+    expect(page.url()).toBe(web + "/back");
+    expect(visits).toEqual([
+      "/p/session",
+      ...(layout === "managed" ? [details] : []),
+      card ? "/edit" : "/confirm",
+      "/done",
+    ]);
+  } finally {
+    await browser.close();
+  }
+}, 25_000);

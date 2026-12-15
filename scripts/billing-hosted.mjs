@@ -153,6 +153,9 @@ export async function checkout(page, org, web, email, readCode, verifySession) {
   const submit = page.getByTestId("hosted-payment-submit-button").filter({ visible: true }).first();
   const fallback = action(page, /^(Subscribe|Pay|Start subscription)( now| [^a-z].*)?$/i);
   await submit.or(fallback).first().waitFor();
+  // Stripe can swallow an enabled button's click while it recalculates tax.
+  // Other Checkout versions omit this class, so only wait for it briefly.
+  if (await submit.isVisible()) await appears(submit.and(page.locator(".SubmitButton--complete")), 15_000);
   if (await submit.isVisible()) await submit.click();
   else await fallback.click();
   await page.waitForURL((url) => url.origin === web && url.pathname === "/billing/return" && url.searchParams.get("workspace") === org.id, { timeout: 90_000 });
@@ -163,13 +166,26 @@ export async function checkout(page, org, web, email, readCode, verifySession) {
   return page.evaluate(() => localStorage.getItem("papa_device"));
 }
 
-async function portal(page, button) {
+async function openPortalPlan(page, button, target, addPaymentMethod) {
   await action(page, button).click();
   await page.waitForURL((url) => url.origin === "https://billing.stripe.com");
+  // Managed Payments puts subscription actions on a detail page. Classic shows them directly.
+  const plan = page.getByTestId(/^overview-(?:[\w-]+-)?plan(?:-|$)/).or(page.locator('a[href*="/subscriptions/"]'))
+    .filter({ visible: true }).first();
+  const direct = target.or(page.getByTestId("cancel-subscription-button")).filter({ visible: true }).first();
+  const ready = plan.or(direct).first();
+  await (addPaymentMethod ? ready.or(addPaymentMethod).first() : ready).waitFor();
+  // An account-level Add action may load before the subscription card.
+  if (addPaymentMethod && !(await appears(ready))) return;
+  if (!(await direct.isVisible())) await plan.click();
 }
 
 async function backToPapa(page, web) {
-  await action(page, /^Return to /i).click();
+  const back = page.getByTestId("return-url-link").filter({ visible: true }).first();
+  const fallback = action(page, /^Return to /i);
+  await back.or(fallback).first().waitFor();
+  if (await back.isVisible()) await back.click();
+  else await fallback.click();
   await page.waitForURL((url) => url.origin === web);
 }
 
@@ -178,10 +194,10 @@ export async function changeCard(page, web, email, waitForCard) {
   await page.getByRole("radio", { name: /^Agency,/ }).click();
   await action(page, /^See the cost$/).click();
   await page.getByText("Visa ending in 4242", { exact: true }).waitFor();
-  await portal(page, /^Change card on Stripe$/);
   // Prefer the action on the subscription. Changing only the account default can leave its old card in use.
   const update = action(page, /^(Update|Change|Edit) (payment method|card)/i);
   const add = action(page, /^Add (a |new )?payment method/i);
+  await openPortalPlan(page, /^Change card on Stripe$/, update, add);
   await update.or(add).first().waitFor();
   if (await appears(update)) {
     await update.click();
@@ -202,11 +218,11 @@ export async function changeCard(page, web, email, waitForCard) {
 }
 
 export async function toggleCancellation(page, web, cancel, waitForChange) {
-  await portal(page, /^Card, invoices and cancel$/);
   const label = cancel ? /^Cancel (plan|subscription)$/i : /^(Renew|Reactivate|Resume|Keep) (plan|subscription)$/i;
   const open = action(page, label);
-  const overviewUrl = page.url();
+  await openPortalPlan(page, /^Card, invoices and cancel$/, open);
   const overview = await open.elementHandle();
+  const overviewUrl = page.url();
   await open.click();
   // A confirmation button can have the same name as the overview action. Renew can be one click.
   const until = Date.now() + 8000;
