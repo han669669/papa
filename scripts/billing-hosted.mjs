@@ -6,6 +6,13 @@ import { errors } from "playwright";
 const visa = "4242424242424242";
 const mastercard = "5555555555554444";
 const numberInput = '[autocomplete="cc-number"], #cardNumber, [name="cardnumber"], [name="number"]';
+const cardControlSelector = [
+  '[data-testid="card-accordion-item-button"]',
+  'button:has(#payment-method-label-card)',
+  '[role="button"]:has(#payment-method-label-card)',
+  '[role="radio"]:has(#payment-method-label-card)',
+  'input[type="radio"][value="card"]',
+].join(", ");
 
 export async function signIn(page, outputs, email, password) {
   const web = new URL(outputs.WebPublicUrl ?? outputs.WebUrl);
@@ -63,29 +70,29 @@ async function requiredField(page, selector, timeout = 5000) {
 }
 
 async function cardNumber(page) {
-  // The form and Card label can appear before an already expanded Payment Element mounts.
-  const mounted = await field(page, numberInput, 5000);
-  if (mounted) return mounted;
-
-  const control = await field(page, [
-    '[data-testid="card-accordion-item-button"]',
-    'button:has(#payment-method-label-card)',
-    '[role="button"]:has(#payment-method-label-card)',
-    '[role="radio"]:has(#payment-method-label-card)',
-    'input[type="radio"][value="card"]',
-  ].join(", "), 5000);
-  if (control && !(await visibleField(page, numberInput))) {
-    const { radio, selected } = await control.evaluate((el) => ({
-      radio: el.matches('input[type="radio"]'),
-      selected: el.matches(':checked, [aria-checked="true"], [aria-expanded="true"], [aria-pressed="true"]') ||
-        !!el.querySelector('input:checked, [aria-checked="true"]'),
-    }));
-    if (!selected) {
-      if (radio) await control.check();
-      else await control.click();
+  // On a cold load the accordion itself can appear well before the input, or after ten seconds.
+  const deadline = Date.now() + 35_000;
+  const remaining = () => Math.max(1, deadline - Date.now());
+  let clicked = false;
+  while (Date.now() < deadline) {
+    const input = await visibleField(page, numberInput);
+    if (input) return input;
+    const control = !clicked && await visibleField(page, cardControlSelector);
+    if (control) {
+      const { radio, selected } = await control.evaluate((el) => ({
+        radio: el.matches('input[type="radio"]'),
+        selected: el.matches(':checked, [aria-checked="true"], [aria-expanded="true"], [aria-pressed="true"]') ||
+          !!el.querySelector('input:checked, [aria-checked="true"]'),
+      }), undefined, { timeout: remaining() });
+      if (!selected) {
+        if (radio) await control.check({ timeout: remaining() });
+        else await control.click({ timeout: remaining() });
+        clicked = true;
+      }
     }
+    await delay(Math.min(200, remaining()));
   }
-  return requiredField(page, numberInput, 20_000);
+  throw new Error("Stripe field missing");
 }
 
 async function fillCard(page, number, email) {
@@ -126,7 +133,11 @@ export async function checkout(page, org, web, email, readCode, verifySession) {
   await page.waitForURL((url) => url.origin === "https://checkout.stripe.com" && url.pathname.includes("/cs_test_"));
   await verifySession(new URL(page.url()).pathname);
   await fillCard(page, visa, email);
-  await action(page, /^(Subscribe|Pay|Start subscription)( now| [^a-z].*)?$/i).click();
+  const submit = page.getByTestId("hosted-payment-submit-button").filter({ visible: true }).first();
+  const fallback = action(page, /^(Subscribe|Pay|Start subscription)( now| [^a-z].*)?$/i);
+  await submit.or(fallback).first().waitFor();
+  if (await submit.isVisible()) await submit.click();
+  else await fallback.click();
   await page.waitForURL((url) => url.origin === web && url.pathname === "/billing/return" && url.searchParams.get("workspace") === org.id, { timeout: 90_000 });
   await page.getByRole("heading", { name: "Your plan is on" }).waitFor({ timeout: 125_000 });
   await action(page, /^Open workspace$/).click();

@@ -31,6 +31,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Install Chromium for the offline Checkout fixture
+        run: npx playwright install --with-deps --only-shell chromium
+
       - name: Lint, typecheck, test, build, CDK synth, and public-repo check
         run: npm run check
 

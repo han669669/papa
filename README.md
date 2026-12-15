@@ -15,6 +15,7 @@ Self-serve creative-production workspace for on-brand static 4:5 paid-social ads
 
 ```bash
 npm install
+npx playwright install --only-shell chromium
 npm run check
 ```
 
