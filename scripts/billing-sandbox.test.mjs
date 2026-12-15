@@ -116,7 +116,7 @@ describe("billing acceptance checks", () => {
     expect(matchesInsufficientFunds({ ...input, intents, charges: [...charges, paid] })).toBe(false);
   });
 
-  it("requires a distinct 3D Secure refusal even after an insufficient-funds decline", () => {
+  it("requires the exact 3D Secure refusal code and safe response fields", () => {
     const body = {
       error: "authentication_required",
       message: "Your bank needs to confirm this payment. Complete the bank check on Stripe or use another card. Your plan is unchanged.",

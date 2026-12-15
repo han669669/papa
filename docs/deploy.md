@@ -24,7 +24,9 @@ Run `PAPA_E2E_STACK=PapaDevStack npm run test:e2e:billing` from the repository r
 
 The suite reads the sandbox default Portal settings, the dev webhook's 16 events and the four monthly USD prices with exclusive SaaS tax. It checks flexible billing on the subscription created by Checkout. These checks compare the sandbox with the expected live settings documented here and in the progress record. The Stripe Dashboard's live email switches still need a manual check.
 
-Chromium buys Team, adds a card to the Wallet, selects it for the subscription when prompted, checks the refreshed quote, rejects a stale confirmation, pays for Agency, cancels and renews. A second workspace uses a flexible Solo subscription for failed payments because Managed Payments limits card changes to the Portal. Each refusal must return a safe HTTP 402 and preserve the invoice, saved plan, Stripe lines and brand limit.
+Chromium buys Team, adds a card to the Wallet and selects it for the subscription when prompted. It checks the refreshed quote and verifies that a stale card confirmation returns HTTP 409 with `payment_method_changed`. It then pays for Agency, cancels and renews.
+
+A second workspace uses a flexible Solo subscription for failed payments because Managed Payments limits card changes to the Portal. Each failed payment must return a safe HTTP 402 response and preserve the invoice, saved plan, Stripe lines and brand limit.
 
 When Stripe refuses to attach issuer-decline fixtures, the suite uses the decline-after-attachment and authentication-required insufficient-funds test cards. For insufficient funds it checks the failed charge reason on the direct card. Stripe can cancel the fallback card's off-session PaymentIntent without creating a charge. The suite then requires a cancelled intent and no successful charge on that card. The separate 3D Secure attempt must return `authentication_required`. [Stripe test cards](https://docs.stripe.com/testing#declined-payments)
 
