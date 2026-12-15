@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 // @ts-expect-error The catalogue script is plain JavaScript with no types.
 import { CATALOGUE } from "../../../../scripts/stripe-catalogue.mjs";
-import { canChange, DISPUTE_NOTE, changeCheck, changeRefusal, changeShows, EXTRA_BRAND_USD, money, pendingWords, PLANS, planSummary, previewWords, targetName, type ChangePreview, type PlanState } from "./plan-summary.js";
+import { canChange, DISPUTE_NOTE, changeCheck, changeRefusal, changeShows, EXTRA_BRAND_USD, money, paymentLabel, pendingWords, PLANS, planSummary, previewWords, targetName, type ChangePreview, type PlanState } from "./plan-summary.js";
 
 const base: PlanState = { plan: "solo", status: "active", extraBrands: 0, trialEnd: null, currentPeriodEnd: "2027-01-08T10:00:00.000Z", cancelAtPeriodEnd: false };
 const of = (over: Partial<PlanState>, isOwner = true) => planSummary({ ...base, ...over }, isOwner);
@@ -103,7 +103,17 @@ describe("planSummary", () => {
 });
 
 describe("a change of plan, in words", () => {
-  const preview = (over: Partial<ChangePreview>): ChangePreview => ({ when: "now", amount: 10500, currency: "usd", at: "2026-12-09T10:00:00.000Z", prorationDate: 1, endsTrial: false, ...over });
+  const preview = (over: Partial<ChangePreview>): ChangePreview => ({
+    when: "now", amount: 10500, subtotal: 10000, tax: 500, currency: "usd", at: "2026-12-09T10:00:00.000Z",
+    prorationDate: 1, endsTrial: false, paymentMethod: { type: "link" }, paymentMethodToken: "preview", differentDefault: false, ...over,
+  });
+
+  it("names only the payment method that Stripe will use", () => {
+    expect(paymentLabel({ type: "card", brand: "visa", last4: "4242" })).toBe("Visa ending in 4242");
+    expect(paymentLabel({ type: "link" })).toBe("Link");
+    expect(paymentLabel({ type: "apple_pay" })).toBe("Apple Pay");
+    expect(paymentLabel(null)).toBe("Add a payment method on Stripe before you pay.");
+  });
 
   it("names the target", () => {
     expect(targetName({ plan: "team", extraBrands: 0 })).toBe("Team with no extra brands");
@@ -122,13 +132,14 @@ describe("a change of plan, in words", () => {
   it("more: the amount is charged today, and the button says the amount", () => {
     const words = previewWords({ plan: "team", extraBrands: 1 }, preview({}));
     expect(words.title).toBe("Change to Team with 1 extra brand");
-    expect(words.lines[0]).toBe("Stripe charges US$105.00 today, with tax, for the rest of this paid month.");
-    expect(words.button).toBe("Pay US$105.00 and change");
+    expect(words.lines[0]).toBe("The change starts today. You pay for the rest of this billing month.");
+    expect(words.button).toBe("Pay US$105.00");
+    expect(previewWords({ plan: "team", extraBrands: 1 }, preview({ amount: 0 })).button).toBe("Confirm change");
   });
 
   it("more in the free trial says the trial ends today", () => {
     const words = previewWords({ plan: "team", extraBrands: 0 }, preview({ amount: 12900, endsTrial: true }));
-    expect(words.lines).toEqual(["Stripe charges US$129.00 today, with tax. This is the first full month.", "Your free trial ends today."]);
+    expect(words.lines).toEqual(["Your free trial ends today. You pay for the first full month."]);
   });
 
   it("less: the day it starts, the payment on that day, nothing today and nothing back", () => {
@@ -176,7 +187,9 @@ describe("a change of plan, in words", () => {
       no_pending: "No change is waiting.",
       preview_expired: "This amount is more than 15 minutes old. Look at the change again.",
       amount_changed: "The amount changed. Look at the change again.",
-      payment_failed: "The card was refused. The plan is as it was.",
+      payment_method_changed: "Your payment details changed. Check the new summary before you pay.",
+      payment_failed: "Payment failed. Your plan is unchanged. Update your card on Stripe and try again.",
+      authentication_required: "Your bank needs to confirm this payment. Complete the bank check on Stripe or use another card. Your plan is unchanged.",
     };
     for (const [code, text] of Object.entries(words)) expect(changeRefusal(code), code).toBe(text);
     // Each has its own words.

@@ -20,10 +20,27 @@ export interface PlanTarget {
 export interface ChangePreview {
   when: "now" | "period_end";
   amount: number;
+  subtotal: number;
+  tax: number;
+  paymentMethod: { type: string; brand?: string; last4?: string } | null;
+  paymentMethodToken: string | null;
+  differentDefault: boolean;
   currency: string;
   at: string;
   prorationDate: number;
   endsTrial: boolean;
+}
+
+const paymentNames: Record<string, string> = {
+  amex: "American Express", mastercard: "Mastercard", unionpay: "UnionPay", jcb: "JCB", paypal: "PayPal",
+  us_bank_account: "US bank account", sepa_debit: "SEPA Direct Debit", bacs_debit: "Bacs Direct Debit",
+};
+
+export function paymentLabel(method: ChangePreview["paymentMethod"]): string {
+  if (!method) return "Add a payment method on Stripe before you pay.";
+  const name = (method.brand || method.type).toLowerCase();
+  const label = paymentNames[name] ?? name.replaceAll("_", " ").replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
+  return method.last4 ? `${label} ending in ${method.last4}` : label;
 }
 
 /** A free plan that Papa. gave the workspace by hand. Nothing in the app can set it. */
@@ -184,10 +201,8 @@ export function previewWords(target: PlanTarget, preview: ChangePreview): { titl
   if (preview.when === "now") {
     return {
       title: `Change to ${targetName(target)}`,
-      lines: preview.endsTrial
-        ? [`Stripe charges ${sum} today, with tax. This is the first full month.`, "Your free trial ends today."]
-        : [`Stripe charges ${sum} today, with tax, for the rest of this paid month.`, "The change starts at once."],
-      button: `Pay ${sum} and change`,
+      lines: [preview.endsTrial ? "Your free trial ends today. You pay for the first full month." : "The change starts today. You pay for the rest of this billing month."],
+      button: preview.amount === 0 ? "Confirm change" : `Pay ${sum}`,
     };
   }
   return {
@@ -234,8 +249,12 @@ export function changeRefusal(code: string | undefined): string {
       return "This amount is more than 15 minutes old. Look at the change again.";
     case "amount_changed":
       return "The amount changed. Look at the change again.";
+    case "payment_method_changed":
+      return "Your payment details changed. Check the new summary before you pay.";
     case "payment_failed":
-      return "The card was refused. The plan is as it was.";
+      return "Payment failed. Your plan is unchanged. Update your card on Stripe and try again.";
+    case "authentication_required":
+      return "Your bank needs to confirm this payment. Complete the bank check on Stripe or use another card. Your plan is unchanged.";
     default:
       return "Stripe did not answer. Try again.";
   }

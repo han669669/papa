@@ -505,10 +505,10 @@ export class PapaApiClient {
 
   /** Makes the change for the amount the preview showed. `billing` is not there when Stripe's message still has to bring the state. */
   changePlan(orgId: string, target: PlanTarget, shown: ChangePreview) {
-    const { when, amount, prorationDate, at } = shown;
+    const { when, amount, prorationDate, at, paymentMethodToken } = shown;
     return this.request<{ billing?: PlanState | null; confirming?: boolean }>(`/v1/orgs/${orgId}/billing/change`, {
       method: "POST",
-      body: JSON.stringify({ ...target, when, amount, prorationDate, at }),
+      body: JSON.stringify({ ...target, when, amount, prorationDate, at, paymentMethodToken }),
     });
   }
 

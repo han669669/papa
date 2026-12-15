@@ -73,7 +73,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SyntheticAdPreview } from "@/components/SyntheticAdPreview";
 import { ClosedWorkspace, ClosedWorkspaceRow, type ClosedOrg } from "@/components/ClosedWorkspace";
 import { DeleteAsk, RecentlyDeleted } from "@/components/DeletedItems";
-import { PlanAndBilling } from "@/components/PlanAndBilling";
+import { PlanAndBilling, returningUpgrade } from "@/components/PlanAndBilling";
 import { BRAND_HOLD_NOTES, BRAND_LIMIT_NOTE, BRIEF_LIMIT_NOTE, DISPUTE_NOTE, READ_ONLY_NOTE } from "@/lib/plan-summary";
 import { StartPlan } from "@/components/StartPlan";
 import { firstSteps } from "./lib/first-steps.js";
@@ -481,7 +481,7 @@ export function App() {
   const [firstLoad, setFirstLoad] = useState(STARTS_SIGNED_IN);
   const [accountAction, setAccountAction] = useState(returningToAccount);
   const [accountEmail, setAccountEmail] = useState<string>();
-  const [tab, setTab] = useState<TabId>(accountAction ? "settings" : "studio");
+  const [tab, setTab] = useState<TabId>(() => accountAction || returningUpgrade() ? "settings" : "studio");
   // The Studio opens on what waits for a person (Reject plan, PR C).
   const [studioFilter, setStudioFilter] = useState<StudioFilter>("ready");
   // Briefs whose drafts are all decided fold into one "Done" row; a tap opens one.

@@ -1784,6 +1784,9 @@ function buildApi(config: ApiConfig) {
     no_pending: "No change is waiting.",
     preview_expired: "This amount is more than 15 minutes old. Look at the change again.",
     amount_changed: "The amount changed. Look at the change again.",
+    payment_method_changed: "Your payment details changed. Check the new summary before you pay.",
+    payment_failed: "Payment failed. Your plan is unchanged. Update your card on Stripe and try again.",
+    authentication_required: "Your bank needs to confirm this payment. Complete the bank check on Stripe or use another card. Your plan is unchanged.",
   };
   const planTarget = (body: { plan?: unknown; extraBrands?: unknown } | null): Target | null => {
     const plan = PLANS.find((p) => p === body?.plan) as Plan | undefined;
@@ -1809,8 +1812,8 @@ function buildApi(config: ApiConfig) {
     if (!target) return c.json(badTarget, 400);
     const answer = await previewPlanChange({ store: store!, stripe: config.billing.change, now: config.billing.now }, member.orgId, target);
     if (answer.ok) {
-      const { when, amount, currency, at, prorationDate, endsTrial } = answer;
-      return c.json({ when, amount, currency, at, prorationDate, endsTrial });
+      const { when, amount, subtotal, tax, currency, at, prorationDate, endsTrial, paymentMethod, paymentMethodToken, differentDefault } = answer;
+      return c.json({ when, amount, subtotal, tax, currency, at, prorationDate, endsTrial, paymentMethod, paymentMethodToken, differentDefault });
     }
     if (answer.error === "try_again") return c.json({ error: "try_again", message: "Stripe did not answer. Try again." }, 502);
     return c.json({ error: answer.error, message: changeRefusal[answer.error] }, 409);
@@ -1824,18 +1827,21 @@ function buildApi(config: ApiConfig) {
     if (!member || member.role !== "owner") return c.json({ error: "forbidden" }, 403);
     if (!config.billing?.change) return c.json({ error: "service_unavailable" }, 503);
     await requireSecondStep(member, user.sub, c.req.header("x-papa-device"));
-    const body = (await c.req.json().catch(() => null)) as { plan?: unknown; extraBrands?: unknown; when?: unknown; amount?: unknown; prorationDate?: unknown; at?: unknown } | null;
+    const body = (await c.req.json().catch(() => null)) as { plan?: unknown; extraBrands?: unknown; when?: unknown; amount?: unknown; prorationDate?: unknown; at?: unknown; paymentMethodToken?: unknown } | null;
     const target = planTarget(body);
     if (!target) return c.json(badTarget, 400);
-    const { when, amount, prorationDate, at } = body ?? {};
+    const { when, amount, prorationDate, at, paymentMethodToken } = body ?? {};
     if ((when !== "now" && when !== "period_end") || typeof amount !== "number" || !Number.isSafeInteger(amount) || typeof prorationDate !== "number" || !Number.isSafeInteger(prorationDate) || prorationDate <= 0 || (when === "period_end" ? typeof at !== "string" || at.length === 0 : at !== undefined && typeof at !== "string")) {
       return c.json({ error: "invalid_request", message: "when, amount, prorationDate and (for period_end) at are the ones the preview gave." }, 400);
     }
-    const answer = await changePlan({ store: store!, stripe: config.billing.change, now: config.billing.now }, member.orgId, target, { when, amount, prorationDate, at: typeof at === "string" ? at : undefined });
+    const answer = await changePlan({ store: store!, stripe: config.billing.change, now: config.billing.now }, member.orgId, target, {
+      when, amount, prorationDate, at: typeof at === "string" ? at : undefined,
+      paymentMethodToken: typeof paymentMethodToken === "string" ? paymentMethodToken : undefined,
+    });
     if (answer.ok) return changeDone(c, member.orgId, answer.kept);
     if (answer.error === "forbidden") return c.json({ error: "forbidden" }, 403);
     if (answer.error === "try_again") return c.json({ error: "try_again", message: "Stripe did not answer. Try again." }, 502);
-    if (answer.error === "payment_failed") return c.json({ error: "payment_failed", message: "The card was refused. The plan is as it was." }, 402);
+    if (answer.error === "payment_failed" || answer.error === "authentication_required") return c.json({ error: answer.error, message: changeRefusal[answer.error] }, 402);
     return c.json({ error: answer.error, message: changeRefusal[answer.error] }, 409);
   });
 
