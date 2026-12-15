@@ -384,7 +384,7 @@ const WORKSPACE_TOOLS: Array<{
   },
   {
     name: "creative_record_qa",
-    description: "Record deterministic QA defects and APCA contrast score on a creative. Critical defects block final promotion.",
+    description: "Record the critic's D and F defects and measured APCA contrast. Papa keeps its automatic checks. Skip a draft that already failed them. Critical defects block final promotion.",
     inputSchema: {
       type: "object",
       properties: {
