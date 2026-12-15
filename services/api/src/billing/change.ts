@@ -303,6 +303,7 @@ export function createStripePlanChange(secretKey: () => Promise<string>, readSub
       if (res.status === 402) {
         const error = res.body?.error as { code?: string; decline_code?: string; payment_intent?: { status?: string } } | undefined;
         if (error?.code === "authentication_required" || error?.code === "invoice_payment_intent_requires_action" ||
+            error?.code === "subscription_payment_intent_requires_action" ||
             error?.decline_code === "authentication_required" || error?.payment_intent?.status === "requires_action") return "authentication_required";
         return "payment_failed";
       }
