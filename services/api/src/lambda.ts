@@ -14,9 +14,9 @@ import { createAppClientReader } from "./auth/app-clients.js";
 import { createStripePlanChange } from "./billing/change.js";
 import { createStripeBilling } from "./billing/checkout.js";
 import { createStripePlanEnd, endPlanOnRemoval } from "./billing/closed.js";
-import { createSecretReader } from "./billing/secrets.js";
+import { createSecretReader, type SecretReader } from "./billing/secrets.js";
 import { createStripeDisputeLister, createStripeDisputeReader, createStripeSubscriptionLister, createStripeSubscriptionReader, createStripeTrialEnder } from "./billing/stripe.js";
-import { checkPlans, isPlanCheckEvent } from "./billing/plan-check.js";
+import { checkPlans, isPlanCheckEvent, PLAN_CHECK_BUDGET_MS } from "./billing/plan-check.js";
 import { createCognitoUnconfirmedAccounts, isUnconfirmedRemovalEvent, removeUnconfirmedAccounts } from "./auth/unconfirmed.js";
 import { createSesFirstDraftsMailer, createSesInviteMailer, createSesMfaMailer, createSesPlanMailer, createSesReadOnlyMailer, createSesReviewMailer } from "./providers/mail.js";
 import { isTrialMailEvent, sendFirstDraftsMails } from "./billing/trial-mail.js";
@@ -45,8 +45,8 @@ const mcpAppClientsParameter = process.env.MCP_APP_CLIENTS_PARAMETER;
 const cognitoDomainUrl = process.env.COGNITO_DOMAIN_URL;
 const stripeSecretKeyName = process.env.STRIPE_SECRET_KEY_NAME;
 // One reader for one secret: each part that talks to Stripe uses the same kept key.
-const stripeSecrets = new Map<string, () => Promise<string>>();
-function stripeSecret(secretName: string): () => Promise<string> {
+const stripeSecrets = new Map<string, SecretReader>();
+function stripeSecret(secretName: string): SecretReader {
   const kept = stripeSecrets.get(secretName) ?? createSecretReader({ region, secretName });
   stripeSecrets.set(secretName, kept);
   return kept;
@@ -298,13 +298,21 @@ export const handler: typeof http = async (event, context) => {
     if (only !== undefined && (typeof only !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(only))) {
       throw new Error("The check of one workspace's plan needs its id.");
     }
+    // Share one Stripe deadline across the initial read, locked recheck and any repeat-trial calls.
+    // Keep the last three seconds for the database transaction and run log.
+    const key = stripeSecret(stripeSecretKeyName);
+    const remaining = context?.getRemainingTimeInMillis() ?? 30_000;
+    const stripeUntil = Date.now() + remaining - 3000;
     // A run with a fault logs one word, which reaches an alarm when three runs in a row have one.
     const count = await checkPlans({
       store,
+      budgetMs: Math.min(PLAN_CHECK_BUDGET_MS, Math.max(0, remaining - 10_000)),
       stripe: {
-        ...config.stripe,
-        listSubscriptionsSince: createStripeSubscriptionLister(stripeSecret(stripeSecretKeyName)),
-        listDisputesSince: createStripeDisputeLister(stripeSecret(stripeSecretKeyName)),
+        fetchSubscription: createStripeSubscriptionReader(key, stripeUntil),
+        endTrial: createStripeTrialEnder(key, stripeUntil),
+        fetchDispute: config.stripe.fetchDispute,
+        listSubscriptionsSince: createStripeSubscriptionLister(key),
+        listDisputesSince: createStripeDisputeLister(key),
       },
       live: config.stage === "prod",
       only,
