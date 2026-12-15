@@ -12,6 +12,7 @@ const { title, description, darkHero = false } = Astro.props;
 const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "https://app.heypapa.pro";
 const signInUrl = `${workspaceUrl.replace(/\/$/, "")}/sign-in`;
 const pathname = Astro.url.pathname.replace(/\/$/, "") || "/";
+const largeTouchTargets = ["/", "/product", "/pricing", "/mcp", "/in-house"].includes(pathname);
 
 const navLinks = [
   { href: "/product", label: "How it works" },
@@ -87,7 +88,12 @@ const footerGroups = [
     <noscript><style>[data-menu] { display: none; }</style></noscript>
   </head>
   <body class="min-h-screen flex flex-col antialiased selection:bg-[#191B19] selection:text-[#FBFAF7]">
-    <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 btn btn-chalk">
+    <a href="#main-content" class:list={[
+      "sr-only focus:not-sr-only btn btn-chalk",
+      largeTouchTargets
+        ? "focus:my-2! focus:min-h-11 focus:self-center focus:px-4"
+        : "focus:fixed focus:left-4 focus:top-4 focus:z-50",
+    ]}>
       <span class="centred-label">Skip to content</span>
     </a>
 
@@ -205,7 +211,11 @@ const footerGroups = [
       </main>
     </div>
 
-    <footer class="bg-[#0B0C0B] text-[#D7D2C9]">
+    <footer class:list={[
+      "bg-[#0B0C0B] text-[#D7D2C9]",
+      largeTouchTargets &&
+        "max-sm:[&_p_a]:inline-flex max-sm:[&_p_a]:min-h-11 max-sm:[&_p_a]:items-center max-sm:[&_nav]:grid-cols-[auto_auto] max-sm:[&_nav]:gap-x-3",
+    ]}>
       <div class="mx-auto max-w-[1320px] px-5 pb-8 pt-20 sm:px-10">
         <div class="grid gap-12 lg:grid-cols-12">
           <div class="flex flex-col items-start gap-5 lg:col-span-5">

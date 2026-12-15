@@ -26,20 +26,17 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 
 | Work | Current status | Still to prove or do |
 |---|---|---|
-| Track #1A, Engine v2 photographic craft | PR #230 (`5c49e74`) deployed to `a11-dev` on 16-12-2026. Image run pending. Five Nano Banana 3 camera and light setups, MCP art direction and copy, balanced type and logo contrast. See [Photographic craft](photographic-craft.md). | After #1B deploys, run `PAPA_E2E_IMAGES=yes npm run test:e2e:live` on `a11-dev`. Judge the ads at phone size and full size against the real products. Row 1 of the promise ledger stays open. |
-| Track #1B, Engine v2 checks and selective Pass 2 | In review, not live. Measure one complete product outline and check the cap, carton and upper backdrop. Correct only measured light or paper faults before OCR and composition. | Use the same live run as #1A. Compare measurements, warnings, missed marks, false alarms and label reads with the real photos. |
+| Track #1A, Engine v2 photographic craft | PR #230 (`5c49e74`) deployed to `a11-dev` on 16-12-2026. Image run pending. Five Nano Banana 3 camera and light setups, MCP art direction and copy, balanced type and logo contrast. See [Photographic craft](photographic-craft.md). | For the joint check, run `PAPA_E2E_IMAGES=yes npm run test:e2e:live` on `a11-dev`. Judge the ads at phone size and full size against the real products. Row 1 of the promise ledger stays open. |
+| Track #1B, Engine v2 checks and selective Pass 2 | PR #231 (`dba1d1e`) deployed to `a11-dev` on 16-12-2026. Joint image check pending. Measure one complete product outline and check the cap, carton and upper backdrop. Correct only measured light or paper faults before OCR and composition. | Use the same live run as #1A. Compare measurements, warnings, missed marks, false alarms and label reads with the real photos. |
+| Track #3, marketing 1a to 1c | In review, not live. Setup tabs on `/mcp`, one cake through five cards on home and How it works, and a three-stage illustration on home. Updated In-house, Pricing and `/llms.txt` to match verified connections. | Local Playwright passed 75 layouts and 30 focused phone checks. Took 390 button and tab measurements from 4x screenshots across 320, 390, 768, 1024 and 1440px widths. Sent five screenshots and a short recording. Wait for Han before merge. See the missing originals below. |
 
 ## Next, in this order
-
-**Track #3.** Marketing site 1a to 1c is pre-approved. Read merged site changes first. Keep the review steps below.
-
-- **1a.** Build `/mcp` tabs in Papa.'s style, using usebogi.com/mcp as a reference. Cover Claude, ChatGPT, Grok Bot, Devin, Claude Code, Codex and Another AI app. Exclude Cursor. Give three steps, one copy button, limits, Owner approval and both human reviews. Publish proven apps only. Propose removing a failed tab and logo or marking it "not yet".
-- **1b.** In "A workflow you can depend on", show one product across five cards from setup to drafts, checks, approval and final. Check the showcase cake box for a photo, six drafts and a final. If missing, tell Han which current images to animate per card first. Keep layouts fixed. Play once on entry, with the end state for reduced motion. Send a short recording and five screenshots after three-engine checks. Wait for his yes before merge.
-- **1c.** Pair that with a series showing the real photo, AI scene and final with the client's words. Use only Han's showcase work. Verify all three images, cite facts and show both reviews. Use "Your real product, your own words. AI builds the scene." Propose "Your real product. AI only builds the room." only after code and real output prove unchanged pixels. Verify the original Reddit threads before quoting figures or comments.
 
 **Track #4.** Check the remaining public claims against the product in `docs/promise-ledger.md` and address the operations gaps below.
 
 ## Needs the owner
+
+- **Track #3, 1b and 1c.** Review the cake example before merge. The showcase contains finished ads only. The two headline samples illustrate a choice of two drafts. The checks, approval and final all follow "Your family has ten opinions". The three stages use a written brief, the separate cat-shadow ad and the headline example. A photographic comparison needs a verified original, its matching scene before type and the final from the same showcase work.
 
 - **Backlog #1, immediately after Tracks #1, #3 and #4.** Han's personal clicks. Complete the 5-minute Mac Safari check, test ChatGPT and Grok on web and desktop and submit the short connector address to Claude Connectors Directory (`claude.ai/directory/manage`) and ChatGPT's app directory. OpenAI checks identity and `/.well-known/openai-apps-challenge`. Claude warns before tools run until review.
 - Claude web and desktop were proven on 11-12-2026. Devin connected on dev and production on 14-12-2026. Also check the launch name, Claude Code cloud and Codex. Record which work, need a change or cannot connect. Confirm Grok's client identity.
