@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
 import { openInbox } from "./e2e-inbox.mjs";
 import { CATALOGUE } from "./stripe-catalogue.mjs";
-import { confirmation, drift, flexible, matchesInvoice, matchesPlan, matchesPreview, safeRefusal, utcDay } from "./billing-sandbox.mjs";
+import { confirmation, drift, flexible, matchesInsufficientFunds, matchesInvoice, matchesPlan, matchesPreview, safeRefusal, utcDay } from "./billing-sandbox.mjs";
 import { changeCard, checkout, signIn, toggleCancellation } from "./billing-hosted.mjs";
 
 let stage = "require PapaDevStack, ap-southeast-2 and a sandbox key";
@@ -237,7 +237,8 @@ async function run() {
       ["3D Secure", "pm_card_authenticationRequired", "pm_card_authenticationRequiredOnSetup", "authentication_required"],
     ]) {
       stage = `${label} fixture attachment`;
-      const method = await attach(fixture) ?? await attach(fallback);
+      const direct = await attach(fixture);
+      const method = direct ?? await attach(fallback);
       check(method?.customer === customer);
       const changed = await stripe(`subscriptions/${solo.id}`, "POST", { default_payment_method: method.id });
       check(changed.default_payment_method === method.id);
@@ -248,9 +249,9 @@ async function run() {
       check(matchesPreview(quote, method.card));
       check(safeRefusal(await papa(path, confirmation(target, quote)), code));
       if (label === "insufficient funds") {
-        const charge = (await stripe(`charges?customer=${customer}&limit=1&expand[]=data.payment_intent`)).data[0];
-        check(charge.payment_method === method.id && charge.status === "failed" &&
-          (charge.outcome?.reason === "insufficient_funds" || charge.payment_intent?.last_payment_error?.decline_code === "insufficient_funds"));
+        const charges = (await stripe(`charges?customer=${customer}&limit=5&expand[]=data.payment_intent`)).data;
+        const intents = direct ? [] : (await stripe(`payment_intents?customer=${customer}&limit=5`)).data;
+        check(matchesInsufficientFunds({ methodId: method.id, usedFallback: !direct, charges, intents }));
       }
       const after = await subscription(solo.id);
       check(after.latest_invoice.id === solo.latest_invoice && after.default_payment_method === method.id);

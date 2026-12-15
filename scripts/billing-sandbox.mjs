@@ -63,6 +63,17 @@ export function matchesInvoice(quote, invoice) {
     taxes.reduce((sum, line) => sum + line.amount, 0) === quote.tax;
 }
 
+export function matchesInsufficientFunds({ methodId, usedFallback, charges, intents }) {
+  const attempts = charges.filter((charge) => charge.payment_method === methodId);
+  if (attempts.some((charge) => charge.status === "succeeded")) return false;
+  // Stripe can cancel the fallback card's off-session intent without creating a Charge.
+  if (usedFallback) {
+    return intents.some((intent) => intent.payment_method === methodId && intent.status === "canceled");
+  }
+  return attempts.some((charge) => charge.status === "failed" &&
+    (charge.outcome?.reason === "insufficient_funds" || charge.payment_intent?.last_payment_error?.decline_code === "insufficient_funds"));
+}
+
 const messages = {
   payment_method_changed: "Your payment details changed. Check the new summary before you pay.",
   payment_failed: "Payment failed. Your plan is unchanged. Update your card on Stripe and try again.",

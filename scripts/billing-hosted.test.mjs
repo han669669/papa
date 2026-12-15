@@ -121,6 +121,7 @@ it.each([
 }, 50_000);
 
 const portal = "https://billing.stripe.com/p/session";
+const wallet = "/subscriptions/fixture/update-payment-method";
 const elementUrl = "https://js.stripe.com/v3/elements-inner-payment-fixture";
 const paymentElement = `
   <input autocomplete="billing cc-number">
@@ -198,7 +199,7 @@ it.each([
         <label><input type="checkbox">Use for subscriptions</label>
         <button onclick="location.href='/wrong'">Save</button>
         <a hidden role="button" data-testid="add-payment-method-confirm-button" aria-disabled="true"
-          onclick="location.href=this.ariaDisabled === 'true' ? '/early' : '/done'">Add payment method</a>
+          onclick="location.href=this.ariaDisabled === 'true' ? '/early' : '${wallet}'">Add payment method</a>
         <script>
           const confirmCard = document.querySelector('[role="button"]');
           document.querySelector("input").onchange = () => {
@@ -208,6 +209,19 @@ it.each([
             if (event.origin === "https://js.stripe.com" && event.data === "valid") {
               setTimeout(() => confirmCard.ariaDisabled = "false", 1200);
             }
+          };
+        </script>`);
+      if (pathname === wallet) return html(`
+        <h1>Choose the payment method for Team</h1>
+        <label><input type="radio" name="method" checked>Visa ending in 4242</label>
+        <input type="radio" name="method" id="replacement" aria-label="Mastercard ending in 4444">
+        <a hidden data-testid="update-subscription-payment-method-save-button" aria-disabled="true"
+          onclick="location.href=this.ariaDisabled === 'true' ? '/early' : '/done'">Save</a>
+        <script>
+          const save = document.querySelector("a");
+          setTimeout(() => save.hidden = false, 400);
+          document.querySelector("#replacement").onchange = () => {
+            setTimeout(() => save.ariaDisabled = "false", 300);
           };
         </script>`);
       if (pathname === "/account") return html(`
@@ -226,9 +240,10 @@ it.each([
       "/p/session",
       ...(layout === "managed" ? [details] : []),
       addOnly ? "/account" : card ? "/edit" : "/confirm",
+      ...(card && !addOnly ? [wallet] : []),
       "/done",
     ]);
   } finally {
     await browser.close();
   }
-}, 25_000);
+}, 40_000);

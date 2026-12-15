@@ -227,6 +227,13 @@ export async function changeCard(page, web, email, waitForCard) {
   // Playwright waits for aria-disabled to clear even on Stripe's anchor with role="button".
   if (await waitForPortalControl(confirm, fallback)) await confirm.click();
   else await fallback.click();
+  // Managed Payments adds the card to the Wallet before assigning it to the subscription.
+  const save = page.getByTestId("update-subscription-payment-method-save-button").filter({ visible: true }).first();
+  if (await appears(save, 10_000)) {
+    const replacement = page.getByRole("radio", { name: /4444/ }).or(page.getByText(/4444/)).filter({ visible: true }).first();
+    await replacement.click();
+    await save.and(page.locator(':not([aria-disabled="true"])')).click();
+  }
   await waitForCard();
   await backToPapa(page, web);
   await page.getByText("Mastercard ending in 4444", { exact: true }).waitFor();

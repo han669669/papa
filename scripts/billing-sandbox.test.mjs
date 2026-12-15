@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CATALOGUE } from "./stripe-catalogue.mjs";
-import { confirmation, drift, events, flexible, matchesInvoice, matchesPlan, matchesPreview, safeRefusal, utcDay } from "./billing-sandbox.mjs";
+import { confirmation, drift, events, flexible, matchesInsufficientFunds, matchesInvoice, matchesPlan, matchesPreview, safeRefusal, utcDay } from "./billing-sandbox.mjs";
 
 function mirror() {
   const webhook = "https://example.test/v1/stripe/webhook";
@@ -89,6 +89,41 @@ describe("billing acceptance checks", () => {
       plan: "team", extraBrands: 1, amount: 900, when: "now", prorationDate: 1, paymentMethodToken: quote.paymentMethodToken,
     });
     expect(utcDay(Date.parse("2027-01-05T23:59:59Z") / 1000)).toBe("5 January 2027");
+  });
+
+  it("requires a failed charge with an insufficient-funds reason on the direct card", () => {
+    const previous = { payment_method: "previous", status: "failed", outcome: { reason: "insufficient_funds" } };
+    const failed = { payment_method: "current", status: "failed" };
+    const matches = (charge) => matchesInsufficientFunds({ methodId: "current", usedFallback: false, charges: [previous, charge] });
+    expect(matches({ ...failed, outcome: { reason: "insufficient_funds" } })).toBe(true);
+    expect(matches({ ...failed, payment_intent: { last_payment_error: { decline_code: "insufficient_funds" } } })).toBe(true);
+    expect(matches({ ...failed, outcome: { reason: "generic_decline" } })).toBe(false);
+    expect(matches({ ...failed, status: "pending", outcome: { reason: "insufficient_funds" } })).toBe(false);
+  });
+
+  it("accepts a cancelled fallback intent without a new charge and rejects success on that card", () => {
+    const charges = [
+      { payment_method: "previous", status: "failed", outcome: { reason: "generic_decline" } },
+      { payment_method: "initial", status: "succeeded" },
+    ];
+    const input = { methodId: "current", usedFallback: true, charges };
+    const cancelled = { payment_method: "current", status: "canceled" };
+    const intents = [{ payment_method: "previous", status: "canceled" }, cancelled];
+    expect(matchesInsufficientFunds({ ...input, intents })).toBe(true);
+    expect(matchesInsufficientFunds({ ...input, intents: intents.slice(0, 1) })).toBe(false);
+    expect(matchesInsufficientFunds({ ...input, intents: [{ ...cancelled, status: "requires_action" }] })).toBe(false);
+    const paid = { payment_method: "current", status: "succeeded" };
+    expect(matchesInsufficientFunds({ ...input, intents, charges: [...charges, paid] })).toBe(false);
+  });
+
+  it("requires a distinct 3D Secure refusal even after an insufficient-funds decline", () => {
+    const body = {
+      error: "authentication_required",
+      message: "Your bank needs to confirm this payment. Complete the bank check on Stripe or use another card. Your plan is unchanged.",
+    };
+    expect(safeRefusal({ status: 402, body }, "authentication_required")).toBe(true);
+    expect(safeRefusal({ status: 402, body: { ...body, error: "payment_failed" } }, "authentication_required")).toBe(false);
+    expect(safeRefusal({ status: 402, body: { ...body, payment_intent: {} } }, "authentication_required")).toBe(false);
   });
 
   it("rejects raw fields, unsafe copy and incorrect HTTP status", () => {
