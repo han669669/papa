@@ -7,7 +7,10 @@ import { publicBilling } from "./checkout.js";
 import { createTestEnvelopeVault } from "../security/kms-vault.js";
 import { MemoryPapaStore } from "../store/repository.js";
 import { checkPlans, isPlanCheckEvent, PLAN_CHECK_EVERY_MS, PLAN_CHECK_REST_MS, samePlan } from "./plan-check.js";
-import { billingFromSubscription, createStripeDisputeLister, createStripeSubscriptionLister, type StripeDispute, type StripeSubscription } from "./stripe.js";
+import {
+  billingFromSubscription, createStripeDisputeLister, createStripeSubscriptionLister, createStripeSubscriptionReader,
+  createStripeTrialEnder, type StripeDispute, type StripeSubscription,
+} from "./stripe.js";
 
 /*
  * The ways the check can go wrong, each with a test below:
@@ -180,6 +183,7 @@ describe("hourly reconciliation in Postgres", () => {
 
   it.each([3500, 5000])("finishes both Stripe lists after a %i ms store read and a cold key lookup", async (storeMs) => {
     const t = await setup();
+    const due = vi.spyOn(t.store, "listPlansToCheck");
     vi.spyOn(t.store, "listOpenDisputes").mockImplementation(async () => {
       t.later(storeMs);
       return [];
@@ -203,6 +207,7 @@ describe("hourly reconciliation in Postgres", () => {
       expect(count.failed).toBe(0);
       expect(t.notes).not.toContain("plan_check_dispute_list_cut");
       expect(list).toHaveBeenCalledTimes(2);
+      expect(due).toHaveBeenCalledBefore(list);
       for (const [, deadline] of list.mock.calls) expect(deadline - Date.now()).toBeGreaterThanOrEqual(1000);
       expect(fetch).toHaveBeenCalledTimes(2);
       expect(subscriptions).toHaveBeenCalledOnce();
@@ -309,6 +314,30 @@ describe("hourly reconciliation in Postgres", () => {
       expect(fetch).not.toHaveBeenCalled();
     } finally {
       fetch.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds consecutive subscription reads and a repeat trial by the same deadline", async () => {
+    const t = await setup();
+    const key = async () => "test";
+    const read = createStripeSubscriptionReader(key, T0 + 12_000);
+    const end = createStripeTrialEnder(key, T0 + 12_000);
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(subscription(t.org.id)));
+    try {
+      await read("sub_1");
+      t.later(9000);
+      await read("sub_1");
+      t.later(2000);
+      await end("sub_1");
+      t.later(1000);
+      await expect(read("sub_1")).rejects.toThrow("deadline");
+      expect(timeout.mock.calls).toEqual([[10_000], [3000], [1000]]);
+      expect(fetch).toHaveBeenCalledTimes(3);
+    } finally {
+      fetch.mockRestore();
+      timeout.mockRestore();
       vi.useRealTimers();
     }
   });

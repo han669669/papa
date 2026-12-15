@@ -372,13 +372,20 @@ export function createStripeSubscriptionLister(secretKey: () => Promise<string>)
   };
 }
 
+/** Recalculate after key retrieval, including on the second read under the workspace lock. */
+function stripeTimeout(untilMs?: number) {
+  const left = untilMs === undefined ? 10_000 : untilMs - Date.now();
+  if (left <= 0) throw new Error("Stripe request deadline reached.");
+  return AbortSignal.timeout(Math.min(10_000, left));
+}
+
 /** Reads a subscription from Stripe with the stage's secret key. */
-export function createStripeSubscriptionReader(secretKey: () => Promise<string>): StripeWebhookConfig["fetchSubscription"] {
+export function createStripeSubscriptionReader(secretKey: () => Promise<string>, untilMs?: number): StripeWebhookConfig["fetchSubscription"] {
   return async (id) => {
     if (!SUBSCRIPTION_ID.test(id)) return null;
     const res = await fetch(`https://api.stripe.com/v1/subscriptions/${id}?expand[]=default_payment_method&expand[]=schedule.phases.items.price`, {
       headers: { Authorization: `Bearer ${await secretKey()}`, "Stripe-Version": STRIPE_API_VERSION },
-      signal: AbortSignal.timeout(10_000),
+      signal: stripeTimeout(untilMs),
     });
     if (res.status === 404) return null;
     // The answer is not logged: an error body can name the customer.
@@ -388,7 +395,7 @@ export function createStripeSubscriptionReader(secretKey: () => Promise<string>)
 }
 
 /** Ends a free trial at Stripe with the stage's secret key. A second call for one subscription changes nothing more. */
-export function createStripeTrialEnder(secretKey: () => Promise<string>): StripeWebhookConfig["endTrial"] {
+export function createStripeTrialEnder(secretKey: () => Promise<string>, untilMs?: number): StripeWebhookConfig["endTrial"] {
   return async (id) => {
     if (!SUBSCRIPTION_ID.test(id)) throw new Error("Not a subscription id.");
     const res = await fetch(`https://api.stripe.com/v1/subscriptions/${id}`, {
@@ -400,7 +407,7 @@ export function createStripeTrialEnder(secretKey: () => Promise<string>): Stripe
         "Idempotency-Key": `papa-end-trial-${id}`,
       },
       body: "trial_end=now",
-      signal: AbortSignal.timeout(10_000),
+      signal: stripeTimeout(untilMs),
     });
     // The answer is not logged: an error body can name the customer.
     if (!res.ok) throw new Error(`Stripe answered ${res.status} for the end of a trial.`);
@@ -430,7 +437,7 @@ export function createStripeDisputeReader(secretKey: () => Promise<string>): Str
     if (!DISPUTE_ID.test(id)) return null;
     const res = await fetch(`https://api.stripe.com/v1/disputes/${id}?expand[]=charge.customer`, {
       headers: { Authorization: `Bearer ${await secretKey()}`, "Stripe-Version": STRIPE_API_VERSION },
-      signal: AbortSignal.timeout(untilMs === undefined ? 10_000 : Math.max(1, Math.min(10_000, untilMs - Date.now()))),
+      signal: stripeTimeout(untilMs),
     });
     if (res.status === 404) return null;
     // The answer is not logged: an error body can name the customer.

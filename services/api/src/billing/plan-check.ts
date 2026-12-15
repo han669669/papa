@@ -10,7 +10,7 @@ export const PLAN_CHECK_EVERY_MS = DAY_MS;
 export const PLAN_CHECK_REST_MS = 3_600_000;
 /** Subscriptions that started at Stripe in this time are looked at, for a workspace whose first message never came. */
 export const PLAN_CHECK_NEW_MS = 2 * DAY_MS;
-/** Stop starting work with 10 seconds left in the 30-second Lambda for an in-flight Stripe read. */
+/** Stop starting work after 20 seconds. In-flight Stripe calls share a separate deadline. */
 export const PLAN_CHECK_BUDGET_MS = 20_000;
 /** Maximum workspaces across the due and recently created subscription passes together. */
 export const PLAN_CHECK_PAGE = 200;
@@ -185,11 +185,21 @@ export async function checkPlans(deps: PlanCheckDeps): Promise<{ checked: number
   const budget = deps.budgetMs ?? PLAN_CHECK_BUDGET_MS;
   const until = start + budget;
   const count = { checked: 0, corrected: 0, missing: 0, failed: 0, left: 0 };
-  // A targeted plan check must never scan other customers. Reserve at least a third for the plan passes.
-  if (!deps.only) {
-    const disputes = await checkDisputes(deps, start, start + Math.floor(2 * budget / 3));
-    count.corrected = disputes.corrected;
-    count.failed = disputes.failed;
+  let due: Awaited<ReturnType<PapaStore["listPlansToCheck"]>>;
+  if (deps.only) {
+    const plan = await deps.store.getOrgBilling(deps.only);
+    due = plan ? [{ orgId: plan.orgId, subscriptionId: plan.stripeSubscriptionId }] : [];
+  } else {
+    // Overlap the independent due-plan query with dispute checks. Finish both even if one fails.
+    const [plans, disputes] = await Promise.allSettled([
+      deps.store.listPlansToCheck(new Date(start - PLAN_CHECK_EVERY_MS), new Date(start - PLAN_CHECK_REST_MS), PLAN_CHECK_PAGE),
+      checkDisputes(deps, start, start + Math.floor(2 * budget / 3)),
+    ]);
+    if (plans.status === "rejected") throw plans.reason;
+    if (disputes.status === "rejected") throw disputes.reason;
+    due = plans.value;
+    count.corrected = disputes.value.corrected;
+    count.failed = disputes.value.failed;
   }
   // The word for a correction of the hourly run sets off the alarm. A check of one workspace by hand does not.
   const word = deps.only ? "plan_check_only" : "plan_check_corrected";
@@ -226,9 +236,6 @@ export async function checkPlans(deps: PlanCheckDeps): Promise<{ checked: number
     }
   };
 
-  const due = deps.only
-    ? await deps.store.getOrgBilling(deps.only).then((b) => (b ? [{ orgId: b.orgId, subscriptionId: b.stripeSubscriptionId }] : []))
-    : await deps.store.listPlansToCheck(new Date(now() - PLAN_CHECK_EVERY_MS), new Date(now() - PLAN_CHECK_REST_MS), PLAN_CHECK_PAGE);
   let done = 0;
   for (const { orgId, subscriptionId } of due) {
     if (now() >= until) break;
