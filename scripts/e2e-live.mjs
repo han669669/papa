@@ -1116,9 +1116,13 @@ try {
       const more = { plan: "team", extraBrands: 1 };
       const seen = await ask("/preview", more);
       expect(seen.http === 200 && seen.when === "now" && seen.amount > 0 && seen.currency === "usd", `the preview of more gave ${seen.http} ${seen.error ?? seen.when}`);
-      const wrong = await ask("", { ...more, when: seen.when, amount: seen.amount - 1, prorationDate: seen.prorationDate });
+      expect(typeof seen.paymentMethodToken === "string" && seen.paymentMethodToken.length > 0, "the upgrade preview has no payment method token");
+      expect(typeof seen.subtotal === "number", "the upgrade preview has no numeric subtotal");
+      expect(typeof seen.tax === "number", "the upgrade preview has no numeric tax");
+      const upgrade = { ...more, when: seen.when, amount: seen.amount, prorationDate: seen.prorationDate, paymentMethodToken: seen.paymentMethodToken };
+      const wrong = await ask("", { ...upgrade, amount: seen.amount - 1 });
       expect(wrong.http === 409 && wrong.error === "amount_changed", `another amount than the one shown gave ${wrong.http} ${wrong.error}`);
-      const changed = await ask("", { ...more, when: seen.when, amount: seen.amount, prorationDate: seen.prorationDate });
+      const changed = await ask("", upgrade);
       expect(changed.http === 200 && changed.billing?.plan === "team" && changed.billing.extraBrands === 1, `more gave ${changed.http} ${changed.error ?? changed.billing?.plan}`);
       expect(!/cus_|sub_|si_/.test(JSON.stringify(changed)), "the answer names a Stripe id");
       const after = await lines();

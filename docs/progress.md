@@ -23,7 +23,7 @@ Last update: 15-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 | Work | On a11-dev | Still to prove or do |
 |---|---|---|
-| Design 1 upgrade confirmation (code and UI) | In review, not live (15-12-2026). The Owner sees Stripe's subtotal, tax lines summed, amount due and effective payment method. Papa. refreshes these on return or focus. A missing method sends the Owner to Stripe. | Prove the real Portal and charge outcomes in item 1 below. The existing live test must send the preview's `paymentMethodToken` on upgrade requests. |
+| Design 1 upgrade confirmation (code and UI) | In review, not live (15-12-2026). The Owner sees Stripe's subtotal, tax lines summed, amount due and effective payment method. Papa. refreshes these on return or focus. A missing method sends the Owner to Stripe. | Prove the real Portal and charge outcomes in item 1 below. |
 | Production launch and live Stripe | PR #214–#221 merged (`708b5f9`) and deployed to `PapaProdStack` + production static sites on 14-12-2026 (`PAID_PLANS_OPEN = true`, `signUpOpen = true`, migration `0045`, 0 alarms). | Immediate post-launch: Design 1 upgrade summary + real Stripe Portal E2E and Han's 5-minute Mac Safari check. |
 | Proof inside remaining AI apps | Claude web/desktop proven by Han (11-12-2026). Devin proven live on `a11-dev` and production MCP (14-12-2026). | After launch: test the launch name, ChatGPT and Grok (web and desktop), Claude Code cloud and Codex. Grok's client identity is unclear. Record works, needs a change or cannot connect for each. |
 
