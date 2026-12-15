@@ -1,4 +1,5 @@
 /* global AbortController */
+import { setImmediate } from "node:timers";
 import { afterEach, expect, it, vi } from "vitest";
 import { billingFetch } from "./e2e-billing-fetch.mjs";
 
@@ -32,6 +33,17 @@ it("honours the caller's cancellation during a billing read", async () => {
   });
   vi.stubGlobal("fetch", send);
   await expect(billingFetch(billing, { signal: controller.signal })).rejects.toBe(controller.signal.reason);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("preserves the caller's cancellation reason during retry backoff", async () => {
+  const controller = new AbortController();
+  const reason = new Error("cancelled by caller");
+  const send = vi.fn().mockRejectedValue(failure("ECONNRESET"));
+  vi.stubGlobal("fetch", send);
+  const request = billingFetch(billing, { signal: controller.signal });
+  setImmediate(() => controller.abort(reason));
+  await expect(request).rejects.toBe(reason);
   expect(send).toHaveBeenCalledTimes(1);
 });
 

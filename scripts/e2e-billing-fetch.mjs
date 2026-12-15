@@ -26,7 +26,12 @@ export async function billingFetch(url, init = {}) {
       const code = error.cause?.code ?? error.code;
       const temporary = beforeConnect.has(code) || (replayable && (interrupted.has(code) || error === timeout.reason));
       if (!temporary || attempt === 3) throw error;
-      await delay(250 * attempt, undefined, { signal: init.signal });
+      try {
+        await delay(250 * attempt, undefined, { signal: init.signal ?? undefined });
+      } catch (delayError) {
+        init.signal?.throwIfAborted();
+        throw delayError;
+      }
     }
   }
 }
