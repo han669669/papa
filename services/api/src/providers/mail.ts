@@ -340,7 +340,7 @@ export function renderPlanMail(mail: PlanMail): { subject: string; text: string;
       subject = "Your Papa. plan is set to end";
       lines = [
         `The ${plan} plan for ${name} is set to end on ${on}. It will not renew after that date. Any overdue invoices still need to be paid.`,
-        `You can reactivate before ${on} in ${where}.`,
+        `If your payments are up to date and there is no open dispute, you keep full access until ${on}. You can reactivate before then in ${where}.`,
       ];
     } else {
       subject = "Your Papa. plan has ended";

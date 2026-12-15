@@ -293,6 +293,7 @@ describe("the words of the emails about a plan", () => {
     expect(scheduledCancel.subject).toBe("Your Papa. plan is set to end");
     expect(scheduledCancel.text).toContain("Solo plan for Fizz <b> is set to end on 13 January 2027");
     expect(scheduledCancel.text).toContain("It will not renew after that date.");
+    expect(scheduledCancel.text).toContain("If your payments are up to date and there is no open dispute, you keep full access until 13 January 2027.");
     const endedCancel = renderPlanMail({ ...base, kind: "plan_canceled", facts: { plan: "solo" } });
     expect(endedCancel.subject).toBe("Your Papa. plan has ended");
     expect(endedCancel.text).toContain("It will not renew.");

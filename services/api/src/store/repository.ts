@@ -3557,8 +3557,10 @@ export class MemoryPapaStore implements PapaStore {
   async listOpenDisputes(limit: number) {
     return [...this.billing.values()]
       .filter((row) => row.openDisputes?.length)
+      .map((row) => ({ row, order: Math.random() }))
+      .sort((a, b) => a.order - b.order)
       .slice(0, limit)
-      .map((row) => ({ orgId: row.orgId, ids: [...(row.openDisputes ?? [])] }));
+      .map(({ row }) => ({ orgId: row.orgId, ids: [...(row.openDisputes ?? [])] }));
   }
 
   async setOrgDispute(

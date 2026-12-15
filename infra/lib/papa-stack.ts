@@ -1442,7 +1442,7 @@ function handler(event) {
     );
     alarm(
       "PlanCheckChangedAlarm",
-      "The Stripe check corrected billing, found a missing subscription or found an open dispute it could not verify or that is at least three days old.",
+      "The Stripe check corrected billing, found a missing subscription, could not verify a stored dispute or found a dispute open for at least three days.",
       planCheckChanged.metric({ period: Duration.hours(1), statistic: "Sum" }),
     );
     alarm(

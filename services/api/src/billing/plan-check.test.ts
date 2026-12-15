@@ -7,7 +7,7 @@ import { publicBilling } from "./checkout.js";
 import { createTestEnvelopeVault } from "../security/kms-vault.js";
 import { MemoryPapaStore } from "../store/repository.js";
 import { checkPlans, isPlanCheckEvent, PLAN_CHECK_EVERY_MS, PLAN_CHECK_REST_MS, samePlan } from "./plan-check.js";
-import { billingFromSubscription, createStripeDisputeLister, type StripeDispute, type StripeSubscription } from "./stripe.js";
+import { billingFromSubscription, createStripeDisputeLister, createStripeSubscriptionLister, type StripeDispute, type StripeSubscription } from "./stripe.js";
 
 /*
  * The ways the check can go wrong, each with a test below:
@@ -178,6 +178,68 @@ describe("hourly reconciliation in Postgres", () => {
     });
   });
 
+  it("covers all 180 days in UTC partitions even if the recent list hits its page cap", async () => {
+    const t = await setup();
+    const day = 86_400_000;
+    let previous = T0;
+    for (let hour = 0; hour < 24; hour++) {
+      const list = vi.fn(async (_since: number, _deadline: number, before?: number) => ({ disputes: [], cut: before === undefined }));
+      const count = await checkPlans({
+        store: t.store, live: false, note: (line) => t.notes.push(line),
+        stripe: {
+          listDisputesSince: list, fetchDispute: async () => null,
+          fetchSubscription: async () => null, endTrial: async () => {},
+          listSubscriptionsSince: async () => ({ subscriptions: [], cut: false }),
+        },
+      });
+      expect(count.failed).toBe(1);
+      expect(list.mock.calls[0]![0]).toBe(Date.now() - 3 * day);
+      const [since, , before] = list.mock.calls[1]!;
+      expect(before).toBe(previous);
+      expect(since).toBeLessThan(previous);
+      previous = since;
+      t.later(3_600_000);
+    }
+    expect(previous).toBe(T0 - 180 * day);
+  });
+
+  it("rotates one workspace's stored cases when the direct read limit is reached", async () => {
+    const t = await setup();
+    await t.told(subscription(t.org.id));
+    const ids = Array.from({ length: 201 }, (_, i) => `du_${i}`);
+    for (const id of ids) await t.store.setOrgDispute(t.org.id, null, async () => ({ id, open: true }));
+    const seen = new Set<string>();
+    const check = () => checkPlans({
+      store: t.store, live: false, note: (line) => t.notes.push(line),
+      stripe: {
+        listDisputesSince: async () => ({ disputes: [], cut: false }),
+        fetchDispute: async (id) => {
+          seen.add(id);
+          return { id, livemode: false, status: "under_review", charge: { customer: { id: "cus_1", metadata: { papa_org_id: t.org.id } } } };
+        },
+        fetchSubscription: async () => null, endTrial: async () => {},
+        listSubscriptionsSince: async () => ({ subscriptions: [], cut: false }),
+      },
+    });
+    expect(await check()).toMatchObject({ failed: 1, corrected: 0 });
+    expect(t.notes).toContain("plan_check_dispute_scan_cut");
+    expect(seen.size).toBe(200);
+    t.later(3_600_000);
+    await check();
+    expect(seen).toEqual(new Set(ids));
+  });
+
+  it("reports malformed Stripe cursors as incomplete for both resources", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ has_more: true, data: [] }));
+    try {
+      const deadline = Date.now() + 5000;
+      expect(await createStripeSubscriptionLister(async () => "test")(T0, deadline)).toEqual({ subscriptions: [], cut: true });
+      expect(await createStripeDisputeLister(async () => "test")(T0, deadline)).toEqual({ disputes: [], cut: true });
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
   it("pages Stripe's expanded disputes and retains only matched open references", async () => {
     const orgId = "00000000-0000-4000-8000-000000000012";
     const open = { id: "du_A", livemode: false, status: "needs_response", charge: { customer: { id: "cus_1", metadata: { papa_org_id: orgId } } } };
@@ -186,11 +248,12 @@ describe("hourly reconciliation in Postgres", () => {
       .mockResolvedValueOnce(Response.json({ has_more: false, data: [{ ...open, status: "warning_needs_response" }, { ...open, charge: null }] }));
     try {
       const list = createStripeDisputeLister(async () => "test");
-      expect(await list(T0, Date.now() + 5000)).toEqual({ disputes: [{ orgId, id: open.id, livemode: false }], cut: false });
+      expect(await list(T0, Date.now() + 5000, T0 + 60_000)).toEqual({ disputes: [{ orgId, id: open.id, livemode: false }], cut: false });
       const query = new URL(String(fetch.mock.calls[1]![0])).searchParams;
       expect(query.get("starting_after")).toBe("du_B");
       expect(query.get("expand[]")).toBe("data.charge.customer");
       expect(query.get("created[gte]")).toBe(String(SEC));
+      expect(query.get("created[lt]")).toBe(String(SEC + 60));
       expect(await list(T0, Date.now())).toEqual({ disputes: [], cut: true });
       expect(fetch).toHaveBeenCalledTimes(2);
     } finally {

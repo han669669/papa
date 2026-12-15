@@ -12,8 +12,10 @@ export const PLAN_CHECK_REST_MS = 3_600_000;
 export const PLAN_CHECK_NEW_MS = 2 * DAY_MS;
 /** No new workspace and no new read of Stripe's list after this long: the function has 30 seconds. */
 export const PLAN_CHECK_BUDGET_MS = 18_000;
-/** The most workspaces one run looks at, of both parts together. */
+/** Maximum workspaces across the due and recently created subscription passes together. */
 export const PLAN_CHECK_PAGE = 200;
+/** Independent cap on direct dispute reads, including multiple cases for the same workspace. */
+const DISPUTE_CHECK_LIMIT = 200;
 const ENDED = new Set(["canceled", "incomplete_expired"]);
 const DISPUTE_CLOSED = new Set(["won", "lost", "prevented", "warning_closed"]);
 /** Alert after Stripe's three-day webhook retry window. Never release access on age alone. */
@@ -66,6 +68,13 @@ export function samePlan(kept: OrgBillingRecord | null, stripe: OrgBillingInput)
   return planDiffers(kept, stripe).length === 0;
 }
 
+/** Vary the first item each hour so short runs need not restart at the same case. */
+function rotate<T>(items: T[], hour: number): T[] {
+  if (items.length < 2) return items;
+  const offset = hour % items.length;
+  return [...items.slice(offset), ...items.slice(0, offset)];
+}
+
 /** The list finds missed openings. Stored IDs also cover old cases and deleted or replaced customers. */
 async function checkDisputes(deps: PlanCheckDeps, start: number, until: number) {
   const now = deps.now ?? Date.now;
@@ -73,7 +82,7 @@ async function checkDisputes(deps: PlanCheckDeps, start: number, until: number) 
   const result = { corrected: 0, failed: 0 };
   const candidates = new Map<string, Map<string, boolean>>();
   try {
-    const rows = await deps.store.listOpenDisputes(PLAN_CHECK_PAGE + 1);
+    const rows = await deps.store.listOpenDisputes(DISPUTE_CHECK_LIMIT + 1);
     for (const { orgId, ids } of rows) {
       candidates.set(orgId, new Map(ids.map((id) => [id, true])));
     }
@@ -81,34 +90,43 @@ async function checkDisputes(deps: PlanCheckDeps, start: number, until: number) 
     result.failed++;
     note("plan_check_dispute_store_failed");
   }
-  try {
-    // Leave at least half the dispute budget for direct reads, even if discovery is slow.
-    const list = await deps.stripe.listDisputesSince(start - 180 * DAY_MS, start + Math.floor((until - start) / 2));
-    if (list.cut) {
+  // Always check recent openings. Scan a different 1/24 of the prior 180 days each UTC hour,
+  // so a cut in one range cannot stop the next hour from reaching older cases.
+  const hour = Math.floor(start / 3_600_000);
+  const midnight = Math.floor(start / DAY_MS) * DAY_MS;
+  const slice = 180 * DAY_MS / 24;
+  const before = midnight - (hour % 24) * slice;
+  const listDeadline = start + Math.floor((until - start) / 2);
+  const lists = await Promise.allSettled([
+    deps.stripe.listDisputesSince(start - DISPUTE_STALE_MS, listDeadline),
+    deps.stripe.listDisputesSince(before - slice, listDeadline, before),
+  ]);
+  for (const list of lists) {
+    if (list.status === "rejected") {
+      result.failed++;
+      note("plan_check_dispute_list_failed");
+      continue;
+    }
+    if (list.value.cut) {
       result.failed++;
       note("plan_check_dispute_list_cut");
     }
-    for (const { orgId, id, livemode } of list.disputes) {
+    for (const { orgId, id, livemode } of list.value.disputes) {
       if (livemode !== deps.live) continue;
       const cases = candidates.get(orgId) ?? new Map<string, boolean>();
       if (!cases.has(id)) cases.set(id, false);
       candidates.set(orgId, cases);
     }
-  } catch {
-    result.failed++;
-    note("plan_check_dispute_list_failed");
   }
 
-  // Change the starting workspace each hour in case the deadline cuts a scan short.
-  // Within a workspace, recover missed openings before clearing old holds.
-  const workspaces = [...candidates.entries()];
-  const offset = Math.floor(start / 3_600_000) % Math.max(1, workspaces.length);
-  const cases = [...workspaces.slice(offset), ...workspaces.slice(0, offset)].flatMap(([orgId, ids]) =>
-    [...ids].reverse().map(([id, recorded]) => ({ orgId, id, recorded })),
-  );
+  // Rotate within each workspace too, keeping unrecorded cases ahead of possible closures.
+  const cases = rotate([...candidates], hour).flatMap(([orgId, ids]) => {
+    const ordered = rotate([...ids], hour).sort((a, b) => Number(a[1]) - Number(b[1]));
+    return ordered.map(([id, recorded]) => ({ orgId, id, recorded }));
+  });
   const uncertain = new Set<string>();
   for (const [index, { orgId, id, recorded }] of cases.entries()) {
-    if (index >= PLAN_CHECK_PAGE || now() >= until) {
+    if (index >= DISPUTE_CHECK_LIMIT || now() >= until) {
       result.failed++;
       note("plan_check_dispute_scan_cut");
       break;

@@ -330,31 +330,42 @@ export function planNext(deps: PlanDeps, read: ReturnType<typeof planReader>, or
   };
 }
 
-/**
- * Lists the subscriptions that started at Stripe since a moment, of every state, with the stage's secret key.
- * At most 10 pages of 100, and no request after `untilMs` or longer than up to it. `cut` says the list stopped
- * before its end.
- */
+/** Read up to 1,000 records in a time range. Only an explicit end of the list proves a complete scan. */
+async function stripePages<T extends { id: string }>(
+  secretKey: () => Promise<string>,
+  resource: "disputes" | "subscriptions",
+  query: URLSearchParams,
+  untilMs: number,
+  consume: (item: T) => void,
+) {
+  const validId = resource === "disputes" ? DISPUTE_ID : SUBSCRIPTION_ID;
+  query.set("limit", "100");
+  for (let page = 0; page < 10; page++) {
+    const left = untilMs - Date.now();
+    if (left < 500) break;
+    const res = await fetch(`https://api.stripe.com/v1/${resource}?${query}`, {
+      headers: { Authorization: `Bearer ${await secretKey()}`, "Stripe-Version": STRIPE_API_VERSION },
+      signal: AbortSignal.timeout(Math.min(10_000, left)),
+    });
+    // The answer is not logged: an error body can name a customer.
+    if (!res.ok) throw new Error(`Stripe answered ${res.status} for the list of ${resource}.`);
+    const body = (await res.json()) as { data: T[]; has_more?: boolean };
+    body.data.forEach(consume);
+    if (body.has_more === false) return { cut: false };
+    const last = body.data.at(-1)?.id;
+    if (!last || !validId.test(last) || last === query.get("starting_after")) break;
+    query.set("starting_after", last);
+  }
+  return { cut: true };
+}
+
+/** Lists the subscriptions that started at Stripe since a moment, of every state. */
 export function createStripeSubscriptionLister(secretKey: () => Promise<string>): (sinceMs: number, untilMs: number) => Promise<{ subscriptions: StripeSubscription[]; cut: boolean }> {
   return async (sinceMs, untilMs) => {
-    const all: StripeSubscription[] = [];
-    let after = "";
-    for (let page = 0; ; page += 1) {
-      const left = untilMs - Date.now();
-      if (page >= 10 || left < 500) return { subscriptions: all, cut: true };
-      const query = `status=all&limit=100&created[gte]=${Math.floor(sinceMs / 1000)}${after ? `&starting_after=${after}` : ""}`;
-      const res = await fetch(`https://api.stripe.com/v1/subscriptions?${query}`, {
-        headers: { Authorization: `Bearer ${await secretKey()}`, "Stripe-Version": STRIPE_API_VERSION },
-        signal: AbortSignal.timeout(Math.min(10_000, left)),
-      });
-      // The answer is not logged: an error body can name a customer.
-      if (!res.ok) throw new Error(`Stripe answered ${res.status} for the list of subscriptions.`);
-      const body = (await res.json()) as { data: StripeSubscription[]; has_more?: boolean };
-      all.push(...body.data);
-      const last = body.data.at(-1)?.id;
-      if (!body.has_more || !last || !SUBSCRIPTION_ID.test(last)) return { subscriptions: all, cut: false };
-      after = last;
-    }
+    const subscriptions: StripeSubscription[] = [];
+    const query = new URLSearchParams({ status: "all", "created[gte]": String(Math.floor(sinceMs / 1000)) });
+    const { cut } = await stripePages<StripeSubscription>(secretKey, "subscriptions", query, untilMs, (sub) => subscriptions.push(sub));
+    return { subscriptions, cut };
   };
 }
 
@@ -395,32 +406,18 @@ export function createStripeTrialEnder(secretKey: () => Promise<string>): Stripe
 
 /** Discovery only. Keep references to open cases, never evidence or other customer data. */
 export function createStripeDisputeLister(secretKey: () => Promise<string>) {
-  return async (sinceMs: number, untilMs: number) => {
+  return async (sinceMs: number, untilMs: number, beforeMs?: number) => {
     const disputes: Array<{ orgId: string; id: string; livemode: boolean }> = [];
     const query = new URLSearchParams({
-      limit: "100",
       "created[gte]": String(Math.floor(sinceMs / 1000)),
       "expand[]": "data.charge.customer",
     });
-    for (let page = 0; page < 10; page++) {
-      const left = untilMs - Date.now();
-      if (left < 500) break;
-      const res = await fetch(`https://api.stripe.com/v1/disputes?${query}`, {
-        headers: { Authorization: `Bearer ${await secretKey()}`, "Stripe-Version": STRIPE_API_VERSION },
-        signal: AbortSignal.timeout(Math.min(10_000, left)),
-      });
-      if (!res.ok) throw new Error("Cannot list Stripe disputes.");
-      const body = (await res.json()) as { data: StripeDispute[]; has_more: boolean };
-      for (const dispute of body.data) {
-        const match = disputeOf(dispute);
-        if (match?.open) disputes.push({ orgId: match.orgId, id: match.id, livemode: dispute.livemode });
-      }
-      if (body.has_more === false) return { disputes, cut: false };
-      const last = body.data.at(-1)?.id;
-      if (!last || !DISPUTE_ID.test(last)) break;
-      query.set("starting_after", last);
-    }
-    return { disputes, cut: true };
+    if (beforeMs !== undefined) query.set("created[lt]", String(Math.floor(beforeMs / 1000)));
+    const { cut } = await stripePages<StripeDispute>(secretKey, "disputes", query, untilMs, (dispute) => {
+      const match = disputeOf(dispute);
+      if (match?.open) disputes.push({ orgId: match.orgId, id: match.id, livemode: dispute.livemode });
+    });
+    return { disputes, cut };
   };
 }
 

@@ -47,7 +47,7 @@ describe("planSummary", () => {
     expect(of({ ...scheduled, status: "trialing", trialEnd: base.currentPeriodEnd }).state)
       .toBe("Free until 5 January 2027. The plan ends then and nothing is charged.");
     expect(of({ ...scheduled, status: "past_due" }).state).toContain("Update your card. The plan ends on 5 January 2027.");
-    expect(of({ ...scheduled, cancelAt: null }).state).toContain("8 January 2027");
+    expect(of({ ...scheduled, cancelAt: null }).state).toBe("The plan ends on 8 January 2027. Nothing more is charged.");
     expect(of({ ...scheduled, cancelAt: "2027-02-01T00:00:00.000Z" }).state)
       .toBe("The plan ends on 1 February 2027. The next payment is on 8 January 2027.");
     expect(of({ ...scheduled, cancelAtPeriodEnd: false }).state).toBe("The next payment is on 8 January 2027.");
