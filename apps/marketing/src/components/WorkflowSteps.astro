@@ -43,7 +43,7 @@ const checks = ["Box proportions", "Logo placement", "Headline contrast", "Appro
 
     <article class="tile tile-dark flex flex-col p-6 lg:min-h-[460px]">
       <h3 class="tile-title">2. Make the drafts</h3>
-      <p class="tile-sub mt-1">Approve any headline and subline first. Choose 2, 6 or 10 drafts.</p>
+      <p class="tile-sub mt-1">For Image with headline, approve the words first. Choose 2, 6 or 10 drafts.</p>
       <div class="mt-10 grid grid-cols-2 items-end gap-2 lg:mt-auto">
         {directions.map((image, i) => (
           <div data-reveal>
@@ -91,7 +91,7 @@ const checks = ["Box proportions", "Logo placement", "Headline contrast", "Appro
 
     <article class="tile tile-dark flex flex-col p-6 lg:col-span-2 lg:min-h-[420px]">
       <h3 class="tile-title">5. Download the final</h3>
-      <p class="tile-sub mt-1">Papa. copies the draft you approved. No second render or extra image charge.</p>
+      <p class="tile-sub mt-1">Papa. copies each approved draft that passes checks. No second render or extra image charge.</p>
       <div class="mt-8 grid items-end gap-6 sm:grid-cols-[1fr_180px] lg:mt-auto lg:grid-cols-[1fr_196px]">
         <div class="min-w-0">
           <p class="text-sm text-aqua">Papa. output for Meta</p>
@@ -100,7 +100,7 @@ const checks = ["Box proportions", "Logo placement", "Headline contrast", "Appro
             {[
               ["Shape", "4:5"],
               ["Formats", "PNG + JPEG"],
-              ["All at once", "ZIP with manifest.json"],
+              ["Per brief", "ZIP with manifest.json"],
             ].map(([label, detail]) => (
               <div data-reveal class="flex justify-between gap-3 border-t border-white/10 py-2.5 last:pb-0">
                 <dt class="text-paper/70">{label}</dt>

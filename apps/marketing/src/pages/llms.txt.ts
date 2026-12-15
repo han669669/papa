@@ -45,8 +45,8 @@ What Papa. does:
 - The Cat & Fiddle example uses a written brief and finished sample ads of a ten-flavour cheesecake. It illustrates the steps. The original photo and intermediate render are not shown.
 - Brand context is built once and used again: the product, one clear product photo, any logo and the facts you can prove. Each brand is kept apart from the others.
 - Two kinds of ad. Image only: your product in a scene, with a logo if you have one and no headline. Image with headline: the same, with your words on top; Papa. never changes them.
-- A brief makes 2, 6 or 10 drafts, each at full size, 1817 x 2272, ready for Meta. The draft you approve is the final file. There is no second render.
-- Papa. checks product shape where measurable, logo placement and headline contrast. Critical defects block approval and final files. Check the packaging against the original photo by eye.
+- A brief makes 2, 6 or 10 drafts, each at full size, 1817 x 2272, ready for Meta. Each approved draft that passes checks is copied to its final file. There is no second render.
+- Papa. checks product shape where measurable, logo placement and headline contrast. Critical defects block the final file even if your team approves the draft. Check the packaging against the original photo by eye.
 - Client review is one link. The client approves or asks for changes. No account needed.
 
 A person reviews, always:
@@ -60,7 +60,7 @@ From your AI, over MCP:
 - Claude web and desktop and Devin are verified. Claude Code was tested in a development workspace. Claude Code cloud, Codex, ChatGPT and Grok Bot are not verified yet.
 - Add https://api.heypapa.pro/mcp in an accepted remote HTTP MCP app. Sign in with OAuth. The workspace Owner or Admin approves Read only or Full access. Ask the app to run workspace_ping and check for ok: true.
 - Read only lets the app look up work. Activity records changes. Disconnect in Settings under Connected AI.
-- With Full access your AI can set up brands and products, add the facts you can prove, save a product photo, logo choice and words to leave out, run web research, write briefs, make drafts, record checks, save your approvals, download all approved finals at once, make and revoke client review links, and search the workspace.
+- With Full access your AI can set up brands and products, add the facts you can prove, save a product photo, logo choice and words to leave out, run web research, write briefs, make drafts, record checks, save your approvals, make and revoke client review links, and search the workspace. With Full access, an Owner or Admin can download a ZIP of the approved finals for one brief.
 - Provider keys, people, and plan and billing stay in the app. No AI can see a key, and an AI never sees another workspace.
 
 Who Papa. is for:
