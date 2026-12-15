@@ -1607,6 +1607,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
       productId: prodA.id,
       treatment: "wild",
       title: "Product Lock Test",
+      look: "real_surface",
       prompt: "Cold brew can on limestone pedestal",
       verifiedFactIds: [],
     })) as CreatedBatch;
@@ -1700,8 +1701,11 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
         },
         async invokePixels(payload) {
           labelActions.push(String(payload.action));
-          if (payload.action === "photo_finish_s3") finishedFrom.push(payload.key);
-          if (payload.action === "check_product_lock_s3") return { ok: true, passes_product_lock: true };
+          if (payload.action === "photo_finish_s3") finishedFrom.push([payload.key, payload.look]);
+          if (payload.action === "check_product_lock_s3") return {
+            ok: true, passes_product_lock: true,
+            defects: [{ code: "BACKDROP_MARK", severity: "warning", message: "Check the upper backdrop." }],
+          };
           return { ok: true, placeable: true };
         },
       },
@@ -1709,17 +1713,17 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     );
     expect(labelRenders).toBe(1);
     expect(labelActions).not.toContain("label_lock_s3");
-    expect(finishedFrom).toEqual([rawUploads[0]]);
+    expect(finishedFrom).toEqual([[rawUploads[0], "real_surface"]]);
     const labelCreative = (await store.listCreatives(orgA.id, createdBatch.batch.id))[0];
     expect(labelCreative?.qaStatus).toBe("pass");
+    expect(labelCreative?.qaDefects.find((d) => d.code === "BACKDROP_MARK")?.severity).toBe("warning");
     expect(labelCreative?.qaDefects.find((d) => d.code === "LABEL_UNCHECKED")?.severity).toBe("warning");
     expect(labelCreative?.qaDefects.find((d) => d.code === "LABEL_UNCHECKED")?.message).toContain("No label words are saved");
     expect(labelActions).not.toContain("read_label_s3");
 
-    // With label words saved, Papa reads the label. Wrong words make it render once more (owner: "Hide it and make it
-    // again"); wrong words again fail the draft.
+    // Saved words are checked after Pass 2. A mismatch blocks the draft without another paid call.
     await store.updateProduct(orgA.id, "user-a", prodA.id, { labelText: "Cold Brew Coffee\nSmooth and Bold\nSingle Origin Beans" });
-    const runWithLabelReads = async (verdicts: Array<Record<string, unknown>>) => {
+    const runWithLabel = async (verdict: Record<string, unknown>) => {
       let renders = 0;
       const reads: Array<Record<string, unknown>> = [];
       const job = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id)) as RenderJobRecord;
@@ -1742,7 +1746,7 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
           async invokePixels(payload) {
             if (payload.action === "read_label_s3") {
               reads.push(payload);
-              return verdicts[Math.min(reads.length, verdicts.length) - 1]!;
+              return verdict;
             }
             if (payload.action === "check_product_lock_s3") return { ok: true, passes_product_lock: true };
             return { ok: true, placeable: true };
@@ -1756,22 +1760,23 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     const mismatch = { ok: true, verdict: "mismatch", read: 2, total: 8, respelled: [["coffee", "cofee"], ["smooth", "smoth"]], at_end: [] };
     const passing = { ok: true, verdict: "pass", read: 8, total: 8, respelled: [], at_end: [] };
 
-    const fixed = await runWithLabelReads([mismatch, passing]);
-    expect(fixed.renders).toBe(2);
-    expect(fixed.reads).toHaveLength(2);
+    const fixed = await runWithLabel(passing);
+    expect(fixed.renders).toBe(1);
+    expect(fixed.reads).toHaveLength(1);
     expect(fixed.reads[0]?.label_text).toBe("Cold Brew Coffee\nSmooth and Bold\nSingle Origin Beans");
     expect(fixed.creative?.qaStatus).toBe("pass");
     expect(fixed.creative?.qaDefects.map((d) => d.code)).not.toContain("LABEL_TEXT_MISMATCH");
     expect(fixed.creative?.qaDefects.map((d) => d.code)).not.toContain("LABEL_UNCHECKED");
 
-    const failed = await runWithLabelReads([mismatch, mismatch]);
-    expect(failed.renders).toBe(2);
+    const failed = await runWithLabel(mismatch);
+    expect(failed.renders).toBe(1);
+    expect(failed.reads).toHaveLength(1);
     expect(failed.creative?.qaStatus).toBe("fail");
     const wrongWords = failed.creative?.qaDefects.find((d) => d.code === "LABEL_TEXT_MISMATCH");
     expect(wrongWords?.severity).toBe("critical");
     expect(wrongWords?.message).toContain('"cofee" for "coffee"');
 
-    const partly = await runWithLabelReads([{ ok: true, verdict: "partial", read: 5, total: 8, respelled: [], at_end: [] }]);
+    const partly = await runWithLabel({ ok: true, verdict: "partial", read: 5, total: 8, respelled: [], at_end: [] });
     expect(partly.renders).toBe(1);
     expect(partly.creative?.qaStatus).toBe("pass");
     expect(partly.creative?.qaDefects.find((d) => d.code === "LABEL_PARTLY_READ")?.message).toContain("5 of 8");

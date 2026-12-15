@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { labelDefects, mayRenderAgain, SECOND_RENDER_BEFORE_MS } from "./render-worker.js";
+import { labelDefects } from "./render-worker.js";
 
 describe("labelDefects", () => {
   const photo = "Front of pack";
@@ -36,24 +36,11 @@ describe("labelDefects", () => {
     const [named] = labelDefects("x", { ok: true, verdict: "mismatch", respelled: [["integrity", "integnty"]], at_end: [] }, photo);
     expect(named).toMatchObject({ code: "LABEL_TEXT_MISMATCH", severity: "critical" });
     expect(named!.message).toContain('"integnty" for "integrity"');
-    expect(named!.message).toContain("after 2 renders");
     const long = "y".repeat(400);
     const [cut] = labelDefects("x", { ok: true, verdict: "mismatch", respelled: [["x".repeat(400), long]], at_end: [] }, photo);
     // Each word is cut to 24 characters, so a defect stays short.
     expect(cut!.message).toContain(`"${"y".repeat(24)}" for "${"x".repeat(24)}"`);
     expect(cut!.message).not.toContain("y".repeat(25));
     expect(cut!.message.length).toBeLessThanOrEqual(300);
-  });
-
-  it("says when there was no time for a second render", () => {
-    const [d] = labelDefects("x", { ok: true, verdict: "mismatch", respelled: [["blemish", "biemish"]], at_end: [] }, photo, 1);
-    expect(d!.message).toContain("after 1 render (no time for a second)");
-  });
-});
-
-describe("mayRenderAgain", () => {
-  it("allows a second render only when the first finished within the time limit", () => {
-    expect(mayRenderAgain(0, SECOND_RENDER_BEFORE_MS)).toBe(true);
-    expect(mayRenderAgain(0, SECOND_RENDER_BEFORE_MS + 1)).toBe(false);
   });
 });
