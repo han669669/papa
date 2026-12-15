@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { checkoutRefusal } from "@/components/StartPlan";
-import { ApiRequestError, PapaApiClient, type LiveAuthConfig } from "@/lib/api-client";
+import { ApiRequestError, PapaApiClient, rememberUpgrade, storedUpgrade, type LiveAuthConfig } from "@/lib/api-client";
 import { RadioGroup, RadioItem } from "@/components/ui/radio-group";
 import {
   canChange,
@@ -17,6 +17,8 @@ import {
   type BrandRoom,
   houseSummary,
   MAX_EXTRA_BRANDS,
+  money,
+  paymentLabel,
   pendingWords,
   PLANS,
   planSummary,
@@ -35,6 +37,22 @@ import {
 export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: string; orgId: string; isOwner: boolean }) {
   const { config, accessToken, orgId, isOwner } = props;
   const [billing, setBilling] = useState<PlanState | null>(null);
+  const [saved, setSaved] = useState(returningUpgrade);
+  const [restores, setRestores] = useState(0);
+  // Consume the return even if the plan is now cancelled or the change form cannot open.
+  useEffect(() => {
+    rememberUpgrade(null);
+    function restore(event: PageTransitionEvent) {
+      if (!event.persisted) return;
+      // Browser Back can restore the whole page, including a plan just cancelled in Stripe.
+      setBilling(null);
+      setSaved(returningUpgrade());
+      rememberUpgrade(null);
+      setRestores((count) => count + 1);
+    }
+    window.addEventListener("pageshow", restore);
+    return () => window.removeEventListener("pageshow", restore);
+  }, []);
   const [house, setHouse] = useState<HousePlan | null>(null);
   const [brands, setBrands] = useState<BrandRoom | null>(null);
   const [readOnly, setReadOnly] = useState(false);
@@ -65,10 +83,11 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
     return () => {
       stale = true;
     };
-  }, [config, accessToken, orgId]);
+  }, [config, accessToken, orgId, restores]);
 
   /** After a change of the plan: the plan as it now is, and its number of brands. */
   function changed(next: PlanState | null) {
+    setSaved(null);
     setBilling(next);
     new PapaApiClient(config.apiUrl, accessToken)
       .getBilling(orgId)
@@ -144,7 +163,9 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
       {!plan.ended && picker}
       {isOwner && billing.status === "canceled" && !disputed && <StartAgain {...props} />}
       {isOwner && !plan.ended && billing.pending && <PendingChange {...props} pending={billing.pending} onBilling={changed} />}
-      {isOwner && !plan.ended && !billing.pending && canChange(billing) && <ChangePlan {...props} billing={billing} onBilling={changed} />}
+      {isOwner && !plan.ended && !billing.pending && canChange(billing) && (
+        <ChangePlan key={`${orgId}:${billing.plan}:${billing.extraBrands}`} {...props} billing={billing} onBilling={changed} saved={saved} />
+      )}
       {isOwner ? (
         <div>
           <Button variant={plan.needsCard ? "primary" : "secondary"} disabled={busy} onClick={() => void openStripe()}>
@@ -384,23 +405,98 @@ function PendingChange(props: Shared & { pending: NonNullable<PlanState["pending
   );
 }
 
+export function returningUpgrade(): (PlanTarget & { orgId: string }) | null {
+  try {
+    const choice = JSON.parse(storedUpgrade() ?? "null");
+    if (typeof choice?.orgId !== "string" || !PLANS.has(choice.plan) || !Number.isInteger(choice.extraBrands) ||
+        choice.extraBrands < 0 || choice.extraBrands > MAX_EXTRA_BRANDS) return null;
+    return { orgId: choice.orgId, plan: choice.plan, extraBrands: choice.extraBrands };
+  } catch {
+    return null;
+  }
+}
+
+function PaymentSummary({ preview, busy, onPortal }: { preview: ChangePreview; busy: boolean; onPortal: () => void }) {
+  return (
+    <div className="space-y-4 text-[14px]">
+      <dl className="space-y-2 tabular-nums">
+        <div className="flex justify-between gap-2">
+          <dt>Subtotal</dt>
+          <dd>{money(preview.subtotal, preview.currency)}</dd>
+        </div>
+        <div className="flex justify-between gap-2">
+          <dt>Tax</dt>
+          <dd>{money(preview.tax, preview.currency)}</dd>
+        </div>
+        <div className="flex justify-between gap-2 border-t border-border pt-2 text-[15px] font-medium">
+          <dt>Total today</dt>
+          <dd>{money(preview.amount, preview.currency)}</dd>
+        </div>
+      </dl>
+      <div className="space-y-2">
+        <div>
+          <p className="text-[13px] text-muted-foreground">Payment method</p>
+          <p className="font-medium">{paymentLabel(preview.paymentMethod)}</p>
+        </div>
+        {preview.differentDefault && (
+          <p className="text-[13px]">Your Stripe account has a different default. Stripe will use the method above. To change it, update this subscription on Stripe.</p>
+        )}
+        <Button variant="secondary" disabled={busy} onClick={onPortal}>
+          {preview.paymentMethod ? "Change card on Stripe" : "Add card on Stripe"}
+        </Button>
+      </div>
+      {preview.amount > 0 && <p className="text-[13px] text-muted-foreground">Stripe emails your receipt after payment.</p>}
+    </div>
+  );
+}
+
 /** The Owner picks a plan and its extra brands, reads Stripe's amount and date, and makes the change with one press. */
-function ChangePlan(props: Shared & { billing: PlanState }) {
-  const { config, accessToken, orgId, billing, onBilling } = props;
+function ChangePlan(props: Shared & { billing: PlanState; saved: ReturnType<typeof returningUpgrade> }) {
+  const { config, accessToken, orgId, billing, onBilling, saved } = props;
   const current: PlanTarget = { plan: billing.plan, extraBrands: billing.extraBrands };
-  const [open, setOpen] = useState(false);
-  const [target, setTarget] = useState<PlanTarget>(current);
+  const resume = saved?.orgId === orgId;
+  const [open, setOpen] = useState(resume);
+  const [target, setTarget] = useState<PlanTarget>(resume ? { plan: saved.plan, extraBrands: saved.extraBrands } : current);
+  const [reviewing, setReviewing] = useState(resume);
   const [preview, setPreview] = useState<ChangePreview | null>(null);
+  const summary = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [note, setNote] = useState<string | null>(null);
 
-  // The plan changed under this form, by this screen or by Stripe: start again from what it is now.
   useEffect(() => {
-    setTarget({ plan: billing.plan, extraBrands: billing.extraBrands });
-    setPreview(null);
-    setOpen(false);
-  }, [billing.plan, billing.extraBrands]);
+    if (resume) {
+      summary.current?.scrollIntoView({ block: "center" });
+    }
+  }, [resume]);
+
+  useEffect(() => {
+    if (!reviewing || preview) return;
+    let stale = false;
+    new PapaApiClient(config.apiUrl, accessToken).previewPlanChange(orgId, target)
+      .then((fresh) => {
+        if (!stale) setPreview(fresh);
+      })
+      .catch((err) => {
+        if (stale) return;
+        setNote(changeRefusal(err instanceof ApiRequestError ? err.code : undefined));
+        setReviewing(false);
+      });
+    return () => { stale = true; };
+  }, [reviewing, preview, config.apiUrl, accessToken, orgId, target]);
+
+  useEffect(() => {
+    if (busy || preview?.when !== "now") return;
+    const refresh = () => {
+      if (!document.hidden) setPreview(null);
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [busy, preview]);
 
   const check = changeCheck(current, target);
   const pick = (next: PlanTarget) => {
@@ -416,19 +512,27 @@ function ChangePlan(props: Shared & { billing: PlanState }) {
     try {
       await work(new PapaApiClient(config.apiUrl, accessToken));
     } catch (err) {
-      setNote(changeRefusal(err instanceof ApiRequestError ? err.code : undefined));
-      // The amount is no longer the one shown: the Owner looks again.
-      setPreview(null);
+      const code = err instanceof ApiRequestError ? err.code : undefined;
+      setNote(changeRefusal(code));
+      if (code !== "payment_failed" && code !== "authentication_required") {
+        setPreview(null);
+        setReviewing(false);
+      }
     }
     setBusy(false);
   }
-  const look = () => run(async (client) => setPreview(await client.previewPlanChange(orgId, target)));
+  const portal = () => run(async (client) => {
+    const { url } = await client.openBillingPortal(orgId);
+    rememberUpgrade({ orgId, ...target });
+    window.location.assign(url);
+  });
   const change = () =>
     run(async (client) => {
       if (!preview) return;
       const shown = await settle(client, orgId, await client.changePlan(orgId, target, preview), onBilling, (now) => changeShows(now, target));
       if (!shown) setConfirming(true);
       setPreview(null);
+      setReviewing(false);
       setOpen(false);
     });
 
@@ -445,32 +549,37 @@ function ChangePlan(props: Shared & { billing: PlanState }) {
 
   const words = preview ? previewWords(target, preview) : null;
   return (
-    <div className="space-y-3 rounded-2xl bg-card p-3.5">
-      <p className="text-[15px] font-medium">Change the plan</p>
-      {words ? (
+    <div ref={summary} className="space-y-3 rounded-2xl bg-card p-3.5">
+      {reviewing && !preview ? (
+        <p role="status" className="text-[14px]">Checking the cost with Stripe...</p>
+      ) : words && preview ? (
         <>
           <div>
-            <p className="text-[14px] font-medium">{words.title}</p>
+            <p className="text-[15px] font-medium">{words.title}</p>
             {words.lines.map((line) => (
               <p key={line} className="text-[13px] text-muted-foreground">
                 {line}
               </p>
             ))}
           </div>
+          {preview.when === "now" && <PaymentSummary preview={preview} busy={busy} onPortal={() => void portal()} />}
           <div className="flex flex-wrap gap-2">
-            <Button disabled={busy} onClick={() => void change()}>
-              {busy ? "One moment" : words.button}
-            </Button>
-            <Button variant="secondary" disabled={busy} onClick={() => setPreview(null)}>
+            {(preview.when === "period_end" || (preview.paymentMethod && preview.paymentMethodToken)) && (
+              <Button disabled={busy} onClick={() => void change()}>
+                {busy ? "One moment" : words.button}
+              </Button>
+            )}
+            <Button variant="secondary" disabled={busy} onClick={() => { setPreview(null); setReviewing(false); setNote(null); }}>
               Back
             </Button>
           </div>
         </>
       ) : (
         <>
+          <p className="text-[15px] font-medium">Change the plan</p>
           <RadioGroup value={target.plan} onValueChange={(plan) => pick({ ...target, plan })} aria-label="Plan">
             {[...PLANS].map(([id, plan], index) => (
-              <RadioItem key={id} index={index} value={id} label={id === billing.plan ? `${plan.name}, your plan` : `${plan.name}, US$${plan.usd} a month`} />
+              <RadioItem className="min-h-11" key={id} index={index} value={id} label={id === billing.plan ? `${plan.name}, your plan` : `${plan.name}, US$${plan.usd} a month`} />
             ))}
           </RadioGroup>
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -492,7 +601,7 @@ function ChangePlan(props: Shared & { billing: PlanState }) {
           </div>
           {check === "one_at_a_time" && <p className="text-[13px] text-muted-foreground">Make one change at a time: first the plan, then the extra brands.</p>}
           <div className="flex flex-wrap gap-2">
-            <Button disabled={busy || check !== "ok"} onClick={() => void look()}>
+            <Button disabled={busy || check !== "ok"} onClick={() => { setReviewing(true); setNote(null); }}>
               {busy ? "One moment" : "See the cost"}
             </Button>
             <Button variant="secondary" disabled={busy} onClick={() => setOpen(false)}>

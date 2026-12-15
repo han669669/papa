@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../app.js";
+import { withStore } from "../db/test-store.js";
 import { createTestEnvelopeVault } from "../security/kms-vault.js";
-import { MemoryPapaStore } from "../store/repository.js";
-import { directionOf, type StripePlanChange, type Target } from "./change.js";
+import { MemoryPapaStore, type PgPapaStore } from "../store/repository.js";
+import { createStripePlanChange, directionOf, type StripePlanChange, type Target } from "./change.js";
 import type { StripeBilling } from "./checkout.js";
 import { billingFromSubscription, subscriptionIdOf, type StripeSubscription } from "./stripe.js";
 
@@ -19,6 +20,8 @@ import { billingFromSubscription, subscriptionIdOf, type StripeSubscription } fr
  * 9. A second change on top of one that waits; an undo with nothing to undo.
  * 10. An amount that was shown long ago is used.
  * 11. Stripe fails: Papa. says the change was made, or keeps a state Stripe does not have.
+ * 12. Stripe's account and subscription defaults differ, or a method changes at the same price.
+ * 13. Stripe needs authentication or refuses payment. No extra brands or raw errors may escape.
  */
 
 const NOW = 1_800_000_000_000;
@@ -63,7 +66,10 @@ function fakeStripe() {
       calls.push({ what: "preview", target, prorationDate, endTrial });
       if (state.down) throw new Error("Stripe is down");
       const amount = when === "period_end" || endTrial ? monthly(target) : monthly(target) - monthly(targetOf(s));
-      return { amount: amount + state.extraCharge, currency: "usd" };
+      return { amount: amount + state.extraCharge, subtotal: amount, tax: state.extraCharge, currency: "usd" };
+    },
+    async paymentMethod() {
+      return { identity: "pm_test", display: { type: "card", brand: "visa", last4: "4242" }, differentDefault: false };
     },
     async changeNow({ subscription: s, target, prorationDate, endTrial, idempotencyKey }) {
       calls.push({ what: "now", target, prorationDate, endTrial });
@@ -96,9 +102,8 @@ function fakeStripe() {
   return { stripe, subs, calls, keys, state };
 }
 
-async function setup(options: { off?: boolean; plan?: string; extraBrands?: number; over?: Partial<StripeSubscription> } = {}) {
+async function setup(options: { off?: boolean; plan?: string; extraBrands?: number; over?: Partial<StripeSubscription> } = {}, store: MemoryPapaStore | PgPapaStore = new MemoryPapaStore(createTestEnvelopeVault())) {
   const mails: Array<{ kind: string; code?: string }> = [];
-  const store = new MemoryPapaStore(createTestEnvelopeVault());
   const org = await store.createOrg("owner", "owner@example.test", { name: "Fizz", slug: "fizz" });
   const other = await store.createOrg("stranger", "stranger@example.test", { name: "Pop", slug: "pop" });
   const fake = fakeStripe();
@@ -139,7 +144,7 @@ async function setup(options: { off?: boolean; plan?: string; extraBrands?: numb
   const preview = (target: Partial<Target>, who: string | null = "owner") => call("billing/change/preview", who, target);
   const shown = async (target: Target) => (await (await preview(target)).json()) as Seen & { at: string; endsTrial: boolean };
   const change = (target: Target, seen: Seen & { at?: string }, who: string | null = "owner") =>
-    call("billing/change", who, { ...target, when: seen.when, amount: seen.amount, prorationDate: seen.prorationDate, ...(seen.at ? { at: seen.at } : {}) });
+    call("billing/change", who, { ...target, when: seen.when, amount: seen.amount, prorationDate: seen.prorationDate, paymentMethodToken: seen.paymentMethodToken, ...(seen.at ? { at: seen.at } : {}) });
   const kept = async () => (await store.getOrgBilling(org.id))!;
   const join = async (sub: string, role: "admin" | "member") => {
     const invite = await store.createInvite(org.id, "owner", { email: `${sub}@example.test`, role });
@@ -148,7 +153,7 @@ async function setup(options: { off?: boolean; plan?: string; extraBrands?: numb
   };
   return { store, org, other, call, proveDevice, have, preview, shown, change, kept, join, clock, ...fake };
 }
-type Seen = { when: string; amount: number; prorationDate: number };
+type Seen = { when: string; amount: number; prorationDate: number; paymentMethodToken?: string | null };
 const guess: Seen = { when: "now", amount: 8000, prorationDate: NOW / 1000 };
 const errorOf = async (res: Response) => ((await res.json()) as { error?: string }).error;
 const team: Target = { plan: "team", extraBrands: 0 };
@@ -172,7 +177,12 @@ describe("a change of plan", () => {
     const t = await setup();
     const res = await t.preview({ plan: "team", extraBrands: 1 });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ when: "now", amount: 12900 + 2500 - 4900, currency: "usd", at: new Date(NOW).toISOString(), prorationDate: NOW / 1000, endsTrial: false });
+    expect(await res.json()).toEqual({
+      when: "now", amount: 12900 + 2500 - 4900, subtotal: 10500, tax: 0, currency: "usd",
+      at: new Date(NOW).toISOString(), prorationDate: NOW / 1000, endsTrial: false,
+      paymentMethod: { type: "card", brand: "visa", last4: "4242" },
+      paymentMethodToken: expect.stringMatching(/^[a-f0-9]{64}$/), differentDefault: false,
+    });
     expect((await t.kept()).plan).toBe("solo");
     expect(t.calls.map((c) => c.what)).toEqual(["preview"]);
   });
@@ -464,6 +474,116 @@ describe("a change of plan", () => {
     expect(JSON.parse(body).billing.pending).toEqual({ plan: "solo", extraBrands: 0, at: new Date(PERIOD_END * 1000).toISOString() });
     expect(body).not.toMatch(/cus_|sub_/);
   });
+});
+
+describe("Stripe's upgrade invoice and payment method", () => {
+  const card = { id: "pm_original", type: "card", card: { brand: "visa", last4: "4242", fingerprint: "private" }, billing_details: { name: "private" } };
+  const link = { id: "pm_new", type: "link", link: { email: "private" } };
+  const bank = { id: "pm_bank", type: "sepa_debit", sepa_debit: { last4: "0123", fingerprint: "private" } };
+  const source = { object: "card", id: "card_legacy", brand: "MasterCard", last4: "4444" };
+
+  it("uses the subscription before the account, then the legacy source, and never guesses a missing method", async () => {
+    const stripe = createStripePlanChange(async () => "test", async () => null);
+    const sub = subscription("workspace");
+    const fetch = vi.spyOn(globalThis, "fetch");
+    try {
+      for (const [method, legacy, account, fallback, expected] of [
+        [card, null, link, source, { type: "card", brand: "visa", last4: "4242" }],
+        [null, source, link, null, { type: "card", brand: "MasterCard", last4: "4444" }],
+        [null, null, link, source, { type: "link" }],
+        [null, null, bank, null, { type: "sepa_debit", last4: "0123" }],
+        [null, null, null, { object: "bank_account", id: "ba_legacy", last4: "5678" }, { type: "bank_account", last4: "5678" }],
+        [null, null, null, source, { type: "card", brand: "MasterCard", last4: "4444" }],
+        [null, null, null, null, null],
+      ] as const) {
+        fetch.mockResolvedValueOnce(Response.json({
+          ...sub, default_payment_method: method, default_source: legacy,
+          customer: { id: "cus_1", invoice_settings: { default_payment_method: account }, default_source: fallback },
+        }));
+        const result = await stripe.paymentMethod(sub);
+        expect(result?.display ?? null).toEqual(expected);
+        expect(result?.differentDefault ?? false).toBe(Boolean((method || legacy) && account));
+      }
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
+  it("locks the quote and method in Postgres, keeping Solo and its cap on every refusal", async () => {
+    await withStore(async (store) => {
+      const t = await setup({}, store);
+      await t.proveDevice();
+      const target = { ...team, extraBrands: 1 };
+      const sub = t.subs.get("sub_1")!;
+      const stripe = createStripePlanChange(async () => "test", t.stripe.readSubscription);
+      Object.assign(t.stripe, stripe);
+      let method: typeof card | null = card;
+      let account: typeof link | null = null;
+      let amount = 7999;
+      let decline = "insufficient_funds";
+      const updates: URLSearchParams[] = [];
+      const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (path === "/v1/prices") return Response.json({ data: [{ id: "price_test" }] });
+        if (path === "/v1/invoices/create_preview") {
+          return Response.json({ currency: "usd", subtotal: 8100, total_taxes: [{ amount: 500 }, { amount: 12 }], amount_due: amount });
+        }
+        if (path !== "/v1/subscriptions/sub_1") throw new Error("Unexpected Stripe request");
+        if (init?.method === "GET") return Response.json({
+          ...sub, default_payment_method: method, default_source: null,
+          customer: { id: "cus_1", invoice_settings: { default_payment_method: account }, default_source: null },
+        });
+        updates.push(new URLSearchParams(String(init?.body)));
+        return Response.json({ error: { code: "card_declined", decline_code: decline, message: "private", payment_intent: { client_secret: "private" } } }, { status: 402 });
+      });
+      try {
+        const seen = await t.shown(target);
+        expect(seen).toMatchObject({ amount, subtotal: 8100, tax: 512, paymentMethod: { type: "card", brand: "visa", last4: "4242" } });
+        expect(JSON.stringify(seen)).not.toMatch(/private|pm_|cus_|sub_|fingerprint/);
+        expect(await errorOf(await t.change(target, { ...seen, paymentMethodToken: undefined }))).toBe("payment_method_changed");
+        amount++;
+        expect(await errorOf(await t.change(target, seen))).toBe("amount_changed");
+        amount--;
+        method = { ...card, id: "pm_same_digits" };
+        expect(await errorOf(await t.change(target, seen))).toBe("payment_method_changed");
+        method = null;
+        const missing = await t.shown(target);
+        expect(missing).toMatchObject({ paymentMethod: null, paymentMethodToken: null });
+        expect(await errorOf(await t.change(target, missing))).toBe("payment_method_changed");
+        // An immediate upgrade still needs a saved method when credits cover today's invoice.
+        amount = 0;
+        expect(await errorOf(await t.change(target, await t.shown(target)))).toBe("payment_method_changed");
+        amount = seen.amount;
+        account = link;
+        const updated = await t.shown(target);
+        expect(updated).toMatchObject({ paymentMethod: { type: "link" } });
+        method = card;
+        expect(await errorOf(await t.change(target, updated))).toBe("payment_method_changed");
+        expect(await errorOf(await t.change(target, seen))).toBe("payment_method_changed");
+        expect(await t.shown(target)).toMatchObject({ differentDefault: true, paymentMethod: { last4: "4242" } });
+        account = null;
+        expect(updates).toHaveLength(0);
+        t.clock.now += 30_000;
+        for (const reason of ["insufficient_funds", "authentication_required"]) {
+          decline = reason;
+          const response = await t.change(target, seen);
+          expect(response.status).toBe(402);
+          const body = await response.text();
+          expect(JSON.parse(body).error).toBe(reason === "authentication_required" ? "authentication_required" : "payment_failed");
+          expect(body).not.toMatch(/private|insufficient_funds|card_declined|pm_|client_secret/);
+          expect(await t.kept()).toMatchObject({ plan: "solo", extraBrands: 0 });
+        }
+        expect(updates).toHaveLength(2);
+        for (const form of updates) {
+          expect(form.get("payment_behavior")).toBe("error_if_incomplete");
+          expect(form.get("proration_date")).toBe(String(seen.prorationDate));
+          expect(form.has("default_payment_method")).toBe(false);
+        }
+      } finally {
+        fetch.mockRestore();
+      }
+    });
+  }, 30_000);
 });
 
 describe("what Stripe's message says of a change that waits", () => {

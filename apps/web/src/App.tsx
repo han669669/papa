@@ -73,7 +73,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SyntheticAdPreview } from "@/components/SyntheticAdPreview";
 import { ClosedWorkspace, ClosedWorkspaceRow, type ClosedOrg } from "@/components/ClosedWorkspace";
 import { DeleteAsk, RecentlyDeleted } from "@/components/DeletedItems";
-import { PlanAndBilling } from "@/components/PlanAndBilling";
+import { PlanAndBilling, returningUpgrade } from "@/components/PlanAndBilling";
 import { BRAND_HOLD_NOTES, BRAND_LIMIT_NOTE, BRIEF_LIMIT_NOTE, DISPUTE_NOTE, READ_ONLY_NOTE } from "@/lib/plan-summary";
 import { StartPlan } from "@/components/StartPlan";
 import { firstSteps } from "./lib/first-steps.js";
@@ -85,6 +85,7 @@ import { RejectKindPicker, rejectKindLabel } from "@/components/RejectKinds";
 import { Logo } from "@/components/Logo";
 import {
   clearStoredAccessToken,
+  rememberUpgrade,
   completeCognitoPkceCallback,
   getStoredAccessToken,
   ApiRequestError,
@@ -902,7 +903,10 @@ export function App() {
         setClosedOrgs(closed);
         let firstOrgId = openingOrgId(orgs, keySetupOrgId ?? joinedOrgId);
         // A person whose only workspace is deleted chooses what comes next. No new workspace is made for them.
-        if (!firstOrgId && closed.length > 0) return;
+        if (!firstOrgId && closed.length > 0) {
+          rememberUpgrade(null);
+          return;
+        }
         let created: Awaited<ReturnType<typeof api.createOrg>> | undefined;
         if (!firstOrgId) {
           created = await api.createOrg(
@@ -915,6 +919,8 @@ export function App() {
         setWorkspaces(workspaceChoices(created ? [created.org] : orgs));
         rememberOrgId(firstOrgId);
         const roleNow = created ? "owner" : orgs.find((o) => o.id === firstOrgId)?.role;
+        const resumeUpgrade = roleNow === "owner" && returningUpgrade()?.orgId === firstOrgId;
+        if (!resumeUpgrade) rememberUpgrade(null);
         if (roleNow) setYourRole(roleNow);
         if (roleNow === "client_reviewer") {
           setActiveOrgId(firstOrgId);
@@ -924,11 +930,13 @@ export function App() {
         const plan = await api.getBilling(firstOrgId).catch((err) => (err instanceof ApiRequestError && err.code === "plan_required" ? { locked: true, trial: false } : null));
         if (isStale()) return;
         if (plan?.locked) {
+          rememberUpgrade(null);
           setNoPlan({ isOwner: roleNow === "owner", trial: plan.trial });
           setActiveOrgId(firstOrgId);
           return;
         }
         // Read-only is the server's too: this only says so once, before a change is refused.
+        if (resumeUpgrade) setTab("settings");
         if (plan && "readOnly" in plan && plan.readOnly) setAuthStatusNote(plan.disputed ? DISPUTE_NOTE : READ_ONLY_NOTE);
         setActiveOrgId(firstOrgId);
         setActiveOrgSlug(orgs.find((o) => o.id === firstOrgId)?.slug ?? created?.org.slug ?? null);

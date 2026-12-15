@@ -349,7 +349,7 @@ describe("POST /v1/orgs/:orgId/billing/portal", () => {
   it("opens Stripe's page for the workspace's customer, for the Owner only", async () => {
     const t = await setup();
     await save(t, plan());
-    const res = await t.call("POST", `${t.org.id}/billing/portal`, "owner", { customerId: "cus_evil" });
+    const res = await t.call("POST", `${t.org.id}/billing/portal`, "owner", { customerId: "cus_evil", returnUrl: "https://other.example.test" });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ url: "https://billing.stripe.test/p/session" });
     expect(t.calls).toEqual([{ what: "portal", args: { customerId: "cus_live", returnUrl: "https://app.example.test/" } }]);

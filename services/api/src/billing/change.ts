@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { OrgBillingInput, OrgBillingRecord, PapaStore } from "../store/repository.js";
 import { LOOKUP_KEY as PLAN_LOOKUP_KEY, stripeClient, type Plan } from "./checkout.js";
 import { planMailsFor } from "./plan-mail.js";
+import { readPaymentMethod, type PaymentDisplay, type ResolvedMethod } from "./payment-method.js";
 import { billingFromSubscription, EXTRA_BRAND_LOOKUP_KEY, type StripeSubscription } from "./stripe.js";
 
 /**
@@ -29,14 +30,17 @@ const RANK: Record<Plan, number> = { solo: 0, team: 1, agency: 2 };
 const PREVIEW_LIFE_SECONDS = 15 * 60;
 
 export type When = "now" | "period_end";
+type Invoice = { amount: number; subtotal: number; tax: number; currency: string };
+type PaymentFailure = "payment_failed" | "authentication_required";
 
 export interface StripePlanChange {
   /** The subscription as Stripe has it now, with what comes next. */
   readSubscription(id: string): Promise<StripeSubscription | null>;
   /** What Stripe will charge: at once for "now", and on the next invoice for "period_end". In cents. */
-  preview(input: { subscription: StripeSubscription; target: Target; when: When; prorationDate: number; endTrial: boolean }): Promise<{ amount: number; currency: string }>;
+  preview(input: { subscription: StripeSubscription; target: Target; when: When; prorationDate: number; endTrial: boolean }): Promise<Invoice>;
+  paymentMethod(subscription: StripeSubscription): Promise<ResolvedMethod | null>;
   /** Changes the plan and charges at once. On a failed payment Stripe changes nothing. */
-  changeNow(input: { subscription: StripeSubscription; target: Target; prorationDate: number; endTrial: boolean; idempotencyKey: string }): Promise<"done" | "payment_failed">;
+  changeNow(input: { subscription: StripeSubscription; target: Target; prorationDate: number; endTrial: boolean; idempotencyKey: string }): Promise<"done" | PaymentFailure>;
   /** Sets the plan to change at the end of the paid month. */
   changeAtPeriodEnd(input: { subscription: StripeSubscription; target: Target; idempotencyKey: string }): Promise<void>;
   /** Lets go of what was set to come next. The plan stays as it is. */
@@ -45,16 +49,22 @@ export interface StripePlanChange {
 
 type Refusal = "no_plan" | "plan_not_active" | "plan_ending" | "pending_change" | "no_change" | "mixed_change";
 export type PreviewAnswer =
-  | { ok: true; when: When; amount: number; currency: string; at: string; prorationDate: number; endsTrial: boolean }
+  | (Invoice & { ok: true; when: When; at: string; prorationDate: number; endsTrial: boolean; paymentMethod: PaymentDisplay | null; paymentMethodToken: string | null; differentDefault: boolean })
   | { ok: false; error: Refusal | "try_again" };
 /** `kept` says that Papa. now keeps what Stripe has. False: the change is made, and Stripe's message brings the new state. */
 export type ChangeAnswer =
   | { ok: true; kept: boolean }
-  | { ok: false; error: Refusal | "forbidden" | "preview_expired" | "amount_changed" | "payment_failed" | "try_again" };
+  | { ok: false; error: Refusal | "forbidden" | "preview_expired" | "amount_changed" | "payment_method_changed" | PaymentFailure | "try_again" };
 export type UndoAnswer = { ok: true; kept: boolean } | { ok: false; error: "no_plan" | "no_pending" | "forbidden" | "try_again" };
 
 const keyOf = (...parts: Array<string | number>) => `papa_${createHash("sha256").update(parts.join("|")).digest("hex").slice(0, 48)}`;
 const logFailure = (err: unknown) => console.error("stripe_plan_change_failed", err instanceof Error ? err.name : "unknown");
+
+function methodToken(method: ResolvedMethod, subscription: StripeSubscription, target: Target, prorationDate: number, invoice: Invoice) {
+  const quote = [subscription.metadata.papa_org_id, subscription.id, subscription.status, target.plan, target.extraBrands, prorationDate,
+    invoice.currency, invoice.subtotal, invoice.tax, invoice.amount, method.identity];
+  return createHash("sha256").update(JSON.stringify(quote)).digest("hex");
+}
 
 /** Which way a change goes. "mixed" is more of one thing and less of the other: two changes, made one at a time. */
 export function directionOf(current: Target, target: Target): "same" | "more" | "less" | "mixed" {
@@ -77,7 +87,7 @@ async function judge(
   const subscription = await stripe.readSubscription(kept.stripeSubscriptionId);
   const read = subscription ? billingFromSubscription(subscription) : null;
   // The subscription must be the one of this workspace, as its own label at Stripe says.
-  if (!subscription || !read || read.orgId !== orgId) return { ok: false, error: "no_plan" };
+  if (!subscription || !read || read.orgId !== orgId || subscription.id !== kept.stripeSubscriptionId || read.billing.stripeCustomerId !== kept.stripeCustomerId) return { ok: false, error: "no_plan" };
   const now = read.billing;
   if (now.status !== "active" && now.status !== "trialing") return { ok: false, error: now.status === "canceled" || now.status === "incomplete_expired" ? "no_plan" : "plan_not_active" };
   if (now.cancelAtPeriodEnd) return { ok: false, error: "plan_ending" };
@@ -99,9 +109,14 @@ export async function previewPlanChange(
     const judged = await judge(deps.stripe, orgId, await deps.store.getOrgBilling(orgId), target);
     if (!judged.ok) return { ok: false, error: judged.error };
     const { subscription, when, endTrial } = judged;
-    const { amount, currency } = await deps.stripe.preview({ subscription, target, when, prorationDate: nowSeconds, endTrial });
+    const invoice = await deps.stripe.preview({ subscription, target, when, prorationDate: nowSeconds, endTrial });
+    const method = when === "now" ? await deps.stripe.paymentMethod(subscription) : null;
     const at = when === "now" ? new Date(nowSeconds * 1000).toISOString() : judged.now.currentPeriodEnd;
-    return { ok: true, when, amount, currency, at, prorationDate: nowSeconds, endsTrial: endTrial };
+    return {
+      ok: true, when, ...invoice, at, prorationDate: nowSeconds, endsTrial: endTrial,
+      paymentMethod: method?.display ?? null, differentDefault: method?.differentDefault ?? false,
+      paymentMethodToken: method ? methodToken(method, subscription, target, nowSeconds, invoice) : null,
+    };
   } catch (err) {
     logFailure(err);
     return { ok: false, error: "try_again" };
@@ -120,12 +135,12 @@ export async function changePlan(
   deps: { store: Pick<PapaStore, "withOrgBillingLock">; stripe: StripePlanChange; now?: () => number },
   orgId: string,
   target: Target,
-  shown: { when: When; amount: number; prorationDate: number; at?: string },
+  shown: { when: When; amount: number; prorationDate: number; at?: string; paymentMethodToken?: string },
 ): Promise<ChangeAnswer> {
   const nowSeconds = Math.floor((deps.now?.() ?? Date.now()) / 1000);
   // A minute of grace for a clock that differs.
   if (shown.prorationDate > nowSeconds + 60 || shown.prorationDate < nowSeconds - PREVIEW_LIFE_SECONDS) return { ok: false, error: "preview_expired" };
-  const prorationDate = Math.min(shown.prorationDate, nowSeconds);
+  const { prorationDate } = shown;
   const answer = await deps.store.withOrgBillingLock<ChangeAnswer>(orgId, async ({ billing }) => {
     /** Stripe has the target: as the plan for a change made at once, as what comes next for one that waits. */
     const reached = (now: OrgBillingInput) =>
@@ -157,13 +172,18 @@ export async function changePlan(
       if (when === "period_end" && shown.at !== judged.now.currentPeriodEnd) {
         return { answer: { ok: false, error: "amount_changed" } };
       }
-      const { amount } = await deps.stripe.preview({ subscription, target, when, prorationDate, endTrial });
-      if (amount !== shown.amount) return { answer: { ok: false, error: "amount_changed" } };
+      const invoice = await deps.stripe.preview({ subscription, target, when, prorationDate, endTrial });
+      if (invoice.amount !== shown.amount) return { answer: { ok: false, error: "amount_changed" } };
       // The same press again is the same change to Stripe, never a second charge.
       const idempotencyKey = keyOf("change", orgId, subscription.id, when, target.plan, target.extraBrands, prorationDate, judged.now.currentPeriodEnd);
       if (when === "now") {
+        // Read after the invoice, immediately before the update. A portal change can leave the price identical.
+        const method = await deps.stripe.paymentMethod(subscription);
+        if (!method || methodToken(method, subscription, target, prorationDate, invoice) !== shown.paymentMethodToken) {
+          return { answer: { ok: false, error: "payment_method_changed" } };
+        }
         const done = await deps.stripe.changeNow({ subscription, target, prorationDate, endTrial, idempotencyKey });
-        if (done === "payment_failed") return { answer: { ok: false, error: "payment_failed" } };
+        if (done !== "done") return { answer: { ok: false, error: done } };
       } else {
         await deps.stripe.changeAtPeriodEnd({ subscription, target, idempotencyKey });
       }
@@ -250,15 +270,23 @@ export function createStripePlanChange(secretKey: () => Promise<string>, readSub
 
   return {
     readSubscription,
+    paymentMethod: (subscription) => readPaymentMethod(call, subscription),
     async preview({ subscription, target, when, prorationDate, endTrial }) {
       const res = await call("POST", "invoices/create_preview", [
         ["subscription", subscription.id],
         ...(await itemsOf(subscription, target, "subscription_details[items]")),
         ...charge(when, endTrial, prorationDate, (field) => `subscription_details[${field}]`),
       ]);
-      const { amount_due: amount, currency } = res.body ?? {};
-      if (!res.ok || typeof amount !== "number" || !Number.isSafeInteger(amount) || typeof currency !== "string") throw fail("an amount", res.status);
-      return { amount, currency };
+      const { amount_due: amount, subtotal, currency, total_taxes, total_tax_amounts } = res.body ?? {};
+      const taxes = total_taxes ?? total_tax_amounts ?? (total_taxes === null ? [] : undefined);
+      if (!res.ok || typeof amount !== "number" || !Number.isSafeInteger(amount) || typeof subtotal !== "number" || !Number.isSafeInteger(subtotal) ||
+          typeof currency !== "string" || !Array.isArray(taxes)) throw fail("an invoice", res.status);
+      let tax = 0;
+      for (const line of taxes) {
+        if (!Number.isSafeInteger(line?.amount)) throw fail("an invoice tax", res.status);
+        tax += line.amount;
+      }
+      return { amount, subtotal, tax, currency };
     },
     async changeNow({ subscription, target, prorationDate, endTrial, idempotencyKey }) {
       const res = await call(
@@ -272,7 +300,12 @@ export function createStripePlanChange(secretKey: () => Promise<string>, readSub
         ],
         idempotencyKey,
       );
-      if (res.status === 402) return "payment_failed";
+      if (res.status === 402) {
+        const error = res.body?.error as { code?: string; decline_code?: string; payment_intent?: { status?: string } } | undefined;
+        if (error?.code === "authentication_required" || error?.code === "invoice_payment_intent_requires_action" ||
+            error?.decline_code === "authentication_required" || error?.payment_intent?.status === "requires_action") return "authentication_required";
+        return "payment_failed";
+      }
       if (!res.ok) throw fail("a change of plan", res.status);
       return "done";
     },
