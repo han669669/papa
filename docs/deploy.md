@@ -20,7 +20,7 @@ After a deploy, run the live test: `PAPA_E2E_STACK=PapaDevStack npm run test:e2e
 
 ### Stripe sandbox and hosted Portal
 
-Run `PAPA_E2E_STACK=PapaDevStack npm run test:e2e:billing` from the repository root with the dev AWS profile signed in and Playwright Chromium installed (`npx playwright install chromium`). Set `PAPA_AGENTMAIL_API_KEY` and, if the key lists several inboxes, `PAPA_AGENTMAIL_INBOX`. Leave debug logging off. The command requires the dev stack in Sydney and reads `STRIPE_PAPA_SANDBOX_SECRET_KEY` from Secrets Manager. It runs separately so Stripe's hosted forms and email waits do not slow each deploy check.
+Run `PAPA_E2E_STACK=PapaDevStack npm run test:e2e:billing` from the repository root with the dev AWS profile signed in and Playwright Chromium installed (`npx playwright install chromium`). Set `PAPA_AGENTMAIL_API_KEY` and, if the key lists several inboxes, `PAPA_AGENTMAIL_INBOX`. Unset `DEBUG`, `PWDEBUG` and `NODE_DEBUG` to keep sensitive data out of logs. The command requires the dev stack in Sydney and reads `STRIPE_PAPA_SANDBOX_SECRET_KEY` from Secrets Manager. It runs separately so Stripe's hosted forms and email waits do not slow each deploy check.
 
 The suite reads the sandbox default Portal settings, the dev webhook's 16 events and the four monthly USD prices with exclusive SaaS tax. It checks flexible billing on the subscription created by Checkout. These checks compare the sandbox with the expected live settings documented here and in the progress record. The Stripe Dashboard's live email switches still need a manual check.
 
@@ -28,7 +28,7 @@ Chromium buys Team, replaces the card on Stripe, checks the refreshed quote, rej
 
 The Owner code, plan change and scheduled cancellation must arrive in AgentMail. Test payments do not trigger automatic Stripe receipt emails. The suite checks the paid invoice and charge directly. [Stripe receipts](https://docs.stripe.com/receipts)
 
-Cleanup runs even on failure. It removes the temporary Owner's empty workspaces, sandbox customers and subscriptions, and Cognito user. A failed check or cleanup returns a non-zero exit code with the affected stage.
+Cleanup runs even on failure. It deletes the temporary Owner's empty workspaces, sandbox customers and Cognito user. Stripe cancels subscriptions when it deletes the customer and keeps historical records. A failed check or cleanup returns a non-zero exit code with the affected stage.
 
 ## Mail
 

@@ -4,13 +4,16 @@ import { confirmation, drift, events, flexible, matchesInvoice, matchesPlan, mat
 
 function mirror() {
   const webhook = "https://example.test/v1/stripe/webhook";
+  const products = CATALOGUE.map((item) => ({
+    id: item.key, name: item.name, livemode: false, active: true, tax_code: "txcd_10103001", metadata: { papa_catalogue: item.key },
+  }));
   const prices = CATALOGUE.map((item) => ({
     livemode: false, lookup_key: item.lookupKey, unit_amount: item.amount, active: true,
     tax_behavior: "exclusive", currency: "usd", recurring: { interval: "month", interval_count: 1, usage_type: "licensed" },
-    product: { id: item.key, name: item.name, livemode: false, active: true, tax_code: "txcd_10103001", metadata: { papa_catalogue: item.key } },
+    product: item.key,
   }));
   return {
-    webhook, prices,
+    webhook, products, prices,
     endpoints: [{ url: webhook, status: "enabled", livemode: false, enabled_events: [...events] }],
     portal: {
       active: true, is_default: true, livemode: false,
@@ -31,23 +34,38 @@ describe("read-only Stripe parity", () => {
     expect(flexible({ livemode: true, billing_mode: { type: "flexible" } })).toBe(false);
   });
 
+  const portal = "default sandbox portal";
+  const webhook = "dev webhook and 16 event types";
+  const catalogue = "monthly USD catalogue, lookup keys and exclusive SaaS tax";
   it.each([
-    (s) => { s.portal.features.subscription_update.enabled = true; },
-    (s) => { s.portal.features.subscription_cancel.mode = "immediately"; },
-    (s) => { s.portal.features.invoice_history.enabled = false; },
-    (s) => { s.portal.features.payment_method_update.enabled = false; },
-    (s) => { s.endpoints[0].url = "private"; },
-    (s) => { s.endpoints[0].enabled_events[0] = "private"; },
-    (s) => { s.endpoints[0].status = "disabled"; },
-    (s) => { s.prices[0].lookup_key = "private"; },
-    (s) => { s.prices[1].tax_behavior = "inclusive"; },
-    (s) => { s.prices[2].product.tax_code = "private"; },
-    (s) => { s.prices[3].unit_amount++; },
-  ])("flags drift without echoing Stripe fields (%#)", (change) => {
+    [portal, (s) => { s.portal.active = false; }],
+    [portal, (s) => { s.portal.is_default = false; }],
+    [portal, (s) => { s.portal.livemode = true; }],
+    ["plan changes must be off", (s) => { s.portal.features.subscription_update.enabled = true; }],
+    ["cancel at period end", (s) => { s.portal.features.subscription_cancel.mode = "immediately"; }],
+    ["cancel at period end", (s) => { s.portal.features.subscription_cancel.enabled = false; }],
+    ["invoice history", (s) => { s.portal.features.invoice_history.enabled = false; }],
+    ["card updates", (s) => { s.portal.features.payment_method_update.enabled = false; }],
+    [webhook, (s) => { s.endpoints[0].url = "private"; }],
+    [webhook, (s) => { s.endpoints[0].enabled_events[0] = "private"; }],
+    [webhook, (s) => { s.endpoints[0].enabled_events.push("private"); }],
+    [webhook, (s) => { s.endpoints[0].status = "disabled"; }],
+    [webhook, (s) => { s.endpoints[0].livemode = true; }],
+    [catalogue, (s) => { s.prices[0].lookup_key = "private"; }],
+    [catalogue, (s) => { s.prices[1].tax_behavior = "inclusive"; }],
+    [catalogue, (s) => { s.products[2].tax_code = "private"; }],
+    [catalogue, (s) => { s.prices[3].unit_amount++; }],
+    [catalogue, (s) => { s.prices[0].currency = "gbp"; }],
+    [catalogue, (s) => { s.prices[0].active = false; }],
+    [catalogue, (s) => { s.prices[0].recurring.interval = "year"; }],
+    [catalogue, (s) => { s.prices[0].livemode = true; }],
+    [catalogue, (s) => { s.products[0].livemode = true; }],
+    [catalogue, (s) => { s.products.push({ ...s.products[0], id: "unpriced" }); }],
+    [catalogue, (s) => { s.prices.pop(); }],
+  ])("reports only the fixed label %s (%#)", (label, change) => {
     const state = mirror();
     change(state);
-    expect(drift(state)).toHaveLength(1);
-    expect(drift(state).join()).not.toContain("private");
+    expect(drift(state)).toEqual([label]);
   });
 });
 

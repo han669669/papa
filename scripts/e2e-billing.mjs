@@ -67,19 +67,28 @@ function sandbox(key) {
   };
 }
 
-async function parity(get, api) {
-  const portal = (await get("billing_portal/configurations?is_default=true")).data[0];
-  const endpoints = [];
+async function listAll(get, resource) {
+  const items = [];
   let cursor = "";
   do {
-    const page = await get(`webhook_endpoints?limit=100${cursor}`);
-    endpoints.push(...page.data);
-    cursor = page.has_more ? `&starting_after=${page.data.at(-1).id}` : "";
+    const page = await get(`${resource}?limit=100${cursor}`);
+    items.push(...page.data);
+    const last = page.data.at(-1)?.id;
+    check(!page.has_more || last);
+    cursor = page.has_more ? `&starting_after=${last}` : "";
   } while (cursor);
-  const query = new URLSearchParams({ active: "true", "expand[]": "data.product" });
+  return items;
+}
+
+async function parity(get, api) {
+  const portal = (await get("billing_portal/configurations?is_default=true")).data[0];
+  const endpoints = await listAll(get, "webhook_endpoints");
+  // Include unpriced and archived products so duplicate catalogue marks are visible to plan().
+  const products = await listAll(get, "products");
+  const query = new URLSearchParams({ limit: "100" });
   for (const item of CATALOGUE) query.append("lookup_keys[]", item.lookupKey);
   const prices = (await get(`prices?${query}`)).data;
-  const faults = drift({ portal, endpoints, prices, webhook: `${api}/v1/stripe/webhook` });
+  const faults = drift({ portal, endpoints, products, prices, webhook: `${api}/v1/stripe/webhook` });
   if (faults.length) console.error("Sandbox drift", faults.join(", "));
   check(!faults.length);
   return prices;

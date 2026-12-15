@@ -10,7 +10,7 @@ export const events = [
 ];
 
 // Report only fixed labels. Stripe's responses can contain customer details and account identifiers.
-export function drift({ portal, endpoints, prices, webhook }) {
+export function drift({ portal, endpoints, products, prices, webhook }) {
   const faults = [];
   const features = portal?.features;
   if (!portal?.active || !portal.is_default || portal.livemode !== false) faults.push("default sandbox portal");
@@ -21,10 +21,10 @@ export function drift({ portal, endpoints, prices, webhook }) {
   const endpoint = endpoints.find((item) => item.url === webhook && item.status === "enabled" && item.livemode === false);
   const enabled = endpoint?.enabled_events ?? [];
   if (enabled.length !== events.length || events.some((event) => !enabled.includes(event))) faults.push("dev webhook and 16 event types");
-  const products = prices.map((p) => p.product);
   const { actions, conflicts } = plan({ products, prices });
   if (conflicts.length || actions.some((action) => action.type !== "update-product" || action.fields.tax_code) ||
-      prices.length !== CATALOGUE.length || prices.some((p) => p.livemode !== false || p.product.livemode !== false)) {
+      prices.length !== CATALOGUE.length || prices.some((p) => p.livemode !== false ||
+        !products.some((product) => product.id === p.product && product.livemode === false))) {
     faults.push("monthly USD catalogue, lookup keys and exclusive SaaS tax");
   }
   return faults;
