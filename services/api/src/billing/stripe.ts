@@ -1,6 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { OrgBillingInput, OrgBillingRecord, PapaStore } from "../store/repository.js";
 import { planMailsFor } from "./plan-mail.js";
+import type { SecretReader } from "./secrets.js";
 
 /**
  * Stripe's messages to Papa. (Stripe calls them webhook events).
@@ -332,7 +333,7 @@ export function planNext(deps: PlanDeps, read: ReturnType<typeof planReader>, or
 
 /** Read up to 1,000 records in a time range. Only an explicit end of the list proves a complete scan. */
 async function stripePages<T extends { id: string }>(
-  secretKey: () => Promise<string>,
+  secretKey: SecretReader,
   resource: "disputes" | "subscriptions",
   query: URLSearchParams,
   untilMs: number,
@@ -342,7 +343,7 @@ async function stripePages<T extends { id: string }>(
   query.set("limit", "100");
   const minimumPageMs = 500;
   if (untilMs - Date.now() < minimumPageMs) return { cut: true };
-  const key = await secretKey();
+  const key = await secretKey(untilMs);
   for (let page = 0; page < 10; page++) {
     const left = untilMs - Date.now();
     if (left < minimumPageMs) break;
@@ -363,7 +364,7 @@ async function stripePages<T extends { id: string }>(
 }
 
 /** Lists the subscriptions that started at Stripe since a moment, of every state. */
-export function createStripeSubscriptionLister(secretKey: () => Promise<string>): (sinceMs: number, untilMs: number) => Promise<{ subscriptions: StripeSubscription[]; cut: boolean }> {
+export function createStripeSubscriptionLister(secretKey: SecretReader): (sinceMs: number, untilMs: number) => Promise<{ subscriptions: StripeSubscription[]; cut: boolean }> {
   return async (sinceMs, untilMs) => {
     const subscriptions: StripeSubscription[] = [];
     const query = new URLSearchParams({ status: "all", "created[gte]": String(Math.floor(sinceMs / 1000)) });
@@ -380,11 +381,11 @@ function stripeTimeout(untilMs?: number) {
 }
 
 /** Reads a subscription from Stripe with the stage's secret key. */
-export function createStripeSubscriptionReader(secretKey: () => Promise<string>, untilMs?: number): StripeWebhookConfig["fetchSubscription"] {
+export function createStripeSubscriptionReader(secretKey: SecretReader, untilMs?: number): StripeWebhookConfig["fetchSubscription"] {
   return async (id) => {
     if (!SUBSCRIPTION_ID.test(id)) return null;
     const res = await fetch(`https://api.stripe.com/v1/subscriptions/${id}?expand[]=default_payment_method&expand[]=schedule.phases.items.price`, {
-      headers: { Authorization: `Bearer ${await secretKey()}`, "Stripe-Version": STRIPE_API_VERSION },
+      headers: { Authorization: `Bearer ${await secretKey(untilMs)}`, "Stripe-Version": STRIPE_API_VERSION },
       signal: stripeTimeout(untilMs),
     });
     if (res.status === 404) return null;
@@ -395,13 +396,13 @@ export function createStripeSubscriptionReader(secretKey: () => Promise<string>,
 }
 
 /** Ends a free trial at Stripe with the stage's secret key. A second call for one subscription changes nothing more. */
-export function createStripeTrialEnder(secretKey: () => Promise<string>, untilMs?: number): StripeWebhookConfig["endTrial"] {
+export function createStripeTrialEnder(secretKey: SecretReader, untilMs?: number): StripeWebhookConfig["endTrial"] {
   return async (id) => {
     if (!SUBSCRIPTION_ID.test(id)) throw new Error("Not a subscription id.");
     const res = await fetch(`https://api.stripe.com/v1/subscriptions/${id}`, {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${await secretKey()}`,
+        Authorization: `Bearer ${await secretKey(untilMs)}`,
         "Stripe-Version": STRIPE_API_VERSION,
         "Content-Type": "application/x-www-form-urlencoded",
         "Idempotency-Key": `papa-end-trial-${id}`,
@@ -415,7 +416,7 @@ export function createStripeTrialEnder(secretKey: () => Promise<string>, untilMs
 }
 
 /** Discovery only. Keep references to open cases, never evidence or other customer data. */
-export function createStripeDisputeLister(secretKey: () => Promise<string>) {
+export function createStripeDisputeLister(secretKey: SecretReader) {
   return async (sinceMs: number, untilMs: number, beforeMs?: number) => {
     const disputes: Array<{ orgId: string; id: string; livemode: boolean }> = [];
     const query = new URLSearchParams({
@@ -432,11 +433,11 @@ export function createStripeDisputeLister(secretKey: () => Promise<string>) {
 }
 
 /** Reads a dispute from Stripe with the stage's secret key, with its charge and that charge's customer. */
-export function createStripeDisputeReader(secretKey: () => Promise<string>): StripeWebhookConfig["fetchDispute"] {
+export function createStripeDisputeReader(secretKey: SecretReader): StripeWebhookConfig["fetchDispute"] {
   return async (id, untilMs) => {
     if (!DISPUTE_ID.test(id)) return null;
     const res = await fetch(`https://api.stripe.com/v1/disputes/${id}?expand[]=charge.customer`, {
-      headers: { Authorization: `Bearer ${await secretKey()}`, "Stripe-Version": STRIPE_API_VERSION },
+      headers: { Authorization: `Bearer ${await secretKey(untilMs)}`, "Stripe-Version": STRIPE_API_VERSION },
       signal: stripeTimeout(untilMs),
     });
     if (res.status === 404) return null;

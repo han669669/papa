@@ -14,7 +14,7 @@ import { createAppClientReader } from "./auth/app-clients.js";
 import { createStripePlanChange } from "./billing/change.js";
 import { createStripeBilling } from "./billing/checkout.js";
 import { createStripePlanEnd, endPlanOnRemoval } from "./billing/closed.js";
-import { createSecretReader } from "./billing/secrets.js";
+import { createSecretReader, type SecretReader } from "./billing/secrets.js";
 import { createStripeDisputeLister, createStripeDisputeReader, createStripeSubscriptionLister, createStripeSubscriptionReader, createStripeTrialEnder } from "./billing/stripe.js";
 import { checkPlans, isPlanCheckEvent, PLAN_CHECK_BUDGET_MS } from "./billing/plan-check.js";
 import { createCognitoUnconfirmedAccounts, isUnconfirmedRemovalEvent, removeUnconfirmedAccounts } from "./auth/unconfirmed.js";
@@ -45,8 +45,8 @@ const mcpAppClientsParameter = process.env.MCP_APP_CLIENTS_PARAMETER;
 const cognitoDomainUrl = process.env.COGNITO_DOMAIN_URL;
 const stripeSecretKeyName = process.env.STRIPE_SECRET_KEY_NAME;
 // One reader for one secret: each part that talks to Stripe uses the same kept key.
-const stripeSecrets = new Map<string, () => Promise<string>>();
-function stripeSecret(secretName: string): () => Promise<string> {
+const stripeSecrets = new Map<string, SecretReader>();
+function stripeSecret(secretName: string): SecretReader {
   const kept = stripeSecrets.get(secretName) ?? createSecretReader({ region, secretName });
   stripeSecrets.set(secretName, kept);
   return kept;

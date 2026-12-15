@@ -1,12 +1,14 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { SSMClient } from "@aws-sdk/client-ssm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withStore } from "../db/test-store.js";
 import { publicBilling } from "./checkout.js";
 import { createTestEnvelopeVault } from "../security/kms-vault.js";
 import { MemoryPapaStore } from "../store/repository.js";
 import { checkPlans, isPlanCheckEvent, PLAN_CHECK_EVERY_MS, PLAN_CHECK_REST_MS, samePlan } from "./plan-check.js";
+import { createSecretReader } from "./secrets.js";
 import {
   billingFromSubscription, createStripeDisputeLister, createStripeSubscriptionLister, createStripeSubscriptionReader,
   createStripeTrialEnder, type StripeDispute, type StripeSubscription,
@@ -314,6 +316,28 @@ describe("hourly reconciliation in Postgres", () => {
       expect(fetch).not.toHaveBeenCalled();
     } finally {
       fetch.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds the cold AWS key lookup and uses only the remaining time for Stripe", async () => {
+    const t = await setup();
+    const key = createSecretReader({ region: "ap-southeast-2", secretName: "test" });
+    const send = vi.spyOn(SSMClient.prototype, "send").mockImplementation(async () => {
+      t.later(3500);
+      return { Parameter: { Value: "test" } };
+    });
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(subscription(t.org.id)));
+    try {
+      await createStripeSubscriptionReader(key, T0 + 5000)("sub_1");
+      expect(timeout.mock.calls).toEqual([[5000], [1500]]);
+      expect(send).toHaveBeenCalledWith(expect.anything(), { abortSignal: timeout.mock.results[0]!.value });
+      expect(fetch).toHaveBeenCalledOnce();
+    } finally {
+      fetch.mockRestore();
+      timeout.mockRestore();
+      send.mockRestore();
       vi.useRealTimers();
     }
   });
