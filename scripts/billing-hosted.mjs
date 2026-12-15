@@ -167,14 +167,14 @@ export async function checkout(page, org, web, email, readCode, verifySession) {
   return page.evaluate(() => localStorage.getItem("papa_device"));
 }
 
-// An account-level Add action can load well before the subscription card.
-// Allow the full page timeout before falling back to it on older Portal layouts.
-async function waitForSubscriptionControl(control, addPaymentMethod) {
+// Account-level Add and Save actions can appear before the subscription controls.
+// Allow the full page timeout before using a fallback on older Portal layouts.
+async function waitForPortalControl(control, fallback) {
   try {
     await control.waitFor();
     return true;
   } catch (error) {
-    if (error instanceof errors.TimeoutError && addPaymentMethod && await addPaymentMethod.isVisible()) return false;
+    if (error instanceof errors.TimeoutError && fallback && await fallback.isVisible()) return false;
     throw error;
   }
 }
@@ -186,9 +186,9 @@ async function openPortalPlan(page, button, target, addPaymentMethod) {
   const plan = page.getByTestId(/^overview-(?:[\w-]+-)?plan(?:-|$)/).or(page.locator('a[href*="/subscriptions/"]'))
     .filter({ visible: true }).first();
   const direct = target.or(page.getByTestId("cancel-subscription-button")).filter({ visible: true }).first();
-  if (!(await waitForSubscriptionControl(plan.or(direct).first(), addPaymentMethod))) return false;
+  if (!(await waitForPortalControl(plan.or(direct).first(), addPaymentMethod))) return false;
   if (!(await direct.isVisible())) await plan.click();
-  return waitForSubscriptionControl(target, addPaymentMethod);
+  return waitForPortalControl(target, addPaymentMethod);
 }
 
 async function backToPapa(page, web) {
@@ -224,9 +224,8 @@ export async function changeCard(page, web, email, waitForCard) {
   const use = page.getByRole("checkbox", { name: /default|subscriptions/i }).first();
   if (await appears(use)) await use.check();
   const fallback = action(page, /^(Add|Update|Save|Confirm)( payment method| card| changes)?$/i);
-  await confirm.or(fallback).first().waitFor();
   // Playwright waits for aria-disabled to clear even on Stripe's anchor with role="button".
-  if (await confirm.isVisible()) await confirm.click();
+  if (await waitForPortalControl(confirm, fallback)) await confirm.click();
   else await fallback.click();
   await waitForCard();
   await backToPapa(page, web);

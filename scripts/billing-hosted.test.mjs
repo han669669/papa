@@ -157,10 +157,10 @@ it.each([
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
-    page.setDefaultTimeout(7000);
     const card = task === "change card";
     const cancel = task === "cancel";
     const addOnly = card && layout === "classic";
+    page.setDefaultTimeout(addOnly ? 3000 : 7000);
     // Exercise the plan test ID and subscription URL independently.
     const details = card ? "/plan" : "/p/session/subscriptions/fixture";
     const label = cancel ? "Cancel plan" : "Reactivate plan";
@@ -197,12 +197,16 @@ it.each([
         <iframe src="${elementUrl}"></iframe>
         <label><input type="checkbox">Use for subscriptions</label>
         <button onclick="location.href='/wrong'">Save</button>
-        <a role="button" data-testid="add-payment-method-confirm-button" aria-disabled="true"
+        <a hidden role="button" data-testid="add-payment-method-confirm-button" aria-disabled="true"
           onclick="location.href=this.ariaDisabled === 'true' ? '/early' : '/done'">Add payment method</a>
         <script>
+          const confirmCard = document.querySelector('[role="button"]');
+          document.querySelector("input").onchange = () => {
+            setTimeout(() => confirmCard.hidden = false, 300);
+          };
           window.onmessage = event => {
             if (event.origin === "https://js.stripe.com" && event.data === "valid") {
-              setTimeout(() => document.querySelector('[role="button"]').ariaDisabled = "false", 600);
+              setTimeout(() => confirmCard.ariaDisabled = "false", 1200);
             }
           };
         </script>`);
