@@ -343,6 +343,8 @@ def house_finish(src_path: str, dst_path: str, look: str | None = None) -> tuple
     """Use measured corrections for new renders. Older callers request the seeded camera finish."""
     width, height = verify_four_by_five(src_path)
     if look is not None:
+        if look not in ("warm_studio", "colour_block", "real_surface", "phone_photo", "top_down"):
+            raise Refused("Unsupported photographic look.")
         with Image.open(src_path, formats=FORMATS) as scene:
             pass2.adjust(scene.convert("RGB"), look).save(dst_path, format="PNG")
         return width, height

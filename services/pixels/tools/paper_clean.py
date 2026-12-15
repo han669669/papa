@@ -45,7 +45,8 @@ SAT_INK = 60  # a strong colour is ink (a coloured logo)
 def backdrop_lift(band):
     """Measure grey clouds in a small, clear studio band. Return a light correction in 8-bit levels."""
     h, w = band.shape[:2]
-    if h < 48 or w < 128:
+    sigma = w * .035
+    if h < max(48, 6 * sigma) or w < 128:
         return None
     rgb = band.astype(np.float32)
     tone = rgb.mean(axis=2)
@@ -53,12 +54,12 @@ def backdrop_lift(band):
         return None
     # Preserve fine grain and broad lighting. Reject hard edges, ink and textured sets.
     fine = cv2.GaussianBlur(tone, (0, 0), 1.2)
-    if np.max(np.abs(tone - fine)) > 16 or np.max(np.abs(np.diff(fine, axis=0))) > 5:
+    if np.max(np.abs(tone - fine)) > 16 or any(np.max(np.abs(np.diff(fine, axis=axis))) > 5 for axis in (0, 1)):
         return None
-    broad = cv2.GaussianBlur(fine, (0, 0), w * .035)
+    broad = cv2.GaussianBlur(fine, (0, 0), sigma)
     residual = broad - fine
     # A dark patch must be local, away from the boundaries where the blur reflects.
-    pad = min(h // 4, round(.04 * w))
+    pad = round(2 * sigma)
     centre = residual[pad:-pad, pad:-pad]
     if np.mean(centre > 7) < .005 or np.max(residual) > 35:
         return None

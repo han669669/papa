@@ -123,6 +123,25 @@ class TestScene(unittest.TestCase):
         for image in (carton(), Image.new("RGB", (640, 800), "#404040")):
             np.testing.assert_array_equal(self.finish(image, "warm_studio"), np.asarray(image))
 
+    def test_refuses_unknown_looks(self):
+        for look in ("warm_stduio", "", 7, ["phone_photo"]):
+            with self.assertRaises(handler.Refused):
+                self.finish(carton(), look)
+
+    def test_skip_studio_boundary_in_either_direction_and_narrow_bands(self):
+        for axis in (0, 1):
+            image = np.array(carton())
+            band = image[:240].swapaxes(0, axis)
+            band[:len(band) // 2] -= 30
+            np.testing.assert_array_equal(self.finish(Image.fromarray(image), "warm_studio"), image)
+        # A narrow band above a tall product is too small for a broad light estimate.
+        image = Image.new("RGB", (640, 800), "#e6e6e6")
+        ImageDraw.Draw(image).rectangle((220, 120, 420, 680), fill=INK)
+        rgb = np.array(image)
+        y, x = np.mgrid[:800, :640]
+        rgb -= (30 * np.exp(-((x - 320) ** 2 + (y - 45) ** 2) / 500)).astype(np.uint8)[:, :, None]
+        np.testing.assert_array_equal(self.finish(Image.fromarray(rgb), "colour_block"), rgb)
+
     def test_only_measured_studio_clouds_lift(self):
         image = np.array(carton())
         y, x = np.mgrid[:800, :640]
