@@ -6,7 +6,7 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { handle } from "hono/aws-lambda";
 import { createReviewQueue, reviewMailEvent, reviewMailFailure, sendReviewMail } from "./review-mail.js";
 import { createApiApp } from "./app.js";
-import { isRemovalEvent, removeExpiredDeletedItems, removeExpiredOrgs } from "./org-removal.js";
+import { isRemovalEvent, orphanRemovalId, removeDueOrg, removeExpiredDeletedItems, removeExpiredOrgs, type OrgRemovalDeps } from "./org-removal.js";
 import { createCognitoMfaChecker, createCognitoDirectory } from "./auth/mfa.js";
 import { createAccountRemover, retryAccountRemovals } from "./auth/account.js";
 import { createKmsOAuthSealer } from "./auth/oauth.js";
@@ -345,19 +345,25 @@ export const handler: typeof http = async (event, context) => {
     if (count.failed) throw new Error(`${count.failed} account(s) never confirmed could not be removed.`);
     return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
   }
-  if (isRemovalEvent(event)) {
+  const orphanId = orphanRemovalId(event);
+  if (orphanId || isRemovalEvent(event)) {
     if (!store) throw new Error("No database is set for the removal of closed workspaces.");
     const planEnd = config.billing?.end;
     const deleteMediaKeys = config.exportStorage ? (keys: string[]) => config.exportStorage!.deleteMediaKeys(keys) : undefined;
+    const removal: OrgRemovalDeps = {
+      store,
+      deleteMediaKeys,
+      purgeSearch: config.enqueueSearchIndex ? (orgId) => config.enqueueSearchIndex!(orgId, { purgeOrg: true }) : undefined,
+      endPlan: planEnd ? (orgId, billing) => endPlanOnRemoval({ end: planEnd }, orgId, billing) : undefined,
+    };
+    if (orphanId) {
+      const removed = await removeDueOrg(removal, orphanId);
+      return { statusCode: removed ? 200 : 409, body: removed ? "removed" : "skipped" } as Awaited<ReturnType<typeof http>>;
+    }
     // A fault in one removal must not stop the others. Failures reach the function's alarm.
     const runs = await Promise.allSettled([
       removeExpiredDeletedItems({ store, deleteMediaKeys }),
-      removeExpiredOrgs({
-        store,
-        deleteMediaKeys,
-        purgeSearch: config.enqueueSearchIndex ? (orgId) => config.enqueueSearchIndex!(orgId, { purgeOrg: true }) : undefined,
-        endPlan: planEnd ? (orgId, billing) => endPlanOnRemoval({ end: planEnd }, orgId, billing) : undefined,
-      }),
+      removeExpiredOrgs(removal),
       config.accountRemoval && retryAccountRemovals(store, config.accountRemoval),
     ]);
     const [items, orgs, accounts] = runs;

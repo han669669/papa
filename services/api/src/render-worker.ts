@@ -107,6 +107,8 @@ function labelVerdict(labelText: string | null, label: Record<string, unknown> |
   }
 }
 
+const RENDER_FAILURE = "Papa. could not finish the image. Try making it again.";
+
 export async function processRenderMessage(
   deps: RenderWorkerDeps,
   msg: RenderQueueMessage,
@@ -328,7 +330,7 @@ export async function processRenderMessage(
     const reason =
       err instanceof FalContentRefusedError
         ? "The image model's content check refused this render, most often for a word in the scene. Reword the scene, then make the image again. If every scene is refused, check the product photo."
-        : "Creative render pipeline failed.";
+        : RENDER_FAILURE;
     await deps.store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, reason);
     // A key that fal.ai refuses is the workspace's to put right. The job is marked failed above; the run does not
     // fail, so no alarm calls the operator for it.
@@ -347,12 +349,27 @@ export async function processRenderMessage(
   }
 }
 
-export async function handler(event: {
+/** A separate invocation after a hard timeout or an unhandled failure. Never use the provider error as copy. */
+export async function recordRenderFailure(store: Pick<PapaStore, "failRenderJob">, msg: RenderQueueMessage) {
+  await store.failRenderJob(msg.orgId, msg.jobId, msg.creativeId, RENDER_FAILURE);
+}
+
+interface RenderEvent extends Partial<RenderQueueMessage> {
   Records?: Array<{ body?: string }>;
-  orgId?: string;
-  jobId?: string;
-  creativeId?: string;
-}): Promise<{ ok: true }> {
+  recordFailure?: boolean;
+}
+
+export async function handler(event: RenderEvent): Promise<{ ok: true }> {
+  try {
+    await handleEvent(event);
+    return { ok: true };
+  } catch {
+    // Step Functions stores the Lambda error in execution history.
+    throw new Error("Creative render execution failed.");
+  }
+}
+
+async function handleEvent(event: RenderEvent) {
   const region = process.env.AWS_REGION ?? "ap-southeast-2";
   const dbClusterArn = process.env.DB_CLUSTER_ARN;
   const dbSecretArn = process.env.DB_SECRET_ARN;
@@ -360,17 +377,25 @@ export async function handler(event: {
   const byokKmsKeyArn = process.env.BYOK_KMS_KEY_ARN;
   const mediaBucket = process.env.MEDIA_BUCKET;
   const pixelFunctionName = process.env.PIXEL_FUNCTION_NAME;
-  if (!dbClusterArn || !dbSecretArn || !byokKmsKeyArn || !mediaBucket || !pixelFunctionName) {
+  if (!dbClusterArn || !dbSecretArn || !byokKmsKeyArn) {
     throw new Error("Render worker environment is incomplete.");
   }
 
+  const store = new PgPapaStore(
+    createDataApiDb({ resourceArn: dbClusterArn, secretArn: dbSecretArn, database: dbName, region }),
+    createAwsKmsVault({ keyArn: byokKmsKeyArn, region }),
+  );
+  if (event.recordFailure) {
+    const { orgId, jobId, creativeId } = event;
+    if (!orgId || !jobId || !creativeId) throw new Error("Missing render identity.");
+    return recordRenderFailure(store, { orgId, jobId, creativeId });
+  }
+
+  if (!mediaBucket || !pixelFunctionName) throw new Error("Render worker environment is incomplete.");
   const s3 = new S3Client({ region });
   const lambda = new LambdaClient({ region });
   const deps: RenderWorkerDeps = {
-    store: new PgPapaStore(
-      createDataApiDb({ resourceArn: dbClusterArn, secretArn: dbSecretArn, database: dbName, region }),
-      createAwsKmsVault({ keyArn: byokKmsKeyArn, region }),
-    ),
+    store,
     falClient: createFalClient(),
     fetchImageBytes: defaultFetchImageBytes,
     async uploadMedia(key, body, contentType) {
@@ -420,7 +445,7 @@ export async function handler(event: {
       },
       { rethrowOnError: true },
     );
-    return { ok: true };
+    return;
   }
 
   for (const rec of event.Records ?? []) {
@@ -428,5 +453,4 @@ export async function handler(event: {
     const msg = JSON.parse(rec.body) as RenderQueueMessage;
     await processRenderMessage(deps, msg);
   }
-  return { ok: true };
 }

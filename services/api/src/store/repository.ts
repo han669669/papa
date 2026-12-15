@@ -792,6 +792,13 @@ function reviewedDefects(stored: QaDefect[], treatment: string, input: RecordQaR
   return defects;
 }
 
+/** A failed replacement leaves the approved image available. A new final can start approved with no image. */
+function renderFailureFields(creative: { approvalState: string; mediaKey: string | null }, reason: string) {
+  return creative.approvalState === "approved" && creative.mediaKey
+    ? { productionState: "review_ready" as const, failureReason: null }
+    : { productionState: "failed" as const, failureReason: reason };
+}
+
 export interface RenderJobRecord {
   id: string;
   orgId: string;
@@ -2738,6 +2745,11 @@ export class MemoryPapaStore implements PapaStore {
     return { job, creative };
   }
 
+  private activeRender(orgId: string, jobId: string, creativeId: string) {
+    const latest = this.jobsList.find((j) => j.orgId === orgId && j.targetId === creativeId && j.kind === "render_creative");
+    return latest?.id === jobId && (latest.status === "queued" || latest.status === "running") ? latest : undefined;
+  }
+
   async claimRenderJob(orgId: string, jobId: string): Promise<boolean> {
     const job = this.jobsList.find((j) => j.orgId === orgId && j.id === jobId);
     if (!job || job.status !== "queued") return false;
@@ -2758,32 +2770,30 @@ export class MemoryPapaStore implements PapaStore {
       const brand = this.brands.find((b) => b.orgId === orgId && b.id === rules.brandId);
       checkRenderRules(brand, rules);
     }
-    const job = this.jobsList.find((j) => j.orgId === orgId && j.id === jobId);
-    if (job) job.status = "completed";
+    const job = this.activeRender(orgId, jobId, creativeId);
     const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
-    if (creative) {
-      creative.mediaKey = mediaKey;
-      creative.productionState = "review_ready";
-      creative.failureReason = null;
-      creative.approvalState = "pending";
-      creative.approvalNote = null;
-      creative.rejectKinds = [];
-      creative.qaDefects = qaDefects;
-      creative.qaStatus = qaStatus;
-      creative.updatedAt = new Date().toISOString();
-    }
+    if (!job || creative?.productionState !== "queued") throw new Error("This render is no longer active.");
+    job.status = "completed";
+    creative.mediaKey = mediaKey;
+    creative.productionState = "review_ready";
+    creative.failureReason = null;
+    creative.approvalState = "pending";
+    creative.approvalNote = null;
+    creative.rejectKinds = [];
+    creative.qaDefects = qaDefects;
+    creative.qaStatus = qaStatus;
+    creative.updatedAt = new Date().toISOString();
     this.logAudit(orgId, "creative.render_completed", "creative", creativeId, qaStatus, { jobId });
-    return { previousMediaKey: creative?.previousMediaKey ?? null };
+    return { previousMediaKey: creative.previousMediaKey ?? null };
   }
 
   async failRenderJob(orgId: string, jobId: string, creativeId: string, reason: string): Promise<void> {
-    const job = this.jobsList.find((j) => j.orgId === orgId && j.id === jobId);
-    if (job) job.status = "failed";
+    const job = this.activeRender(orgId, jobId, creativeId);
+    if (!job) return;
+    job.status = "failed";
     const creative = this.creativesList.find((c) => c.orgId === orgId && c.id === creativeId);
-    if (creative) {
-      creative.productionState = "failed";
-      creative.failureReason = reason;
-      creative.updatedAt = new Date().toISOString();
+    if (creative?.productionState === "queued") {
+      Object.assign(creative, renderFailureFields(creative, reason), { updatedAt: new Date().toISOString() });
     }
     this.logAudit(orgId, "creative.render_failed", "creative", creativeId, "failed", { jobId, reason });
   }
@@ -5977,6 +5987,18 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
+  // Queue and refine lock the creative first too. A late callback must never publish over a replacement.
+  private async lockRender(tx: Tx, orgId: string, jobId: string, creativeId: string) {
+    const [creative] = await tx.select({
+      productionState: creatives.productionState, approvalState: creatives.approvalState, mediaKey: creatives.mediaKey,
+    }).from(creatives).where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId))).for("update");
+    const [latest] = await tx.select({ id: jobs.id, status: jobs.status }).from(jobs)
+      .where(and(eq(jobs.orgId, orgId), eq(jobs.targetId, creativeId), eq(jobs.kind, "render_creative")))
+      .orderBy(desc(jobs.createdAt)).limit(1).for("update");
+    if (!latest || latest.id !== jobId || !["queued", "running"].includes(latest.status)) return null;
+    return { creative };
+  }
+
   async completeRenderJob(
     orgId: string,
     jobId: string,
@@ -5994,6 +6016,8 @@ export class PgPapaStore implements PapaStore {
           .for("share");
         checkRenderRules(brand, rules);
       }
+      const active = await this.lockRender(tx, orgId, jobId, creativeId);
+      if (active?.creative?.productionState !== "queued") throw new Error("This render is no longer active.");
       const now = new Date();
       await tx
         .update(jobs)
@@ -6028,15 +6052,19 @@ export class PgPapaStore implements PapaStore {
 
   async failRenderJob(orgId: string, jobId: string, creativeId: string, reason: string): Promise<void> {
     await withTenantTx(this.db, orgId, async (tx) => {
+      const active = await this.lockRender(tx, orgId, jobId, creativeId);
+      if (!active) return;
       const now = new Date();
       await tx
         .update(jobs)
         .set({ status: "failed", result: { reason }, updatedAt: now })
         .where(and(eq(jobs.orgId, orgId), eq(jobs.id, jobId)));
-      await tx
-        .update(creatives)
-        .set({ productionState: "failed", failureReason: reason, updatedAt: now })
-        .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)));
+      if (active.creative?.productionState === "queued") {
+        await tx
+          .update(creatives)
+          .set({ ...renderFailureFields(active.creative, reason), updatedAt: now })
+          .where(and(eq(creatives.orgId, orgId), eq(creatives.id, creativeId)));
+      }
       await insertAudit(tx, {
         orgId,
         action: "creative.render_failed",

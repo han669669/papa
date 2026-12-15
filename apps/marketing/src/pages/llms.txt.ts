@@ -59,7 +59,7 @@ From your AI, over MCP:
 
 - Claude web and desktop and Devin are verified. Claude Code was tested in a development workspace. Claude Code cloud, Codex, ChatGPT and Grok Bot are not verified yet.
 - Add https://api.heypapa.pro/mcp in an accepted remote HTTP MCP app. Sign in with OAuth. The workspace Owner or Admin approves Read only or Full access. Ask the app to run workspace_ping and check for ok: true.
-- Read only lets the app look up work. Activity records changes. Disconnect in Settings under Connected AI.
+- Read only lets the app look up work. Activity records every change, export link and research request your AI makes. Read-only lookups leave no entry. Disconnect in Settings under Connected AI.
 - With Full access your AI can set up brands and products, add the facts you can prove, save a product photo, logo choice and words to leave out, run web research, write briefs, make drafts, record checks, save your approvals, make and revoke client review links, and search the workspace. With Full access, an Owner or Admin can download a ZIP of the approved finals for one brief.
 - Provider keys, people, and plan and billing stay in the app. No AI can see a key, and an AI never sees another workspace.
 

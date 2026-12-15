@@ -1942,11 +1942,10 @@ describe("Papa Phase 2 domain, KMS BYOK, REST, MCP, and RLS workflows", () => {
     });
     const listed = (await listedRes.json()) as { creatives: Array<{ id: string; failureReason?: string | null }> };
     expect(listed.creatives.find((c) => c.id === createdBatch.draft.id)?.failureReason).toContain("content check refused this render");
-    await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id);
+    const overlapJob = await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id) as RenderJobRecord;
     expect((await store.listCreatives(orgA.id, createdBatch.batch.id)).find((c) => c.id === createdBatch.draft.id)?.failureReason).toBeNull();
-    // A render that ends well after an overlapping attempt failed clears the reason too.
-    const overlapJob = (await store.queueRenderJob(orgA.id, "user-a", createdBatch.draft.id)) as RenderJobRecord;
-    await store.failRenderJob(orgA.id, overlapJob.id, createdBatch.draft.id, "The image model's content check refused this render.");
+    // The earlier failure cannot replace the result of the new job.
+    await store.failRenderJob(orgA.id, moderatedJob.id, createdBatch.draft.id, "The image model's content check refused this render.");
     await store.completeRenderJob(orgA.id, overlapJob.id, createdBatch.draft.id, "media/overlap.png", [], "pass");
     const afterOverlap = (await store.listCreatives(orgA.id, createdBatch.batch.id)).find((c) => c.id === createdBatch.draft.id);
     expect(afterOverlap?.productionState).toBe("review_ready");
