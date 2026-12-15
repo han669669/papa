@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { LOOKS } from "../recipe/house.js";
 import { CHECK_CODES, houseRules, RULE_ROLES, RULES_VERSION, rulesGate } from "./house-rules.js";
 
 describe("house rules", () => {
@@ -50,11 +51,23 @@ describe("house rules", () => {
 
   it("asks the art director for a photographer's brief in the Nano Banana 3 method (engine-port 8.2)", () => {
     const { rules } = houseRules("art-director");
-    for (const part of ["HEX colours", "by thirds", "with its top below 45% of the height", "named as the only light", "where its shadow falls", "the lens and the camera height", "a short avoid list", "Never ask for a masked patch on the product"]) {
+    for (const part of ["HEX colours", "by thirds", "with its top below 45% of the height", "where its shadow falls", "Never ask for a masked patch on the product"]) {
       expect(rules).toContain(part);
     }
+    for (const [look, setup] of Object.entries(LOOKS)) {
+      expect(rules).toContain(`${look}: ${setup}`);
+    }
+    expect(rules).not.toMatch(/avoid list|for the headline/);
     expect(rules).toContain("3 to 5 plain sentences");
     expect(rules).not.toContain("in one or two plain sentences");
+  });
+
+  it("connects copy to the picture and checks attention before detail", () => {
+    expect(houseRules("writer").rules).toContain("Give the subline one new detail");
+    for (const role of ["critic", "art-director", "main"] as const) {
+      expect(houseRules(role).rules).toContain("At phone size name what caught your eye");
+      expect(houseRules(role).rules).toContain("foil breaks a reflection");
+    }
   });
 
   it("carries the owner's trial scene rules, marked as a trial", () => {

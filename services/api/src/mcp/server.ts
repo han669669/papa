@@ -129,6 +129,13 @@ export interface McpContext {
 const LABEL_TEXT_HELP =
   "Every line printed on the front label, in reading order, one line each, exactly as printed (spelling, case, accents, symbols such as % and +). Read it from the product photo and the product page. Papa quotes these lines in the render prompt so the model copies the print exactly, then reads the label on each draft and compares its words with them.";
 
+const SCENE_HELP =
+  "Describe only the picture in 3 to 5 sentences. Name the real surface, a colour that suits the pack, product position, one light effect matching the look and the plain upper backdrop. Keep copy separate.";
+const APPROVED_COPY = {
+  headline: { type: "string", description: "Exact approved line pointing to the picture. Aim for 6 words, at most 8." },
+  subline: { type: "string", description: "Exact approved supporting detail. At most 8 words and 14 with the headline." },
+};
+
 const brandAdRules = {
   noLogo: { type: "boolean", description: "True only when the person says this brand has no logo or asks to skip logos for this brand. False uses saved logos again." },
   excludedPhrases: {
@@ -329,9 +336,8 @@ const WORKSPACE_TOOLS: Array<{
         productId: { type: "string" },
         treatment: { type: "string", enum: ["wild", "headline"] },
         title: { type: "string" },
-        headline: { type: "string" },
-        subline: { type: "string" },
-        prompt: { type: "string", description: "The scene (headline) or the concept (wild) in plain words. The house recipe adds the product, the look and the fixed rules." },
+        ...APPROVED_COPY,
+        prompt: { type: "string", description: `With ideas, summarise the set in one line. Otherwise give the scene (headline) or concept (wild). ${SCENE_HELP}` },
         look: {
           type: "string",
           enum: ["warm_studio", "colour_block", "real_surface", "phone_photo", "top_down"],
@@ -345,9 +351,8 @@ const WORKSPACE_TOOLS: Array<{
           items: {
             type: "object",
             properties: {
-              scene: { type: "string", description: "This idea's scene (headline) or concept (wild) in plain words, 10 characters or more." },
-              headline: { type: "string" },
-              subline: { type: "string" },
+              scene: { type: "string", description: `This idea's scene or concept, 10 characters or more. ${SCENE_HELP}` },
+              ...APPROVED_COPY,
               headlineCase: { type: "string", enum: CopyCaseSchema.options, default: "auto", description: "Auto uses capitals." },
               sublineCase: { type: "string", enum: CopyCaseSchema.options, default: "auto", description: "Auto keeps the case as typed." },
               accentWord: { type: "string", description: "One headline word including punctuation. The brand needs an accentColour." },
@@ -483,7 +488,7 @@ const WORKSPACE_TOOLS: Array<{
       type: "object",
       properties: {
         creativeId: { type: "string", format: "uuid" },
-        scene: { type: "string", minLength: 10, maxLength: 2000, description: "The revised scene (HEADLINE) or concept (WILD). It replaces the brief's for this ad." },
+        scene: { type: "string", minLength: 10, maxLength: 2000, description: `Replace the scene or concept for this ad. Keep the existing look. ${SCENE_HELP}` },
         headline: { type: "string", minLength: 2, maxLength: 120, description: "HEADLINE ads only." },
         subline: { type: "string", maxLength: 200, description: "HEADLINE ads only. An empty string removes the subline." },
         changeRequestIds: { type: "array", maxItems: 40, items: { type: "string", format: "uuid" } },

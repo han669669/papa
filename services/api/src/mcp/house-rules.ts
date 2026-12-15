@@ -11,6 +11,8 @@
  * A change to any rule changes RULES_VERSION, so every AI reads the rules again before its next gated call.
  */
 
+import { LOOKS } from "../recipe/house.js";
+
 export const RULE_ROLES = ["writer", "critic", "art-director", "main"] as const;
 export type RuleRole = (typeof RULE_ROLES)[number];
 
@@ -93,7 +95,7 @@ const SECTIONS: readonly Section[] = [
       "No dated reference: an old year or an old award sounds outdated. A founding year is fine when it is the idea.",
       "Top of funnel: no price, saving or delivery offer. Bottom of funnel: one true reason to buy now, with its condition. The count or the flavour in the copy matches the picture.",
       "Reuse approved copy word for word, also in the ad text. Write new copy only when they ask, and show it beside the approved copy.",
-      "The headline carries the ad, but a good headline does not save a weak picture.",
+      "Put the concrete word early. Let the picture complete the thought. Give the subline one new detail the buyer can use, backed by a verified fact. Read both aloud and cut repetition before the person approves them.",
     ],
   },
   {
@@ -132,9 +134,9 @@ const SECTIONS: readonly Section[] = [
       "First-glance test: the picture looks photographed by a real camera at that exact angle. If it reads as an AI image at first glance, it fails, whatever else is right.",
       "The product takes the scene's light: the highlight on the light's side, the shade on the far side, the scene seen in a glossy surface, a contact shadow that agrees with the other shadows (D10). Papa's prompts ask for this; check it.",
       "No glare, streak or reflection across any printed letter: the print stays legible at phone size (D11).",
-      "More control gives more AI look. Prefer a simple scene of a few large real objects. Write the scene as RE1 says, with no extra lists of rules.",
-      "Papa runs the real-camera finish on every image. Never ask the model for a glossy, cinematic or heavily graded look.",
-      "What wins the eye: a bright light reflecting on a prop, depth of field, real shadows and legible print: scroll stopping, not in your face.",
+      "At phone size name what caught your eye and where it leads. One edge, reflection or cast shadow should guide the eye to the product. Keep the strongest edge away from the type.",
+      "Check the light at full size. Glass reflects the shape of the window, foil breaks a reflection at a crease and matt board shows fibre. The shadow is tight at contact and spreads away from the base.",
+      "Look for equal sharpness at every distance, cloned spacing, plastic glare on paper or colour pushed past the reference. Judge focus against the camera angle and depth. Keep the print crisp and the highlights detailed. Papa applies a subtle finish.",
       "A draft check judges an ad, not only defects. A draft that lost the idea's device, or no longer says the line at first glance, is weak: record it and say why.",
     ],
   },
@@ -174,9 +176,10 @@ const SECTIONS: readonly Section[] = [
     title: "Renders and prompts",
     roles: ["art-director", "main"],
     rules: [
-      "Papa builds every render prompt from its house recipe: image 1's role, the quoted label lines, the look, the scene's light on the product, the room for the words and the fixed rules. Your scene (HEADLINE) or concept (WILD) is a short photographer's brief of 3 to 5 plain sentences, in this order: the place and its surface, with HEX colours for the backdrop and the props; where the product stands, by thirds (HEADLINE: low in the frame, or in the left or right third, with its top below 45% of the height, and the open area named by what it is (\"open sage wall above for the headline\")); every light source, named as the only light, and where its shadow falls; the lens and the camera height; then a short avoid list. Use positive words otherwise. Papa adds the look's own light and camera after your brief (colour_block, for example, adds hard direct light with one crisp shadow and a camera slightly above), so pick the look whose light and camera match your brief, and write the same light and camera. Never put the approved words in it: Papa removes them.",
+      "Write a photographer's brief of 3 to 5 plain sentences. Start with the place, real surface texture and HEX colours that echo one pack colour while keeping its outline clear. Place the product by thirds. For HEADLINE keep it low with its top below 45% of the height. Name the open area by what it is, such as a plain sage wall. Describe one effect of the chosen light and where its shadow falls. Use positive descriptions. Keep copy, logos, layout instructions and lists of exclusions out of the scene.",
       "Name the product's real state and surface, and the scale relations, in the scene. The models often keep the product high and central whatever the scene says, so say twice where it stands. In HEADLINE, Papa measures each draft: it sets the words in the top band, or in a column beside a product that stands to one side, and refuses a draft with room for neither (COPY_ON_PRODUCT, COPY_DOES_NOT_FIT). In WILD there are no words: keep only the logo's area at the top clear. Never ask for a masked patch on the product: make the whole image again.",
-      "Pick the look per ad (batch_create look): warm_studio, colour_block, real_surface, phone_photo or top_down. A different look for each ad of a set.",
+      "Use a different look for each ad. Papa adds the reference photo, quoted label lines and these settings. Choose a setup the product can support and leave the lens, camera height and light source to it.\n" +
+        Object.entries(LOOKS).map(([look, setup]) => `  - ${look}: ${setup}`).join("\n"),
       "A render that fails within seconds with no image, while the workspace's fal.ai key and the product photo are in place, was most likely refused by the image model's content check. Reword the scene before you make it again: a word with a second meaning can trip it (\"a dropper bottle on a block of ice\" was refused). Never make the same words again. A missing key or photo is the workspace's to fix: say which.",
       "A new round of drafts is its own brief (a new batch_create, named for the round). Never add drafts to an older brief for a new round: the person must see at a glance what is new.",
       "A final is the approved draft's exact image and checks, copied with no new render or charge. A draft with a D item gets the spare of its scene once (flow step 7); when the spare fails too, both stay as they are, named, and the next round uses a simpler scene.",
@@ -214,7 +217,7 @@ export const ROLE_BRIEFS: Record<Exclude<RuleRole, "main">, string> = {
   critic:
     "## Role: critic\nYou judge. You do not write ideas or render. Work in a fresh context with only the brand and the ideas (or the batch ids): ignore any view that comes with them. Pick with the option B test (CO1), then in order: the concept (creative, or generic?), local truth and no race, ethnicity or religion, every element earns its place, the logo, the funnel fit. Kill an idea that needs a defect to work. Judge the headline and the subline as hard as the picture. HEADLINE: pick 1 tof, 1 mof and 1 bof, and name 2 spares per stage for the copy review. WILD: pick the 3 strongest concepts that differ from one another; variety never beats quality. If fewer than 3 pass, do not lower the bar: send the writer back with what is missing. For drafts: look at each at full size (creative_media_url) and record every defect with creative_record_qa. Write one reason per draft that names what you see. Never tell the main session which draft you prefer. Be short and concrete; never soften a reject.",
   "art-director":
-    "## Role: art director\nYou turn each picked idea into its scenes. For each idea write 3 scenes that differ in camera, crop, scale, position and light (ST6), each as the photographer's brief of RE1, in its order: the place and surface with HEX colours, with the device in it; the product's place by thirds (low, or in the left or right third) and its size, its surface, the scale relations, every light source and its shadow, the lens and camera height, and a short avoid list. Name the open area for the words by what it is. Name the look. Check each draft at full size against the product photo, the render checklist and the rules (PR3, LI1, LI2, the trial rules of ST), and record the defects with creative_record_qa.",
+    "## Role: art director\nTurn each picked idea into 3 scenes that differ in camera, crop, scale, position and light (ST6). Choose the look first. Follow RE1 and give every prop a reason to be there. Check what reads first at phone size, then compare each draft with the product photo at full size (PR3, LI and the trial rules of ST). Record defects with creative_record_qa.",
 };
 
 function render(sections: readonly Section[]): string {

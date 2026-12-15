@@ -4,81 +4,49 @@
 // See docs/plans/2026-12-05-engine-port.md.
 import type { Look, Treatment } from "@papa/domain";
 
-interface LookSpec {
-  /** "native" looks open as a phone photo; the rest as a studio photograph. */
-  native: boolean;
-  /** Backdrop, light and camera in one sentence (§7.2). */
-  scene: string;
-}
-
-export const LOOKS: Record<Look, LookSpec> = {
-  warm_studio: {
-    native: false,
-    scene:
-      "A seamless warm cream sweep, soft window light from the left with soft window shadows, the camera at eye level, the product a little right of centre",
-  },
-  colour_block: {
-    native: false,
-    scene:
-      "One bold flat colour backdrop that suits the pack, hard direct light with one crisp shadow, the camera slightly above, the product centred low",
-  },
-  real_surface: {
-    native: false,
-    scene:
-      "A real material from the buyer's day, such as a stone counter or a wooden desk, morning daylight, a three-quarter view from above",
-  },
-  phone_photo: {
-    native: true,
-    scene: "An ordinary real place, mixed indoor light, the camera at handheld phone height and slightly tilted",
-  },
-  top_down: {
-    native: false,
-    scene: "One plain surface, even soft light, the camera straight down",
-  },
+// rules_get shares these setups with the art director. Pair camera cues with visible effects.
+export const LOOKS: Record<Look, string> = {
+  warm_studio:
+    "Photograph at label height from a step back with an 85mm lens at f/8. A warm matt paper sweep curves away behind the product. " +
+    "A tall window through a scrim on the left casts a soft shadow right. White card returns a little light to the shaded edge.",
+  colour_block:
+    "Look slightly down with a 90mm lens at f/8 from far enough back to keep the front face square. " +
+    "One flat matt colour separates the silhouette from the ground. A small hard key high on the right throws one crisp shadow left. " +
+    "Use inverse-square fall-off from this compact source, with the far side darker.",
+  real_surface:
+    "Use a 50mm lens at f/5.6 just above the product for a shallow three-quarter view. " +
+    "Raking daylight from a window on the right picks out the grain of the worktop. The shadow runs left and the far edge softens.",
+  phone_photo:
+    "Take a handheld phone photograph with the main camera at 26mm equivalent, f/1.8. " +
+    "Step back, keep the label near the optical axis and let the wider view show the everyday surface in deep focus. " +
+    "A window on the left casts a short shadow right. Keep slight noise in the shade.",
+  top_down:
+    "Point a 60mm lens straight down at f/8, sensor parallel to the table. Lay the product front up on a finely textured matt surface. " +
+    "A broad diffuser on the left gives even exposure and a soft shadow just to the right. Keep the whole label plane in focus.",
 };
 
 export const DEFAULT_LOOK: Look = "warm_studio";
 
-const lookOf = (look: Look | null | undefined): LookSpec => LOOKS[look ?? DEFAULT_LOOK] ?? LOOKS[DEFAULT_LOOK];
+const FORMAT =
+  "Format: a 4:5 portrait static ad. No words, letters or numbers anywhere in the picture except the product's own print. " +
+  "Do not paint a button, a call to action, a URL, a price or invented text. " +
+  "Keep objects clean and dry outside. Rest each on a surface with a tight contact shadow at the base.";
 
-// worker/fal.ts SUFFIX_HEAD and SUFFIX_TAIL. Render checklist D1, D3, D4 and F1: true for every ad.
-const SUFFIX_HEAD =
-  "Format: a 4:5 portrait static ad. Do not paint a button, a call to action, a URL or a price. " +
-  "No readable text except the product's own label: no handwriting, notes, cards or printed paper on props. ";
-const SUFFIX_TAIL = "No drip, spill or stain on the product or a prop.";
+export const RENDER_SUFFIX = FORMAT + " Every object keeps its real size next to the product.";
+export const RENDER_SUFFIX_WILD = FORMAT + " Scale is free. Preserve the product's own proportions.";
 
-/** Added once to every HEADLINE render. */
-export const RENDER_SUFFIX =
-  SUFFIX_HEAD +
-  "Every object keeps its real size next to the product and either rests on a surface with a contact shadow or is held in a hand; nothing floats. " +
-  SUFFIX_TAIL;
-
-/** Added once to every WILD render: the same text without the real-size rule (scale is free in a wild concept). */
-export const RENDER_SUFFIX_WILD =
-  SUFFIX_HEAD + "Every object either rests on a surface with a contact shadow or is held in a hand; nothing floats. " + SUFFIX_TAIL;
-
-// Render checklist §4: the style lines that worked.
-const NO_CG = "No glamorization, no heavy retouching, no glossy CG finish. Avoid cinematic lighting and dramatic colour grading.";
-const styleLine = (look: LookSpec) =>
-  look.native
-    ? `A real phone photo, honest and unposed: real light, real surfaces, slight phone grain. ${NO_CG}`
-    : `A real studio photograph, honest and unposed: real paper texture, natural light falloff, fine grain. ${NO_CG}`;
-const opener = (look: LookSpec) =>
-  look.native ? "Real phone photo, honest and unposed" : "Premium studio product photograph";
-
-// D10: the product takes the scene's light, never the packshot's studio highlight.
 const SCENE_LIGHT =
-  "Light the product with the scene's own light: the highlight on the side the light comes from, the shade on the far side, and a contact shadow that agrees with the other shadows.";
-// D2: food the model draws reads as AI with crumbs, smears or pulled-apart slices.
-const FOOD = "If food shows, it looks like real photographed food: clean cut faces, no crumbs anywhere.";
-const NO_WORDS = "No words, letters or numbers anywhere in the picture except the product's own print.";
-// The logo and the words are set in code after the render, in the top of the picture. Never say so to the model:
-// Nano Banana 3's content check refused every render whose prompt asked for room for "a logo added later" or "words
-// added later" next to the system prompt's "copy every printed word exactly" (HTTP 422, content_policy_violation,
-// a11-dev, 13-12-2026). Ask only for plain, empty backdrop.
+  "Light the product with the scene's own light. Keep the far side in shade and all shadows consistent. " +
+  "Keep lighting equipment out of frame. Match reflections to the source and the materials present. " +
+  "Curved glass reflects the source shape, foil breaks highlights at folds, cardboard scatters light and clear liquid transmits its colour. " +
+  "Keep reflections clear of the print. Focus sharply across the front label. Let detail soften naturally with distance from that plane. " +
+  "Keep whites neutral, colours true to the reference, fine surface texture and detail in the brightest tones.";
+const FOOD = "If food is visible, show its true texture and clean cut faces, free of loose crumbs.";
+
+// The provider refused descriptions of subsequent compositing (HTTP 422, 13-12-2026). Describe only the backdrop.
 const ROOM_HEADLINE =
   "Keep the upper part of the picture, from the top edge down to 42% of the height, as plain, even, empty backdrop. The top of the product and of every object sits below 45% of the height.";
-const ROOM_WILD = "Keep a plain, empty strip of backdrop along the top edge of the picture.";
+const ROOM_WILD = "Keep the top fifth of the picture plain, empty backdrop.";
 
 /**
  * Approved copy is placed by code. It must never reach the image model, even when a brief repeats it.
@@ -142,28 +110,21 @@ export interface DraftInput {
 
 /** §7.1 prompt 1 (HEADLINE) and §7.13 (WILD). Image 1 is the verified product photo. */
 export function buildDraftPrompt(input: DraftInput): string {
-  const look = lookOf(input.look);
+  const look = LOOKS[input.look ?? DEFAULT_LOOK] ?? LOOKS[DEFAULT_LOOK];
   const scene = sentence(stripCopy(input.scene, input.copy));
   // Nano Banana 3 prompting (engine-port §8.2): give image 1 its role, and quote every label line.
   const product =
     `Image 1 is the product photo: ${input.productName.trim()}. Copy only the product from it, at its real proportions, ` +
     "with its label, its print, its cap or closure and its pack material exactly as in the photo. Do not copy image 1's background or its light." +
     labelSentence(input.labelText);
-  if (input.treatment === "wild") {
-    return [
-      `${opener(look)} for a static social ad with no words. ${product}`,
-      `Concept: ${scene} ${sentence(look.scene)} Scale and the extras are free; the product stays exactly as in image 1. ${SCENE_LIGHT} No human faces. No hands.`,
-      `${NO_WORDS} ${ROOM_WILD}`,
-      `${styleLine(look)} ${FOOD} Not an illustration, no glossy AI look.`,
-      RENDER_SUFFIX_WILD,
-    ].join("\n\n");
-  }
+  const wild = input.treatment === "wild";
   return [
-    `${opener(look)} for a static social ad. ${product}`,
-    `Scene: ${scene} ${sentence(look.scene)} ${SCENE_LIGHT} No other objects. No hands.`,
-    `${NO_WORDS} ${ROOM_HEADLINE}`,
-    `Calm and minimal, with generous clean space. ${styleLine(look)} ${FOOD} Not an illustration, no glossy AI look.`,
-    RENDER_SUFFIX,
+    product,
+    wild ? `Concept: ${scene} No human faces or hands.` : `Scene: ${scene} Show only the objects described. No hands.`,
+    look,
+    wild ? ROOM_WILD : ROOM_HEADLINE,
+    `${SCENE_LIGHT} ${FOOD}`,
+    wild ? RENDER_SUFFIX_WILD : RENDER_SUFFIX,
   ].join("\n\n");
 }
 

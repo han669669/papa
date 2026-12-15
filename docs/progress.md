@@ -18,37 +18,34 @@ Public sign-up and paid plans opened on 14-12-2026 (PR #221, `708b5f9`). `PAID_P
 
 The launch checks verified live Stripe with a real card and confirmed 8% Malaysia Service Tax. The restricted key, webhook with 16 Snapshot events, Customer Portal, email receipts, 3D Secure and trial-over descriptor are active. Monthly prices before tax are Solo US$49, Team US$129, Agency US$299 and Extra brand US$25. All four products carry the Papa. icon.
 
-1. **Owner Mac check.** See item 1 in **Next, in this order**.
-2. **After launch.** Submit the short MCP connector address to Claude and ChatGPT directories, test remaining personal AI apps (ChatGPT, Grok, Claude Code cloud, Codex), follow up the spend cap and usage ledger, build marketing site upgrades (Next 1a to 1c), and tackle Engine v2 ad craft and remaining gaps in `docs/promise-ledger.md`.
-3. **Operate.** Watch alarm mail daily. Check plan and payment alarms the same day. Run `aws cloudwatch describe-alarms --state-value ALARM --region ap-southeast-2`. Every production deploy needs fresh approval and a full image run first.
+**Active order (16-12-2026).** Track #1 Engine v2 ad craft and QA, then Track #3 marketing site, then Track #4 promise ledger and operations. See **In work** and **Next, in this order**.
+
+**Operate.** Watch alarm mail daily. Check plan and payment alarms the same day. Run `aws cloudwatch describe-alarms --state-value ALARM --region ap-southeast-2`. Every production deploy needs fresh approval and a full image run first.
 
 ## In work
 
 | Work | Current status | Still to prove or do |
 |---|---|---|
-| Production launch and live Stripe | Public sign-up and paid plans are live. The 15-12-2026 production checks passed on `eff1784`. | Han's 5-minute Mac Safari check. |
-| Proof inside remaining AI apps | Claude web/desktop proven by Han (11-12-2026). Devin proven live on `a11-dev` and production MCP (14-12-2026). | After launch: test the launch name, ChatGPT and Grok (web and desktop), Claude Code cloud and Codex. Grok's client identity is unclear. Record works, needs a change or cannot connect for each. |
+| Track #1A, Engine v2 photographic craft | In review, not live. Five Nano Banana 3 camera and light setups, MCP art direction and copy, balanced type and logo contrast. See [Photographic craft](photographic-craft.md). | After #1A and #1B merge, run `PAPA_E2E_IMAGES=yes npm run test:e2e:live` on `a11-dev`. Judge the ads at phone size and full size against the real products. Row 1 of the promise ledger stays open. |
 
 ## Next, in this order
 
-**Immediate post-launch (deferred past launch by owner decision, 14-12-2026):**
+**Track #1B.** Address unmeasured product locks, box-face geometry and invented logos. See **Known gaps**.
 
-1. **Owner Mac check.** Complete a 5-minute Safari check on Mac (iPhone sign-in/Manage, live Solo trial cancellation, and live Stripe email/3DS settings were verified on 14-12-2026).
+**Track #3.** Marketing site 1a to 1c is pre-approved. Read merged site changes first. Keep the review steps below.
 
-**After launch** (09-12-2026; do not block launch). Read merged site changes first. Get Han's approval before publishing site or public copy.
-
-- **Directories and AI apps.** Submit the short address to Claude Connectors Directory and ChatGPT's app directory. Test ChatGPT, Grok, Claude Code cloud and Codex.
-- **Spend cap and usage ledger.** Design and build after live billing is running (needs owner approval).
-- **Engine v2 ad craft.** Raise ad taste, visual hierarchy, and attention-guiding design and copy to paid-quality standards (see Known gaps and `docs/promise-ledger.md` row 1).
 - **1a.** Build `/mcp` tabs in Papa.'s style, using usebogi.com/mcp as a reference. Cover Claude, ChatGPT, Grok Bot, Devin, Claude Code, Codex and Another AI app. Exclude Cursor. Give three steps, one copy button, limits, Owner approval and both human reviews. Publish proven apps only. Propose removing a failed tab and logo or marking it "not yet".
 - **1b.** In "A workflow you can depend on", show one product across five cards from setup to drafts, checks, approval and final. Check the showcase cake box for a photo, six drafts and a final. If missing, tell Han which current images to animate per card first. Keep layouts fixed. Play once on entry, with the end state for reduced motion. Send a short recording and five screenshots after three-engine checks. Wait for his yes before merge.
 - **1c.** Pair that with a series showing the real photo, AI scene and final with the client's words. Use only Han's showcase work. Verify all three images, cite facts and show both reviews. Use "Your real product, your own words. AI builds the scene." Propose "Your real product. AI only builds the room." only after code and real output prove unchanged pixels. Verify the original Reddit threads before quoting figures or comments.
 
+**Track #4.** Check the remaining public claims against the product in `docs/promise-ledger.md` and address the operations gaps below.
+
 ## Needs the owner
 
-- Post-launch: complete a 5-minute Mac Safari check, decide when to prioritise Engine v2 ad craft and open claim fixes in `docs/promise-ledger.md`, approve the spend cap and usage ledger, test ChatGPT and Grok on personal devices, and submit the short MCP connector address to Claude Connectors Directory (`claude.ai/directory/manage`) and ChatGPT's app directory (OpenAI checks identity and `/.well-known/openai-apps-challenge`; until review, Claude warns before tools run and users can choose "Always allow").
+- **Backlog #1, immediately after Tracks #1, #3 and #4.** Han's personal clicks. Complete the 5-minute Mac Safari check, test ChatGPT and Grok on web and desktop and submit the short connector address to Claude Connectors Directory (`claude.ai/directory/manage`) and ChatGPT's app directory. OpenAI checks identity and `/.well-known/openai-apps-challenge`. Claude warns before tools run until review.
+- Claude web and desktop were proven on 11-12-2026. Devin connected on dev and production on 14-12-2026. Also check the launch name, Claude Code cloud and Codex. Record which work, need a change or cannot connect. Confirm Grok's client identity.
 
-## Known gaps, not yet planned
+## Known gaps
 
 - **Engine v2 ad craft (Product 1 & Product 2 verdicts, 14-12-2026).** In Han's 14-12-2026 hand-over runs on `a11-dev` — Product 1 (The Ordinary Niacinamide 10% + Zinc 1%, 6 drafts: 2 approved as salvageable, 4 rejected) and Product 2 (Twinings English Breakfast 80 tea bags, 6 drafts: 0 approved, 6 rejected with `ai_look` / `words`) — hard checks completed without critical defects, but Twinings had `LABEL_PARTLY_READ` and most drafts had `PRODUCT_LOCK_UNMEASURED`; the human gate worked as designed, while ad taste, visual hierarchy, and attention-guiding design and copy still need significant Engine v2 work before paid-quality standards (open rows in `docs/promise-ledger.md` remain open).
 - **Logos.** The model can invent one. Check Image only by eye. Consider detecting print outside the product in the backdrop band. The prompt cannot name logos safely (see Rendering).
@@ -105,6 +102,8 @@ On 15-12-2026, production checks confirmed the release of PRs #223 to #228 at `e
 - Both sites, custom domain, `/llms.txt`, backup, budget and email alarms. #192 blocks an unplaceable logo in both treatments. Only unit tests force that defect. The image run passed 75 of 76 on 13-12-2026. #193 fixed the bot-check request in the test.
 
 ## Decisions the owner made
+
+- **16-12-2026.** Han set the order #1 → #3 → #4 and pre-approved marketing work 1a to 1c. His personal clicks are backlog #1 as soon as all three tracks are done. The spend cap and usage ledger are deferred with no current priority.
 
 - **14-12-2026.** Design 1 keeps Papa.'s atomic subscription update. Stripe's hosted `subscription_update_confirm` rejected a plan with extra brands in sandbox and its Back link allowed immediate downgrades. Live receipt emails are enabled.
 
@@ -211,7 +210,7 @@ Each link below starts with `org_id` on both sides after 0042. The parent column
 - Campaigns group briefs within one workspace, brand, product and market (Singapore, Australia, UK, US or other). Archived campaigns keep briefs but accept none. Use New brief or `campaign_list`, `campaign_create` and `campaign_update`.
 - Read `rules_get` and match `rulesVersion`. One, three or five ideas yield two, six or ten drafts (two per idea). Web needs no ideas, defaults to two drafts, shows cost and requests each image after saving. Saving alone buys nothing. AI calls `creative_render` per chosen draft. Old single drafts stay valid. SQS runs up to three image jobs at once.
 - In `batch_create` and web, `headlineCase` and `sublineCase` accept `upper`, `as_typed` or `auto` (headline capitals, subline as typed). Review the final case. Save brand `accentColour` (#RRGGBB) under Photos or via `brand_create` or `brand_update`. `accentWord` must match a whole word including punctuation, ignoring case. Reject missing colour or match. Both drafts keep that colour for every match. Removing the word loses the accent.
-- fal.ai `google/nano-banana-3/edit` receives the photo and house system prompt. Both engines use 4:5 at 1817 x 2272. Follow section 8.2 for surface and HEX colours, thirds, space, lights, shadows, lens, height and short avoid list. State low or side placement twice with product top below the 45% line. Models tend to centre it. Never ask for a masked patch.
+- fal.ai `google/nano-banana-3/edit` receives the photo and house system prompt. Both engines use 4:5 at 1817 x 2272. For Track #1A see [Photographic craft](photographic-craft.md). The selected look supplies the lens, height and light. The scene names the surface, HEX colours, placement and shadow. State low or side placement twice with product top below the 45% line. Models tend to centre it. Never ask for a masked patch.
 - Ask for plain empty backdrop and no extra text. Naming logos, watermarks or words added later can trigger HTTP 422 `content_policy_violation`. Reword the scene, then check the photo. A refusal may still cost money. This and fal 401/403 (`fal_key_refused`) fail the job without operator alarms. Other faults alarm. Keep reasons on job, audit and ad (`failureReason` in details and `creatives_list`). Clear on retry.
 - Save up to 30 `labelText` lines in Photos, `product_create`, `product_update` or product PATCH. Wait for saves. Quote each line verbatim. Lambda pins Tesseract 5.5.1 from Amazon Linux SPAL with English and French. Wrong words trigger one paid retry only within 90s of starting (`SECOND_RENDER_BEFORE_MS`). Otherwise fail with `LABEL_TEXT_MISMATCH`. Partial reads warn `LABEL_PARTLY_READ`. Missing text, failure or 30s timeout gives `LABEL_UNCHECKED`.
 - Pixels place the logo and brand type (Google Fonts). TY6 needs a calm top or a readable logo. `free_tops` measures 40 strips. Try bands at 15 to 42%, 15 to 33% and measured height, then left-aligned columns under the logo with four lines and 5% clearance. Reject hard edges or APCA contrast below 40. `COPY_ON_PRODUCT`, `COPY_DOES_NOT_FIT` and `LOGO_NOT_PLACED` block progression.

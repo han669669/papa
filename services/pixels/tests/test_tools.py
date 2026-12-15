@@ -14,7 +14,7 @@ import types
 import unittest
 
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter
 
 # The ported a11-adgen tools live in ../tools.
 HERE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools")
@@ -606,6 +606,16 @@ class Headline(Tmp):
         dys, _ = np.where(dark)
         self.assertGreater(ys.min(), dys.min(), "the accent word belongs on the second line")
         self.assertIn("text top 20.0%", msg)
+
+    def test_two_lines_balance_by_width_without_changing_a_forced_break(self):
+        draw = ImageDraw.Draw(Image.new("RGB", (400, 500)))
+        font = headline.load_font(self.FONT, 32, 800)
+        width = draw.textlength("TEA FOR THE", font=font)
+        words = "TEA FOR THE DAY".split()
+        self.assertEqual(headline.wrap(draw, words, font, width), ["TEA FOR", "THE DAY"])
+        forced = "TEA FOR THE | DAY".split()
+        self.assertEqual(headline.wrap(draw, forced, font, width), ["TEA FOR THE", "DAY"])
+        self.assertIsNone(headline.wrap(draw, words, font, 1))
 
     def test_a_stub_line_is_avoided_when_a_smaller_size_fixes_it(self):
         self.assertTrue(headline.stub(["10 FLAVOURS", "FOR", "S$58.90."]))
