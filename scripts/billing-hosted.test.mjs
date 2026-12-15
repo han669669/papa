@@ -126,14 +126,16 @@ it.each([
   { layout: "managed", task: "change card", plan: "overview-active-plan-fixture" },
   { layout: "managed", task: "cancel", plan: "overview-active-plan-fixture" },
   { layout: "managed", task: "renew", plan: "overview-canceled-subscription" },
+  { layout: "classic", task: "change card" },
   { layout: "classic", task: "renew", plan: "overview-active-plan-fixture" },
 ])("Portal $layout, $task", async ({ layout, task, plan }) => {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
-    page.setDefaultTimeout(4000);
+    page.setDefaultTimeout(7000);
     const card = task === "change card";
     const cancel = task === "cancel";
+    const addOnly = card && layout === "classic";
     // Exercise the plan test ID and subscription URL independently.
     const details = card ? "/plan" : "/p/session/subscriptions/fixture";
     const label = cancel ? "Cancel plan" : "Reactivate plan";
@@ -155,12 +157,17 @@ it.each([
         <button>Settings</button><div>Mastercard ending in 4444</div><button>Pay now</button>`);
       const { pathname } = new URL(url);
       visits.push(pathname);
+      if (url === portal && addOnly) return html('<a href="/account">Add payment method</a>');
       if (url === portal) return html(`
         <a data-testid="overview-invoices" href="/invoices">Invoices</a>
-        <a data-testid="${plan}" href="${details}">Team</a>
+        <a id="plan" data-testid="${plan}" href="${details}" ${card ? "hidden" : ""}>Team</a>
+        ${card ? `
+          <a href="/account">Add payment method</a>
+          <script>setTimeout(() => document.querySelector('#plan').hidden = false, 4000)</script>
+        ` : ""}
         ${layout === "classic" ? actions : ""}`);
       if (pathname === details) return html(actions + back);
-      if (pathname === "/edit") return html(`
+      if (pathname === "/edit" || pathname === "/account") return html(`
         <input id="cardNumber"><input id="cardExpiry"><input id="cardCvc">
         <button onclick="location.href='/done'">Add payment method</button>`);
       if (pathname === "/confirm") return html(`<button onclick="location.href='/done'">${label}</button>`);
@@ -175,7 +182,7 @@ it.each([
     expect(visits).toEqual([
       "/p/session",
       ...(layout === "managed" ? [details] : []),
-      card ? "/edit" : "/confirm",
+      addOnly ? "/account" : card ? "/edit" : "/confirm",
       "/done",
     ]);
   } finally {

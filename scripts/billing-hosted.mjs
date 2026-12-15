@@ -166,6 +166,18 @@ export async function checkout(page, org, web, email, readCode, verifySession) {
   return page.evaluate(() => localStorage.getItem("papa_device"));
 }
 
+// An account-level Add action can load well before the subscription card.
+// Allow the full page timeout before falling back to it on older Portal layouts.
+async function waitForSubscriptionControl(control, addPaymentMethod) {
+  try {
+    await control.waitFor();
+    return true;
+  } catch (error) {
+    if (error instanceof errors.TimeoutError && addPaymentMethod && await addPaymentMethod.isVisible()) return false;
+    throw error;
+  }
+}
+
 async function openPortalPlan(page, button, target, addPaymentMethod) {
   await action(page, button).click();
   await page.waitForURL((url) => url.origin === "https://billing.stripe.com");
@@ -173,11 +185,9 @@ async function openPortalPlan(page, button, target, addPaymentMethod) {
   const plan = page.getByTestId(/^overview-(?:[\w-]+-)?plan(?:-|$)/).or(page.locator('a[href*="/subscriptions/"]'))
     .filter({ visible: true }).first();
   const direct = target.or(page.getByTestId("cancel-subscription-button")).filter({ visible: true }).first();
-  const ready = plan.or(direct).first();
-  await (addPaymentMethod ? ready.or(addPaymentMethod).first() : ready).waitFor();
-  // An account-level Add action may load before the subscription card.
-  if (addPaymentMethod && !(await appears(ready))) return;
+  if (!(await waitForSubscriptionControl(plan.or(direct).first(), addPaymentMethod))) return false;
   if (!(await direct.isVisible())) await plan.click();
+  return waitForSubscriptionControl(target, addPaymentMethod);
 }
 
 async function backToPapa(page, web) {
@@ -197,9 +207,8 @@ export async function changeCard(page, web, email, waitForCard) {
   // Prefer the action on the subscription. Changing only the account default can leave its old card in use.
   const update = action(page, /^(Update|Change|Edit) (payment method|card)/i);
   const add = action(page, /^Add (a |new )?payment method/i);
-  await openPortalPlan(page, /^Change card on Stripe$/, update, add);
-  await update.or(add).first().waitFor();
-  if (await appears(update)) {
+  const canUpdate = await openPortalPlan(page, /^Change card on Stripe$/, update, add);
+  if (canUpdate) {
     await update.click();
     const newCard = action(page, /^(Add|Use) (a )?(new |different )?(payment method|card)/i);
     // Some views open the form directly and label its submit button "Add payment method".
