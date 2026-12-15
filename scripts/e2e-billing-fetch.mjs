@@ -17,14 +17,16 @@ export async function billingFetch(url, init = {}) {
   // A lost response does not tell us whether a Papa. change was committed.
   const replayable = stripePost || method === "GET" || method === "DELETE" || pathname.endsWith("/billing/change/preview");
   for (let attempt = 1; ; attempt++) {
-    const signal = AbortSignal.timeout(30_000);
+    const timeout = AbortSignal.timeout(30_000);
+    const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
     try {
       return await fetch(url, { ...init, signal });
     } catch (error) {
+      init.signal?.throwIfAborted();
       const code = error.cause?.code ?? error.code;
-      const temporary = beforeConnect.has(code) || (replayable && (interrupted.has(code) || error === signal.reason));
+      const temporary = beforeConnect.has(code) || (replayable && (interrupted.has(code) || error === timeout.reason));
       if (!temporary || attempt === 3) throw error;
-      await delay(250 * attempt);
+      await delay(250 * attempt, undefined, { signal: init.signal });
     }
   }
 }

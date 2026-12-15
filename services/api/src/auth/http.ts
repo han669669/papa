@@ -80,7 +80,7 @@ export function createHttpApp(config: HttpConfig) {
   const verifyToken = buildVerifier(config);
   const store = config.store;
 
-  // Match CloudFront's managed SecurityHeadersPolicy on both HTTP Lambdas.
+  // Use CloudFront's HSTS, framing and content type values on both HTTP Lambdas.
   app.use("*", async (c, next) => {
     await next();
     c.header("Strict-Transport-Security", "max-age=31536000");

@@ -161,15 +161,24 @@ function runInTransaction({ clusterArn, secretArn, statements, migrationName }) 
     "papa",
   ]);
   try {
-    for (const stmt of statements) {
-      executeSql({ clusterArn, secretArn, sql: stmt, transactionId });
-    }
+    let apply = true;
     if (migrationName) {
-      executeSql({
+      // A concurrent run can finish after our pending scan. The unique key
+      // serialises each file, and rollback releases the claim with its DDL.
+      const result = executeSql({
         clusterArn, secretArn, transactionId,
-        sql: "INSERT INTO schema_migrations (name) VALUES (:name)",
+        sql: `WITH inserted AS (
+                INSERT INTO schema_migrations (name) VALUES (:name) ON CONFLICT DO NOTHING RETURNING name
+              ) SELECT EXISTS (SELECT 1 FROM inserted)`,
         parameters: [{ name: "name", value: { stringValue: migrationName } }],
       });
+      apply = result.records?.[0]?.[0]?.booleanValue;
+      if (typeof apply !== "boolean") throw new Error(`Could not confirm migration record for ${migrationName}`);
+    }
+    if (apply) {
+      for (const stmt of statements) {
+        executeSql({ clusterArn, secretArn, sql: stmt, transactionId });
+      }
     }
     awsJson([
       "rds-data",
@@ -181,6 +190,7 @@ function runInTransaction({ clusterArn, secretArn, statements, migrationName }) 
       "--transaction-id",
       transactionId,
     ]);
+    return apply;
   } catch (err) {
     try {
       awsJson([
@@ -328,13 +338,13 @@ export async function main(argv) {
 
   for (const name of pending) {
     const sql = readFileSync(path.join(MIGRATIONS_DIR, name), "utf8");
-    runInTransaction({
+    const applied = runInTransaction({
       clusterArn,
       secretArn: adminSecretArn,
       statements: splitSqlStatements(sql),
       migrationName: name,
     });
-    console.log(`Applied ${name}.`);
+    console.log(`${applied ? "Applied" : "Already applied"} ${name}.`);
   }
 
   verifyAppRole(clusterArn, appSecretArn);

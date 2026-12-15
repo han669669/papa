@@ -1,3 +1,4 @@
+/* global AbortController */
 import { afterEach, expect, it, vi } from "vitest";
 import { billingFetch } from "./e2e-billing-fetch.mjs";
 
@@ -13,6 +14,25 @@ it("uses the same key for a Stripe write after a lost response", async () => {
   expect(first.headers["Idempotency-Key"]).toBeTruthy();
   expect(second.headers).toEqual(first.headers);
   expect(second.body).toBe(first.body);
+});
+
+it("retries a Papa. change when the connection was refused before sending", async () => {
+  const send = vi.fn().mockRejectedValueOnce(failure("ECONNREFUSED")).mockResolvedValue({ status: 200 });
+  vi.stubGlobal("fetch", send);
+  const result = await billingFetch(billing + "/change", { method: "POST", body: "{}" });
+  expect(result.status).toBe(200);
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it("honours the caller's cancellation during a billing read", async () => {
+  const controller = new AbortController();
+  const send = vi.fn(async (_, { signal }) => {
+    controller.abort();
+    signal.throwIfAborted();
+  });
+  vi.stubGlobal("fetch", send);
+  await expect(billingFetch(billing, { signal: controller.signal })).rejects.toBe(controller.signal.reason);
+  expect(send).toHaveBeenCalledTimes(1);
 });
 
 it("stops after three failed billing reads", async () => {

@@ -13,7 +13,7 @@ function expectSecurityHeaders(response: Response) {
   expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
 }
 
-it("matches the static sites' security headers on both HTTP apps", async () => {
+it("matches the sites' HSTS, framing and content type headers on both HTTP apps", async () => {
   const api = createApp({ stage: "test", region: "ap-southeast-2" });
   const recovery = createMfaRecoveryApp({});
   const origin = "https://api.example.test";

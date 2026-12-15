@@ -11,10 +11,12 @@ afterEach(() => vi.restoreAllMocks());
 const migrations = readdirSync(new URL("../services/api/src/db/migrations/", import.meta.url))
   .filter((name) => name.endsWith(".sql")).sort();
 
-function database({ exists = true, verified = true, failRecord = false } = {}) {
+function database({ exists = true, verified = true, hasBase = true, hasTable = true, concurrent = false, failDdl = false } = {}) {
   vi.spyOn(console, "log").mockImplementation(() => {});
   const create = vi.spyOn(RDSDataClient.prototype, "send").mockResolvedValue({});
   const calls = [];
+  const recorded = [];
+  let transactions = 0;
   const flag = (booleanValue) => JSON.stringify({ records: [[{ booleanValue }]] });
   execFileSync.mockImplementation((command, args) => {
     expect(command).toBe("aws");
@@ -26,37 +28,56 @@ function database({ exists = true, verified = true, failRecord = false } = {}) {
       return JSON.stringify({ Stacks: [{ Outputs }] });
     }
     if (args[0] === "secretsmanager") return JSON.stringify({ SecretString: JSON.stringify({ password: "test-only'password" }) });
-    if (args[1] === "begin-transaction") return JSON.stringify({ transactionId: "fixture" });
+    if (args[1] === "begin-transaction") return JSON.stringify({ transactionId: `tx-${++transactions}` });
     if (!sql) return "{}";
-    if (sql.startsWith("SELECT to_regclass")) return flag(true);
+    if (sql.includes("to_regclass('public.organisations')")) return flag(hasBase);
+    if (sql.includes("to_regclass('public.schema_migrations')")) return flag(hasTable);
     if (sql.startsWith("SELECT name FROM schema_migrations")) {
-      return JSON.stringify({ records: migrations.slice(0, -1).map((stringValue) => [{ stringValue }]) });
+      return JSON.stringify({ records: migrations.slice(0, -2).map((stringValue) => [{ stringValue }]) });
     }
     if (sql.startsWith("SELECT EXISTS")) return flag(exists);
     if (sql.includes("current_user")) return flag(verified);
-    if (sql.startsWith("INSERT INTO schema_migrations")) {
-      expect(JSON.parse(option("--parameters"))[0].value.stringValue).toBe(migrations.at(-1));
-      if (failRecord) throw new Error("migration record failed");
+    if (sql.includes("INSERT INTO schema_migrations")) {
+      recorded.push(JSON.parse(option("--parameters"))[0].value.stringValue);
+      return flag(!concurrent);
     }
+    if (failDdl && option("--transaction-id")) throw new Error("migration failed");
     return "{}";
   });
-  return { calls, create };
+  return { calls, create, recorded };
 }
 
-it("applies only the pending migration without altering the existing role or reading its password", async () => {
-  const { calls, create } = database();
+it("applies two pending migrations separately without altering the existing role or reading its password", async () => {
+  const { calls, create, recorded } = database();
   await main(["--apply"]);
   expect(create).not.toHaveBeenCalled();
   expect(calls.some((call) => call.operation === "get-secret-value" || /ALTER ROLE|CREATE ROLE/i.test(call.sql))).toBe(false);
   expect(calls.filter((call) => call.secret === "DbSecretArn")).toHaveLength(2);
-  const writes = calls.filter((call) => call.transaction && call.sql);
-  expect(writes.length).toBeGreaterThan(1);
-  expect(writes.at(-1).sql).toMatch(/^INSERT INTO schema_migrations/);
-  expect(writes.every((call) => call.transaction === "fixture")).toBe(true);
-  expect(calls.filter((call) => call.operation === "commit-transaction")).toHaveLength(1);
+  expect(recorded).toEqual(migrations.slice(-2));
+  expect(calls.filter((call) => call.operation === "begin-transaction")).toHaveLength(2);
+  expect(calls.filter((call) => call.operation === "commit-transaction").map((call) => call.transaction)).toEqual(["tx-1", "tx-2"]);
+  for (const id of ["tx-1", "tx-2"]) {
+    const writes = calls.filter((call) => call.transaction === id && call.sql);
+    expect(writes.length).toBeGreaterThan(1);
+    expect(writes[0].sql).toContain("INSERT INTO schema_migrations");
+  }
 });
 
-it("checks the actual bootstrap and runtime SQL against PostgreSQL, including BYPASSRLS", async () => {
+it("initialises the base schema and migration table before applying all files on a fresh database", async () => {
+  const { calls, create, recorded } = database({ exists: false, hasBase: false, hasTable: false });
+  await main(["--apply"]);
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(calls.some((call) => call.sql?.startsWith("SELECT name FROM schema_migrations"))).toBe(false);
+  expect(calls.some((call) => call.transaction === "tx-1" && call.sql?.includes("CREATE TABLE IF NOT EXISTS organisations"))).toBe(true);
+  const baseCommit = calls.findIndex((call) => call.operation === "commit-transaction" && call.transaction === "tx-1");
+  const table = calls.findIndex((call) => call.sql?.startsWith("CREATE TABLE IF NOT EXISTS schema_migrations"));
+  expect(baseCommit).toBeGreaterThan(0);
+  expect(table).toBeGreaterThan(baseCommit);
+  expect(calls.findIndex((call) => call.transaction === "tx-2")).toBeGreaterThan(table);
+  expect(recorded).toEqual(migrations);
+});
+
+it("checks the role creation and runtime SQL against PostgreSQL, including BYPASSRLS", async () => {
   const { calls, create } = database({ exists: false });
   await main(["--apply"]);
   expect(create).toHaveBeenCalledTimes(1);
@@ -79,9 +100,32 @@ it("stops before any schema write if runtime verification fails", async () => {
   expect(calls.filter((call) => call.sql).every((call) => call.sql.startsWith("SELECT"))).toBe(true);
 });
 
-it("rolls back the migration when recording it fails", async () => {
-  const { calls } = database({ failRecord: true });
-  await expect(main(["--apply"])).rejects.toThrow("migration record failed");
+it("skips files already committed by another run after the pending scan", async () => {
+  const { calls, recorded } = database({ concurrent: true });
+  await main(["--apply"]);
+  expect(recorded).toEqual(migrations.slice(-2));
+  const writes = calls.filter((call) => call.transaction && call.sql);
+  expect(writes).toHaveLength(2);
+  expect(writes.every((call) => call.sql.includes("ON CONFLICT DO NOTHING"))).toBe(true);
+  const pg = new PGlite();
+  try {
+    await pg.exec(calls.find((call) => call.sql?.startsWith("CREATE TABLE IF NOT EXISTS schema_migrations")).sql);
+    const claim = writes[0].sql.replace(":name", "$1");
+    const attempt = async () => (await pg.query(claim, [recorded[0]], { rowMode: "array" })).rows;
+    await pg.exec("BEGIN");
+    expect(await attempt()).toEqual([[true]]);
+    await pg.exec("ROLLBACK");
+    expect(await attempt()).toEqual([[true]]);
+    expect(await attempt()).toEqual([[false]]);
+  } finally {
+    await pg.close();
+  }
+}, 15000);
+
+it("rolls back the migration record with a failed schema change", async () => {
+  const { calls, recorded } = database({ failDdl: true });
+  await expect(main(["--apply"])).rejects.toThrow("migration failed");
+  expect(recorded).toEqual([migrations.at(-2)]);
   expect(calls.at(-1).operation).toBe("rollback-transaction");
   expect(calls.some((call) => call.operation === "commit-transaction")).toBe(false);
 });
