@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { checkoutRefusal } from "@/components/StartPlan";
-import { ApiRequestError, PapaApiClient, type LiveAuthConfig } from "@/lib/api-client";
+import { ApiRequestError, PapaApiClient, rememberUpgrade, storedUpgrade, type LiveAuthConfig } from "@/lib/api-client";
 import { RadioGroup, RadioItem } from "@/components/ui/radio-group";
 import {
   canChange,
@@ -37,6 +37,22 @@ import {
 export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: string; orgId: string; isOwner: boolean }) {
   const { config, accessToken, orgId, isOwner } = props;
   const [billing, setBilling] = useState<PlanState | null>(null);
+  const [saved, setSaved] = useState(returningUpgrade);
+  const [restores, setRestores] = useState(0);
+  // Consume the return even if the plan is now cancelled or the change form cannot open.
+  useEffect(() => {
+    rememberUpgrade(null);
+    function restore(event: PageTransitionEvent) {
+      if (!event.persisted) return;
+      // Browser Back can restore the whole page, including a plan just cancelled in Stripe.
+      setBilling(null);
+      setSaved(returningUpgrade());
+      rememberUpgrade(null);
+      setRestores((count) => count + 1);
+    }
+    window.addEventListener("pageshow", restore);
+    return () => window.removeEventListener("pageshow", restore);
+  }, []);
   const [house, setHouse] = useState<HousePlan | null>(null);
   const [brands, setBrands] = useState<BrandRoom | null>(null);
   const [readOnly, setReadOnly] = useState(false);
@@ -67,10 +83,11 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
     return () => {
       stale = true;
     };
-  }, [config, accessToken, orgId]);
+  }, [config, accessToken, orgId, restores]);
 
   /** After a change of the plan: the plan as it now is, and its number of brands. */
   function changed(next: PlanState | null) {
+    setSaved(null);
     setBilling(next);
     new PapaApiClient(config.apiUrl, accessToken)
       .getBilling(orgId)
@@ -147,7 +164,7 @@ export function PlanAndBilling(props: { config: LiveAuthConfig; accessToken: str
       {isOwner && billing.status === "canceled" && !disputed && <StartAgain {...props} />}
       {isOwner && !plan.ended && billing.pending && <PendingChange {...props} pending={billing.pending} onBilling={changed} />}
       {isOwner && !plan.ended && !billing.pending && canChange(billing) && (
-        <ChangePlan key={`${orgId}:${billing.plan}:${billing.extraBrands}`} {...props} billing={billing} onBilling={changed} />
+        <ChangePlan key={`${orgId}:${billing.plan}:${billing.extraBrands}`} {...props} billing={billing} onBilling={changed} saved={saved} />
       )}
       {isOwner ? (
         <div>
@@ -388,11 +405,9 @@ function PendingChange(props: Shared & { pending: NonNullable<PlanState["pending
   );
 }
 
-// Keep only the choice in this tab. The return from Stripe always needs a new quote.
-const UPGRADE_KEY = "papa.upgrade";
 export function returningUpgrade(): (PlanTarget & { orgId: string }) | null {
   try {
-    const choice = JSON.parse(sessionStorage.getItem(UPGRADE_KEY) ?? "null");
+    const choice = JSON.parse(storedUpgrade() ?? "null");
     if (typeof choice?.orgId !== "string" || !PLANS.has(choice.plan) || !Number.isInteger(choice.extraBrands) ||
         choice.extraBrands < 0 || choice.extraBrands > MAX_EXTRA_BRANDS) return null;
     return { orgId: choice.orgId, plan: choice.plan, extraBrands: choice.extraBrands };
@@ -436,10 +451,9 @@ function PaymentSummary({ preview, busy, onPortal }: { preview: ChangePreview; b
 }
 
 /** The Owner picks a plan and its extra brands, reads Stripe's amount and date, and makes the change with one press. */
-function ChangePlan(props: Shared & { billing: PlanState }) {
-  const { config, accessToken, orgId, billing, onBilling } = props;
+function ChangePlan(props: Shared & { billing: PlanState; saved: ReturnType<typeof returningUpgrade> }) {
+  const { config, accessToken, orgId, billing, onBilling, saved } = props;
   const current: PlanTarget = { plan: billing.plan, extraBrands: billing.extraBrands };
-  const [saved] = useState(returningUpgrade);
   const resume = saved?.orgId === orgId;
   const [open, setOpen] = useState(resume);
   const [target, setTarget] = useState<PlanTarget>(resume ? { plan: saved.plan, extraBrands: saved.extraBrands } : current);
@@ -452,7 +466,6 @@ function ChangePlan(props: Shared & { billing: PlanState }) {
 
   useEffect(() => {
     if (resume) {
-      sessionStorage.removeItem(UPGRADE_KEY);
       summary.current?.scrollIntoView({ block: "center" });
     }
   }, [resume]);
@@ -477,18 +490,10 @@ function ChangePlan(props: Shared & { billing: PlanState }) {
     const refresh = () => {
       if (!document.hidden) setPreview(null);
     };
-    const restore = (event: PageTransitionEvent) => {
-      if (event.persisted) {
-        sessionStorage.removeItem(UPGRADE_KEY);
-        refresh();
-      }
-    };
     window.addEventListener("focus", refresh);
-    window.addEventListener("pageshow", restore);
     document.addEventListener("visibilitychange", refresh);
     return () => {
       window.removeEventListener("focus", refresh);
-      window.removeEventListener("pageshow", restore);
       document.removeEventListener("visibilitychange", refresh);
     };
   }, [busy, preview]);
@@ -518,11 +523,7 @@ function ChangePlan(props: Shared & { billing: PlanState }) {
   }
   const portal = () => run(async (client) => {
     const { url } = await client.openBillingPortal(orgId);
-    try {
-      sessionStorage.setItem(UPGRADE_KEY, JSON.stringify({ orgId, ...target }));
-    } catch {
-      // Private browsing can disable storage. The Owner can still update the card on Stripe.
-    }
+    rememberUpgrade({ orgId, ...target });
     window.location.assign(url);
   });
   const change = () =>

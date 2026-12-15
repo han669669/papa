@@ -199,9 +199,11 @@ export function canChange(billing: PlanState): boolean {
 export function previewWords(target: PlanTarget, preview: ChangePreview): { title: string; lines: string[]; button: string } {
   const sum = money(preview.amount, preview.currency);
   if (preview.when === "now") {
+    const start = preview.endsTrial ? "Your free trial ends today." : "The change starts today.";
+    const charge = preview.endsTrial ? "You pay for the first full month." : "You pay for the rest of this billing month.";
     return {
       title: `Change to ${targetName(target)}`,
-      lines: [preview.endsTrial ? "Your free trial ends today. You pay for the first full month." : "The change starts today. You pay for the rest of this billing month."],
+      lines: [`${start} ${preview.amount === 0 ? "Nothing is charged today." : charge}`],
       button: preview.amount === 0 ? "Confirm change" : `Pay ${sum}`,
     };
   }

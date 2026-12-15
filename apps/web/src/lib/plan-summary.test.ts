@@ -111,6 +111,7 @@ describe("a change of plan, in words", () => {
   it("names only the payment method that Stripe will use", () => {
     expect(paymentLabel({ type: "card", brand: "visa", last4: "4242" })).toBe("Visa ending in 4242");
     expect(paymentLabel({ type: "link" })).toBe("Link");
+    expect(paymentLabel({ type: "sepa_debit", last4: "0123" })).toBe("SEPA Direct Debit ending in 0123");
     expect(paymentLabel({ type: "apple_pay" })).toBe("Apple Pay");
     expect(paymentLabel(null)).toBe("Add a payment method on Stripe before you pay.");
   });
@@ -134,7 +135,11 @@ describe("a change of plan, in words", () => {
     expect(words.title).toBe("Change to Team with 1 extra brand");
     expect(words.lines[0]).toBe("The change starts today. You pay for the rest of this billing month.");
     expect(words.button).toBe("Pay US$105.00");
-    expect(previewWords({ plan: "team", extraBrands: 1 }, preview({ amount: 0 })).button).toBe("Confirm change");
+    const free = previewWords({ plan: "team", extraBrands: 1 }, preview({ amount: 0 }));
+    expect(free.button).toBe("Confirm change");
+    expect(free.lines).toEqual(["The change starts today. Nothing is charged today."]);
+    expect(previewWords({ plan: "team", extraBrands: 1 }, preview({ amount: 0, endsTrial: true })).lines)
+      .toEqual(["Your free trial ends today. Nothing is charged today."]);
   });
 
   it("more in the free trial says the trial ends today", () => {

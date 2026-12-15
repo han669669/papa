@@ -15,7 +15,7 @@ export interface ResolvedMethod {
 }
 
 type Card = { brand?: string; last4?: string };
-type Method = Card & { id: string; object: string; type?: string; card?: Card | null };
+type Method = Card & { id: string; object: string; type?: string; card?: Card | null; [key: string]: unknown };
 type Defaults = { default_payment_method: Method | null; default_source: Method | null };
 type Expanded = Defaults & {
   id: string;
@@ -49,6 +49,11 @@ export async function readPaymentMethod(call: ReturnType<typeof stripeClient>["c
     if (typeof card.last4 !== "string" || !/^\d{4}$/.test(card.last4)) throw new Error("Unknown card.");
     display.last4 = card.last4;
     if (typeof card.brand === "string") display.brand = card.brand;
+  } else {
+    // Bank debits have a type-specific last4. Legacy bank sources store it directly.
+    const details = method[type];
+    const last4 = details && typeof details === "object" && "last4" in details ? details.last4 : method.last4;
+    if (typeof last4 === "string" && /^[a-z0-9]{4}$/i.test(last4)) display.last4 = last4;
   }
   return {
     identity: JSON.stringify([method.id, account?.id, display]),

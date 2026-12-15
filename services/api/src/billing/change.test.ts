@@ -479,6 +479,7 @@ describe("a change of plan", () => {
 describe("Stripe's upgrade invoice and payment method", () => {
   const card = { id: "pm_original", type: "card", card: { brand: "visa", last4: "4242", fingerprint: "private" }, billing_details: { name: "private" } };
   const link = { id: "pm_new", type: "link", link: { email: "private" } };
+  const bank = { id: "pm_bank", type: "sepa_debit", sepa_debit: { last4: "0123", fingerprint: "private" } };
   const source = { object: "card", id: "card_legacy", brand: "MasterCard", last4: "4444" };
 
   it("uses the subscription before the account, then the legacy source, and never guesses a missing method", async () => {
@@ -490,6 +491,8 @@ describe("Stripe's upgrade invoice and payment method", () => {
         [card, null, link, source, { type: "card", brand: "visa", last4: "4242" }],
         [null, source, link, null, { type: "card", brand: "MasterCard", last4: "4444" }],
         [null, null, link, source, { type: "link" }],
+        [null, null, bank, null, { type: "sepa_debit", last4: "0123" }],
+        [null, null, null, { object: "bank_account", id: "ba_legacy", last4: "5678" }, { type: "bank_account", last4: "5678" }],
         [null, null, null, source, { type: "card", brand: "MasterCard", last4: "4444" }],
         [null, null, null, null, null],
       ] as const) {
@@ -547,6 +550,10 @@ describe("Stripe's upgrade invoice and payment method", () => {
         const missing = await t.shown(target);
         expect(missing).toMatchObject({ paymentMethod: null, paymentMethodToken: null });
         expect(await errorOf(await t.change(target, missing))).toBe("payment_method_changed");
+        // An immediate upgrade still needs a saved method when credits cover today's invoice.
+        amount = 0;
+        expect(await errorOf(await t.change(target, await t.shown(target)))).toBe("payment_method_changed");
+        amount = seen.amount;
         account = link;
         const updated = await t.shown(target);
         expect(updated).toMatchObject({ paymentMethod: { type: "link" } });

@@ -120,6 +120,7 @@ export function signInMark(token: string): string {
 /** Lets the signed-in person change their own sign-in settings. The authenticator app set-up needs it. */
 export const SIGN_IN_SETTINGS_SCOPE = "aws.cognito.signin.user.admin";
 export const ACCOUNT_RETURN_KEY = "papa.account.return";
+const UPGRADE_KEY = "papa.upgrade";
 
 const TOKEN_STORAGE_KEY = "papa.auth.access_token";
 const PKCE_VERIFIER_KEY = "papa.auth.pkce_verifier";
@@ -203,6 +204,7 @@ export function clearStoredAccessToken(): void {
     sessionStorage.removeItem(PKCE_VERIFIER_KEY);
     sessionStorage.removeItem(PKCE_STATE_KEY);
     sessionStorage.removeItem(ACCOUNT_RETURN_KEY);
+    sessionStorage.removeItem(UPGRADE_KEY);
   } catch {
     // Ignore storage errors in restricted contexts.
   }
@@ -352,6 +354,16 @@ function storageSet(store: () => Storage, key: string, value: string | null): vo
 }
 const tabStore = () => sessionStorage;
 const browserStore = () => localStorage;
+
+/** Keep only the chosen plan in this tab. A return from Stripe always needs a fresh quote. */
+export function rememberUpgrade(choice: (PlanTarget & { orgId: string }) | null): void {
+  storageSet(tabStore, UPGRADE_KEY, choice ? JSON.stringify(choice) : null);
+}
+
+export function storedUpgrade(): string | null {
+  return storageGet(tabStore, UPGRADE_KEY);
+}
+
 export function rememberInviteToken(token: string): void {
   storageSet(tabStore, INVITE_KEY, token);
 }
