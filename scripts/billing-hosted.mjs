@@ -46,13 +46,14 @@ async function visibleField(page, selector) {
   }
 }
 
-async function field(page, selector, timeout = 1500) {
+async function field(page, selector, timeout) {
   const until = Date.now() + timeout;
-  do {
+  while (true) {
     const input = await visibleField(page, selector);
-    if (input) return input;
-    await delay(200);
-  } while (Date.now() < until);
+    const remaining = until - Date.now();
+    if (input || remaining <= 0) return input;
+    await delay(Math.min(remaining, 200));
+  }
 }
 
 async function requiredField(page, selector, timeout = 5000) {
@@ -89,29 +90,31 @@ async function cardNumber(page) {
 
 async function fillCard(page, number, email) {
   const pan = await cardNumber(page);
-  const contact = await field(page, 'input[type="email"], #email');
-  if (contact && await contact.isEditable()) await contact.fill(email);
   await pan.pressSequentially(number);
   const expiry = await requiredField(page, '[autocomplete="cc-exp"], #cardExpiry, [name="exp-date"], [name="expiry"]');
   await expiry.pressSequentially("12" + String(new Date().getFullYear() + 4).slice(-2));
   const cvc = await requiredField(page, '[autocomplete="cc-csc"], #cardCvc, [name="cvc"]');
   await cvc.pressSequentially("123");
-  const country = await field(page, 'select[autocomplete="country"], #billingCountry, select[name="country"]');
+  const country = await field(page, 'select[autocomplete="country"], #billingCountry, select[name="country"]', 1500);
   if (country) await country.selectOption("US");
   const manual = action(page, /enter address manually/i);
   if (await appears(manual)) await manual.click();
+  // Country and manual entry can redraw the address. Share one wait across optional fields.
+  const until = Date.now() + 1500;
+  const optional = (selector) => field(page, selector, until - Date.now());
   for (const [selector, value] of [
+    ['input[type="email"], #email', email],
     ['[autocomplete="cc-name"], #billingName, input[name="name"]', "Papa Sandbox"],
     ['#billingAddressLine1, [autocomplete="address-line1"]', "510 Townsend Street"],
     ['#billingPostalCode, [autocomplete="postal-code"], [name="postal"]', "94103"],
     ['#billingLocality, [autocomplete="address-level2"]', "San Francisco"],
   ]) {
-    const input = await field(page, selector);
+    const input = await optional(selector);
     if (input && await input.isEditable()) await input.fill(value);
   }
-  const state = await field(page, 'select#billingAdministrativeArea, select[autocomplete="address-level1"]');
+  const state = await optional('select#billingAdministrativeArea, select[autocomplete="address-level1"]');
   if (state) await state.selectOption("CA");
-  const terms = await field(page, 'input[type="checkbox"][required]');
+  const terms = await optional('input[type="checkbox"][required]');
   if (terms) await terms.check();
 }
 
