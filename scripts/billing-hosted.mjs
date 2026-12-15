@@ -5,7 +5,8 @@ import { errors } from "playwright";
 // Only public Stripe sandbox test numbers go through these hosted forms.
 const visa = "4242424242424242";
 const mastercard = "5555555555554444";
-const numberInput = '[autocomplete="cc-number"], #cardNumber, [name="cardnumber"], [name="number"]';
+const numberInput = '[autocomplete~="cc-number"], #cardNumber, [name="cardnumber"], [name="number"]';
+const linkOptIn = 'input#enableStripePass, input[name="linkOptIn"], #payment-linkOptInInput';
 const cardControlSelector = [
   '[data-testid="card-accordion-item-button"]',
   'button:has(#payment-method-label-card)',
@@ -110,11 +111,11 @@ async function cardNumber(page) {
 async function fillCard(page, number, email) {
   const pan = await cardNumber(page);
   await pan.pressSequentially(number);
-  const expiry = await requiredField(page, '[autocomplete="cc-exp"], #cardExpiry, [name="exp-date"], [name="expiry"]');
+  const expiry = await requiredField(page, '[autocomplete~="cc-exp"], #cardExpiry, [name="exp-date"], [name="expiry"]');
   await expiry.pressSequentially("12" + String(new Date().getFullYear() + 4).slice(-2));
-  const cvc = await requiredField(page, '[autocomplete="cc-csc"], #cardCvc, [name="cvc"]');
+  const cvc = await requiredField(page, '[autocomplete~="cc-csc"], #cardCvc, [name="cvc"]');
   await cvc.pressSequentially("123");
-  const country = await field(page, 'select[autocomplete="country"], #billingCountry, select[name="country"]', 1500);
+  const country = await field(page, 'select[autocomplete~="country"], #billingCountry, select[name="country"]', 1500);
   if (country) await country.selectOption("US");
   const manual = action(page, /enter address manually/i);
   if (await appears(manual)) await manual.click();
@@ -122,23 +123,23 @@ async function fillCard(page, number, email) {
   const until = Date.now() + 1500;
   const optional = (selector) => field(page, selector, until - Date.now());
   for (const [selector, value] of [
-    ['input[type="email"], #email', email],
-    ['[autocomplete="cc-name"], #billingName, input[name="name"]', "Papa Sandbox"],
-    ['#billingAddressLine1, [autocomplete="address-line1"]', "510 Townsend Street"],
-    ['#billingPostalCode, [autocomplete="postal-code"], [name="postal"]', "94103"],
-    ['#billingLocality, [autocomplete="address-level2"]', "San Francisco"],
+    ['input[type="email"], #email, input[autocomplete~="email"]', email],
+    ['[autocomplete~="cc-name"], #billingName, input[name="name"]', "Papa Sandbox"],
+    ['#billingAddressLine1, [autocomplete~="address-line1"]', "510 Townsend Street"],
+    ['#billingPostalCode, [autocomplete~="postal-code"], [name="postalCode"], [name="postal"]', "94103"],
+    ['#billingLocality, [autocomplete~="address-level2"]', "San Francisco"],
   ]) {
     const input = await optional(selector);
     if (input && await input.isEditable()) await input.fill(value);
   }
-  const state = await optional('select#billingAdministrativeArea, select[autocomplete="address-level1"]');
+  const state = await optional('select#billingAdministrativeArea, select[autocomplete~="address-level1"]');
   if (state) await state.selectOption("CA");
   // Keep the disposable Owner out of Link, even when its checkbox is marked required.
-  const link = await optional("input#enableStripePass");
+  const link = await optional(linkOptIn);
   if (link && await link.isChecked()) await link.uncheck();
-  const terms = await optional('input[type="checkbox"][required]:not(#enableStripePass)');
+  const terms = await optional(`input[type="checkbox"][required]:not(${linkOptIn})`);
   if (terms) await terms.check();
-  const phone = await optional('#phoneNumber, input[name="phoneNumber"], input[autocomplete="tel"]');
+  const phone = await optional('#phoneNumber, input[name="phoneNumber"], input[name="linkMobilePhone"], input[autocomplete~="tel"]');
   if (phone && await phone.isEditable()) await phone.fill("4155550100"); // Reserved fictional NANP number.
 }
 
@@ -207,19 +208,26 @@ export async function changeCard(page, web, email, waitForCard) {
   // Prefer the action on the subscription. Changing only the account default can leave its old card in use.
   const update = action(page, /^(Update|Change|Edit) (payment method|card)/i);
   const add = action(page, /^Add (a |new )?payment method/i);
+  const confirm = page.getByTestId("add-payment-method-confirm-button").filter({ visible: true }).first();
   const canUpdate = await openPortalPlan(page, /^Change card on Stripe$/, update, add);
   if (canUpdate) {
     await update.click();
     const newCard = action(page, /^(Add|Use) (a )?(new |different )?(payment method|card)/i);
     // Some views open the form directly and label its submit button "Add payment method".
-    if (await appears(newCard, 5000) && !(await field(page, numberInput, 5000))) await newCard.click();
+    if (await appears(newCard, 5000) && !(await field(page, numberInput, 5000)) && !(await confirm.isVisible())) {
+      await newCard.click();
+    }
   } else {
     await add.click();
   }
   await fillCard(page, mastercard, email);
   const use = page.getByRole("checkbox", { name: /default|subscriptions/i }).first();
   if (await appears(use)) await use.check();
-  await action(page, /^(Add|Update|Save|Confirm)( payment method| card| changes)?$/i).click();
+  const fallback = action(page, /^(Add|Update|Save|Confirm)( payment method| card| changes)?$/i);
+  await confirm.or(fallback).first().waitFor();
+  // Playwright waits for aria-disabled to clear even on Stripe's anchor with role="button".
+  if (await confirm.isVisible()) await confirm.click();
+  else await fallback.click();
   await waitForCard();
   await backToPapa(page, web);
   await page.getByText("Mastercard ending in 4444", { exact: true }).waitFor();

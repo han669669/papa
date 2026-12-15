@@ -121,6 +121,31 @@ it.each([
 }, 50_000);
 
 const portal = "https://billing.stripe.com/p/session";
+const elementUrl = "https://js.stripe.com/v3/elements-inner-payment-fixture";
+const paymentElement = `
+  <input autocomplete="billing cc-number">
+  <input autocomplete="billing cc-exp">
+  <input autocomplete="billing cc-csc">
+  <select autocomplete="billing country"><option></option><option>US</option></select>
+  <input autocomplete="billing email">
+  <input autocomplete="billing address-line1">
+  <input id="payment-postalCodeInput" name="postalCode" autocomplete="billing postal-code">
+  <input autocomplete="billing address-level2">
+  <select autocomplete="billing address-level1"><option></option><option>CA</option></select>
+  <input id="payment-linkOptInInput" name="linkOptIn" type="checkbox" checked required>
+  <input id="terms" type="checkbox" required>
+  <input name="linkMobilePhone" autocomplete="billing tel">
+  <script>
+    document.oninput = () => {
+      const field = token => document.querySelector('[autocomplete~="' + token + '"]').value;
+      const valid = field("cc-number").endsWith("4444") && field("cc-exp") && field("cc-csc") &&
+        field("country") === "US" && field("email") === "fixture" && field("address-line1") &&
+        field("postal-code") === "94103" && field("address-level2") === "San Francisco" &&
+        field("address-level1") === "CA" && !document.querySelector('[name="linkOptIn"]').checked &&
+        document.querySelector("#terms").checked && field("tel") === "4155550100";
+      if (valid) parent.postMessage("valid", "https://billing.stripe.com");
+    };
+  </script>`;
 
 it.each([
   { layout: "managed", task: "change card", plan: "overview-active-plan-fixture" },
@@ -155,6 +180,7 @@ it.each([
         <a href="${portal}">Change card on Stripe</a><a href="${portal}">Card, invoices and cancel</a>`);
       if (url === web + "/back") return html(`
         <button>Settings</button><div>Mastercard ending in 4444</div><button>Pay now</button>`);
+      if (url === elementUrl) return html(paymentElement);
       const { pathname } = new URL(url);
       visits.push(pathname);
       if (url === portal && addOnly) return html('<a href="/account">Add payment method</a>');
@@ -167,7 +193,20 @@ it.each([
         ` : ""}
         ${layout === "classic" ? actions : ""}`);
       if (pathname === details) return html(actions + back);
-      if (pathname === "/edit" || pathname === "/account") return html(`
+      if (pathname === "/edit") return html(`
+        <iframe src="${elementUrl}"></iframe>
+        <label><input type="checkbox">Use for subscriptions</label>
+        <button onclick="location.href='/wrong'">Save</button>
+        <a role="button" data-testid="add-payment-method-confirm-button" aria-disabled="true"
+          onclick="location.href=this.ariaDisabled === 'true' ? '/early' : '/done'">Add payment method</a>
+        <script>
+          window.onmessage = event => {
+            if (event.origin === "https://js.stripe.com" && event.data === "valid") {
+              setTimeout(() => document.querySelector('[role="button"]').ariaDisabled = "false", 600);
+            }
+          };
+        </script>`);
+      if (pathname === "/account") return html(`
         <input id="cardNumber"><input id="cardExpiry"><input id="cardCvc">
         <button onclick="location.href='/done'">Add payment method</button>`);
       if (pathname === "/confirm") return html(`<button onclick="location.href='/done'">${label}</button>`);
@@ -176,7 +215,7 @@ it.each([
     });
     await page.goto(web);
     const saved = () => page.waitForURL("https://billing.stripe.com/done");
-    if (card) await changeCard(page, web, "", saved);
+    if (card) await changeCard(page, web, "fixture", saved);
     else await toggleCancellation(page, web, cancel, saved);
     expect(page.url()).toBe(web + "/back");
     expect(visits).toEqual([
