@@ -18,6 +18,18 @@ One repository variable is necessary (Settings, Secrets and variables, Actions, 
 
 After a deploy, run the live test: `PAPA_E2E_STACK=PapaDevStack npm run test:e2e:live`. It buys no image at fal.ai unless `PAPA_E2E_IMAGES=yes` is set; set that only for a change to the image code, the checks or the export, and once before a production deploy. With `PAPA_AGENTMAIL_API_KEY` set it reads codes and links from a real test mailbox where it can; with no key, a mailbox that does not answer, or a mail that does not come in 90 seconds, it puts its own code or link in the database for that item. The report's `mail` field says which it was, item by item. The day-3 email of the trial is the one exception: nothing in the database can stand in for it, so with a mailbox the step waits 180 seconds and fails if the mail does not come. One step opens the main screens in WebKit and Firefox as well as Chromium; install them once with `npx playwright install --with-deps webkit firefox`, or the step is left out.
 
+### Stripe sandbox and hosted Portal
+
+Run `PAPA_E2E_STACK=PapaDevStack npm run test:e2e:billing` from the repository root with the dev AWS profile signed in and Playwright Chromium installed (`npx playwright install chromium`). Set `PAPA_AGENTMAIL_API_KEY` and, if the key lists several inboxes, `PAPA_AGENTMAIL_INBOX`. Leave debug logging off. The command requires the dev stack in Sydney and reads `STRIPE_PAPA_SANDBOX_SECRET_KEY` from Secrets Manager. It runs separately so Stripe's hosted forms and email waits do not slow each deploy check.
+
+The suite reads the sandbox default Portal settings, the dev webhook's 16 events and the four monthly USD prices with exclusive SaaS tax. It checks flexible billing on the subscription created by Checkout. These checks compare the sandbox with the expected live settings documented here and in the progress record. The Stripe Dashboard's live email switches still need a manual check.
+
+Chromium buys Team, replaces the card on Stripe, checks the refreshed quote, rejects a stale confirmation, pays for Agency, cancels and renews. A second workspace uses a flexible Solo subscription for failed payments because Managed Payments limits card changes to the Portal. When Stripe refuses to attach issuer-decline fixtures, the suite uses the decline-after-attachment and authentication-required insufficient-funds test cards. It checks the actual insufficient-funds reason, safe HTTP 402 responses, saved plan, Stripe lines and brand limit. [Stripe test cards](https://docs.stripe.com/testing#declined-payments)
+
+The Owner code, plan change and scheduled cancellation must arrive in AgentMail. Test payments do not trigger automatic Stripe receipt emails. The suite checks the paid invoice and charge directly. [Stripe receipts](https://docs.stripe.com/receipts)
+
+Cleanup runs even on failure. It removes the temporary Owner's empty workspaces, sandbox customers and subscriptions, and Cognito user. A failed check or cleanup returns a non-zero exit code with the affected stage.
+
 ## Mail
 
 - **Sending:** Papa. sends mail from `han@heypapa.pro` through Amazon SES. `PapaDnsStack` holds the SES identity, its DKIM records and the mail-from subdomain `mail.heypapa.pro`.
