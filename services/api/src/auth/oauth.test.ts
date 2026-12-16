@@ -208,6 +208,11 @@ describe("the sign-in layer for AI apps", () => {
         token_endpoint_auth_method: "none",
       });
       expect(aiAppName(link)).toBe("Meta Muse");
+      expect(aiAppName(link, origin)).toBe("Meta Muse");
+      expect(aiAppName(`${link}?other=1`, origin)).toBe(new URL(origin).hostname);
+      for (const host of ["other.execute-api.ap-southeast-2.amazonaws.com", "other.heypapa.pro"]) {
+        expect(aiAppName(`https://${host}/oauth/clients/muse.json`, origin)).toBe(host);
+      }
     }
     expect(aiAppName("https://otherheypapa.pro/oauth/clients/muse.json")).toBe("otherheypapa.pro");
     expect(aiAppName("https://api.heypapa.pro/oauth/clients/other.json")).toBe("api.heypapa.pro");

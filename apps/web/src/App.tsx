@@ -4833,7 +4833,7 @@ export function App() {
                     <div key={g.id} className="flex min-w-0 items-center justify-between gap-3 p-3.5">
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-[14px] font-medium text-foreground" title={g.clientIdUrl}>
-                          {aiAppName(g.clientIdUrl)}
+                          {aiAppName(g.clientIdUrl, liveConfig?.apiUrl)}
                         </p>
                         <div className="mt-1 flex flex-wrap items-center gap-2">
                           <Badge

@@ -24,7 +24,7 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 
 ## In work
 
-**Meta Muse, PR #240, in review, not live (16-12-2026).** Each API serves its own client document at `/oauth/clients/muse.json`. The only return address is `https://agent.meta.ai/api/hatch/oauth/callback`. The Meta Muse tab on `/mcp` lets a person copy the Client ID. The guide in `/llms.txt` gives the same address. Local checks passed without image generation. These covered 720 tests (including 33 OAuth tests), 20 infrastructure checks and 30 Playwright checks. The live sign-in test on `a11-dev`, production deployment and Han's check are pending.
+**Meta Muse, PR #240, in review, not live (16-12-2026).** Each API serves its own client document at `/oauth/clients/muse.json`. The live test on `a11-dev` uses the stack’s `ApiUrl` (the execute-api origin) for both the connector and the Client ID. The public guide gives the production URLs. The only return address is `https://agent.meta.ai/api/hatch/oauth/callback`. The Meta Muse tab on `/mcp` lets a person copy the Client ID. The guide in `/llms.txt` gives the same address. Local checks passed without image generation. These covered 720 tests (including 33 OAuth tests), 20 infrastructure checks and 30 Playwright checks. The live sign-in test on `a11-dev`, production deployment and Han's check are pending.
 
 **Codex and Grok Bot, PR #239 (`4668d40`), deployed to `a11-dev` on 16-12-2026.** The change adds two clients to `MCP_APPS` and `AI_APP_NAMES`. Codex CLI and the MCPs tab in the ChatGPT desktop app share `https://chatgpt.com/oauth/codex/client.json` (Codex). Grok Bot, Grok web and Cursor share `https://cursor.com/oauth/mcp-client.json` (Grok Bot / Cursor).
 

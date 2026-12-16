@@ -62,7 +62,7 @@ const MCP_CLIENT_LINKS = [
  * and an Owner connects each app apart. The layer reads the app's return addresses from its document at the link.
  * Add an app only when its document is public at a fixed link. No wildcard, and no open registration.
  */
-const MCP_APPS: Array<{ id: string; link: string }> = [
+const MCP_APPS = (apiPublicUrl: string) => [
   { id: "ClaudeCode", link: "https://claude.ai/oauth/claude-code-client-metadata" },
   { id: "Claude", link: "https://claude.ai/oauth/mcp-oauth-client-metadata" },
   { id: "VsCode", link: "https://vscode.dev/oauth/client-metadata.json" },
@@ -70,6 +70,7 @@ const MCP_APPS: Array<{ id: string; link: string }> = [
   { id: "ChatGpt", link: "https://chatgpt.com/oauth/client.json" },
   { id: "Codex", link: "https://chatgpt.com/oauth/codex/client.json" },
   { id: "GrokBot", link: "https://cursor.com/oauth/mcp-client.json" },
+  { id: "MetaMuse", link: `${apiPublicUrl}/oauth/clients/muse.json` },
   { id: "Devin", link: "https://api.devin.ai/mcp/oauth/client-metadata.json" },
 ];
 
@@ -931,8 +932,7 @@ function handler(event) {
     // 6c. The sign-in layer: one public client per AI app. Each returns to the API, never to the app: the API
     // checks the app's own return address and adds the issuer (RFC 9207), which Cognito does not send.
     const mcpAppClients: Record<string, string> = {};
-    const muse = { id: "MetaMuse", link: `${apiPublicUrl}/oauth/clients/muse.json` };
-    for (const mcpApp of [...MCP_APPS, muse]) {
+    for (const mcpApp of MCP_APPS(apiPublicUrl)) {
       const client = userPool.addClient(`McpApp${mcpApp.id}Client`, {
         generateSecret: false,
         authFlows: {},

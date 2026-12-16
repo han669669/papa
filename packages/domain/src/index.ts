@@ -189,13 +189,16 @@ const AI_APP_NAMES: Record<string, string> = {
   "https://api.devin.ai/mcp/oauth/client-metadata.json": "Devin",
 };
 /** The name a person knows an AI app by. An app Papa. has no name for is shown by the site of its link. */
-export function aiAppName(clientLink: string): string {
+export function aiAppName(clientLink: string, apiOrigin?: string): string {
   if (Object.hasOwn(AI_APP_NAMES, clientLink)) return AI_APP_NAMES[clientLink]!;
   try {
     const url = new URL(clientLink);
-    // Each deployed API serves the same client document at its own origin.
-    if (url.protocol === "https:" && url.pathname === "/oauth/clients/muse.json" &&
-        /(^|\.)(amazonaws\.com|heypapa\.pro)$/.test(url.hostname)) return "Meta Muse";
+    // Grant records can contain a manually entered link. Require the exact API URL when displaying them.
+    if (
+      clientLink === `${apiOrigin ?? url.origin}/oauth/clients/muse.json` &&
+      url.protocol === "https:" &&
+      /(^|\.)(amazonaws\.com|heypapa\.pro)$/.test(url.hostname)
+    ) return "Meta Muse";
     return url.hostname;
   } catch {
     return clientLink;
