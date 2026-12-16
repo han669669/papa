@@ -35,6 +35,7 @@ Keep it current without being asked. Update it in the same pull request as your 
 4. Keep `a11-wild` and `a11-adgen` untouched. To read a11-wild showcase assets, use the active `a11-wild` MCP server, never the legacy `a11-adgen` one.
 5. No Parallel or fal spend without the owner's yes. The live E2E (`npm run test:e2e:live`) is exempt (owner, 04-12-2026), with one limit (owner, 09-12-2026): its steps that buy an image at fal.ai are off by default. Set `PAPA_E2E_IMAGES=yes` only for a pull request that touches the image code, the checks or the export, and once before each production deploy. No other run buys an image.
 6. Merge your own pull request, without asking, when CI and the cubic code review (cubic.dev, 0 open findings on the newest commit) are clean. After the merge deploys `a11-dev`, run the live test (`npm run test:e2e:live`) and fix a failure at once in a new pull request. Never claim a merge or a deploy you have not seen confirmed by a tool.
+   - Never merge another open pull request that you did not open (for example, the owner's own open pull requests).
    - cubic reviews only a pull request that a person opens. Open each pull request under the owner's GitHub account, not a bot account. If cubic does not start by itself, comment `@cubic-dev-ai review this pull request`.
 7. Before you push a visible change, check it at 320, 390, 768, 1024 and 1440px wide: no sideways scrolling, no clipped or wrapped labels, no broken images. Measure alignment from screenshots (4x zoom); do not judge it by eye. Check it in three engines with Playwright: Chromium, WebKit (the engine inside Safari) and Firefox. WebKit is not the real Safari on an iPhone or a Mac, which agents cannot test: the owner looks once on his own iPhone and Mac before the production launch, not after each deploy (owner, 10-12-2026).
 
@@ -73,10 +74,11 @@ Keep it current without being asked. Update it in the same pull request as your 
 
 The owner asked (13-12-2026) that any agent can go on from the files alone. Do this before you change anything.
 
-1. Read `docs/progress.md`: "The road to production, and after" for the map, then "Hand-over", "In work" and "Needs the owner".
+1. Read `docs/progress.md` and [docs/agent-setup.md](docs/agent-setup.md). Run `npm run preflight`.
 2. The code is the truth, not the file. Check a claim against `main` before you rely on it: `git log --oneline -20`, the open pull requests, and the last "Deploy a11-dev" run.
 3. Finish what is in flight before you start something new: an open pull request (CI and cubic), a merge with no live test yet, a live test that failed.
 4. AWS. Do every AWS task yourself with the AWS CLI; the owner does not use the console (owner, 13-12-2026). This gives no leave to deploy: section 3 rule 3 and point 7 below still hold. A sign-in lasts some hours. When `aws sts get-caller-identity` fails, run `aws login --remote`, send the owner the link, and he pastes the code back. Check the sign-in before a live test, never during one.
 5. The live test needs its keys (the fal.ai test key, the mail test key, the Stripe sandbox key). A run without them leaves steps out and is not a full run; say the count you saw, for example "64 of 64 without images".
 6. Tell the owner only what needs him: a decision, a click, a fixed monthly cost, or a fault on production. Put it in the first line of your message and under "Needs the owner". Do the rest and record it.
 7. Never without the owner's yes, each time: a production deploy, opening sign-up or paid plans on production (`signUpOpen`, `PAID_PLANS_OPEN`), an image bought outside the live test rule, a change to the About page, a new fixed monthly cost.
+8. Before you change a pixel tool, read the [handover note on the six parked tools](docs/progress.md#decisions-the-owner-made) dated 17-12-2026.

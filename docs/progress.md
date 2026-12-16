@@ -12,21 +12,19 @@ Last update: 17-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 ## The road to production, and after
 
-**Today.** The contact form is live on production. The DynamoDB limit and form changes are on `a11-dev`. See **In work**.
+**Today.** The contact form is live on production at `eee09d8`. Han verified a send in under two seconds and a working Reply-To. Human reply times still need a check (promise ledger row 20).
 
 Public sign-up and paid plans opened on 14-12-2026 (PR #221, `708b5f9`). `PAID_PLANS_OPEN` and `signUpOpen` are true. Pricing sends users to `/sign-in` for Solo, Team and Agency. Agency Scale links to `/contact`. The marketing site, workspace app, short MCP connector and custom Cognito sign-in use Papa.'s domain. Production has Cognito WAF, a seven-day media lifecycle and Aurora search at no extra cost. The production MCP check returned `workspace_ping` with `ok: true`.
 
 The launch checks verified live Stripe with a real card and confirmed 8% Malaysia Service Tax. The restricted key, webhook with 16 Snapshot events, Customer Portal, email receipts, 3D Secure and trial-over descriptor are active. Monthly prices before tax are Solo US$49, Team US$129, Agency US$299 and Extra brand US$25. All four products carry the Papa. icon.
 
-**Active order (17-12-2026).** Check send time with Aurora paused. Han's personal checks (Backlog #1) are next. The spend cap and usage ledger stay in the backlog.
+**Active order (17-12-2026).** Han's personal checks (Backlog #1) come next. Then a person reviews the Track #1 ads.
 
 **Operate.** Watch alarm mail daily. Check plan and payment alarms the same day. Run `aws cloudwatch describe-alarms --state-value ALARM --region ap-southeast-2`. Every production deploy needs fresh approval and a full image run first.
 
 ## In work
 
-**Security rules (PR #245, in review, not live).** Han approved three rules in `AGENTS.md` section 2. They cover public routes, OAuth clients and data protection.
-
-**Contact speed and form (PR #244, `092a7c5`, 17-12-2026).** `PapaGithubDeployStack` was updated and the change reached `a11-dev`. The DynamoDB table is active with TTL enabled. The API allows five attempts per hashed IP address in each fixed 15-minute window. API Gateway also throttles the route. Check the live test result and time a send with Aurora paused. Production needs Han's approval.
+None.
 
 ## Next, in this order
 
@@ -57,6 +55,12 @@ The spend cap and usage ledger remain in the backlog.
 
 ## Production verification
 
+**17-12-2026, `eee09d8`.** With Han's approval, the release reached `PapaProdStack`, `app.heypapa.pro` and `heypapa.pro`. It includes the contact changes from PR #244 (`092a7c5`) and the three security rules in `AGENTS.md` section 2 from PR #245.
+
+- **Live tests.** The last confirmed dev run before release passed 65/65 at `092a7c5` with image steps skipped. A full image run before deployment and a production E2E run at `eee09d8` are unverified.
+- **Contact.** The DynamoDB table `papa-prod-contact-rate-limit` was `ACTIVE` with `PAY_PER_REQUEST` and TTL `ENABLED`. The API responded in about 0.48 seconds without a call to Aurora. Han confirmed a send in under two seconds and a working Reply-To.
+- **CloudWatch.** 20 of 21 production alarms were `OK`. `PlanCheckChangedAlarm` had an earlier, unrelated data point at 00:27 SGT.
+
 **Confirmed 17-12-2026, `3c937a1` (PR #243).** The contact form went live. Han sent a message on production. It arrived at han@heypapa.pro and Reply-To worked.
 
 **16-12-2026, `e012e43` (PR #241).** The static update went live on `heypapa.pro` and `app.heypapa.pro`. Both sites passed live checks. The guide marks Codex and Meta Muse as verified. The Muse and Grok Bot tabs start with the same setup prompt.
@@ -83,6 +87,10 @@ The spend cap and usage ledger remain in the backlog.
 - **Media lifecycle.** The AWS CLI confirmed that versioning was enabled. The active lifecycle rule expires noncurrent versions after seven days (`NoncurrentVersionExpiration`) and removes expired delete markers. Promise ledger row 18 is **Yes**.
 
 ## Done and live on a11-dev
+
+**17-12-2026, PR #245 (`eee09d8`).** The dev deployment passed. Only the documentation changed. The last confirmed live result is 65/65 without images at `092a7c5`. A separate run at `eee09d8` is unverified. Section 2 of `AGENTS.md` now covers public routes that keep Aurora asleep, fixed OAuth clients and protection of stored data and data in transit.
+
+**17-12-2026, PR #244 (`092a7c5`), without images.** All 65/65 live E2E checks passed. After the `PapaGithubDeployStack` update, the DynamoDB table was active with TTL enabled. The contact route allows five attempts per hashed IP address in each fixed 15-minute window. API Gateway limits the route to 5 requests per second with a burst of 10. The Topic field has a custom chevron. The form disables the fields during a send and gives a status update after three seconds.
 
 **17-12-2026, without images.** At `3c937a1` (PR #243), 65/65 live E2E checks passed on `a11-dev`. Separate checks passed for CORS, form validation, the hidden field and the link from Pricing to Contact.
 
@@ -139,6 +147,9 @@ The spend cap and usage ledger remain in the backlog.
 - Both sites, custom domain, `/llms.txt`, backup, budget and email alarms. #192 blocks an unplaceable logo in both treatments. Only unit tests force that defect. The image run passed 75 of 76 on 13-12-2026. #193 fixed the bot-check request in the test.
 
 ## Decisions the owner made
+
+- **17-12-2026, agent handover.** Keep the six pixel tools listed on 16-12-2026 parked. Do not delete them. Wait for human review after Engine v2 to show whether targeted repair is necessary.
+- **17-12-2026.** Han approved the production deployment of `eee09d8` and the three security rules in PR #245.
 
 - **17-12-2026.** Han chose on-demand DynamoDB for the contact limit so a send can complete while Aurora is paused.
 
