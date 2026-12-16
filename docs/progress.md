@@ -12,7 +12,7 @@ Last update: 16-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 ## The road to production, and after
 
-**Today.** On 16-12-2026, with Han's approval, PRs #230 to #235 (`014f1d2`) went live on production. The release updated `PapaProdStack` and applied `0047_orphan_scan.sql`. The static deploy published `heypapa.pro` and `app.heypapa.pro` and issued CloudFront invalidations. See **Production verification**.
+**Today.** On 16-12-2026, PRs #237 to #240 (`7a5262f`) went live on production. Han verified Codex CLI, the MCPs tab in the ChatGPT desktop app and Meta Muse on iOS. See **Production verification**.
 
 Public sign-up and paid plans opened on 14-12-2026 (PR #221, `708b5f9`). `PAID_PLANS_OPEN` and `signUpOpen` are true. Pricing sends users to `/sign-in`. The marketing site, workspace app, short MCP connector and custom Cognito sign-in use Papa.'s domain. Production has Cognito WAF, a seven-day media lifecycle and Aurora search at no extra cost. The production MCP check returned `workspace_ping` with `ok: true`.
 
@@ -24,23 +24,11 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 
 ## In work
 
-**Meta Muse, PR #240, in review, not live (16-12-2026).** Each API serves its own client document at `/oauth/clients/muse.json`. The live test on `a11-dev` uses the stack’s `ApiUrl` (the execute-api origin) for both the connector and the Client ID. The public guide gives the production URLs. The only return address is `https://agent.meta.ai/api/hatch/oauth/callback`. The Meta Muse tab on `/mcp` lets a person copy the Client ID. The guide in `/llms.txt` gives the same address. Local checks passed without image generation. These covered 720 tests (including 33 OAuth tests), 20 infrastructure checks and 30 Playwright checks. The live sign-in test on `a11-dev`, production deployment and Han's check are pending.
-
-**Codex and Grok Bot, PR #239 (`4668d40`), deployed to `a11-dev` on 16-12-2026.** The change adds two clients to `MCP_APPS` and `AI_APP_NAMES`. Codex CLI and the MCPs tab in the ChatGPT desktop app share `https://chatgpt.com/oauth/codex/client.json` (Codex). Grok Bot, Grok web and Cursor share `https://cursor.com/oauth/mcp-client.json` (Grok Bot / Cursor).
-
-The 30 local OAuth tests cover the Codex return to port 57253 and both Grok callbacks. The 30 local Playwright checks cover `/mcp` and `/llms.txt`. These checks use no image generation. The live test on `a11-dev` will check that sign-in starts for Codex with port 49152 and for Grok Bot with its Cursor callback. That run, production deployment and Han's live checks are pending.
-
-**MCP setup, PR #238 (`9faf78f`), deployed to `a11-dev` on 16-12-2026.** The seven tabs on `/mcp` and the guide in `/llms.txt` include the ChatGPT plugin steps and Devin's HTTP setup with Automatic authentication. Local checks passed without image generation. These covered 714 tests, 20 infrastructure checks and 30 Playwright checks of the two routes. The live test on `a11-dev` is pending.
-
-**Marketing, PR #237 (`ff85307`).** The deploy to `a11-dev` passed on 16-12-2026. The live test is pending. Han asked to restore the Home hero line, the sample ad description and the four AI tiles from before PR #232. Visitors can drag the sample strip with the left mouse button. On phones the footer uses the original two equal columns. Links inside paragraphs on Home, Pricing and the footer use normal line spacing.
-
-The samples came from a11-adgen. Han still needs to judge the new Papa. ads. Home names Claude, ChatGPT, Grok Bot and Devin. The tabs on `/mcp` show which apps are verified. See promise ledger rows 1 and 11.
-
-Local Playwright checks covered 75 layouts on five pages. At 320px “For in-house teams” wraps inside the footer column. The full link stays visible and at least 44px high. At 390px it fits on one line. The desktop drag test passed in Chromium, WebKit and Firefox.
+**MCP guide, PR #241, in review, not live (16-12-2026).** The guide marks Codex and Meta Muse as verified. It explains where to choose Authenticate in the ChatGPT desktop app. The instructions in `/llms.txt` ask Muse to send the Client ID in a separate message with no other text. This lets a person long-press the message and tap Copy. The static publish needs Han's approval after merge.
 
 ## Next, in this order
 
-1. **Han's personal checks (Backlog #1).** Test Codex, Grok Bot and Meta Muse after deployment. Complete the five-minute Mac Safari check. Then submit the short connector address to the Claude Connectors Directory and the ChatGPT app directory.
+1. **Han's personal checks (Backlog #1).** Test Grok Bot when the usage limit resets. Complete the five-minute Mac Safari check. Then submit the short connector address to the Claude Connectors Directory and the ChatGPT app directory.
 2. **Human review of Track #1 ads.** Compare the new drafts with the real products at phone size and full size. Judge the photography, layout and copy. Check label words, carton shape and any missed faults or false warnings. Revisit targeted repair only if real renders show label or carton faults that prompting and OCR cannot resolve. Row 1 of the promise ledger stays open.
 
 The spend cap and usage ledger remain in the backlog.
@@ -48,9 +36,8 @@ The spend cap and usage ledger remain in the backlog.
 ## Needs the owner
 
 - **Backlog #1.** Han owns the browser checks and submissions above. Use `claude.ai/directory/manage` for Claude. Until review, Claude shows a warning before tools run. OpenAI checks identity and `/.well-known/openai-apps-challenge`.
-- After the production deploy, test `codex mcp login papa` and the MCPs tab in the ChatGPT desktop app. Confirm the connection in Connected AI.
-- After deployment, use the Meta Muse tab to copy `https://api.heypapa.pro/oauth/clients/muse.json` into Client ID. Confirm sign-in and run `workspace_ping` from Muse.
-- When the usage limit resets and the change is live on production, test Grok Bot. Confirm that Connected AI shows Grok Bot / Cursor. Record the result for Grok Bot only. Grok web and Cursor each need a separate live test before any verified claim.
+- After PR #241 merges, ask Han to approve the static publish of the updated guide.
+- Grok Bot is on hold until the usage limit resets. Check that Connected AI shows Grok Bot / Cursor. Grok web and Cursor each need their own live production check.
 
 ## Known gaps
 
@@ -68,7 +55,13 @@ The spend cap and usage ledger remain in the backlog.
 
 ## Production verification
 
-On 16-12-2026, production checks confirmed the release of PRs #230 to #235 at `014f1d2`.
+**16-12-2026, `7a5262f`.** The release of PRs #237, #238, #239 and #240 updated `PapaProdStack`, `app.heypapa.pro` and `heypapa.pro`. All production endpoint, OAuth and header checks passed. Han verified three connections on production.
+
+- **Codex CLI.** Han ran `codex mcp add papa --url https://api.heypapa.pro/mcp`, signed in and approved access. The `/mcp` command showed `papa: connected (41 tools)`.
+- **ChatGPT desktop app.** The MCPs tab showed `papa` from `~/.codex/config.toml`. Han chose Authenticate, signed in and approved access through the shared Codex client. The app loaded 41 tools. `workspace_ping` returned `ok: true`.
+- **Meta Muse on iOS.** Muse read `/llms.txt` and showed the custom connector card. Han pasted `https://api.heypapa.pro/oauth/clients/muse.json`, signed in and approved access. Muse listed all 41 tools. `workspace_ping` returned `ok: true`.
+
+**16-12-2026, `014f1d2`.** The earlier release of PRs #230 to #235 updated `PapaProdStack`, applied `0047_orphan_scan.sql` and published both sites with CloudFront invalidations.
 
 - **Hourly plan check.** A direct call to the new 60-second `PlanCheckFunction` with `{"planCheck":true}` returned status 200 in 1075.57 ms. It logged `plan_check checked 0 changed 0 gone 0 failed 0 left 0`.
 - **Alarms.** At verification, 20 of 21 production alarms were `OK`. The three-hour window for `PlanCheckFailedAlarm` still included failures before deployment. The alarm should clear as successful hourly runs replace those results. Confirm recovery after the next scheduled runs.
@@ -81,6 +74,13 @@ On 16-12-2026, production checks confirmed the release of PRs #230 to #235 at `0
 - **Media lifecycle.** The AWS CLI confirmed that versioning was enabled. The active lifecycle rule expires noncurrent versions after seven days (`NoncurrentVersionExpiration`) and removes expired delete markers. Promise ledger row 18 is **Yes**.
 
 ## Done and live on a11-dev
+
+**16-12-2026, without images.** At `7a5262f`, 65/65 live E2E checks passed on `a11-dev`. The run included PRs #237 to #240.
+
+- **Home, PR #237 (`ff85307`).** Restored the hero line, sample description, four AI tiles and mobile footer spacing. Added mouse dragging to the sample strip. Local Playwright checks passed on 75 layouts. At 320px the footer link “For in-house teams” fits on two lines. See promise ledger rows 1 and 11.
+- **MCP setup, PR #238 (`9faf78f`).** Updated ChatGPT and Devin setup and recorded Claude Code verification.
+- **Codex and Grok Bot, PR #239 (`4668d40`).** Codex CLI and the ChatGPT desktop MCPs tab share `https://chatgpt.com/oauth/codex/client.json`. Grok Bot, Grok web and Cursor share `https://cursor.com/oauth/mcp-client.json`.
+- **Meta Muse, PR #240 (`7a5262f`).** Each API serves `/oauth/clients/muse.json`. The dev test uses the stack's `ApiUrl` for both the connector and Client ID. The only callback is `https://agent.meta.ai/api/hatch/oauth/callback`. The Muse tab copies the production Client ID.
 
 **16-12-2026, with images.** At `0c99795`, 76/76 checks passed with `PAPA_E2E_IMAGES=yes`. The 11 image steps covered real Nano Banana 3 renders, Pass 2, OCR, QA, finals, export, MCP images and refinement. AgentMail delivered 15/15 emails with 0 database fallbacks.
 
@@ -129,8 +129,7 @@ On 16-12-2026, production checks confirmed the release of PRs #230 to #235 at `0
 
 ## Decisions the owner made
 
-- **16-12-2026.** Keep the Codex tab on `/mcp`. Show it as unverified until the Codex CLI sign-in test passes.
-- **16-12-2026.** Add Grok Bot with Codex. Mark both as awaiting a live production check.
+- **16-12-2026.** Mark Codex and Meta Muse as verified after Han's production checks. Keep Grok Bot, Grok web and Cursor pending until each passes its own check.
 - **16-12-2026.** Use a fixed client ID for Meta Muse. Keep dynamic client registration closed.
 - **16-12-2026.** Han approved one Nano Banana 3 render at 2K per draft and selective deterministic Pass 2 at no extra fal.ai cost. Copy the approved draft as the final. Keep `product_lock.py`, `label_transfer.py`, `box_print.py`, `print_patch.py`, `patch_merge.py` and `detail_merge.py` parked in `services/pixels/tools/`, outside the automatic pipeline.
 - **16-12-2026.** Han set the order #1 → #3 → #4 and pre-approved marketing work 1a to 1c. His personal clicks are backlog #1 as soon as all three tracks are done. The spend cap and usage ledger are deferred with no current priority.

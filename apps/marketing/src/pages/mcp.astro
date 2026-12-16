@@ -28,8 +28,8 @@ const apps = [
   },
   {
     name: "Codex",
-    status: "Awaiting live production check",
-    setup: "Run this in your terminal to add Papa. and start sign-in. If you need to sign in again later, run codex mcp login papa. This also connects the MCPs tab in the ChatGPT desktop app.",
+    status: "Verified",
+    setup: "Run this command in your terminal to add Papa. and start sign-in. To sign in again, run codex mcp login papa. In the ChatGPT desktop app, find papa in the MCPs tab and choose Authenticate once.",
     command: `codex mcp add papa --url ${connector}`,
   },
   {
@@ -39,7 +39,7 @@ const apps = [
   },
   {
     name: "Meta Muse",
-    status: "Awaiting live production check",
+    status: "Verified",
     setup: `In a Muse chat, ask Muse to add ${connector}. Tap Add on the custom connector card, paste this Client ID, and tap Add again.`,
     clientId: `${apiOrigin}/oauth/clients/muse.json`,
   },
