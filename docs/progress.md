@@ -25,7 +25,7 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 ## In work
 
 - **PR #247 (`62f5540`), deployed to `a11-dev` on 17-12-2026.** Pricing opens `/sign-in?mode=signup` for Solo, Team and Agency. The gateway uses Papa. branding on Cognito for web and MCP clients. Confirm the live test result and hosted style before moving this to Done.
-- **PR #248, in review, not live.** Both gateway headings lead straight to Sign in and Create. The sample note sits below the connected apps at the foot of the dark panel.
+- **PR #248, in review, not live.** Both gateway headings lead straight to Sign in and Create. The dark panel shows Claude, ChatGPT, Devin, Grok Bot and Meta Muse under “Connect your AI”. The sample note sits at the foot of the panel.
 
 ## Next, in this order
 
@@ -41,8 +41,7 @@ The spend cap and usage ledger remain in the backlog.
 
 ## Known gaps
 
-- **Sign-in footnote (PR #248).** At the requested 45% opacity, the 11px sample note has 4.37:1 contrast on the dark panel. WCAG AA requires 4.5:1 for text this size.
-
+- **Sign-in footnote (PR #248).** At the requested 40% opacity, the 10px sample note measured 3.66:1 in Playwright. WCAG AA requires 4.5:1 for text this size. With increased contrast on, the note measured 11.96:1.
 - **SNS encryption (17-12-2026).** Both stage templates enforce TLS on the alarm topic but omit the KMS key. Check alarm delivery when enabling encryption.
 - **Restored cards (16-12-2026).** The review and download cards show separate B/SKIN and Allies of Skin samples. They do not demonstrate a pixel match. The download card omits the check required for a final. How it works and `/llms.txt` explain that only approved drafts that pass checks become finals.
 - **Skip to content (16-12-2026).** In the revert, the original fixed link keeps the header still. On keyboard focus it is about 12px high and covers the top of the Papa. logo. The label stayed readable and Enter reached the main content in all 45 local HTML layouts. The footer wordmark kept its spacing after removal of the line above it.
