@@ -40,6 +40,8 @@ The spend cap and usage ledger remain in the backlog.
 
 ## Known gaps
 
+- **Pre-release image run (`a3e90da`).** Check the release logs for a full image run before deployment. Record the result only if the logs confirm it. Before the next production deployment, run the full image suite and record the result.
+- **Cognito evidence (17-12-2026).** Row 21 of `docs/promise-ledger.md` still says “Not checked”. Update it with the dev results and the production checks below. The production check reached the hosted pages. Callback completion and token exchange on production remain unverified.
 - **Sign-in footnote (PR #248).** At the requested 40% opacity, the 10px sample note measured 3.66:1 in Playwright. WCAG AA requires 4.5:1 for text this size. With increased contrast on, the note measured 11.96:1.
 - **SNS encryption (17-12-2026).** Both stage templates enforce TLS on the alarm topic but omit the KMS key. Check alarm delivery when enabling encryption.
 - **Restored cards (16-12-2026).** The review and download cards show separate B/SKIN and Allies of Skin samples. They do not demonstrate a pixel match. The download card omits the check required for a final. How it works and `/llms.txt` explain that only approved drafts that pass checks become finals.
