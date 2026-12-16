@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { changePassword, requestEmailChange, verifyEmailChange } from "./sign-in-service";
+import { startCognitoPkceLogin } from "./api-client";
 
 const origin = "https://cognito-idp.ap-southeast-2.amazonaws.com";
 const token = `test.${btoa(JSON.stringify({ iss: origin + "/test" }))}.test`;
@@ -12,6 +14,29 @@ function service(type?: string) {
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+it.each(["/oauth2/authorize", "/signup"])("binds %s to this tab's PKCE verifier and callback", async (path) => {
+  const assign = vi.fn<(url: string) => void>();
+  const saved = new Map<string, string>();
+  vi.stubGlobal("window", { location: { origin: "https://app.example.test", assign } });
+  vi.stubGlobal("sessionStorage", { setItem: saved.set.bind(saved), removeItem: saved.delete.bind(saved) });
+  const config = { apiUrl: "https://api.example.test", cognitoDomain: "https://auth.example.test", clientId: "web" };
+  await startCognitoPkceLogin(config, path === "/signup" ? { screen: "signup" } : undefined);
+  const url = new URL(assign.mock.calls[0][0]);
+  const verifier = saved.get("papa.auth.pkce_verifier")!;
+  expect(verifier).toMatch(/^[\w-]{43}$/);
+  expect(saved.get("papa.auth.pkce_state")).toMatch(/^[\w-]{22}$/);
+  expect(url.origin + url.pathname).toBe(config.cognitoDomain + path);
+  expect(Object.fromEntries(url.searchParams)).toEqual({
+    response_type: "code",
+    client_id: config.clientId,
+    redirect_uri: "https://app.example.test/auth/callback",
+    scope: "openid email papa/org",
+    state: saved.get("papa.auth.pkce_state"),
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+    code_challenge_method: "S256",
+  });
+});
 
 describe("Account sign-in settings", () => {
   it("sends both passwords only to the issuing service and preserves spaces", async () => {

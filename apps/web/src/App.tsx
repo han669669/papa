@@ -109,15 +109,13 @@ import {
   reloadWorkspace,
   workspaceChoices,
   readLiveAuthConfig,
+  SITE_URL,
   startCognitoPkceLogin,
   RECOVERY_CODES_REQUIRED_EVENT,
   BRAND_HOLD_EVENT,
   signInMark,
   endCognitoSession,
 } from "./lib/api-client.js";
-
-/** The public site. The logo opens it for a signed-out visitor. */
-const SITE_URL = ((import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_PAPA_SITE_URL ?? "").trim() || "https://heypapa.pro";
 
 type TabId = "studio" | "brands" | "shares" | "settings";
 

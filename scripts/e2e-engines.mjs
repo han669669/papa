@@ -90,8 +90,12 @@ for (const [name, engine] of [engines[process.argv[2]]]) {
     });
     await part("the signed-out pages", async () => {
       const page = await open(false);
-      // Not /sign-in: it goes on to the sign-in service's own page, which is not Papa.'s and which ends Playwright's WebKit.
-      const pages = [["the sample workspace", web], ...(site ? SITE_PAGES.map((at) => [`the site's ${at}`, `${site}${at}`]) : [])];
+      const pages = [
+        ["the sample workspace", web],
+        ["sign in", new URL("/sign-in", web).href],
+        ["create your workspace", new URL("/sign-in?mode=signup", web).href],
+        ...(site ? SITE_PAGES.map((at) => [`the site's ${at}`, `${site}${at}`]) : []),
+      ];
       for (const [screen, url] of pages) {
         const res = await page.goto(url, { waitUntil: "networkidle" });
         if (!res || res.status() >= 400) faults.push(`${name}: ${screen} answers ${res?.status()}`);

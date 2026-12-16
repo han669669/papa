@@ -126,8 +126,10 @@ const TOKEN_STORAGE_KEY = "papa.auth.access_token";
 const PKCE_VERIFIER_KEY = "papa.auth.pkce_verifier";
 const PKCE_STATE_KEY = "papa.auth.pkce_state";
 
+export const SITE_URL = import.meta.env?.VITE_PAPA_SITE_URL?.trim().replace(/\/+$/, "") || "https://heypapa.pro";
+
 export function readLiveAuthConfig(): LiveAuthConfig | null {
-  const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
+  const env = import.meta.env ?? {};
   const apiUrl = env.VITE_PAPA_API_URL?.trim().replace(/\/+$/, "");
   const cognitoDomain = env.VITE_PAPA_COGNITO_DOMAIN?.trim().replace(/\/+$/, "");
   const clientId = env.VITE_PAPA_COGNITO_CLIENT_ID?.trim();
@@ -221,7 +223,7 @@ export function endCognitoSession(config: LiveAuthConfig): void {
  * Starts the sign-in. `forSignInSettings` asks for one more permission, used by the authenticator app
  * and Account: an everyday token must not be able to change the person's sign-in.
  */
-export async function startCognitoPkceLogin(config: LiveAuthConfig, opts: { forSignInSettings?: boolean; forAccount?: boolean } = {}): Promise<void> {
+export async function startCognitoPkceLogin(config: LiveAuthConfig, opts: { forSignInSettings?: boolean; forAccount?: boolean; screen?: "signup" } = {}): Promise<void> {
   const verifier = generateRandomUrlSafe(32);
   const state = generateRandomUrlSafe(16);
   const challenge = await sha256Base64Url(verifier);
@@ -240,7 +242,8 @@ export async function startCognitoPkceLogin(config: LiveAuthConfig, opts: { forS
     code_challenge_method: "S256",
   });
   if (opts.forAccount) params.set("prompt", "login");
-  window.location.assign(`${config.cognitoDomain}/oauth2/authorize?${params.toString()}`);
+  const endpoint = opts.screen === "signup" ? "/signup" : "/oauth2/authorize";
+  window.location.assign(`${config.cognitoDomain}${endpoint}?${params.toString()}`);
 }
 
 export async function completeCognitoPkceCallback(config: LiveAuthConfig): Promise<string | null> {

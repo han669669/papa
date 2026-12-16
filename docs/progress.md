@@ -18,13 +18,13 @@ Public sign-up and paid plans opened on 14-12-2026 (PR #221, `708b5f9`). `PAID_P
 
 The launch checks verified live Stripe with a real card and confirmed 8% Malaysia Service Tax. The restricted key, webhook with 16 Snapshot events, Customer Portal, email receipts, 3D Secure and trial-over descriptor are active. Monthly prices before tax are Solo US$49, Team US$129, Agency US$299 and Extra brand US$25. All four products carry the Papa. icon.
 
-**Active order (17-12-2026).** Han's personal checks (Backlog #1) come next. Then a person reviews the Track #1 ads.
+**Active order (17-12-2026).** Finish the sign-in gateway. Han's personal checks (Backlog #1) come next. Then a person reviews the Track #1 ads.
 
 **Operate.** Watch alarm mail daily. Check plan and payment alarms the same day. Run `aws cloudwatch describe-alarms --state-value ALARM --region ap-southeast-2`. Every production deploy needs fresh approval and a full image run first.
 
 ## In work
 
-None.
+- **PR #247, in review, not live.** Signed-out visitors choose Sign in or Create your workspace on `/sign-in`. Pricing opens `/sign-in?mode=signup` for Solo, Team and Agency. Cognito hosts both forms with the Papa. wordmark and colours for web and MCP clients. After the automatic `a11-dev` deploy, check the hosted style, sign-in callback and sign-up puzzle with the live tests and a visual check.
 
 ## Next, in this order
 
