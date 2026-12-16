@@ -12,20 +12,19 @@ Last update: 17-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 ## The road to production, and after
 
-**Today.** The contact form is live on production at `eee09d8`. Han verified a send in under two seconds and a working Reply-To. Human reply times still need a check (promise ledger row 20).
+**Today (17-12-2026).** Production runs `a3e90da` on `PapaProdStack`, `app.heypapa.pro`, `heypapa.pro` and `auth.heypapa.pro`. The release includes the agent handover (PR #246), the Path A `/sign-in` gateway and Papa.-branded Cognito Managed Login (PR #247), and the gateway layout changes (PR #248).
 
-Public sign-up and paid plans opened on 14-12-2026 (PR #221, `708b5f9`). `PAID_PLANS_OPEN` and `signUpOpen` are true. Pricing sends users to `/sign-in` for Solo, Team and Agency. Agency Scale links to `/contact`. The marketing site, workspace app, short MCP connector and custom Cognito sign-in use Papa.'s domain. Production has Cognito WAF, a seven-day media lifecycle and Aurora search at no extra cost. The production MCP check returned `workspace_ping` with `ok: true`.
+Public sign-up and paid plans opened on 14-12-2026 (PR #221, `708b5f9`). `PAID_PLANS_OPEN` and `signUpOpen` are true. Pricing sends Solo, Team and Agency users to `/sign-in?mode=signup`. Agency Scale links to `/contact`. The marketing site, workspace app, short MCP connector and custom Cognito sign-in use Papa.'s domain. Production has Cognito WAF, a seven-day media lifecycle and Aurora search at no extra cost. The production MCP check returned `workspace_ping` with `ok: true`.
 
 The launch checks verified live Stripe with a real card and confirmed 8% Malaysia Service Tax. The restricted key, webhook with 16 Snapshot events, Customer Portal, email receipts, 3D Secure and trial-over descriptor are active. Monthly prices before tax are Solo US$49, Team US$129, Agency US$299 and Extra brand US$25. All four products carry the Papa. icon.
 
-**Active order (17-12-2026).** Finish the sign-in layout and check the live gateway. Han's personal checks (Backlog #1) come next. Then a person reviews the Track #1 ads.
+**Active order (17-12-2026).** Han's personal checks (Backlog #1) come first. Then a person reviews the Track #1 ads.
 
 **Operate.** Watch alarm mail daily. Check plan and payment alarms the same day. Run `aws cloudwatch describe-alarms --state-value ALARM --region ap-southeast-2`. Every production deploy needs fresh approval and a full image run first.
 
 ## In work
 
-- **PR #247 (`62f5540`), deployed to `a11-dev` on 17-12-2026.** Pricing opens `/sign-in?mode=signup` for Solo, Team and Agency. The gateway uses Papa. branding on Cognito for web and MCP clients. Confirm the live test result and hosted style before moving this to Done.
-- **PR #248, in review, not live.** Both gateway headings lead straight to Sign in and Create. The dark panel shows Claude, ChatGPT, Devin, Grok Bot and Meta Muse under “Connect your AI”. The sample note sits at the foot of the panel.
+Nothing in flight.
 
 ## Next, in this order
 
@@ -57,10 +56,17 @@ The spend cap and usage ledger remain in the backlog.
 
 ## Production verification
 
+**17-12-2026, `a3e90da`.** Han approved the deployment to `PapaProdStack`, `app.heypapa.pro` and `heypapa.pro`. The stack updated all 11 `AWS::Cognito::ManagedLoginBranding` resources for `auth.heypapa.pro`.
+
+- **Playwright.** On `/pricing`, Solo, Team and Agency linked to `/sign-in?mode=signup`. Both `/sign-in` and `/sign-in?mode=signup` showed “Secured by Amazon Cognito” and loaded 9/9 images (four sample ads and five AI logos) with zero errors.
+- **Cognito.** Create opened `auth.heypapa.pro/signup` with the WAF puzzle active. Sign in opened `auth.heypapa.pro/login` and showed the branded login form without the “Login pages unavailable” error.
+- **Health.** CloudWatch reported `OK` for 21 of 21 `PapaProdStack` alarms. `api.heypapa.pro/health` returned HTTP 200.
+- **Live tests.** The last confirmed dev run before release passed 65/65 without images at `a3e90da`, with 15/15 AgentMail deliveries and zero console errors. A full image run before deployment and a production E2E run at `a3e90da` are unverified.
+
 **17-12-2026, `eee09d8`.** With Han's approval, the release reached `PapaProdStack`, `app.heypapa.pro` and `heypapa.pro`. It includes the contact changes from PR #244 (`092a7c5`) and the three security rules in `AGENTS.md` section 2 from PR #245.
 
 - **Live tests.** The last confirmed dev run before release passed 65/65 at `092a7c5` with image steps skipped. A full image run before deployment and a production E2E run at `eee09d8` are unverified.
-- **Contact.** The DynamoDB table `papa-prod-contact-rate-limit` was `ACTIVE` with `PAY_PER_REQUEST` and TTL `ENABLED`. The API responded in about 0.48 seconds without a call to Aurora. Han confirmed a send in under two seconds and a working Reply-To.
+- **Contact.** The DynamoDB table `papa-prod-contact-rate-limit` was `ACTIVE` with `PAY_PER_REQUEST` and TTL `ENABLED`. The API responded in about 0.48 seconds without a call to Aurora. Han confirmed a send in under two seconds and a working Reply-To. Human reply times still need a check (promise ledger row 20).
 - **CloudWatch.** 20 of 21 production alarms were `OK`. `PlanCheckChangedAlarm` had an earlier, unrelated data point at 00:27 SGT.
 
 **Confirmed 17-12-2026, `3c937a1` (PR #243).** The contact form went live. Han sent a message on production. It arrived at han@heypapa.pro and Reply-To worked.
@@ -90,7 +96,11 @@ The spend cap and usage ledger remain in the backlog.
 
 ## Done and live on a11-dev
 
-**17-12-2026, PR #245 (`eee09d8`).** The dev deployment passed. Only the documentation changed. The last confirmed live result is 65/65 without images at `092a7c5`. A separate run at `eee09d8` is unverified. Section 2 of `AGENTS.md` now covers public routes that keep Aurora asleep, fixed OAuth clients and protection of stored data and data in transit.
+**17-12-2026, PR #248 (`a3e90da`).** Live E2E passed 65/65 without images, with 15/15 AgentMail deliveries and zero console errors. Both gateway headings lead straight to Sign in and Create. The dark panel shows Claude, ChatGPT, Devin, Grok Bot and Meta Muse under “Connect your AI”. The sample note sits at the foot of the panel.
+
+**17-12-2026, PR #247 (`62f5540`).** Live E2E passed 65/65 without images, with 15/15 AgentMail deliveries and zero console errors. The split-screen gateway added a direct sign-up route from Pricing. Cognito Managed Login uses Papa. branding for web and MCP clients.
+
+**17-12-2026, PR #245 (`eee09d8`).** The dev deployment passed. Only the documentation changed. The last confirmed live result at that point was 65/65 without images at `092a7c5`. A separate run at `eee09d8` is unverified. Section 2 of `AGENTS.md` now covers public routes that keep Aurora asleep, fixed OAuth clients and protection of stored data and data in transit.
 
 **17-12-2026, PR #244 (`092a7c5`), without images.** All 65/65 live E2E checks passed. After the `PapaGithubDeployStack` update, the DynamoDB table was active with TTL enabled. The contact route allows five attempts per hashed IP address in each fixed 15-minute window. API Gateway limits the route to 5 requests per second with a burst of 10. The Topic field has a custom chevron. The form disables the fields during a send and gives a status update after three seconds.
 
@@ -150,6 +160,8 @@ The spend cap and usage ledger remain in the backlog.
 
 ## Decisions the owner made
 
+- **17-12-2026.** Han chose to keep the Meta infinity mark (`meta.svg`) for Meta Muse on `/sign-in` and declined the Muse squiggle icon.
+
 - **17-12-2026, agent handover.** Keep the six pixel tools listed on 16-12-2026 parked. Do not delete them. Wait for human review after Engine v2 to show whether targeted repair is necessary.
 - **17-12-2026.** Han approved the production deployment of `eee09d8` and the three security rules in PR #245.
 
@@ -206,7 +218,7 @@ Buying media, publishing to ad accounts, invented claims, generic image generati
 - Dev requires `PAPA_E2E_FAL_KEY` even for free uploads, briefs and MCP writes, plus `PAPA_AGENTMAIL_API_KEY` and access to sandbox secrets below. `PAPA_E2E_PARALLEL_KEY` adds a real search without changing the count. Use `PAPA_E2E_SHORT=yes` only deliberately. Report why and which steps ran.
 - Images default off. Use `PAPA_E2E_IMAGES=yes` only for image code, checks or exports and once before every production deploy. It requires the fal key. Report counts, `skipped` and mail results. Check browser responses for expected refusals. Owner sign-ins after MFA setup need `fillHostedUi`.
 - Use AgentMail only for dev tests. Send its key only to `api.agentmail.to`. Set `PAPA_AGENTMAIL_INBOX` for multiple inboxes. Read only expected recipients, senders, fixed code sentences or Papa. links. Check real invite, step-up, recovery, reset and billing mail. Database fallback codes prove less than real delivery.
-- Before visible pushes test 320, 390, 768, 1024 and 1440px in Chromium, WebKit and Firefox. Measure screenshots at 4x. `scripts/e2e-engines.mjs` also checks onboarding, Settings, demo and five site pages for overflow, images and page errors. `PAPA_E2E_ENGINES=yes` makes missing engines fail. Hosted sign-in can crash Linux WebKit, so this step skips `/sign-in`.
+- Before visible pushes test 320, 390, 768, 1024 and 1440px in Chromium, WebKit and Firefox. Measure screenshots at 4x. `scripts/e2e-engines.mjs` checks onboarding, Settings, demo, both sign-in gateway modes and five site pages for overflow, images and page errors. `PAPA_E2E_ENGINES=yes` makes missing engines fail. The gateway checks stop before the redirect to hosted Cognito.
 
 ### Tenant key audit (9a, migration 0042)
 
