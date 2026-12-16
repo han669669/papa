@@ -19,6 +19,7 @@ export async function signIn(page, outputs, email, password) {
   const web = new URL(outputs.WebPublicUrl ?? outputs.WebUrl);
   const cognito = new URL(outputs.CognitoDomainUrl);
   await page.goto(new URL("/sign-in", web).href);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await page.waitForURL((url) => url.origin === cognito.origin);
   const submit = page.locator('button[type="submit"]:visible, input[type="submit"]:visible').first();
   await page.locator('input[name="username"]:visible').first().fill(email);

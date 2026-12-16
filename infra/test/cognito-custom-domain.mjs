@@ -12,6 +12,28 @@ function entries(template, type) {
   return Object.entries(template.Resources).filter(([, r]) => r.Type === type);
 }
 
+for (const stack of ["PapaDevStack", "PapaProdStack"]) {
+  test(`${stack} gives every web and MCP client the Papa. managed login style`, () => {
+    const template = loadTemplate(stack);
+    const clients = entries(template, "AWS::Cognito::UserPoolClient").map(([id]) => id);
+    const styles = entries(template, "AWS::Cognito::ManagedLoginBranding").map(([, r]) => r.Properties);
+    assert.ok(clients.length > 2);
+    assert.deepEqual(styles.map((style) => style.ClientId.Ref).sort(), clients.sort());
+    const logo = readFileSync(new URL("../../brand/wordmark/papa-wordmark-ink-transparent.svg", import.meta.url), "base64");
+    for (const { Settings, Assets, UseCognitoProvidedValues } of styles) {
+      assert.equal(UseCognitoProvidedValues, false);
+      assert.equal(Settings.categories.global.colorSchemeMode, "LIGHT");
+      assert.equal(Settings.components.pageBackground.lightMode.color, "fbfaf7ff");
+      assert.deepEqual(Settings.components.form.lightMode, { backgroundColor: "ffffffff", borderColor: "e6e3dbff" });
+      assert.equal(Settings.components.primaryButton.lightMode.defaults.backgroundColor, "191b19ff");
+      assert.equal(Settings.componentClasses.link.lightMode.defaults.textColor, "1f7a7eff");
+      assert.equal(Settings.componentClasses.focusState.lightMode.borderColor, "1f7a7eff");
+      assert.equal(Settings.components.form.logo.enabled, true);
+      assert.deepEqual(Assets, [{ Category: "FORM_LOGO", ColorMode: "LIGHT", Extension: "SVG", Bytes: logo }]);
+    }
+  });
+}
+
 test("PapaProdStack synthesises auth.heypapa.pro Cognito custom domain with us-east-1 cert and Route 53 aliases", () => {
   const template = loadTemplate("PapaProdStack");
 

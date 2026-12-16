@@ -11,10 +11,13 @@ import {
   rememberConnectRequest,
   rememberInviteToken,
   rememberKeySetupToken,
-  startCognitoPkceLogin
 } from "./lib/api-client.js";
 import { NotMePage, RecoverPage } from "./RecoverPage.js";
 import { ReviewPage } from "./ReviewPage.js";
+import { SignInPage } from "./SignInPage.js";
+
+const signInRoute = /^\/sign-in\/?$/.test(window.location.pathname);
+const signup = signInRoute && new URLSearchParams(window.location.search).get("mode") === "signup";
 
 // A client review link is /r/<token>. It needs no sign-in, so it never loads the workspace.
 const reviewToken = /^\/r\/([A-Za-z0-9_-]{16,128})\/?$/.exec(window.location.pathname)?.[1];
@@ -41,21 +44,11 @@ if (/^\/connect\/?$/.test(window.location.pathname)) {
   window.history.replaceState(null, "", "/");
 }
 
-// "Sign in" on the site opens /sign-in: a signed-out person goes straight to the sign-in page, not to the sample
-// workspace. A person who is signed in already just gets the workspace.
+// Keep the gateway URL on refresh and Back. A signed-in visitor goes straight to the workspace.
 const liveAuth = readLiveAuthConfig();
 if (liveAuth) refreshSignedInMark();
-const goesToSignIn = /^\/sign-in\/?$/.test(window.location.pathname) && liveAuth !== null && !getStoredAccessToken();
-if (/^\/sign-in\/?$/.test(window.location.pathname)) window.history.replaceState(null, "", "/");
-if (goesToSignIn && liveAuth) {
-  // If the sign-in cannot start (no Web Crypto, no browser storage), the workspace shows with its own Sign in button.
-  // An unreachable sign-in page shows the browser's own error page.
-  void startCognitoPkceLogin(liveAuth).catch(() => window.location.reload());
-  // Back from the sign-in page can bring this empty page back from the browser's memory: load the workspace then.
-  window.addEventListener("pageshow", (event) => {
-    if (event.persisted) window.location.reload();
-  });
-}
+const goesToSignIn = signInRoute && !getStoredAccessToken();
+if (signInRoute && !goesToSignIn) window.history.replaceState(null, "", "/");
 
 // /recover needs no sign-in: the person cannot sign in without the phone they lost.
 const isRecover = /^\/recover\/?$/.test(window.location.pathname);
@@ -68,7 +61,7 @@ const billingOrgId = isBillingReturn ? new URLSearchParams(window.location.searc
 const billingOrg = billingOrgId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(billingOrgId) ? billingOrgId : null;
 
 createRoot(document.getElementById("root")!).render(
-  <StrictMode>{goesToSignIn ? null : reviewToken ? <ReviewPage token={reviewToken} /> : isRecover ? <RecoverPage /> : isNotMe ? <NotMePage /> : isBillingReturn ? <BillingReturnPage orgId={billingOrg} /> : (
+  <StrictMode>{goesToSignIn ? <SignInPage liveConfig={liveAuth} signup={signup} /> : reviewToken ? <ReviewPage token={reviewToken} /> : isRecover ? <RecoverPage /> : isNotMe ? <NotMePage /> : isBillingReturn ? <BillingReturnPage orgId={billingOrg} /> : (
       <>
         <App />
         <EmailCodeDialog />

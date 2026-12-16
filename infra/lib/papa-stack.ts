@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ArnFormat, CfnOutput, CfnResource, Duration, RemovalPolicy, Stack, Tags, type StackProps } from "aws-cdk-lib";
@@ -41,6 +42,51 @@ import { ALARM_EMAIL_PARAMETER, contactTableName } from "./github-deploy-stack.j
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../..");
+
+// Cognito accepts partial settings. Colours are RGBA hex without a leading #.
+// https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-cognito-managedloginbranding.html
+function managedLoginStyle() {
+  const ink = "191b19ff";
+  const black = "0b0c0bff";
+  const accent = "1f7a7eff";
+  const white = "ffffffff";
+  const wordmark = readFileSync(path.join(REPO_ROOT, "brand/wordmark/papa-wordmark-ink-transparent.svg"));
+  return {
+    useCognitoProvidedValues: false,
+    assets: [{ category: "FORM_LOGO", colorMode: "LIGHT", extension: "SVG", bytes: wordmark.toString("base64") }],
+    settings: {
+      categories: { global: { colorSchemeMode: "LIGHT" } },
+      componentClasses: {
+        focusState: { lightMode: { borderColor: accent } },
+        inputLabel: { lightMode: { textColor: ink } },
+        link: { lightMode: { defaults: { textColor: accent }, hover: { textColor: black } } },
+        optionControls: { lightMode: { selected: { backgroundColor: accent, foregroundColor: white } } },
+      },
+      components: {
+        pageBackground: { image: { enabled: false }, lightMode: { color: "fbfaf7ff" } },
+        pageText: { lightMode: { bodyColor: ink, descriptionColor: ink, headingColor: black } },
+        form: {
+          lightMode: { backgroundColor: white, borderColor: "e6e3dbff" },
+          logo: { enabled: true, formInclusion: "IN", location: "CENTER", position: "TOP" },
+        },
+        primaryButton: {
+          lightMode: {
+            defaults: { backgroundColor: ink, textColor: white },
+            hover: { backgroundColor: black, textColor: white },
+            active: { backgroundColor: black, textColor: white },
+          },
+        },
+        secondaryButton: {
+          lightMode: {
+            defaults: { backgroundColor: white, borderColor: accent, textColor: accent },
+            hover: { backgroundColor: "fbfaf7ff", borderColor: ink, textColor: ink },
+            active: { backgroundColor: "e6e3dbff", borderColor: ink, textColor: ink },
+          },
+        },
+      },
+    },
+  };
+}
 
 /**
  * The AI apps that may register themselves, each by the exact link of its own client document.
@@ -945,14 +991,18 @@ function handler(event) {
         callbackUrls: [`${webOriginUrl}/auth/callback`],
       },
     });
-    for (const [id, client] of [["Web", webClient], ["Mcp", mcpClient]] as const) {
+    // Each app client needs its own style or Cognito shows "Login pages unavailable".
+    const style = managedLoginStyle();
+    const brandClient = (id: string, client: cognito.UserPoolClient) => {
       const branding = new cognito.CfnManagedLoginBranding(this, `${id}LoginBranding`, {
         userPoolId: userPool.userPoolId,
         clientId: client.userPoolClientId,
-        useCognitoProvidedValues: true,
+        ...style,
       });
       branding.node.addDependency(userPoolDomain);
-    }
+    };
+    brandClient("Web", webClient);
+    brandClient("Mcp", mcpClient);
     // 6c. The sign-in layer: one public client per AI app. Each returns to the API, never to the app: the API
     // checks the app's own return address and adds the issuer (RFC 9207), which Cognito does not send.
     const mcpAppClients: Record<string, string> = {};
@@ -970,13 +1020,7 @@ function handler(event) {
           callbackUrls: [...new Set([`${apiPublicUrl}/oauth/callback`, `${httpApi.apiEndpoint}/oauth/callback`])],
         },
       });
-      // Without a style of its own, the sign-in page of a client shows "Login pages unavailable".
-      const branding = new cognito.CfnManagedLoginBranding(this, `McpApp${mcpApp.id}LoginBranding`, {
-        userPoolId: userPool.userPoolId,
-        clientId: client.userPoolClientId,
-        useCognitoProvidedValues: true,
-      });
-      branding.node.addDependency(userPoolDomain);
+      brandClient(`McpApp${mcpApp.id}`, client);
       mcpAppClients[mcpApp.link] = client.userPoolClientId;
     }
     // The API reads the list from this parameter. It cannot be a setting of the function: the clients name the

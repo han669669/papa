@@ -318,7 +318,7 @@ try {
     expect(home !== null && /^https:\/\//.test(home) && new URL(home).origin !== new URL(WEB).origin, `the logo opens ${home}`);
   });
 
-  await step("web: /sign-in, the site's Sign in link, opens the sign-in page with no sample workspace", async () => {
+  await step("web: both gateway modes open without the sample workspace and signup reaches Cognito", async () => {
     const ctx = await browser.newContext();
     try {
       // The workspace's top bar is watched from the first moment of each page, so a short flash is seen too.
@@ -336,16 +336,42 @@ try {
       await p.getByText("Demo", { exact: true }).first().waitFor({ timeout: 30000 });
       expect(sampleShown, "the watch missed the sample workspace on the plain address");
       sampleShown = false;
-      await p.goto(`${WEB}/sign-in`);
-      await p.waitForURL((u) => isCognitoHost(u.hostname), { waitUntil: "domcontentloaded", timeout: 45000 });
-      await hostedUsername(p).waitFor({ timeout: 45000 });
-      expect(!sampleShown, "the sample workspace showed before the sign-in page");
+      for (const [path, heading, action] of [
+        ["/sign-in", "Welcome back", "Sign in"],
+        ["/sign-in?mode=signup", "Create your workspace", "Create your workspace"],
+      ]) {
+        const gateway = new URL(path, WEB);
+        await p.goto(gateway.href);
+        await p.getByRole("heading", { name: heading, exact: true }).waitFor();
+        expect(p.url() === gateway.href, "the gateway changed its address");
+        expect(!sampleShown, "the sample workspace showed before the gateway");
+        const trust = p.getByRole("link", { name: "Secured by Amazon Cognito", exact: true });
+        await trust.waitFor();
+        expect(await trust.getAttribute("href") === "https://aws.amazon.com/cognito/", "wrong Cognito link");
+        expect(await p.getByRole("button").first().innerText() === action, "wrong primary action");
+      }
+      // A fresh browser stops at the sign-up puzzle. Check the actual navigation without creating an account.
+      const [signup] = await Promise.all([
+        p.waitForResponse((res) => {
+          const url = new URL(res.url());
+          return res.request().isNavigationRequest() && url.origin === new URL(COGNITO).origin && url.pathname === "/signup";
+        }),
+        p.getByRole("button", { name: "Create your workspace", exact: true }).click(),
+      ]);
+      const params = new URL(signup.url()).searchParams;
+      expect(params.get("client_id") === outputs.WebClientId && params.get("response_type") === "code", "wrong signup client or flow");
+      expect(params.get("redirect_uri") === new URL("/auth/callback", WEB).href, "wrong signup callback");
+      expect(params.get("code_challenge_method") === "S256" && /^[\w-]{43}$/.test(params.get("code_challenge") ?? ""), "missing signup PKCE");
+      expect(params.has("state") && params.get("state"), "missing signup state");
+      expect(signup.status() === 405 && signup.headers()["x-amzn-waf-action"] === "captcha", "missing signup puzzle");
     } finally {
       await ctx.close();
     }
   });
 
   await step("web: Cognito hosted sign-in returns to /auth/callback and goes live", async () => {
+    await page.goto(new URL("/sign-in", WEB).href);
+    await page.getByRole("heading", { name: "Welcome back" }).waitFor();
     await page.getByRole("button", { name: "Sign in", exact: true }).click({ timeout: 45000 });
     const authUrl = await fillHostedUi(page);
     await page.waitForURL((u) => u.origin === new URL(WEB).origin && !u.pathname.startsWith("/auth/callback"), { timeout: 45000 });
@@ -474,6 +500,8 @@ try {
       await top("Sign in").waitFor({ timeout: 30000 });
       expect(!(await top("Open workspace").isVisible()), "a signed-out visitor saw Open workspace");
       await top("Sign in").click();
+      await p.waitForURL(new URL("/sign-in", APP).href);
+      await p.getByRole("button", { name: "Sign in", exact: true }).click();
       await fillHostedUi(p);
       await p.getByRole("button", { name: "Sign out", exact: true }).waitFor({ timeout: 45000 });
       const mark = (await ctx.cookies(SITE)).find((c) => c.name === "papa_signed_in");
