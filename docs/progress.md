@@ -24,17 +24,17 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 
 ## In work
 
-**MCP setup, PR #238, in review, not live (16-12-2026).** The Devin instructions on `/mcp` and in `/llms.txt` use Add custom MCP, HTTP and Automatic authentication. Han confirmed the Verified status for Claude Code. Its end-to-end checks ran on `a11-dev` on 11 and 12-12-2026. Local checks passed without image generation. These covered 714 tests, 20 infrastructure checks and 30 Playwright checks of the two routes.
+**MCP setup, PR #238, in review, not live (16-12-2026).** The six tabs on `/mcp` and the guide in `/llms.txt` include the ChatGPT plugin steps and Devin's HTTP setup with Automatic authentication. Han confirmed the Verified status for Claude Code. Its end-to-end checks ran on `a11-dev` on 11 and 12-12-2026. Local checks passed without image generation. These covered 714 tests, 20 infrastructure checks and 30 Playwright checks of the two routes.
 
 **Marketing, PR #237 (`ff85307`).** The deploy to `a11-dev` passed on 16-12-2026. The live test is pending. Han asked to restore the Home hero line, the sample ad description and the four AI tiles from before PR #232. Visitors can drag the sample strip with the left mouse button. On phones the footer uses the original two equal columns. Links inside paragraphs on Home, Pricing and the footer use normal line spacing.
 
-The samples came from a11-adgen. Han still needs to judge the new Papa. ads. Home names Claude, ChatGPT, Grok Bot and Devin. The seven tabs on `/mcp` show which apps are verified. See promise ledger rows 1 and 11.
+The samples came from a11-adgen. Han still needs to judge the new Papa. ads. Home names Claude, ChatGPT, Grok Bot and Devin. See promise ledger rows 1 and 11.
 
 Local Playwright checks covered 75 layouts on five pages. At 320px “For in-house teams” wraps inside the footer column. The full link stays visible and at least 44px high. At 390px it fits on one line. The desktop drag test passed in Chromium, WebKit and Firefox.
 
 ## Next, in this order
 
-1. **Han's personal checks (Backlog #1).** Test ChatGPT and Grok Bot on the web and desktop. Test Codex too. Complete the five-minute Mac Safari check. Then submit the short connector address to the Claude Connectors Directory and the ChatGPT app directory.
+1. **Han's personal checks (Backlog #1).** Test Grok Bot on the web and desktop. Complete the five-minute Mac Safari check. Then submit the short connector address to the Claude Connectors Directory and the ChatGPT app directory.
 2. **Human review of Track #1 ads.** Compare the new drafts with the real products at phone size and full size. Judge the photography, layout and copy. Check label words, carton shape and any missed faults or false warnings. Revisit targeted repair only if real renders show label or carton faults that prompting and OCR cannot resolve. Row 1 of the promise ledger stays open.
 
 The spend cap and usage ledger remain in the backlog.
@@ -42,7 +42,7 @@ The spend cap and usage ledger remain in the backlog.
 ## Needs the owner
 
 - **Backlog #1.** Han owns the browser checks and submissions above. Use `claude.ai/directory/manage` for Claude. Until review, Claude shows a warning before tools run. OpenAI checks identity and `/.well-known/openai-apps-challenge`.
-- Han will test ChatGPT, Grok Bot and Codex next. Record which work, need a change or cannot connect. Confirm Grok Bot's client identity and check the launch name.
+- Confirm which app signs in for Grok Bot and check the launch name.
 
 ## Known gaps
 
@@ -66,7 +66,8 @@ On 16-12-2026, production checks confirmed the release of PRs #230 to #235 at `0
 - **Alarms.** At verification, 20 of 21 production alarms were `OK`. The three-hour window for `PlanCheckFailedAlarm` still included failures before deployment. The alarm should clear as successful hourly runs replace those results. Confirm recovery after the next scheduled runs.
 - **Production database.** `node scripts/prod-db-init.mjs --apply` applied `0047_orphan_scan.sql`. Production is current through migration 0047 (47 steps including the base schema). The runtime Data API check confirmed that `papa_app` had `rolsuper=false`, `rolbypassrls=false` and 0 role memberships.
 - **Endpoints.** `heypapa.pro`, `heypapa.pro/mcp`, `heypapa.pro/llms.txt`, `app.heypapa.pro` and `api.heypapa.pro/health` returned 200. `api.heypapa.pro/mcp` returned 405. All six responses included `Strict-Transport-Security: max-age=31536000`, `X-Frame-Options: SAMEORIGIN` and `X-Content-Type-Options: nosniff`.
-- **Marketing.** All seven app tabs were live on `heypapa.pro/mcp`. Home showed “A workflow you can depend on. Every brand, every week.” The footer had no `border-t` divider above the Papa. wordmark.
+- **Marketing.** At `014f1d2`, all seven original app tabs were live on `heypapa.pro/mcp`. Home showed “A workflow you can depend on. Every brand, every week.” The footer had no `border-t` divider above the Papa. wordmark.
+- **ChatGPT.** On 16-12-2026 Han connected ChatGPT to `https://api.heypapa.pro/mcp` via `https://chatgpt.com/oauth/client.json`. Connected AI showed ChatGPT as Connected with Full access.
 - **MCP.** On 16-12-2026, Claude on web and desktop connected to production through OAuth with a Client ID Metadata Document (CIMD) and listed all 41 tools. Devin connected on dev and production on 14-12-2026. Both are verified.
 - **Media lifecycle.** The AWS CLI confirmed that versioning was enabled. The active lifecycle rule expires noncurrent versions after seven days (`NoncurrentVersionExpiration`) and removes expired delete markers. Promise ledger row 18 is **Yes**.
 
@@ -119,6 +120,8 @@ On 16-12-2026, production checks confirmed the release of PRs #230 to #235 at `0
 
 ## Decisions the owner made
 
+- **16-12-2026.** Keep six setup tabs on `/mcp` in this order. Show Claude, ChatGPT, Devin, Claude Code, Grok Bot and Another AI app.
+
 - **16-12-2026.** Han approved one Nano Banana 3 render at 2K per draft and selective deterministic Pass 2 at no extra fal.ai cost. Copy the approved draft as the final. Keep `product_lock.py`, `label_transfer.py`, `box_print.py`, `print_patch.py`, `patch_merge.py` and `detail_merge.py` parked in `services/pixels/tools/`, outside the automatic pipeline.
 - **16-12-2026.** Han set the order #1 → #3 → #4 and pre-approved marketing work 1a to 1c. His personal clicks are backlog #1 as soon as all three tracks are done. The spend cap and usage ledger are deferred with no current priority.
 
@@ -146,7 +149,7 @@ On 16-12-2026, production checks confirmed the release of PRs #230 to #235 at `0
 - **11 to 13-12-2026.** Require real label print. Check labels first, then claims. Start from past winners. Judge against the Examples page (`samples.ts`). Prefer one strong idea to three weak ones. Trial one real light effect in a plain set or real place. Avoid invented props, flat light and over-clean staging. PR #169 closed as a draft. Wait for Han's permanent rule after product 1.
 - **11 to 12-12-2026.** Run the two test products only in Han's dev workspace through his desktop Claude with his stored key. Never publish them. Record decisions in Studio. Engine test spend was about US$3.24 of US$10. Ask before exceeding the cap. Use a new brief per round. Only the team rejects. Keep links encrypted for repeat copying.
 - **08 to 13-12-2026.** Run planned work end to end, one PR at a time. Use the AWS CLI. Lead with any decision, click, fixed cost or production fault Han must handle. Get approval for external sends. Follow `AGENTS.md` sections 1, 3 and 7 for spend, review, deployment and browser checks.
-- **07 to 09-12-2026.** Keep four AI names pending real tests. Use the short connector at launch. Prove the protocol by script, then test Devin, Claude Code and Codex (secure forms only for accounts or keys). Han tests Claude, ChatGPT and Grok on web and desktop, only on his own devices. Send one app at a time with three or four clicks, exact text and expected result. Ask for confirmation or a screenshot.
+- **07 to 09-12-2026.** Keep four AI names pending real tests. Use the short connector at launch. Prove the protocol by script, then test Devin and Claude Code (secure forms only for accounts or keys). Han tests Claude, ChatGPT and Grok on web and desktop, only on his own devices. Send one app at a time with three or four clicks, exact text and expected result. Ask for confirmation or a screenshot.
 - **07 to 10-12-2026.** Approve apps during sign-in. Keep authenticators optional, email checks on new devices and self-service recovery. Han never acts as recovery desk. Keep deleted items 30 days. Make finals on human request, even after a refinement. The day-3 mail is approved.
 - **08 to 13-12-2026.** Follow Han's billing rules first. Stop and ask him if either external paper conflicts with them. Otherwise the review takes precedence over the brief. Use one fair-use guard for all plans. Keep it off Pricing and `/llms.txt`. Han approves Refunds, Subprocessors, Contact and pricing questions before publication.
 

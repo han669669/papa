@@ -10,6 +10,11 @@ const apps = [
     setup: "In Settings, open Connectors and add a custom connector. Name it Papa., paste the address and choose Connect.",
   },
   {
+    name: "ChatGPT",
+    status: "Verified",
+    setup: "Open Plugins, choose Add and Add custom MCP server. Name it Papa., paste the address under Connection, keep OAuth, tick the confirmation and choose Create as a plugin. Choose Continue to Papa., sign in and allow access.",
+  },
+  {
     name: "Devin",
     status: "Verified",
     setup: "Open MCP settings, click + and choose Add custom MCP. Name it Papa., switch Transport type to HTTP, paste the address into Server URL and leave Authentication on Automatic. Choose Add, then Connect.",
@@ -21,16 +26,8 @@ const apps = [
     command: `claude mcp add --transport http papa ${connector}`,
   },
   {
-    name: "Codex",
-    limit: "Papa. does not yet list Codex as an approved connector. Use Claude, Devin or the Papa. app for now.",
-  },
-  {
-    name: "ChatGPT",
-    limit: "We have yet to confirm the full sign-in and review steps in ChatGPT. Use Claude, Devin or the Papa. app for now.",
-  },
-  {
     name: "Grok Bot",
-    limit: "Papa. has yet to confirm which app signs in for Grok Bot. Use Claude, Devin or the Papa. app for now.",
+    limit: "Papa. has yet to confirm which app signs in for Grok Bot. Use Claude, ChatGPT, Devin or the Papa. app for now.",
   },
   {
     name: "Another AI app",
@@ -40,7 +37,7 @@ const apps = [
 ];
 ---
 
-<BaseLayout title="Use with AI | Papa." description="Connect Claude or Devin to Papa. over MCP. Set access, approve the words and choose the drafts for your 4:5 ads.">
+<BaseLayout title="Use with AI | Papa." description="Connect Claude, ChatGPT or Devin to Papa. over MCP. Set access, approve the words and choose the drafts for your 4:5 ads.">
   <article class="mx-auto max-w-[65rem] px-5 pb-24 pt-12 sm:px-10 sm:pt-20">
     <header class="text-center">
       <h1 class="display">Do the work from your AI.</h1>
