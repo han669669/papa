@@ -47,7 +47,7 @@ The spend cap and usage ledger remain in the backlog.
 
 - **Backlog #1.** Han owns the browser checks and submissions above. Use `claude.ai/directory/manage` for Claude. Until review, Claude shows a warning before tools run. OpenAI checks identity and `/.well-known/openai-apps-challenge`.
 - After the production deploy, test `codex mcp login papa` and the MCPs tab in the ChatGPT desktop app. Confirm the connection in Connected AI.
-- When the usage limit resets and the change is live on production, test Grok Bot. Confirm that Connected AI shows Grok Bot / Cursor.
+- When the usage limit resets and the change is live on production, test Grok Bot. Confirm that Connected AI shows Grok Bot / Cursor. Record the result for Grok Bot only. Grok web and Cursor each need a separate live test before any verified claim.
 
 ## Known gaps
 
