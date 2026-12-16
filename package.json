@@ -13,6 +13,7 @@
     "infra"
   ],
   "scripts": {
+    "preflight": "node scripts/agent-preflight.mjs",
     "lint": "eslint .",
     "typecheck": "tsc -b",
     "test": "vitest run",

@@ -13,6 +13,8 @@ Self-serve creative-production workspace for on-brand static 4:5 paid-social ads
 
 ## Quick checks
 
+Read [the agent setup guide](docs/agent-setup.md) and run `npm run preflight` to check your environment.
+
 ```bash
 npm install
 npx playwright install --with-deps --only-shell chromium
