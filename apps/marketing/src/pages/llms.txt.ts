@@ -41,8 +41,7 @@ Quick start:
 
 What Papa. does:
 
-- Your real product, your own words. AI builds the scene. Set up the product, make drafts, check the details, choose the ad and download the final.
-- The Cat & Fiddle example uses a written brief and finished sample ads of a ten-flavour cheesecake. It illustrates the steps. The original photo and intermediate render are not shown.
+- One workflow, from brand to final file: build brand context, develop creative directions, check each one, review and approve, download the finals.
 - Brand context is built once and used again: the product, one clear product photo, any logo and the facts you can prove. Each brand is kept apart from the others.
 - Two kinds of ad. Image only: your product in a scene, with a logo if you have one and no headline. Image with headline: the same, with your words on top; Papa. never changes them.
 - A brief makes 2, 6 or 10 drafts, each at full size, 1817 x 2272, ready for Meta. Each approved draft that passes checks is copied to its final file. There is no second render.

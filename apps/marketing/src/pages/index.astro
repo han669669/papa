@@ -162,9 +162,9 @@ const brandCount = new Set(samples.map((s) => s.brand)).size;
 
       <section class="pb-24 sm:pb-32">
         <div class="flex flex-col gap-5">
-          <h2 class="display max-w-[12em]">A workflow you can depend on.</h2>
+          <h2 class="display max-w-[12em]">A workflow you can depend on. Every brand, every week.</h2>
           <div class="max-w-[22rem]">
-            <p class="lede">Follow one cheesecake from the brief to the final ad.</p>
+            <p class="lede">Same steps, same standard, every time.</p>
             <a href="/product" class="btn btn-ink mt-4"><span class="centred-label">See how it works</span></a>
           </div>
         </div>
@@ -173,30 +173,18 @@ const brandCount = new Set(samples.map((s) => s.brand)).size;
       </section>
 
       <section class="pb-24 sm:pb-32">
-        <h2 class="display max-w-[15em]">Your real product, your own words. AI builds the scene.</h2>
-        <p class="lede mt-5 max-w-[34rem]">An illustration using a written brief and two separate Cat &amp; Fiddle ads. Both images are finished samples. The original photo and intermediate scene are not shown.</p>
-        <ol class="mt-10 grid gap-8 md:grid-cols-3 md:gap-5">
-          <li>
-            <h3 class="tile-title">1. Real photo</h3>
-            <div class="mt-4 flex flex-col justify-between gap-8 rounded-[14px] bg-ink p-6 text-paper md:aspect-4/5">
-              <p class="text-sm text-aqua">Sample brief</p>
-              <p class="display-sm">Ten flavours.<br />One cheesecake.<br />A yellow box.</p>
-              <p class="text-sm text-paper/75">From Cat &amp; Fiddle sample ads</p>
-            </div>
-            <p class="tile-sub mt-4">Start with a clear photo of the cake and its box. Check the facts before you write.</p>
-          </li>
-          <li>
-            <h3 class="tile-title">2. AI scene</h3>
-            <AdCard image="catfiddle-cat-shadow" alt={sample("catfiddle-cat-shadow").alt} class="mt-4" />
-            <p class="tile-sub mt-4">A cat’s shadow falls across the table. This Image only ad uses a logo and no headline.</p>
-          </li>
-          <li>
-            <h3 class="tile-title">3. Final</h3>
-            <AdCard image="catfiddle-ten-opinions" alt={sample("catfiddle-ten-opinions").alt} class="mt-4" />
-            <p class="tile-sub mt-4">For Image with headline, approve the words first. For both kinds, choose which drafts go on. Each approved draft that passes checks becomes a final.</p>
-          </li>
-        </ol>
-        <div class="mt-12 grid gap-2.5 lg:grid-cols-2">
+        <h2 class="display max-w-[12em]">Two kinds of ad.</h2>
+        <div class="mt-10 grid gap-2.5 lg:grid-cols-2">
+        <article class="tile p-5">
+          <AdCard image="catfiddle-cat-slice" alt={sample("catfiddle-cat-slice").alt} class="mx-auto max-w-[340px]" />
+          <h3 class="tile-title mt-6">Image only</h3>
+          <p class="tile-sub">Your product in a scene. A logo if you have one. No headline.</p>
+        </article>
+        <article class="tile p-5">
+          <AdCard image="catfiddle-theres-ten" alt={sample("catfiddle-theres-ten").alt} class="mx-auto max-w-[340px]" />
+          <h3 class="tile-title mt-6">Image with headline</h3>
+          <p class="tile-sub">The same, with your words on top. We never change them.</p>
+        </article>
         <a href="/agencies" class="tile group flex min-h-[200px] flex-col justify-between p-5 transition-colors hover:bg-[#E9E6DF]">
           <div>
             <h3 class="tile-title">For agencies</h3>

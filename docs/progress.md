@@ -18,7 +18,7 @@ Public sign-up and paid plans opened on 14-12-2026 (PR #221, `708b5f9`). `PAID_P
 
 The launch checks verified live Stripe with a real card and confirmed 8% Malaysia Service Tax. The restricted key, webhook with 16 Snapshot events, Customer Portal, email receipts, 3D Secure and trial-over descriptor are active. Monthly prices before tax are Solo US$49, Team US$129, Agency US$299 and Extra brand US$25. All four products carry the Papa. icon.
 
-**Active order (16-12-2026).** Track #1 Engine v2 ad craft and QA, then Track #3 marketing site, then Track #4 promise ledger and operations. See **In work** and **Next, in this order**.
+**Active order (16-12-2026).** Review the Track #3 revert before AWS CLI sign-in and the live checks for Tracks #1 and #4. See **In work** and **Next, in this order**.
 
 **Operate.** Watch alarm mail daily. Check plan and payment alarms the same day. Run `aws cloudwatch describe-alarms --state-value ALARM --region ap-southeast-2`. Every production deploy needs fresh approval and a full image run first.
 
@@ -28,8 +28,8 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 |---|---|---|
 | Track #1A, Engine v2 photographic craft | PR #230 (`5c49e74`) deployed to `a11-dev` on 16-12-2026. Image run pending. Five Nano Banana 3 camera and light setups, MCP art direction and copy, balanced type and logo contrast. See [Photographic craft](photographic-craft.md). | For the joint check, run `PAPA_E2E_IMAGES=yes npm run test:e2e:live` on `a11-dev`. Judge the ads at phone size and full size against the real products. Row 1 of the promise ledger stays open. |
 | Track #1B, Engine v2 checks and selective Pass 2 | PR #231 (`dba1d1e`) deployed to `a11-dev` on 16-12-2026. Joint image check pending. Measure one complete product outline and check the cap, carton and upper backdrop. Correct only measured light or paper faults before OCR and composition. | Use the same live run as #1A. Compare measurements, warnings, missed marks, false alarms and label reads with the real photos. |
-| Track #3, marketing 1a to 1c | PR #232 merged at `d9c4e81` and deployed to `a11-dev` on 16-12-2026. Setup tabs on `/mcp`, one cake through five cards on home and How it works, and a three-stage illustration on home. Updated In-house, Pricing and `/llms.txt` to match verified connections. | Local Playwright passed 75 layouts and 30 focused phone checks. Took 390 button and tab measurements from 4x screenshots across 320, 390, 768, 1024 and 1440px widths. Sent five screenshots and a short recording. See the missing originals below. |
-| Track #4, promise ledger and operations | In review, not live. Aligned Activity on `/mcp` and `/llms.txt` with row 13. Added a render failure step and an operator check for orphan workspaces. | After deployment, verify a timeout and run the workspace scan in dry-run mode. |
+| Track #3, marketing | PR #232 (`d9c4e81`) deployed to `a11-dev` on 16-12-2026. The 1a setup tabs on `/mcp` and verified connector details stay live there. | Revert in review, not live. At Han’s request on 16-12-2026, reverted the 1b Cat & Fiddle cards on Home and How it works and the 1c three-stage Home strip. Restored the five original cards, “Two kinds of ad” and the fixed skip link. Updated `/llms.txt`. |
+| Track #4, promise ledger and operations | PR #233 (`0516061`) deployed to `a11-dev` on 16-12-2026. Aligned Activity on `/mcp` and `/llms.txt` with row 13. Added a render failure step and an operator check for orphan workspaces. | After AWS CLI sign-in, verify a timeout and run the workspace scan in dry-run mode. |
 
 ## Next, in this order
 
@@ -37,13 +37,12 @@ After AWS CLI sign-in, run the joint #1A and #1B image check on `a11-dev` and ve
 
 ## Needs the owner
 
-- **Track #3, 1b and 1c.** The showcase contains finished ads only. The two headline samples illustrate a choice of two drafts. The checks, approval and final all follow "Your family has ten opinions". The three stages use a written brief, the separate cat-shadow ad and the headline example. A photographic comparison needs a verified original, its matching scene before type and the final from the same showcase work.
-
 - **Backlog #1, immediately after Tracks #1, #3 and #4.** Han's personal clicks. Complete the 5-minute Mac Safari check, test ChatGPT and Grok on web and desktop and submit the short connector address to Claude Connectors Directory (`claude.ai/directory/manage`) and ChatGPT's app directory. OpenAI checks identity and `/.well-known/openai-apps-challenge`. Claude warns before tools run until review.
 - Claude web and desktop were proven on 11-12-2026. Devin connected on dev and production on 14-12-2026. Also check the launch name, Claude Code cloud and Codex. Record which work, need a change or cannot connect. Confirm Grok's client identity.
 
 ## Known gaps
 
+- **Skip to content (16-12-2026).** In the revert, the original fixed link keeps the header still. On keyboard focus it is about 12px high and covers the top of the Papa. logo. The label stayed readable and Enter reached the main content in all 45 local HTML layouts. The footer wordmark kept its spacing after removal of the line above it.
 - **Engine v2 ad craft (Product 1 & Product 2 verdicts, 14-12-2026).** In Han's 14-12-2026 hand-over runs on `a11-dev` — Product 1 (The Ordinary Niacinamide 10% + Zinc 1%, 6 drafts: 2 approved as salvageable, 4 rejected) and Product 2 (Twinings English Breakfast 80 tea bags, 6 drafts: 0 approved, 6 rejected with `ai_look` / `words`) — hard checks completed without critical defects, but Twinings had `LABEL_PARTLY_READ` and most drafts had `PRODUCT_LOCK_UNMEASURED`; the human gate worked as designed, while ad taste, visual hierarchy, and attention-guiding design and copy still need significant Engine v2 work before paid-quality standards (open rows in `docs/promise-ledger.md` remain open).
 - **Logos.** Check Image only by eye. In #1B, `BACKDROP_MARK` warns about compact, sharp marks in the reserved upper band before composition. A mark can be a prop. The check cannot identify a brand or rule out marks elsewhere.
 - **Label and shape.** CI uses Ubuntu Tesseract. Check real drafts on Lambda. In #1B, one dominant closed outline in each photo allows a width-to-height comparison. A change above 25% on two near-rectangular views or 35% otherwise blocks the draft. Crops, competing outlines or merged edges can still give `PRODUCT_LOCK_UNMEASURED`. Check perspective and identity by eye. `CAP_MISALIGNED` and `BOX_FACE_DISTORTED` are warnings.
