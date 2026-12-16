@@ -1,8 +1,8 @@
 ---
 import BaseLayout from "../layouts/BaseLayout.astro";
 
-const apiOrigin = "https://api.heypapa.pro";
-const connector = `${apiOrigin}/mcp`;
+const connector = "https://api.heypapa.pro/mcp";
+const setupPrompt = "Set up Papa. MCP using https://heypapa.pro/llms.txt";
 const workspaceUrl = import.meta.env.PUBLIC_PAPA_WEB_URL || "https://app.heypapa.pro";
 const apps = [
   {
@@ -28,20 +28,21 @@ const apps = [
   },
   {
     name: "Codex",
-    status: "Awaiting live production check",
-    setup: "Run this in your terminal to add Papa. and start sign-in. If you need to sign in again later, run codex mcp login papa. This also connects the MCPs tab in the ChatGPT desktop app.",
+    status: "Verified",
+    setup: "Run this command in your terminal to add Papa. and start sign-in. To sign in again, run codex mcp login papa. In the ChatGPT desktop app, find papa in the MCPs tab and choose Authenticate once.",
     command: `codex mcp add papa --url ${connector}`,
   },
   {
     name: "Grok Bot",
     status: "Awaiting live production check",
-    setup: "In Connect apps, choose Add a custom connector (Remote HTTPS). Name it Papa., paste the address into Server URL, leave Client ID empty and choose Add plugin, then Authenticate.",
+    setup: "Paste this prompt into a Grok Bot chat. Or open Connect apps and choose Add a custom connector (Remote HTTPS). Name it Papa. Paste the address into Server URL and leave Client ID empty. Choose Add plugin, then Authenticate.",
+    command: setupPrompt,
   },
   {
     name: "Meta Muse",
-    status: "Awaiting live production check",
-    setup: `In a Muse chat, ask Muse to add ${connector}. Tap Add on the custom connector card, paste this Client ID, and tap Add again.`,
-    clientId: `${apiOrigin}/oauth/clients/muse.json`,
+    status: "Verified",
+    setup: "Paste this prompt into a Muse chat. Tap Add on the custom connector card. Long-press the Client ID message from Muse and tap Copy. Paste it into Client ID and tap Add again.",
+    command: setupPrompt,
   },
   {
     name: "Another AI app",
@@ -81,31 +82,15 @@ const apps = [
     {apps.map((app, i) => (
       <section id={`setup-${i}`} role="tabpanel" aria-labelledby={`app-${i}`} tabindex="0" class="border-t border-ink/15 py-7">
         <h2 class="text-center text-[15px] font-medium">{app.name} · {app.status}</h2>
-        <ol class:list={["mt-7 grid gap-6 md:gap-10", app.clientId ? "md:grid-cols-2" : "md:grid-cols-3"]}>
-          <li class:list={["min-w-0", app.clientId && "md:col-span-2 md:grid md:grid-cols-2 md:gap-10"]}>
-            <div>
-              <h3 class="text-lg">1. Add Papa.</h3>
-              <p class="mt-2 text-[16px] text-[#55574F] [overflow-wrap:anywhere]">{app.setup}</p>
-              {app.command && <code class="mt-3 block select-all font-mono text-sm [overflow-wrap:anywhere]">{app.command}</code>}
-            </div>
-            {app.clientId && (
-              <div class="mt-4 min-w-0 md:mt-0">
-                <div class="tile tile-dark flex items-center justify-between gap-3 p-4">
-                  <div class="min-w-0">
-                    <p class="text-sm text-aqua">Client ID</p>
-                    <code id="muse-client-id" class="select-all font-mono text-sm [overflow-wrap:anywhere]">{app.clientId}</code>
-                  </div>
-                  <button type="button" id="copy-muse" class="btn btn-aqua shrink-0 cursor-pointer" aria-label="Copy Client ID" hidden>
-                    <span class="centred-label">Copy</span>
-                  </button>
-                </div>
-                <p role="status" id="muse-copy-status" class="mt-2 min-h-6 text-center text-sm"></p>
-              </div>
-            )}
+        <ol class="mt-7 grid gap-6 md:grid-cols-3 md:gap-10">
+          <li class="min-w-0">
+            <h3 class="text-lg">1. Add Papa.</h3>
+            <p class="mt-2 text-[16px] text-[#55574F]">{app.setup}</p>
+            {app.command && <code class="mt-3 block select-all font-mono text-sm [overflow-wrap:anywhere]">{app.command}</code>}
           </li>
           <li>
             <h3 class="text-lg">2. Approve access</h3>
-            <p class="mt-2 text-[16px] text-[#55574F]">Sign in to Papa. The workspace Owner or Admin approves the app and chooses Read only or Full access.</p>
+            <p class="mt-2 text-[16px] text-[#55574F]">Sign in to Papa. The workspace Owner or Admin approves the app and chooses Read only or Full access. With Full access, your AI can save your approvals.</p>
           </li>
           <li>
             <h3 class="text-lg">3. Test the connection</h3>
@@ -118,14 +103,19 @@ const apps = [
     <div class="mt-10 grid gap-8 border-t border-ink/15 py-9 md:grid-cols-2 md:gap-16">
       <section>
         <h2 class="display-sm">What your AI can do</h2>
-        <p class="mt-4">Read only lets it look up your work. With Full access it can set up brands, research facts, write briefs, make drafts, send review links and save your approvals. An Owner or Admin can download a ZIP of finals for one brief.</p>
-        <p class="mt-4">Keep keys, people and billing in the app. Your AI cannot read your keys. Activity records every change, export link and research request your AI makes. Read-only lookups leave no entry. To revoke access, open Settings, then Connected AI and choose Disconnect.</p>
+        <ul class="mt-6 list-disc space-y-5 pl-5 text-pretty marker:text-aqua-deep">
+          <li><strong>Read only</strong> for lookups. <strong>Full access</strong> for brands, briefs, drafts, review links and Owner/Admin ZIPs per brief.</li>
+          <li><strong>No access</strong> to keys, people or billing.</li>
+          <li><strong>Activity logs</strong> changes, export links and research requests, never read-only lookups. Disconnect in Settings.</li>
+        </ul>
       </section>
       <section>
         <h2 class="display-sm">What you decide</h2>
-        <p class="mt-4">For Image with headline, approve the headline and subline before your AI makes drafts. Image only skips this step.</p>
-        <p class="mt-4">For both ad types, choose which drafts go on. Papa. copies each approved draft that passes checks straight to its final file.</p>
-        <p class="mt-4">The app does the same work and is where clients review.</p>
+        <ul class="mt-6 list-disc space-y-5 pl-5 text-pretty marker:text-aqua-deep">
+          <li><strong>1. Image with headline.</strong> Approve headline and subline before drafts.</li>
+          <li><strong>2. Both ad types.</strong> Your picks become finals after passing checks.</li>
+          <li><strong>Client review.</strong> The same workflow includes reviews in-app.</li>
+        </ul>
         <a href={workspaceUrl} class="btn btn-ink mt-6"><span class="centred-label">Try the demo</span></a>
       </section>
     </div>
@@ -133,7 +123,7 @@ const apps = [
 </BaseLayout>
 
 <style>
-  button[hidden], [role="tablist"][hidden] { display: none; }
+  #copy-url[hidden], [role="tablist"][hidden] { display: none; }
 </style>
 
 <script>
@@ -166,23 +156,17 @@ const apps = [
   select(0);
   tablist.hidden = false;
 
-  function enableCopy(buttonId: string, addressId: string, statusId: string, feedback: string) {
-    const button = document.getElementById(buttonId)!;
-    const address = document.getElementById(addressId)!;
-    const status = document.getElementById(statusId)!;
-    button.hidden = false;
-    button.addEventListener("click", async () => {
-      status.textContent = "";
-      try {
-        await navigator.clipboard.writeText(address.textContent!);
-        status.textContent = feedback;
-      } catch {
-        window.getSelection()?.selectAllChildren(address);
-        status.textContent = "Select the address and copy it manually.";
-      }
-    });
-  }
-
-  enableCopy("copy-url", "connector", "copy-status", "Connector URL copied.");
-  enableCopy("copy-muse", "muse-client-id", "muse-copy-status", "Client ID copied.");
+  const copy = document.querySelector<HTMLButtonElement>("#copy-url")!;
+  const status = document.querySelector<HTMLElement>("#copy-status")!;
+  copy.hidden = false;
+  copy.addEventListener("click", async () => {
+    const address = document.querySelector<HTMLElement>("#connector")!;
+    try {
+      await navigator.clipboard.writeText(address.innerText);
+      status.textContent = "Connector URL copied.";
+    } catch {
+      window.getSelection()?.selectAllChildren(address);
+      status.textContent = "Select the address and copy it manually.";
+    }
+  });
 </script>
