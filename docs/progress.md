@@ -12,7 +12,7 @@ Last update: 17-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 ## The road to production, and after
 
-**Today.** The contact form is live. Han confirmed delivery and Reply-To. The changes to send time and the contact form are in review. See **In work**.
+**Today.** The contact form is live on production. The DynamoDB limit and form changes are on `a11-dev`. See **In work**.
 
 Public sign-up and paid plans opened on 14-12-2026 (PR #221, `708b5f9`). `PAID_PLANS_OPEN` and `signUpOpen` are true. Pricing sends users to `/sign-in` for Solo, Team and Agency. Agency Scale links to `/contact`. The marketing site, workspace app, short MCP connector and custom Cognito sign-in use Papa.'s domain. Production has Cognito WAF, a seven-day media lifecycle and Aurora search at no extra cost. The production MCP check returned `workspace_ping` with `ok: true`.
 
@@ -24,9 +24,9 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 
 ## In work
 
-**Contact speed and form (PR #244, in review, not live).** A paused Aurora database can delay a message by 25 to 30 seconds. The API now uses one conditional DynamoDB update per valid submission. It allows five attempts per hashed IP address in each fixed 15-minute window. The table uses on-demand billing. The Topic arrow has more space. During a send, the form disables the fields and shows a spinner. After three seconds it also shows a status message.
+**Security rules (PR #245, in review, not live).** Han approved three rules in `AGENTS.md` section 2. They cover public routes, OAuth clients and data protection.
 
-API Gateway also throttles `POST /public/contact` across all addresses. The target is five requests per second with a burst of ten. Update `PapaGithubDeployStack` before the automatic dev deploy so each stage can create its own table. On `a11-dev`, time a send with Aurora paused and check that it stays paused. Production needs Han's approval.
+**Contact speed and form (PR #244, `092a7c5`, 17-12-2026).** `PapaGithubDeployStack` was updated and the change reached `a11-dev`. The DynamoDB table is active with TTL enabled. The API allows five attempts per hashed IP address in each fixed 15-minute window. API Gateway also throttles the route. Check the live test result and time a send with Aurora paused. Production needs Han's approval.
 
 ## Next, in this order
 
@@ -42,6 +42,7 @@ The spend cap and usage ledger remain in the backlog.
 
 ## Known gaps
 
+- **SNS encryption (17-12-2026).** Both stage templates enforce TLS on the alarm topic but omit the KMS key. Check alarm delivery when enabling encryption.
 - **Restored cards (16-12-2026).** The review and download cards show separate B/SKIN and Allies of Skin samples. They do not demonstrate a pixel match. The download card omits the check required for a final. How it works and `/llms.txt` explain that only approved drafts that pass checks become finals.
 - **Skip to content (16-12-2026).** In the revert, the original fixed link keeps the header still. On keyboard focus it is about 12px high and covers the top of the Papa. logo. The label stayed readable and Enter reached the main content in all 45 local HTML layouts. The footer wordmark kept its spacing after removal of the line above it.
 - **Engine v2 ad craft (Product 1 & Product 2 verdicts, 14-12-2026).** In Han's 14-12-2026 hand-over runs on `a11-dev` — Product 1 (The Ordinary Niacinamide 10% + Zinc 1%, 6 drafts: 2 approved as salvageable, 4 rejected) and Product 2 (Twinings English Breakfast 80 tea bags, 6 drafts: 0 approved, 6 rejected with `ai_look` / `words`) — hard checks completed without critical defects, but Twinings had `LABEL_PARTLY_READ` and most drafts had `PRODUCT_LOCK_UNMEASURED`; the human gate worked as designed, while ad taste, visual hierarchy, and attention-guiding design and copy still need significant Engine v2 work before paid-quality standards (open rows in `docs/promise-ledger.md` remain open).
