@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { aiAppName } from "@papa/domain";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../app.js";
 import { createTestEnvelopeVault } from "../security/kms-vault.js";
@@ -33,14 +34,40 @@ const API = "https://api.example.test";
 const SIGN_IN = "https://sign-in.example.test";
 const WEB = "https://app.example.test";
 const CHATGPT = "https://chatgpt.com/oauth/client.json";
+const CODEX = "https://chatgpt.com/oauth/codex/client.json";
+const GROK_BOT = "https://cursor.com/oauth/mcp-client.json";
 const CLAUDE_CODE = "https://claude.ai/oauth/claude-code-client-metadata";
 const CHATGPT_REDIRECT = "https://chatgpt.com/connector_platform_oauth_redirect";
 const DOCS: Record<string, unknown> = {
   [CHATGPT]: { client_id: CHATGPT, redirect_uris: [CHATGPT_REDIRECT], token_endpoint_auth_method: "private_key_jwt" },
+  [CODEX]: {
+    client_id: CODEX,
+    client_name: "Codex",
+    redirect_uris: ["http://127.0.0.1/callback", "http://localhost/callback"],
+    token_endpoint_auth_method: "none",
+  },
+  [GROK_BOT]: {
+    client_id: GROK_BOT,
+    client_name: "Cursor",
+    redirect_uris: [
+      "https://www.cursor.com/agents/mcp/oauth/callback",
+      "https://www.cursor.com/bot/mcp/oauth/callback",
+      "https://grok.com/connectors-oauth-exchange-code/",
+      "http://localhost:8787/callback",
+      "http://127.0.0.1:8787/callback",
+    ],
+    token_endpoint_auth_method: "none",
+  },
   [CLAUDE_CODE]: { client_id: CLAUDE_CODE, redirect_uris: ["http://localhost/callback", "http://127.0.0.1/callback"] },
   "https://liar.example.test/client.json": { client_id: CHATGPT, redirect_uris: ["https://liar.example.test/cb"] },
 };
-const APP_CLIENTS = { [CHATGPT]: "pool-client-chatgpt", [CLAUDE_CODE]: "pool-client-claude-code", "https://liar.example.test/client.json": "pool-client-liar" };
+const APP_CLIENTS = {
+  [CHATGPT]: "pool-client-chatgpt",
+  [CODEX]: "pool-client-codex",
+  [GROK_BOT]: "pool-client-grok-bot",
+  [CLAUDE_CODE]: "pool-client-claude-code",
+  "https://liar.example.test/client.json": "pool-client-liar",
+};
 
 const s256 = (v: string) => createHash("sha256").update(v).digest("base64url");
 
@@ -303,6 +330,20 @@ describe("the sign-in layer for AI apps", () => {
     const { signIn } = setup();
     const { toApp } = await signIn({ client_id: CLAUDE_CODE, redirect_uri: "http://localhost:53124/callback" });
     expect(toApp!.origin).toBe("http://localhost:53124");
+    expect(toApp!.searchParams.get("iss")).toBe(API);
+  });
+
+  it.each([
+    [CODEX, "Codex", "pool-client-codex", "http://127.0.0.1:57253/callback"],
+    [GROK_BOT, "Grok Bot / Cursor", "pool-client-grok-bot", "https://www.cursor.com/bot/mcp/oauth/callback"],
+    [GROK_BOT, "Grok Bot / Cursor", "pool-client-grok-bot", "https://grok.com/connectors-oauth-exchange-code/"],
+  ])("returns the code for %s to its requested callback (case %#)", async (link, name, poolClient, redirect) => {
+    const { signIn } = setup();
+    const { toSignIn, toApp } = await signIn({ client_id: link, redirect_uri: redirect });
+    expect(aiAppName(link)).toBe(name);
+    expect(toSignIn.searchParams.get("client_id")).toBe(poolClient);
+    expect(toApp!.origin + toApp!.pathname).toBe(redirect);
+    expect(toApp!.searchParams.get("code")).toBeTruthy();
     expect(toApp!.searchParams.get("iss")).toBe(API);
   });
 
