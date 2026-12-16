@@ -25,9 +25,13 @@ npx playwright install --with-deps chromium webkit firefox
 npm run preflight
 ```
 
-For `services/pixels`, use a Python 3.13 virtual environment. Install Tesseract with English and French language data. Run the pixel checks separately.
+Preflight checks the full browser binaries. A machine with only the Chromium headless shell can run the offline Checkout test but shows a Chromium warning.
+
+For `services/pixels`, install Python 3.13 and Tesseract 5.5.1 with English and French language data to match the Lambda image. Create and activate a virtual environment in a POSIX shell.
 
 ```sh
+python3.13 -m venv .venv
+. .venv/bin/activate
 python3 -m pip install --only-binary=:all: -r services/pixels/requirements.txt
 PYTHONPATH=services/pixels python3 -m unittest discover -s services/pixels/tests
 ```
@@ -84,4 +88,4 @@ The alarm command covers all stacks in Sydney. Check the `PapaProdStack` entries
 
 ## Image repair
 
-Keep the six pixel tools in [AGENTS.md section 7](../AGENTS.md#7-picking-up-with-no-memory-of-the-work) parked. Human review of Track #1 after Engine v2 will show whether any label or carton needs targeted repair.
+See the [owner's decision on the six pixel tools](progress.md#decisions-the-owner-made) before you work on label or carton repair.

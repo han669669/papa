@@ -12,7 +12,7 @@ Last update: 17-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 ## The road to production, and after
 
-**Today.** The contact flow is live and verified on production at `eee09d8`. Han sent a message in under two seconds and checked Reply-To.
+**Today.** The contact form is live on production at `eee09d8`. Han verified a send in under two seconds and a working Reply-To. Human reply times still need a check (promise ledger row 20).
 
 Public sign-up and paid plans opened on 14-12-2026 (PR #221, `708b5f9`). `PAID_PLANS_OPEN` and `signUpOpen` are true. Pricing sends users to `/sign-in` for Solo, Team and Agency. Agency Scale links to `/contact`. The marketing site, workspace app, short MCP connector and custom Cognito sign-in use Papa.'s domain. Production has Cognito WAF, a seven-day media lifecycle and Aurora search at no extra cost. The production MCP check returned `workspace_ping` with `ok: true`.
 
@@ -57,6 +57,7 @@ The spend cap and usage ledger remain in the backlog.
 
 **17-12-2026, `eee09d8`.** With Han's approval, the release reached `PapaProdStack`, `app.heypapa.pro` and `heypapa.pro`. It includes the contact changes from PR #244 (`092a7c5`) and the three security rules in `AGENTS.md` section 2 from PR #245.
 
+- **Live tests.** The last confirmed dev run before release passed 65/65 at `092a7c5` with image steps skipped. A full image run before deployment and a production E2E run at `eee09d8` are unverified.
 - **Contact.** The DynamoDB table `papa-prod-contact-rate-limit` was `ACTIVE` with `PAY_PER_REQUEST` and TTL `ENABLED`. The API responded in about 0.48 seconds without a call to Aurora. Han confirmed a send in under two seconds and a working Reply-To.
 - **CloudWatch.** 20 of 21 production alarms were `OK`. `PlanCheckChangedAlarm` had an earlier, unrelated data point at 00:27 SGT.
 
@@ -87,7 +88,7 @@ The spend cap and usage ledger remain in the backlog.
 
 ## Done and live on a11-dev
 
-**17-12-2026, PR #245 (`eee09d8`).** The dev deployment passed. Section 2 of `AGENTS.md` now covers public routes that keep Aurora asleep, fixed OAuth clients and protection of stored data and data in transit.
+**17-12-2026, PR #245 (`eee09d8`).** The dev deployment passed. Only the documentation changed. The last confirmed live result is 65/65 without images at `092a7c5`. A separate run at `eee09d8` is unverified. Section 2 of `AGENTS.md` now covers public routes that keep Aurora asleep, fixed OAuth clients and protection of stored data and data in transit.
 
 **17-12-2026, PR #244 (`092a7c5`), without images.** All 65/65 live E2E checks passed. After the `PapaGithubDeployStack` update, the DynamoDB table was active with TTL enabled. The contact route allows five attempts per hashed IP address in each fixed 15-minute window. API Gateway limits the route to 5 requests per second with a burst of 10. The Topic field has a custom chevron. The form disables the fields during a send and gives a status update after three seconds.
 
@@ -156,7 +157,7 @@ The spend cap and usage ledger remain in the backlog.
 - **16-12-2026.** Han approved the production publish of the static update in PR #241 (`e012e43`).
 - **16-12-2026.** Mark Codex and Meta Muse as verified after Han's production checks. Keep Grok Bot, Grok web and Cursor pending until each passes its own check.
 - **16-12-2026.** Use a fixed client ID for Meta Muse. Keep dynamic client registration closed.
-- **16-12-2026.** Han approved one Nano Banana 3 render at 2K per draft and selective deterministic Pass 2 at no extra fal.ai cost. Copy the approved draft as the final. Keep `product_lock.py`, `label_transfer.py`, `box_print.py`, `print_patch.py`, `patch_merge.py` and `detail_merge.py` parked in `services/pixels/tools/`, outside the automatic pipeline.
+- **16-12-2026.** Han approved one Nano Banana 3 render at 2K per draft and selective deterministic Pass 2 at no extra fal.ai cost. Copy the approved draft as the final. Keep `product_lock.py`, `label_transfer.py`, `box_print.py`, `print_patch.py`, `patch_merge.py` and `detail_merge.py` parked in `services/pixels/tools/`. Do not delete or use them until human review after Engine v2 shows whether targeted repair is necessary.
 - **16-12-2026.** Han set the order #1 → #3 → #4 and pre-approved marketing work 1a to 1c. His personal clicks are backlog #1 as soon as all three tracks are done. The spend cap and usage ledger are deferred with no current priority.
 
 - **14-12-2026.** Design 1 keeps Papa.'s atomic subscription update. Stripe's hosted `subscription_update_confirm` rejected a plan with extra brands in sandbox and its Back link allowed immediate downgrades. Live receipt emails are enabled.

@@ -81,4 +81,4 @@ The owner asked (13-12-2026) that any agent can go on from the files alone. Do t
 5. The live test needs its keys (the fal.ai test key, the mail test key, the Stripe sandbox key). A run without them leaves steps out and is not a full run; say the count you saw, for example "64 of 64 without images".
 6. Tell the owner only what needs him: a decision, a click, a fixed monthly cost, or a fault on production. Put it in the first line of your message and under "Needs the owner". Do the rest and record it.
 7. Never without the owner's yes, each time: a production deploy, opening sign-up or paid plans on production (`signUpOpen`, `PAID_PLANS_OPEN`), an image bought outside the live test rule, a change to the About page, a new fixed monthly cost.
-8. Keep `product_lock`, `label_transfer`, `box_print`, `print_patch`, `patch_merge` and `detail_merge` parked in `services/pixels/tools/`. Do not delete or use them until human review after Engine v2 shows whether targeted repair is necessary.
+8. Before you change a pixel tool, read [Han's decision on the six parked tools](docs/progress.md#decisions-the-owner-made) dated 16-12-2026.

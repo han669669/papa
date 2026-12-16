@@ -19,21 +19,14 @@ async function run(command, args) {
   }
 }
 
-async function browsers() {
+async function browserInstalled(name) {
   try {
-    // The CI install includes only Chromium's headless shell. Ask the installed
-    // Playwright version for its own paths, including that separate binary.
-    const { registry } = await import("playwright-core/lib/coreBundle");
-    return (name) => {
-      try {
-        accessSync(registry.registry.findExecutable(name).executablePath(), constants.X_OK);
-        return true;
-      } catch {
-        return false;
-      }
-    };
+    // The first run can precede npm ci. Check the full browser without launching it.
+    const playwright = await import("playwright");
+    accessSync(playwright[name].executablePath(), constants.X_OK);
+    return true;
   } catch {
-    return () => false;
+    return false;
   }
 }
 
@@ -53,14 +46,13 @@ function gitSummary(status, env) {
 }
 
 export async function preflight(command = run, env = process.env) {
-  const [git, python, gh, github, aws, identity, installed] = await Promise.all([
+  const [git, python, gh, github, aws, identity] = await Promise.all([
     command("git", ["--no-optional-locks", "status", "--porcelain=v2", "--branch"]),
     command("python3", ["--version"]),
     command("gh", ["--version"]),
     command("gh", ["auth", "status", "--hostname", "github.com"]),
     command("aws", ["--version"]),
     command("aws", ["sts", "get-caller-identity", "--region", "ap-southeast-2"]),
-    browsers(),
   ]);
   const lines = ["Status  Check                    Result"];
   let failed = false;
@@ -81,10 +73,9 @@ export async function preflight(command = run, env = process.env) {
   check("AWS CLI v2", awsVersion?.startsWith("2."), awsVersion ?? "missing");
   check("AWS", identity !== null, identity === null ? "not signed in" : "signed in");
 
-  for (const browser of ["chromium", "chromium-headless-shell", "webkit", "firefox"]) {
-    const available = installed(browser);
-    const target = browser === "chromium-headless-shell" ? "chromium" : browser;
-    check(browser, available, available ? "installed" : `npx playwright install --with-deps ${target}`);
+  for (const browser of ["chromium", "webkit", "firefox"]) {
+    const available = await browserInstalled(browser);
+    check(browser, available, available ? "installed" : `npx playwright install --with-deps ${browser}`);
   }
   for (const key of [
     "PAPA_AGENTMAIL_API_KEY", "PAPA_AGENTMAIL_INBOX", "PAPA_E2E_FAL_KEY", "PAPA_E2E_PARALLEL_KEY",
