@@ -12,19 +12,19 @@ Last update: 16-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 ## The road to production, and after
 
-**Today.** The updated MCP guide went live on 16-12-2026 (PR #241, `e012e43`). Han completed the Mac Safari check. See **Production verification**.
+**Today.** The public contact form is in review. See **In work**. The updated MCP guide is live and Han completed the Mac Safari check. See **Production verification**.
 
-Public sign-up and paid plans opened on 14-12-2026 (PR #221, `708b5f9`). `PAID_PLANS_OPEN` and `signUpOpen` are true. Pricing sends users to `/sign-in`. The marketing site, workspace app, short MCP connector and custom Cognito sign-in use Papa.'s domain. Production has Cognito WAF, a seven-day media lifecycle and Aurora search at no extra cost. The production MCP check returned `workspace_ping` with `ok: true`.
+Public sign-up and paid plans opened on 14-12-2026 (PR #221, `708b5f9`). `PAID_PLANS_OPEN` and `signUpOpen` are true. Pricing sends users to `/sign-in` for Solo, Team and Agency. Agency Scale links to `/contact`. The marketing site, workspace app, short MCP connector and custom Cognito sign-in use Papa.'s domain. Production has Cognito WAF, a seven-day media lifecycle and Aurora search at no extra cost. The production MCP check returned `workspace_ping` with `ok: true`.
 
 The launch checks verified live Stripe with a real card and confirmed 8% Malaysia Service Tax. The restricted key, webhook with 16 Snapshot events, Customer Portal, email receipts, 3D Secure and trial-over descriptor are active. Monthly prices before tax are Solo US$49, Team US$129, Agency US$299 and Extra brand US$25. All four products carry the Papa. icon.
 
-**Active order (16-12-2026).** Han's personal checks (Backlog #1) come first. The spend cap and usage ledger stay in the backlog.
+**Active order (16-12-2026).** Finish the contact form. Han's personal checks (Backlog #1) are next. The spend cap and usage ledger stay in the backlog.
 
 **Operate.** Watch alarm mail daily. Check plan and payment alarms the same day. Run `aws cloudwatch describe-alarms --state-value ALARM --region ap-southeast-2`. Every production deploy needs fresh approval and a full image run first.
 
 ## In work
 
-No engineering track is in progress. Han's remaining checks are next.
+**Contact form (PR #243, in review, not live).** Agency Scale on Pricing opens the form on `/contact` with the topic set. Visitors can also email han@heypapa.pro. `POST /public/contact` sends plain text through the existing SES configuration set. It puts the visitor's address in Reply-To. Both stages use the same verified sender. Check delivery and reply on a11-dev after merge. Production needs Han's approval. Deploy the API and CORS change before the site.
 
 ## Next, in this order
 
@@ -132,6 +132,8 @@ The spend cap and usage ledger remain in the backlog.
 - Both sites, custom domain, `/llms.txt`, backup, budget and email alarms. #192 blocks an unplaceable logo in both treatments. Only unit tests force that defect. The image run passed 75 of 76 on 13-12-2026. #193 fixed the bot-check request in the test.
 
 ## Decisions the owner made
+
+- **16-12-2026.** Han chose a hidden field and a limit of five messages per IP address in 15 minutes for Contact. A person replies within one Singapore business day for billing and Agency Scale and two for other topics.
 
 - **16-12-2026.** Han approved the production publish of the static update in PR #241 (`e012e43`).
 - **16-12-2026.** Mark Codex and Meta Muse as verified after Han's production checks. Keep Grok Bot, Grok web and Cursor pending until each passes its own check.

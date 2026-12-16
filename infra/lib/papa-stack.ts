@@ -810,7 +810,7 @@ function handler(event) {
     const httpApi = new apigwv2.HttpApi(this, "HttpApi", {
       apiName: `papa-${props.stage}-api`,
       corsPreflight: {
-        allowOrigins: isProd ? [...new Set([webPublicUrl, webOriginUrl])] : ["*"],
+        allowOrigins: isProd ? [...new Set([webPublicUrl, webOriginUrl, marketingPublicUrl, marketingOriginUrl])] : ["*"],
         allowMethods: [
           apigwv2.CorsHttpMethod.GET,
           apigwv2.CorsHttpMethod.POST,

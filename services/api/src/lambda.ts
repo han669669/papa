@@ -18,7 +18,7 @@ import { createSecretReader, type SecretReader } from "./billing/secrets.js";
 import { createStripeDisputeLister, createStripeDisputeReader, createStripeSubscriptionLister, createStripeSubscriptionReader, createStripeTrialEnder } from "./billing/stripe.js";
 import { checkPlans, isPlanCheckEvent, PLAN_CHECK_BUDGET_MS } from "./billing/plan-check.js";
 import { createCognitoUnconfirmedAccounts, isUnconfirmedRemovalEvent, removeUnconfirmedAccounts } from "./auth/unconfirmed.js";
-import { createSesFirstDraftsMailer, createSesInviteMailer, createSesMfaMailer, createSesPlanMailer, createSesReadOnlyMailer, createSesReviewMailer } from "./providers/mail.js";
+import { createSesContactMailer, createSesFirstDraftsMailer, createSesInviteMailer, createSesMfaMailer, createSesPlanMailer, createSesReadOnlyMailer, createSesReviewMailer } from "./providers/mail.js";
 import { isTrialMailEvent, sendFirstDraftsMails } from "./billing/trial-mail.js";
 import { isReadOnlyKeepEvent, keepReadOnlyWorkspaces } from "./billing/keep.js";
 import { isPlanMailEvent, owePlanDateMails, sendPlanMails } from "./billing/plan-mail.js";
@@ -128,6 +128,10 @@ const config: Parameters<typeof createApiApp>[0] = {
         }
       : undefined,
   sendPlanMails: planMails ? () => planMails(2_000) : undefined,
+  sendContactMail:
+    mailFromAddress && mailConfigurationSet
+      ? createSesContactMailer({ region, fromAddress: mailFromAddress, configurationSet: mailConfigurationSet })
+      : undefined,
   sendInviteMail:
     // No configuration set, no mail: the set is what suppresses bounced addresses and needs TLS.
     mailFromAddress && mailConfigurationSet && webAppUrl
