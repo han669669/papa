@@ -1796,10 +1796,11 @@ try {
     // A request for another address than the connector is answered at the app, with the issuer.
     const other = new URL((await ask({ resource: "https://example.com/mcp" })).headers.get("location"));
     expect(other.searchParams.get("error") === "invalid_target" && other.searchParams.get("iss") === API, "a token for another address was not refused");
-    // The apps ChatGPT and Devin name themselves as are on the list: each is sent on to the sign-in page.
+    // Check each listed client up to the sign-in page. The loopback address is a parameter only.
     const listed = {};
     for (const [name, link, redirect] of [
       ["ChatGPT", "https://chatgpt.com/oauth/client.json", "https://chatgpt.com/connector_platform_oauth_redirect"],
+      ["Codex", "https://chatgpt.com/oauth/codex/client.json", "http://127.0.0.1:49152/callback"],
       ["Devin", "https://api.devin.ai/mcp/oauth/client-metadata.json", "https://api.devin.ai/mcp/oauth/document-callback"],
     ]) {
       const first = await ask({ client_id: link, redirect_uri: redirect });

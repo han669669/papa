@@ -68,6 +68,7 @@ const MCP_APPS: Array<{ id: string; link: string }> = [
   { id: "VsCode", link: "https://vscode.dev/oauth/client-metadata.json" },
   { id: "VsCodeInsiders", link: "https://insiders.vscode.dev/oauth/client-metadata.json" },
   { id: "ChatGpt", link: "https://chatgpt.com/oauth/client.json" },
+  { id: "Codex", link: "https://chatgpt.com/oauth/codex/client.json" },
   { id: "Devin", link: "https://api.devin.ai/mcp/oauth/client-metadata.json" },
 ];
 

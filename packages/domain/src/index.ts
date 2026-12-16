@@ -183,6 +183,7 @@ const AI_APP_NAMES: Record<string, string> = {
   "https://vscode.dev/oauth/client-metadata.json": "Visual Studio Code",
   "https://insiders.vscode.dev/oauth/client-metadata.json": "Visual Studio Code Insiders",
   "https://chatgpt.com/oauth/client.json": "ChatGPT",
+  "https://chatgpt.com/oauth/codex/client.json": "Codex",
   "https://api.devin.ai/mcp/oauth/client-metadata.json": "Devin",
 };
 /** The name a person knows an AI app by. An app Papa. has no name for is shown by the site of its link. */

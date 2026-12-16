@@ -27,7 +27,9 @@ const apps = [
   },
   {
     name: "Codex",
-    limit: "Papa. does not yet list Codex as an approved connector. Use Claude, Devin or the Papa. app for now.",
+    status: "Awaiting live production check",
+    setup: "Run this in your terminal to add Papa. and start sign-in. If you need to sign in again later, run codex mcp login papa. This also connects the MCPs tab in the ChatGPT desktop app.",
+    command: `codex mcp add papa --url ${connector}`,
   },
   {
     name: "Grok Bot",
