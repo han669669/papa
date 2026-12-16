@@ -280,6 +280,16 @@ describe("a restore", () => {
 });
 
 describe("a removal for good", () => {
+  it("leaves a closed workspace restorable when the active plan service is unavailable", async () => {
+    const t = await setup({ sells: false });
+    expect((await t.remove()).status).toBe(200);
+    const result = await t.call("DELETE", "/v1/orgs/:orgId/closed", "owner", { confirmSlug: "fizz" });
+    expect(result.status).toBe(502);
+    expect(await t.isClosed()).toBe(true);
+    expect(await t.store.listOrgsPastKeep()).toEqual([]);
+    expect((await t.call("POST", "/v1/orgs/:orgId/restore")).status).toBe(200);
+  });
+
   it("by the Owner ends the plan at once", async () => {
     const t = await setup();
     await t.remove();
@@ -304,6 +314,22 @@ describe("a removal for good", () => {
     await t.remove();
     expect((await t.call("DELETE", "/v1/orgs/:orgId/closed", "member", { confirmSlug: "fizz" })).status).toBe(403);
     expect(t.sub.status).toBe("active");
+  });
+
+  it.each(["canceled", "incomplete_expired", "active"])("checks a %s subscription when Stripe is off", async (status) => {
+    const t = await setup({ status });
+    const check = async (id: string, plan?: OrgPlanStep<void>) => {
+      await plan?.({ billing: await t.store.getOrgBilling(id), setup: null });
+      return true;
+    };
+    const result = removeExpiredOrgs({ store: {
+      listOrgsPastKeep: async () => [t.org.id],
+      collectOrgMediaKeys: async () => [],
+      endExpiredOrgPlan: check,
+      removeExpiredOrg: check,
+    } });
+    if (status === "active") await expect(result).rejects.toThrow("Plan service unavailable");
+    else expect(await result).toBe(1);
   });
 
   it("after the 30 days ends the plan first, and keeps the workspace when Stripe cannot be told", async () => {

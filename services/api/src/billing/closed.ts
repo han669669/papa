@@ -19,7 +19,10 @@ import { billingFromSubscription, subscriptionCancelsAtEnd, type StripeSubscript
 /** The note on a subscription whose end was set by the delete of its workspace. */
 export const ENDED_BY_DELETE = "papa_ended_by_delete";
 /** Stripe's words for a subscription that is over for good. */
-const ENDED = new Set(["canceled", "incomplete_expired"]);
+export function subscriptionEnded(status: string) {
+  return status === "canceled" || status === "incomplete_expired";
+}
+
 const SUBSCRIPTION_ID = /^sub_[A-Za-z0-9]{1,250}$/;
 const SCHEDULE_ID = /^sub_sched_[A-Za-z0-9]{1,250}$/;
 
@@ -41,9 +44,9 @@ type Kept = OrgBillingRecord | null;
 
 /** The workspace's subscription at Stripe when it is still on and is this workspace's own, else null. */
 async function livePlan(deps: Deps, orgId: string, billing: Kept): Promise<StripeSubscription | null> {
-  if (!billing || ENDED.has(billing.status)) return null;
+  if (!billing || subscriptionEnded(billing.status)) return null;
   const subscription = await deps.end.readSubscription(billing.stripeSubscriptionId);
-  if (!subscription || ENDED.has(subscription.status) || !isOwn(subscription, orgId)) return null;
+  if (!subscription || subscriptionEnded(subscription.status) || !isOwn(subscription, orgId)) return null;
   return subscription;
 }
 
@@ -110,7 +113,7 @@ export async function undoPlanEndOnDelete(deps: Deps & { store: Pick<PapaStore, 
  */
 export async function keepPlanOnRestore(deps: Deps, orgId: string, billing: Kept): Promise<{ plan?: "carries_on" | "ends" | "ended"; billing: OrgBillingInput | null }> {
   if (!billing) return { billing: null };
-  if (ENDED.has(billing.status)) return { plan: "ended", billing: null };
+  if (subscriptionEnded(billing.status)) return { plan: "ended", billing: null };
   try {
     const subscription = await deps.end.readSubscription(billing.stripeSubscriptionId);
     // Stripe has no such subscription: it is no plan.
@@ -118,7 +121,7 @@ export async function keepPlanOnRestore(deps: Deps, orgId: string, billing: Kept
     // Not this workspace's own by Stripe's note: nothing is changed, here or there.
     if (!isOwn(subscription, orgId)) return { plan: "carries_on", billing: null };
     const now = billingFromSubscription(subscription)?.billing ?? null;
-    if (ENDED.has(subscription.status)) return { plan: "ended", billing: now ?? { ...billing, status: subscription.status, pending: null } };
+    if (subscriptionEnded(subscription.status)) return { plan: "ended", billing: now ?? { ...billing, status: subscription.status, pending: null } };
     if (!setByDelete(subscription)) return { plan: "carries_on", billing: now };
     await deps.end.setEnd(subscription, false);
     return { plan: "carries_on", billing: now ? { ...now, cancelAtPeriodEnd: false, cancelAt: null } : null };
@@ -170,7 +173,7 @@ export function createStripePlanEnd(secretKey: () => Promise<string>, readSubscr
       const res = await call("DELETE", `subscriptions/${subscriptionId}`, [["invoice_now", "false"], ["prorate", "false"]]);
       if (res.ok || res.status === 404) return;
       const now = await call("GET", `subscriptions/${subscriptionId}`);
-      if (typeof now.body?.status !== "string" || !ENDED.has(now.body.status)) throw fail("the end of a plan", res.status);
+      if (typeof now.body?.status !== "string" || !subscriptionEnded(now.body.status)) throw fail("the end of a plan", res.status);
     },
   };
 }

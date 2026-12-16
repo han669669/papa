@@ -1063,37 +1063,45 @@ function handler(event) {
     const invokeRenderStep = new sfnTasks.LambdaInvoke(this, "InvokeRenderWorker", {
       lambdaFunction: renderWorker,
       payloadResponseOnly: true,
-      retryOnServiceExceptions: true,
-      // Longer than the worker's own 240 seconds, so the worker ends first and records the failure.
+      // Only a throttle proves the worker never started. Retrying a timeout can buy a second image.
+      retryOnServiceExceptions: false,
       taskTimeout: sfn.Timeout.duration(Duration.seconds(270)),
     });
-    // A worker that throws has already marked the job failed, so a retry would find nothing to do and
-    // report success. Retry only when the worker did not start or gave no answer, and let a thrown error fail the run.
-    // A worker that is busy with 3 images refuses the 4th. That one waits its turn: up to 10 minutes.
     invokeRenderStep.addRetry({
       errors: ["Lambda.TooManyRequestsException"],
       maxAttempts: 40,
       interval: Duration.seconds(15),
       backoffRate: 1,
     });
-    invokeRenderStep.addRetry({
-      errors: [sfn.Errors.TIMEOUT, "Lambda.Unknown"],
-      maxAttempts: 2,
-      interval: Duration.seconds(120),
-      backoffRate: 1.5,
+    // Drop the exception, including Cause. The recorder needs only the original job identity.
+    const recordFailure = new sfnTasks.LambdaInvoke(this, "RecordRenderFailure", {
+      lambdaFunction: renderWorker,
+      payloadResponseOnly: true,
+      retryOnServiceExceptions: false,
+      taskTimeout: sfn.Timeout.duration(Duration.seconds(30)),
+      payload: sfn.TaskInput.fromObject({
+        recordFailure: true,
+        orgId: sfn.JsonPath.stringAt("$.orgId"),
+        jobId: sfn.JsonPath.stringAt("$.jobId"),
+        creativeId: sfn.JsonPath.stringAt("$.creativeId"),
+      }),
     });
+    recordFailure.addRetry({ errors: [sfn.Errors.ALL], maxAttempts: 5, interval: Duration.seconds(4), backoffRate: 2 });
     const renderFailedState = new sfn.Fail(this, "RenderJobFailed", {
-      cause: "Creative render execution failed after retries.",
+      cause: "Creative render execution failed.",
       error: "RenderExecutionFailed",
     });
-    invokeRenderStep.addCatch(renderFailedState, { resultPath: "$.error" });
+    // Keep the failed-execution alarm even when the database write succeeds.
+    invokeRenderStep.addCatch(recordFailure, { resultPath: sfn.JsonPath.DISCARD });
+    recordFailure.next(renderFailedState);
+    recordFailure.addCatch(renderFailedState, { resultPath: sfn.JsonPath.DISCARD });
 
     const renderStateMachine = new sfn.StateMachine(this, "RenderStateMachine", {
       stateMachineName: `papa-${props.stage}-render-orchestrator`,
       stateMachineType: sfn.StateMachineType.STANDARD,
       definitionBody: sfn.DefinitionBody.fromChainable(invokeRenderStep),
-      // 10 minutes of waiting for a turn, then one image of up to 270 seconds.
-      timeout: Duration.minutes(15),
+      // 600s throttle wait + 270s render + 6 × 30s writes and 124s backoff.
+      timeout: Duration.minutes(20),
     });
     apiFunction.addEnvironment("RENDER_STATE_MACHINE_ARN", renderStateMachine.stateMachineArn);
     renderStateMachine.grantStartExecution(apiFunction);
@@ -1379,10 +1387,40 @@ function handler(event) {
       });
       grantDbConnect(housePlanFunction, "postgres");
       new CfnOutput(this, "HousePlanFunctionName", { value: housePlanFunction.functionName });
+      // Operator-only. No API route, trigger or app role may invoke the owner scan.
+      const orphanWorkspaces = new lambdaNode.NodejsFunction(this, "OrphanWorkspacesFunction", {
+        entry: path.join(REPO_ROOT, "services/api/src/orphan-workspaces.ts"),
+        depsLockFilePath: path.join(REPO_ROOT, "package-lock.json"),
+        runtime: lambda.Runtime.NODEJS_26_X,
+        architecture: lambda.Architecture.ARM_64,
+        memorySize: 256,
+        timeout: Duration.minutes(5),
+        logGroup: new logs.LogGroup(this, "OrphanWorkspacesLogs", { retention: logRetention, removalPolicy }),
+        environment: {
+          DB_HOST: iamDb.endpoint,
+          DB_NAME: "papa",
+          DB_OWNER_USER: "postgres",
+          NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
+          COGNITO_USER_POOL_ID: userPool.userPoolId,
+        },
+        bundling: {
+          format: lambdaNode.OutputFormat.ESM,
+          target: "node22",
+          mainFields: ["module", "main"],
+          sourceMap: true,
+          externalModules: ["pg-native"],
+          banner: "import { createRequire } from 'module'; const require = createRequire(import.meta.url);",
+        },
+      });
+      grantDbConnect(orphanWorkspaces, "postgres");
+      orphanWorkspaces.addToRolePolicy(new iam.PolicyStatement({
+        actions: ["cognito-idp:AdminGetUser"], resources: [userPool.userPoolArn],
+      }));
+      new CfnOutput(this, "OrphanWorkspacesFunctionName", { value: orphanWorkspaces.functionName });
       new triggers.Trigger(this, "MigrateTrigger", {
         handler: migrateFunction,
         executeOnHandlerChange: true,
-        executeBefore: [apiFunction, renderWorker, searchIndexer, passwordResetFunction, housePlanFunction, activityRetentionFunction],
+        executeBefore: [apiFunction, renderWorker, searchIndexer, passwordResetFunction, housePlanFunction, orphanWorkspaces, activityRetentionFunction],
         timeout: Duration.minutes(3),
       });
     }

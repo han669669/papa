@@ -1,4 +1,5 @@
-import type { OrgBillingRecord, PapaStore } from "./store/repository.js";
+import { subscriptionEnded } from "./billing/closed.js";
+import type { OrgBillingRecord, OrgPlanStep, PapaStore } from "./store/repository.js";
 
 export interface OrgRemovalDeps {
   store: Pick<PapaStore, "listOrgsPastKeep" | "collectOrgMediaKeys" | "removeExpiredOrg" | "endExpiredOrgPlan">;
@@ -23,13 +24,28 @@ export function isRemovalEvent(event: unknown): boolean {
 export async function removeExpiredOrgs(deps: OrgRemovalDeps): Promise<number> {
   let removed = 0;
   for (const orgId of await deps.store.listOrgsPastKeep()) {
-    const endPlan = deps.endPlan;
-    const plan = endPlan ? ({ billing }: { billing: OrgBillingRecord | null }) => endPlan(orgId, billing) : undefined;
-    // First, so a fault at Stripe, or with the files or the search after it, leaves no plan that charges: no plan outlives its workspace.
-    if (plan && !(await deps.store.endExpiredOrgPlan(orgId, plan))) continue;
-    if (await finishOrgRemoval(deps, orgId) !== null) removed += 1;
+    if (await removeDueOrg(deps, orgId)) removed += 1;
   }
   return removed;
+}
+
+export function removalPlanStep(deps: OrgRemovalDeps, orgId: string): OrgPlanStep<void> {
+  return async ({ billing }) => {
+    if (deps.endPlan) await deps.endPlan(orgId, billing);
+    else if (billing && !subscriptionEnded(billing.status)) throw new Error("Plan service unavailable.");
+  };
+}
+
+/** The operator can target a single committed removal. Check eligibility before touching its files. */
+export async function removeDueOrg(deps: OrgRemovalDeps, orgId: string): Promise<boolean> {
+  const eligible = await deps.store.endExpiredOrgPlan(orgId, removalPlanStep(deps, orgId));
+  return eligible && await finishOrgRemoval(deps, orgId) !== null;
+}
+
+export function orphanRemovalId(event: unknown): string | undefined {
+  if (!event || typeof event !== "object" || Object.keys(event).length !== 1 || !("removeOrphanId" in event)) return;
+  const id = event.removeOrphanId;
+  return typeof id === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ? id : undefined;
 }
 
 async function deleteFiles(keys: string[], remove: OrgRemovalDeps["deleteMediaKeys"]) {
@@ -44,8 +60,7 @@ export async function finishOrgRemoval(deps: OrgRemovalDeps, orgId: string): Pro
   await deleteFiles(mediaKeys, deps.deleteMediaKeys);
   await deps.purgeSearch?.(orgId);
   // A plan that came in during cleanup must end under the lock before the records go.
-  const endPlan = deps.endPlan;
-  const removed = await deps.store.removeExpiredOrg(orgId, endPlan ? ({ billing }) => endPlan(orgId, billing) : undefined);
+  const removed = await deps.store.removeExpiredOrg(orgId, removalPlanStep(deps, orgId));
   return removed ? mediaKeys.length : null;
 }
 
