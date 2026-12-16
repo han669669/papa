@@ -24,15 +24,17 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 
 ## In work
 
-**Marketing, in review, not live.** On 16-12-2026 Han asked to restore the Home hero line, the sample ad description and the four AI tiles from before PR #232. Visitors can drag the sample strip with the left mouse button. On phones the footer uses the original two equal columns. Links inside paragraphs on Home, Pricing and the footer use normal line spacing.
+**MCP setup, PR #238, in review, not live (16-12-2026).** The seven tabs on `/mcp` and the guide in `/llms.txt` include the ChatGPT plugin steps and Devin's HTTP setup with Automatic authentication. Han confirmed the Verified status for Claude Code. Its end-to-end checks ran on `a11-dev` on 11 and 12-12-2026. Local checks passed without image generation. These covered 714 tests, 20 infrastructure checks and 30 Playwright checks of the two routes.
 
-The samples came from a11-adgen. Han still needs to judge the new Papa. ads. Home names Claude, ChatGPT, Grok Bot and Devin. The seven tabs on `/mcp` show which apps are verified. ChatGPT and Grok Bot await Han's checks. See promise ledger rows 1 and 11.
+**Marketing, PR #237 (`ff85307`).** The deploy to `a11-dev` passed on 16-12-2026. The live test is pending. Han asked to restore the Home hero line, the sample ad description and the four AI tiles from before PR #232. Visitors can drag the sample strip with the left mouse button. On phones the footer uses the original two equal columns. Links inside paragraphs on Home, Pricing and the footer use normal line spacing.
+
+The samples came from a11-adgen. Han still needs to judge the new Papa. ads. Home names Claude, ChatGPT, Grok Bot and Devin. The seven tabs on `/mcp` show which apps are verified. See promise ledger rows 1 and 11.
 
 Local Playwright checks covered 75 layouts on five pages. At 320px “For in-house teams” wraps inside the footer column. The full link stays visible and at least 44px high. At 390px it fits on one line. The desktop drag test passed in Chromium, WebKit and Firefox.
 
 ## Next, in this order
 
-1. **Han's personal checks (Backlog #1).** Complete the five-minute Mac Safari check. Then test ChatGPT and Grok on the web and desktop. Finally, submit the short connector address to the Claude Connectors Directory and the ChatGPT app directory.
+1. **Han's personal checks (Backlog #1).** Test Codex CLI. Test Grok Bot on the web and desktop. Complete the five-minute Mac Safari check. Then submit the short connector address to the Claude Connectors Directory and the ChatGPT app directory.
 2. **Human review of Track #1 ads.** Compare the new drafts with the real products at phone size and full size. Judge the photography, layout and copy. Check label words, carton shape and any missed faults or false warnings. Revisit targeted repair only if real renders show label or carton faults that prompting and OCR cannot resolve. Row 1 of the promise ledger stays open.
 
 The spend cap and usage ledger remain in the backlog.
@@ -40,7 +42,8 @@ The spend cap and usage ledger remain in the backlog.
 ## Needs the owner
 
 - **Backlog #1.** Han owns the browser checks and submissions above. Use `claude.ai/directory/manage` for Claude. Until review, Claude shows a warning before tools run. OpenAI checks identity and `/.well-known/openai-apps-challenge`.
-- Claude web and desktop were proven on 11-12-2026. Devin connected on dev and production on 14-12-2026. Also check the launch name, Claude Code cloud and Codex. Record which work, need a change or cannot connect. Confirm Grok's client identity.
+- Test `codex mcp login papa`. Check which OAuth client metadata Codex CLI sends and whether it uses dynamic client registration.
+- Confirm which app signs in for Grok Bot and check the launch name.
 
 ## Known gaps
 
@@ -65,6 +68,8 @@ On 16-12-2026, production checks confirmed the release of PRs #230 to #235 at `0
 - **Production database.** `node scripts/prod-db-init.mjs --apply` applied `0047_orphan_scan.sql`. Production is current through migration 0047 (47 steps including the base schema). The runtime Data API check confirmed that `papa_app` had `rolsuper=false`, `rolbypassrls=false` and 0 role memberships.
 - **Endpoints.** `heypapa.pro`, `heypapa.pro/mcp`, `heypapa.pro/llms.txt`, `app.heypapa.pro` and `api.heypapa.pro/health` returned 200. `api.heypapa.pro/mcp` returned 405. All six responses included `Strict-Transport-Security: max-age=31536000`, `X-Frame-Options: SAMEORIGIN` and `X-Content-Type-Options: nosniff`.
 - **Marketing.** All seven app tabs were live on `heypapa.pro/mcp`. Home showed “A workflow you can depend on. Every brand, every week.” The footer had no `border-t` divider above the Papa. wordmark.
+- **ChatGPT.** On 16-12-2026 Han connected ChatGPT to `https://api.heypapa.pro/mcp` via `https://chatgpt.com/oauth/client.json`. Connected AI showed ChatGPT as Connected with Full access.
+- **MCP.** On 16-12-2026, Claude on web and desktop connected to production through OAuth with a Client ID Metadata Document (CIMD) and listed all 41 tools. Devin connected on dev and production on 14-12-2026. Both are verified.
 - **Media lifecycle.** The AWS CLI confirmed that versioning was enabled. The active lifecycle rule expires noncurrent versions after seven days (`NoncurrentVersionExpiration`) and removes expired delete markers. Promise ledger row 18 is **Yes**.
 
 ## Done and live on a11-dev
@@ -116,6 +121,7 @@ On 16-12-2026, production checks confirmed the release of PRs #230 to #235 at `0
 
 ## Decisions the owner made
 
+- **16-12-2026.** Keep the Codex tab on `/mcp`. Show it as unverified until the Codex CLI sign-in test passes.
 - **16-12-2026.** Han approved one Nano Banana 3 render at 2K per draft and selective deterministic Pass 2 at no extra fal.ai cost. Copy the approved draft as the final. Keep `product_lock.py`, `label_transfer.py`, `box_print.py`, `print_patch.py`, `patch_merge.py` and `detail_merge.py` parked in `services/pixels/tools/`, outside the automatic pipeline.
 - **16-12-2026.** Han set the order #1 → #3 → #4 and pre-approved marketing work 1a to 1c. His personal clicks are backlog #1 as soon as all three tracks are done. The spend cap and usage ledger are deferred with no current priority.
 
