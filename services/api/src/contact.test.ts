@@ -58,7 +58,8 @@ describe("public contact", () => {
 
   it("marks Security in the subject, removes control characters and omits a blank website", async () => {
     const { post, send } = fixture();
-    expect((await post({ ...message, topic: "privacy-security", name: "Alex\u202E\tSmith" })).status).toBe(200);
+    const result = await post({ ...message, topic: "privacy-security", name: "Alex\u202E\tSmith", website: "   " });
+    expect(result.status).toBe(200);
     const mail = (send.mock.calls[0]![0] as SendEmailCommand).input.Content!.Simple!;
     expect(mail.Subject!.Data).toBe("[Papa. Contact - Privacy or Security] Alex Smith");
     expect(mail.Body!.Text!.Data).not.toContain("Website:");

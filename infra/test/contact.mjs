@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 
 for (const stage of ["Dev", "Prod"]) {
   test(`${stage} accepts marketing form preflight and supplies the SES sender and configuration set`, () => {
@@ -13,7 +14,7 @@ for (const stage of ["Dev", "Prod"]) {
     if (stage === "Prod") {
       assert.ok(cors.AllowOrigins.includes("https://heypapa.pro"));
       assert.ok(!cors.AllowOrigins.includes("*"));
-      assert.partialDeepStrictEqual(cors.AllowOrigins, [Outputs.MarketingUrl.Value]);
+      assert.ok(cors.AllowOrigins.some((origin) => isDeepStrictEqual(origin, Outputs.MarketingUrl.Value)));
     } else {
       assert.ok(cors.AllowOrigins.includes("*"));
     }
