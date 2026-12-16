@@ -41,7 +41,7 @@ Quick start:
 
 What Papa. does:
 
-- One workflow, from brand to final file: build brand context, develop creative directions, check each one, review and approve, download the finals.
+- One workflow, from brand to final file. Set up the brand and describe the scene. For Image with headline, approve the words before making drafts. Image only skips this step. For both kinds of ad, check the drafts and choose which go on. Download the approved ads that pass checks.
 - Brand context is built once and used again: the product, one clear product photo, any logo and the facts you can prove. Each brand is kept apart from the others.
 - Two kinds of ad. Image only: your product in a scene, with a logo if you have one and no headline. Image with headline: the same, with your words on top; Papa. never changes them.
 - A brief makes 2, 6 or 10 drafts, each at full size, 1817 x 2272, ready for Meta. Each approved draft that passes checks is copied to its final file. There is no second render.
