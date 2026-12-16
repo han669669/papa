@@ -28,7 +28,7 @@ npm run build -w @papa/domain
 npm run build -w @papa/ui
 VITE_PAPA_API_URL="$OUT_ApiUrl" VITE_PAPA_COGNITO_DOMAIN="$OUT_CognitoDomainUrl" \
   VITE_PAPA_COGNITO_CLIENT_ID="$OUT_WebClientId" npm run build -w @papa/web
-PUBLIC_PAPA_WEB_URL="$OUT_WebPublicUrl" npm run build -w @papa/marketing
+PUBLIC_PAPA_WEB_URL="$OUT_WebPublicUrl" PUBLIC_PAPA_API_URL="$OUT_ApiUrl" npm run build -w @papa/marketing
 
 aws s3 sync apps/web/dist "s3://$OUT_WebBucketName" --delete --region "$REGION" --only-show-errors
 aws s3 sync apps/marketing/dist "s3://$OUT_MarketingBucketName" --delete --region "$REGION" --only-show-errors

@@ -1,5 +1,6 @@
 import type { ShareDecisionInput } from "@papa/domain";
 import { SESv2Client, SendEmailCommand } from "@aws-sdk/client-sesv2";
+import type { ContactMailer } from "../contact.js";
 
 export interface InviteMail {
   to: string;
@@ -385,21 +386,54 @@ export function createSesInviteMailer(options: { region: string; fromAddress: st
   return async (mail) => send(mail.to, renderInviteMail(mail), "invite_mail_failed");
 }
 
+export function createSesContactMailer(options: { region: string; fromAddress: string; configurationSet: string }): ContactMailer {
+  const send = createSesSender(options);
+  const topics = {
+    "agency-scale": "Agency Scale",
+    support: "Support",
+    billing: "Billing",
+    "privacy-security": "Privacy or Security",
+    other: "Something else",
+  };
+  return async (mail) => {
+    const name = oneLine(mail.name, 120) || "Website visitor";
+    const topic = topics[mail.topic];
+    const subject = `[Papa. Contact - ${topic}] ${name}`;
+    const text = [
+      `Name: ${name}`,
+      `Work email: ${mail.email}`,
+      `Topic: ${topic}`,
+      ...(mail.website ? [`Website: ${oneLine(mail.website, 200)}`] : []),
+      "",
+      "Message:",
+      mail.message,
+    ].join("\n");
+    return send(options.fromAddress, { subject, text, replyTo: mail.email }, "contact_mail_failed");
+  };
+}
+
 function createSesSender(options: { region: string; fromAddress: string; configurationSet: string }) {
   // The row is saved before the mail goes out, so a slow mail service must not hold the answer.
   const client = new SESv2Client({ region: options.region, maxAttempts: 2 });
-  return async (to: string, { subject, text, html }: { subject: string; text: string; html: string }, faultName?: string) => {
+  return async (
+    to: string,
+    { subject, text, html, replyTo }: { subject: string; text: string; html?: string; replyTo?: string },
+    faultName?: string,
+  ) => {
     try {
       await client.send(
         new SendEmailCommand({
           FromEmailAddress: `Papa. <${options.fromAddress}>`,
-          ReplyToAddresses: [options.fromAddress],
+          ReplyToAddresses: [replyTo ?? options.fromAddress],
           Destination: { ToAddresses: [to] },
           ConfigurationSetName: options.configurationSet,
           Content: {
             Simple: {
               Subject: { Data: subject, Charset: "UTF-8" },
-              Body: { Text: { Data: text, Charset: "UTF-8" }, Html: { Data: html, Charset: "UTF-8" } },
+              Body: {
+                Text: { Data: text, Charset: "UTF-8" },
+                ...(html !== undefined ? { Html: { Data: html, Charset: "UTF-8" } } : {}),
+              },
             },
           },
         }),

@@ -91,7 +91,7 @@ const plans = [
 
           <div class="mt-auto pt-6">
             <a
-              href={plan.name === "Agency Scale" ? "/contact" : signInUrl}
+              href={plan.name === "Agency Scale" ? "/contact?topic=agency-scale&open=1" : signInUrl}
               class:list={["btn w-full", plan.highlight ? "btn-chalk" : "btn-line"]}
             >
               <span class="centred-label">{plan.name === "Agency Scale" ? "Talk to us" : "Get started"}</span>

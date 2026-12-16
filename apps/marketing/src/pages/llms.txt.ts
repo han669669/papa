@@ -109,7 +109,7 @@ ${PAID_PLANS_OPEN ? plansAtLaunch : plansToday}
 - [Acceptable use](${SITE}/acceptable-use)
 - [Refunds](${SITE}/refund-policy)
 - [Subprocessors](${SITE}/subprocessors)
-- [Contact](${SITE}/contact): han@heypapa.pro
+- [Contact](${SITE}/contact): use the message form or email han@heypapa.pro. A person replies within one Singapore business day for billing or Agency Scale and two for everything else.
 `;
 
 export const GET: APIRoute = () => new Response(body, { headers: { "Content-Type": "text/plain; charset=utf-8" } });
