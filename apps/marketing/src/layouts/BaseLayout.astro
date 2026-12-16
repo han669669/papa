@@ -88,12 +88,7 @@ const footerGroups = [
     <noscript><style>[data-menu] { display: none; }</style></noscript>
   </head>
   <body class="min-h-screen flex flex-col antialiased selection:bg-[#191B19] selection:text-[#FBFAF7]">
-    <a href="#main-content" class:list={[
-      "sr-only focus:not-sr-only btn btn-chalk",
-      largeTouchTargets
-        ? "focus:my-2! focus:min-h-11 focus:self-center focus:px-4"
-        : "focus:fixed focus:left-4 focus:top-4 focus:z-50",
-    ]}>
+    <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 btn btn-chalk">
       <span class="centred-label">Skip to content</span>
     </a>
 
@@ -246,7 +241,7 @@ const footerGroups = [
           </nav>
         </div>
 
-        <div aria-hidden="true" class="mt-20 border-t border-white/[0.07] pt-[3cqw] [container-type:inline-size]">
+        <div aria-hidden="true" class="mt-20 pt-[3cqw] [container-type:inline-size]">
           <Logo class="wordmark-fade mx-auto block w-[84%] pb-[3cqw] text-[#FBFAF7]" dot="#85CED1" />
         </div>
 
