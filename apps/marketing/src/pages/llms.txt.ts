@@ -58,9 +58,12 @@ A person reviews, always:
 From your AI, over MCP:
 
 - Papa. has verified Claude (web and desktop), ChatGPT, Devin and Claude Code. On 16-12-2026, Claude connected to production through OAuth with a Client ID Metadata Document (CIMD) and listed all 41 tools. ChatGPT connected to production with Full access. Han also verified Claude Code on production on 16-12-2026.
-- Codex is awaiting a live production check. Codex CLI and the MCPs tab in the ChatGPT desktop app share https://chatgpt.com/oauth/codex/client.json. Papa. lists this client as Codex in MCP_APPS and AI_APP_NAMES. The live test on a11-dev and deployment to production are pending. Han will then check sign-in on production.
+- Codex and Grok Bot are awaiting live production checks. Both clients are in MCP_APPS and AI_APP_NAMES. The live test on a11-dev and deployment to production are pending. Han will then check both connections. The Grok Bot check also needs the usage limit to reset.
+- Codex CLI and the MCPs tab in the ChatGPT desktop app share https://chatgpt.com/oauth/codex/client.json. Papa. shows this client as Codex.
 - To start sign-in, run codex mcp add papa --url https://api.heypapa.pro/mcp in your terminal. To sign in again, run codex mcp login papa.
-- Grok Bot is not verified yet. See [Use with AI](${SITE}/mcp) for the status and setup instructions for each app.
+- Grok Bot, Grok web and Cursor share https://cursor.com/oauth/mcp-client.json. Papa. shows this client as Grok Bot / Cursor.
+- In Grok Bot, open Connect apps and choose Add a custom connector (Remote HTTPS). Name it Papa., paste the address into Server URL, leave Client ID empty and choose Add plugin, then Authenticate.
+- See [Use with AI](${SITE}/mcp) for the status and setup instructions for each app.
 - In ChatGPT, open Plugins, choose Add and Add custom MCP server. Name it Papa., paste the address under Connection, keep OAuth, tick the confirmation and choose Create as a plugin. Choose Continue to Papa., sign in and allow access.
 - In Devin, open MCP settings, click + and choose Add custom MCP. Name it Papa., switch Transport type to HTTP, paste the address into Server URL and leave Authentication on Automatic. Choose Add, then Connect.
 - Add https://api.heypapa.pro/mcp in an accepted remote HTTP MCP app. Sign in with OAuth. The workspace Owner or Admin approves Read only or Full access. Ask the app to run workspace_ping and check for ok: true.

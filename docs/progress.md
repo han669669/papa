@@ -24,7 +24,9 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 
 ## In work
 
-**Codex CLI, PR #239, in review, not live (16-12-2026).** Han confirmed that Codex CLI and the MCPs tab in the ChatGPT desktop app use the same client document at `https://chatgpt.com/oauth/codex/client.json`. The change adds it to `MCP_APPS` and `AI_APP_NAMES` as Codex. The OAuth test checks the return to `http://127.0.0.1:57253/callback`. The live test checks that sign-in starts with port 49152. The live run on `a11-dev`, production deployment and Han's production check are pending. All 28 local OAuth tests and 30 Playwright checks passed without image generation.
+**Codex and Grok Bot, PR #239, in review, not live (16-12-2026).** The change adds two clients to `MCP_APPS` and `AI_APP_NAMES`. Codex CLI and the MCPs tab in the ChatGPT desktop app share `https://chatgpt.com/oauth/codex/client.json` (Codex). Grok Bot, Grok web and Cursor share `https://cursor.com/oauth/mcp-client.json` (Grok Bot / Cursor).
+
+The 30 local OAuth tests cover the Codex return to port 57253 and both Grok callbacks. The 30 local Playwright checks cover `/mcp` and `/llms.txt`. These checks use no image generation. The live test on `a11-dev` will check that sign-in starts for Codex with port 49152 and for Grok Bot with its Cursor callback. That run, production deployment and Han's live checks are pending.
 
 **MCP setup, PR #238 (`9faf78f`), deployed to `a11-dev` on 16-12-2026.** The seven tabs on `/mcp` and the guide in `/llms.txt` include the ChatGPT plugin steps and Devin's HTTP setup with Automatic authentication. Local checks passed without image generation. These covered 714 tests, 20 infrastructure checks and 30 Playwright checks of the two routes. The live test on `a11-dev` is pending.
 
@@ -36,7 +38,7 @@ Local Playwright checks covered 75 layouts on five pages. At 320px “For in-hou
 
 ## Next, in this order
 
-1. **Han's personal checks (Backlog #1).** Test Codex after deployment. Test Grok Bot on the web and desktop. Complete the five-minute Mac Safari check. Then submit the short connector address to the Claude Connectors Directory and the ChatGPT app directory.
+1. **Han's personal checks (Backlog #1).** Test Codex and Grok Bot after deployment. Complete the five-minute Mac Safari check. Then submit the short connector address to the Claude Connectors Directory and the ChatGPT app directory.
 2. **Human review of Track #1 ads.** Compare the new drafts with the real products at phone size and full size. Judge the photography, layout and copy. Check label words, carton shape and any missed faults or false warnings. Revisit targeted repair only if real renders show label or carton faults that prompting and OCR cannot resolve. Row 1 of the promise ledger stays open.
 
 The spend cap and usage ledger remain in the backlog.
@@ -45,7 +47,7 @@ The spend cap and usage ledger remain in the backlog.
 
 - **Backlog #1.** Han owns the browser checks and submissions above. Use `claude.ai/directory/manage` for Claude. Until review, Claude shows a warning before tools run. OpenAI checks identity and `/.well-known/openai-apps-challenge`.
 - After the production deploy, test `codex mcp login papa` and the MCPs tab in the ChatGPT desktop app. Confirm the connection in Connected AI.
-- Confirm which app signs in for Grok Bot and check the launch name.
+- When the usage limit resets and the change is live on production, test Grok Bot. Confirm that Connected AI shows Grok Bot / Cursor.
 
 ## Known gaps
 
@@ -125,6 +127,7 @@ On 16-12-2026, production checks confirmed the release of PRs #230 to #235 at `0
 ## Decisions the owner made
 
 - **16-12-2026.** Keep the Codex tab on `/mcp`. Show it as unverified until the Codex CLI sign-in test passes.
+- **16-12-2026.** Add Grok Bot with Codex. Mark both as awaiting a live production check.
 - **16-12-2026.** Han approved one Nano Banana 3 render at 2K per draft and selective deterministic Pass 2 at no extra fal.ai cost. Copy the approved draft as the final. Keep `product_lock.py`, `label_transfer.py`, `box_print.py`, `print_patch.py`, `patch_merge.py` and `detail_merge.py` parked in `services/pixels/tools/`, outside the automatic pipeline.
 - **16-12-2026.** Han set the order #1 → #3 → #4 and pre-approved marketing work 1a to 1c. His personal clicks are backlog #1 as soon as all three tracks are done. The spend cap and usage ledger are deferred with no current priority.
 
@@ -215,7 +218,7 @@ Each link below starts with `org_id` on both sides after 0042. The parent column
 ### MCP and OAuth
 
 - Dev uses API Gateway. Papa. validates `MCP_APPS` and return addresses, uses a public Cognito client per app and adds RFC 9207 `iss` on return for ChatGPT and Devin. Both state values are single-use, sealed with stage KMS. Send `resource` for connector `aud`. Reject another audience. Missing managed-login style gives "Login pages unavailable".
-- Keep registration closed. The older `MCP_CLIENT_LINKS` fallback uses managed login and allowlisted HTTPS client documents for Claude, Claude Code and VS Code (stable and Insiders). Verify the real connection path before retiring it. The main list in code also covers ChatGPT, Codex and Devin. Cognito still uses its default styling. Scripted discovery alone proves no app claim.
+- Keep registration closed. The older `MCP_CLIENT_LINKS` fallback uses managed login and allowlisted HTTPS client documents for Claude, Claude Code and VS Code (stable and Insiders). Verify the real connection path before retiring it. The main list in code also covers ChatGPT, Codex, Grok Bot / Cursor and Devin. Cognito still uses its default styling. Scripted discovery alone proves no app claim.
 - `/oauth/authorize` opens `/connect`. Owner or Admin chooses Read only, Full access or Not now (`access_denied` with issuer). `agent-grants/approve` uses the sealed app identity. No pasted client link. Settings uses `aiAppName`.
 - Signed-in reviewers (7d, PR #205). Owners and Admins invite a Client reviewer and select brands in People after they join. A reviewer starts with none. Only an Owner can change a reviewer into a team member. Changing roles clears the selection.
 - Review shows the newest checked final per draft, plus checked, approved drafts without a final on a live shared brief. A view-only link lets reviewers see a draft. They can decide on it only if a live link allows decisions. Finals need only the assignment. Image links last 60 seconds in the browser and five minutes in MCP. MCP can read assigned brand names, eligible ads and their current images. Decisions go through the web app. An inactive plan or a payment dispute allows viewing only. Activity names the reviewer. The team email excludes reviewers and Members without access to the brand.
