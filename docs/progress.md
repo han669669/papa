@@ -148,6 +148,7 @@ The spend cap and usage ledger remain in the backlog.
 
 ## Decisions the owner made
 
+- **17-12-2026, agent handover.** Keep the six pixel tools listed on 16-12-2026 parked. Do not delete them. Wait for human review after Engine v2 to show whether targeted repair is necessary.
 - **17-12-2026.** Han approved the production deployment of `eee09d8` and the three security rules in PR #245.
 
 - **17-12-2026.** Han chose on-demand DynamoDB for the contact limit so a send can complete while Aurora is paused.
@@ -157,7 +158,7 @@ The spend cap and usage ledger remain in the backlog.
 - **16-12-2026.** Han approved the production publish of the static update in PR #241 (`e012e43`).
 - **16-12-2026.** Mark Codex and Meta Muse as verified after Han's production checks. Keep Grok Bot, Grok web and Cursor pending until each passes its own check.
 - **16-12-2026.** Use a fixed client ID for Meta Muse. Keep dynamic client registration closed.
-- **16-12-2026.** Han approved one Nano Banana 3 render at 2K per draft and selective deterministic Pass 2 at no extra fal.ai cost. Copy the approved draft as the final. Keep `product_lock.py`, `label_transfer.py`, `box_print.py`, `print_patch.py`, `patch_merge.py` and `detail_merge.py` parked in `services/pixels/tools/`. Do not delete or use them until human review after Engine v2 shows whether targeted repair is necessary.
+- **16-12-2026.** Han approved one Nano Banana 3 render at 2K per draft and selective deterministic Pass 2 at no extra fal.ai cost. Copy the approved draft as the final. Keep `product_lock.py`, `label_transfer.py`, `box_print.py`, `print_patch.py`, `patch_merge.py` and `detail_merge.py` parked in `services/pixels/tools/`, outside the automatic pipeline.
 - **16-12-2026.** Han set the order #1 → #3 → #4 and pre-approved marketing work 1a to 1c. His personal clicks are backlog #1 as soon as all three tracks are done. The spend cap and usage ledger are deferred with no current priority.
 
 - **14-12-2026.** Design 1 keeps Papa.'s atomic subscription update. Stripe's hosted `subscription_update_confirm` rejected a plan with extra brands in sandbox and its Back link allowed immediate downgrades. Live receipt emails are enabled.
