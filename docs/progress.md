@@ -18,13 +18,14 @@ Public sign-up and paid plans opened on 14-12-2026 (PR #221, `708b5f9`). `PAID_P
 
 The launch checks verified live Stripe with a real card and confirmed 8% Malaysia Service Tax. The restricted key, webhook with 16 Snapshot events, Customer Portal, email receipts, 3D Secure and trial-over descriptor are active. Monthly prices before tax are Solo US$49, Team US$129, Agency US$299 and Extra brand US$25. All four products carry the Papa. icon.
 
-**Active order (17-12-2026).** Finish the sign-in gateway. Han's personal checks (Backlog #1) come next. Then a person reviews the Track #1 ads.
+**Active order (17-12-2026).** Finish the sign-in layout and check the live gateway. Han's personal checks (Backlog #1) come next. Then a person reviews the Track #1 ads.
 
 **Operate.** Watch alarm mail daily. Check plan and payment alarms the same day. Run `aws cloudwatch describe-alarms --state-value ALARM --region ap-southeast-2`. Every production deploy needs fresh approval and a full image run first.
 
 ## In work
 
-- **PR #247, in review, not live.** Signed-out visitors choose Sign in or Create your workspace on `/sign-in`. Pricing opens `/sign-in?mode=signup` for Solo, Team and Agency. Cognito hosts both forms with the Papa. wordmark and colours for web and MCP clients. After the automatic `a11-dev` deploy, check the hosted style, sign-in callback and sign-up puzzle with the live tests and a visual check.
+- **PR #247 (`62f5540`), deployed to `a11-dev` on 17-12-2026.** Pricing opens `/sign-in?mode=signup` for Solo, Team and Agency. The gateway uses Papa. branding on Cognito for web and MCP clients. Confirm the live test result and hosted style before moving this to Done.
+- **PR #248, in review, not live.** Both gateway headings lead straight to Sign in and Create. The dark panel shows Claude, ChatGPT, Devin, Grok Bot and Meta Muse under “Connect your AI”. The sample note sits at the foot of the panel.
 
 ## Next, in this order
 
@@ -40,6 +41,7 @@ The spend cap and usage ledger remain in the backlog.
 
 ## Known gaps
 
+- **Sign-in footnote (PR #248).** At the requested 40% opacity, the 10px sample note measured 3.66:1 in Playwright. WCAG AA requires 4.5:1 for text this size. With increased contrast on, the note measured 11.96:1.
 - **SNS encryption (17-12-2026).** Both stage templates enforce TLS on the alarm topic but omit the KMS key. Check alarm delivery when enabling encryption.
 - **Restored cards (16-12-2026).** The review and download cards show separate B/SKIN and Allies of Skin samples. They do not demonstrate a pixel match. The download card omits the check required for a final. How it works and `/llms.txt` explain that only approved drafts that pass checks become finals.
 - **Skip to content (16-12-2026).** In the revert, the original fixed link keeps the header still. On keyboard focus it is about 12px high and covers the top of the Papa. logo. The label stayed readable and Enter reached the main content in all 45 local HTML layouts. The footer wordmark kept its spacing after removal of the line above it.

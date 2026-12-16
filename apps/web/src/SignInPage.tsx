@@ -7,12 +7,26 @@ import oatside from "../../marketing/public/samples/oatside-last-one-480.webp";
 import cheesecake from "../../marketing/public/samples/catfiddle-cat-slice-480.webp";
 import drora from "../../marketing/public/samples/drora-pomegranate-480.webp";
 import allies from "../../marketing/public/samples/allies-stopped-checking-480.webp";
+import claude from "../../marketing/public/logos/claude.svg";
+import openai from "../../marketing/public/logos/openai.svg";
+import devin from "../../marketing/public/logos/devin.svg";
+import grokBot from "../../marketing/public/logos/grok-bot.svg";
+import meta from "../../marketing/public/logos/meta.svg";
 
 const samples = [
   { src: oatside, alt: "Oatside oat milk in an empty fridge" },
   { src: cheesecake, alt: "A cat looking at a slice of Cat & Fiddle strawberry cheesecake" },
   { src: drora, alt: "Dr Ora supplement beside a pomegranate" },
   { src: allies, alt: "Allies of Skin serum beside a mirror" },
+];
+
+// Allow for the different amounts of empty space in each SVG viewBox.
+const agents = [
+  { name: "Claude", logo: claude, size: 28 },
+  { name: "ChatGPT", logo: openai, size: 28 },
+  { name: "Devin", logo: devin, size: 36 },
+  { name: "Grok Bot", logo: grokBot, size: 32 },
+  { name: "Meta Muse", logo: meta, size: 34 },
 ];
 
 export function SignInPage({ liveConfig, signup }: { liveConfig: LiveAuthConfig | null; signup: boolean }) {
@@ -51,9 +65,6 @@ export function SignInPage({ liveConfig, signup }: { liveConfig: LiveAuthConfig 
             <h1 id="signin-heading" className="text-[clamp(1.75rem,5vw,2.25rem)] leading-[1.15] font-bold tracking-[-0.05em]">
               {heading}
             </h1>
-            <p className="mt-3 text-sm leading-6 tracking-[-0.01em] text-balance text-[#575952]">
-              {signup ? "30 days free on Solo. Card required. Connect your AI or work in the app." : "4:5 static ads for food, drink, beauty and wellness brands."}
-            </p>
             <div className="mt-8 grid gap-3">
               {[signup, !signup].map((create, index) => (
                 <Button
@@ -63,7 +74,7 @@ export function SignInPage({ liveConfig, signup }: { liveConfig: LiveAuthConfig 
                   disabled={busy || !liveConfig}
                   onClick={() => void start(create)}
                 >
-                  {create ? "Create your workspace" : "Sign in"}
+                  {create ? "Create" : "Sign in"}
                 </Button>
               ))}
             </div>
@@ -86,20 +97,30 @@ export function SignInPage({ liveConfig, signup }: { liveConfig: LiveAuthConfig 
           </nav>
         </div>
       </section>
-      <aside aria-label="Sample ads and connected AI apps" className="flex flex-col items-center justify-center bg-[#0B0C0B] px-5 py-8 text-[#FBFAF7] sm:px-10">
-        <div className="grid w-full max-w-[660px] grid-cols-4 gap-2 sm:gap-3 lg:max-w-[clamp(330px,54vh,520px)] lg:grid-cols-2 lg:gap-4">
-          {samples.map(({ src, alt }) => (
-            <img key={src} src={src} alt={alt} width="480" height="600" className="h-auto w-full rounded-lg sm:rounded-xl lg:rounded-2xl" />
-          ))}
+      <aside aria-label="Sample ads and AI apps" className="flex flex-col items-center bg-[#0B0C0B] px-5 pt-8 pb-4 text-[#FBFAF7] sm:px-10 sm:pb-6">
+        <div className="my-auto flex w-full flex-col items-center">
+          <div className="grid w-full max-w-[660px] grid-cols-4 gap-2 sm:gap-3 lg:max-w-[clamp(330px,50vh,520px)] lg:grid-cols-2 lg:gap-4">
+            {samples.map(({ src, alt }) => (
+              <img key={src} src={src} alt={alt} width="480" height="600" className="h-auto w-full rounded-lg sm:rounded-xl lg:rounded-2xl" />
+            ))}
+          </div>
+          <h2 id="ai-heading" className="mt-6 text-[13px] font-semibold text-[#85CED1]">Connect your AI</h2>
+          <ul aria-labelledby="ai-heading" className="mt-3 flex w-full max-w-[480px] flex-wrap justify-center gap-2">
+            {agents.map(({ name, logo, size }) => (
+              <li key={name} className="flex w-[calc((100%-1rem)/3)] flex-col items-center gap-1.5 rounded-xl bg-[#191B19] py-2.5 min-[472px]:flex-1">
+                <span className="flex h-9 items-center">
+                  <img src={logo} alt="" width={size} height={size} className="invert" />
+                </span>
+                <span className="text-xs font-medium tracking-[-0.01em]">{name}</span>
+              </li>
+            ))}
+          </ul>
         </div>
-        <p className="mt-5 max-w-[420px] text-center text-xs leading-5 text-[#B2B3AD]">
-          Not our clients. Sample ads only, made by a11 Studio, the team behind Papa. Want yours removed?{" "}
-          <a className="inline-flex min-h-11 items-center underline underline-offset-2 hover:text-white focus-visible:outline-[#85CED1]" href="mailto:han@heypapa.pro">Email han@heypapa.pro.</a>
+        <p className="mt-auto max-w-[420px] pt-8 text-center text-[10px] leading-[1.35] text-[#FBFAF7]/40 contrast-more:text-[#FBFAF7]/80">
+          Not our clients. Sample ads only, made by a11 Studio, the team behind Papa. Want yours removed? Email{" "}
+          {/* Vertical padding on an inline link extends the tap target without changing line height. */}
+          <a className="whitespace-nowrap underline underline-offset-2 hover:text-[#FBFAF7]/80 focus-visible:outline-[#85CED1] max-sm:pt-[18px] max-sm:pb-4" href="mailto:han@heypapa.pro">han@heypapa.pro</a>.
         </p>
-        <p className="mt-7 text-[13px] font-semibold text-[#85CED1]">Connected AI apps</p>
-        <ul className="mt-2 flex flex-wrap justify-center gap-x-5 gap-y-2 text-sm font-semibold">
-          {["Claude", "ChatGPT", "Devin", "Codex", "Meta Muse"].map((app) => <li key={app}>{app}</li>)}
-        </ul>
       </aside>
     </main>
   );
