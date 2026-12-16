@@ -133,6 +133,7 @@ The spend cap and usage ledger remain in the backlog.
 
 ## Decisions the owner made
 
+- **16-12-2026.** Han approved the production publish of the static update in PR #241 (`e012e43`).
 - **16-12-2026.** Mark Codex and Meta Muse as verified after Han's production checks. Keep Grok Bot, Grok web and Cursor pending until each passes its own check.
 - **16-12-2026.** Use a fixed client ID for Meta Muse. Keep dynamic client registration closed.
 - **16-12-2026.** Han approved one Nano Banana 3 render at 2K per draft and selective deterministic Pass 2 at no extra fal.ai cost. Copy the approved draft as the final. Keep `product_lock.py`, `label_transfer.py`, `box_print.py`, `print_patch.py`, `patch_merge.py` and `detail_merge.py` parked in `services/pixels/tools/`, outside the automatic pipeline.
