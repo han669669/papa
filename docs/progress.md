@@ -12,33 +12,30 @@ Last update: 16-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 ## The road to production, and after
 
-**Today.** On 15-12-2026, with Han's approval, PRs #223 to #228 (`eff1784`) went live on production. `PapaProdStack` deployed in 37.33 seconds. The static deploy published `heypapa.pro` and `app.heypapa.pro` and issued CloudFront invalidations. See **Production verification** for the migration, API headers and hourly plan check.
+**Today.** On 16-12-2026, with Han's approval, PRs #230 to #235 (`014f1d2`) went live on production. The release updated `PapaProdStack` and applied `0047_orphan_scan.sql`. The static deploy published `heypapa.pro` and `app.heypapa.pro` and issued CloudFront invalidations. See **Production verification**.
 
 Public sign-up and paid plans opened on 14-12-2026 (PR #221, `708b5f9`). `PAID_PLANS_OPEN` and `signUpOpen` are true. Pricing sends users to `/sign-in`. The marketing site, workspace app, short MCP connector and custom Cognito sign-in use Papa.'s domain. Production has Cognito WAF, a seven-day media lifecycle and Aurora search at no extra cost. The production MCP check returned `workspace_ping` with `ok: true`.
 
 The launch checks verified live Stripe with a real card and confirmed 8% Malaysia Service Tax. The restricted key, webhook with 16 Snapshot events, Customer Portal, email receipts, 3D Secure and trial-over descriptor are active. Monthly prices before tax are Solo US$49, Team US$129, Agency US$299 and Extra brand US$25. All four products carry the Papa. icon.
 
-**Active order (16-12-2026).** Fix the hourly plan check after an Aurora wake. Follow up with the live checks for Tracks #1 and #4. See **In work** and **Next, in this order**.
+**Active order (16-12-2026).** Han's personal checks (Backlog #1) come first. The spend cap and usage ledger stay in the backlog.
 
 **Operate.** Watch alarm mail daily. Check plan and payment alarms the same day. Run `aws cloudwatch describe-alarms --state-value ALARM --region ap-southeast-2`. Every production deploy needs fresh approval and a full image run first.
 
 ## In work
 
-| Work | Current status | Still to prove or do |
-|---|---|---|
-| Track #1A, Engine v2 photographic craft | PR #230 (`5c49e74`) deployed to `a11-dev` on 16-12-2026. Image run pending. Five Nano Banana 3 camera and light setups, MCP art direction and copy, balanced type and logo contrast. See [Photographic craft](photographic-craft.md). | For the joint check, run `PAPA_E2E_IMAGES=yes npm run test:e2e:live` on `a11-dev`. Judge the ads at phone size and full size against the real products. Row 1 of the promise ledger stays open. |
-| Track #1B, Engine v2 checks and selective Pass 2 | PR #231 (`dba1d1e`) deployed to `a11-dev` on 16-12-2026. Joint image check pending. Measure one complete product outline and check the cap, carton and upper backdrop. Correct only measured light or paper faults before OCR and composition. | Use the same live run as #1A. Compare measurements, warnings, missed marks, false alarms and label reads with the real photos. |
-| Track #3, marketing | PR #232 (`d9c4e81`) and PR #234 (`0c99795`) deployed to `a11-dev` on 16-12-2026. At Han’s request, #234 reverted the 1b Cat & Fiddle cards and 1c Home strip. The 1a setup tabs and verified connector details stay live on dev. | Check the restored cards on Home and How it works, “Two kinds of ad”, the fixed skip link, footer, `/mcp` and `/llms.txt` on dev. Production deployment needs approval. |
-| Track #4, promise ledger and operations | PR #233 (`0516061`) deployed to `a11-dev` on 16-12-2026. Aligned Activity on `/mcp` and `/llms.txt` with row 13. Added a render failure step and an operator check for orphan workspaces. | Verify a render timeout. See Operations for the completed dev scan. |
-| Task #14, hourly plan check | PR #235 in review, not live. On 16-12-2026 the hourly schedule triggered `PlanCheckFailed` on dev and production. A 15.87s Aurora wake exceeded the 13.3s dispute budget. Both Stripe dispute lists stopped early. The subscription list also ran short on a separate run. | After deployment, check a scheduled run after Aurora pauses. Confirm `failed 0`, no list cuts and alarm recovery. |
+No engineering track is in progress. Han's checks are next.
 
 ## Next, in this order
 
-Run the joint #1A and #1B image check on `a11-dev`. The production S3 check passed on 16-12-2026 (promise ledger row 18). Han’s personal checks follow Tracks #1, #3 and #4.
+1. **Han's personal checks (Backlog #1).** Complete the five-minute Mac Safari check. Then test ChatGPT and Grok on the web and desktop. Finally, submit the short connector address to the Claude Connectors Directory and the ChatGPT app directory.
+2. **Human review of Track #1 ads.** Compare the new drafts with the real products at phone size and full size. Judge the photography, layout and copy. Check label words, carton shape and any missed faults or false warnings. Revisit targeted repair only if real renders show label or carton faults that prompting and OCR cannot resolve. Row 1 of the promise ledger stays open.
+
+The spend cap and usage ledger remain in the backlog.
 
 ## Needs the owner
 
-- **Backlog #1, immediately after Tracks #1, #3 and #4.** Han's personal clicks. Complete the 5-minute Mac Safari check, test ChatGPT and Grok on web and desktop and submit the short connector address to Claude Connectors Directory (`claude.ai/directory/manage`) and ChatGPT's app directory. OpenAI checks identity and `/.well-known/openai-apps-challenge`. Claude warns before tools run until review.
+- **Backlog #1.** Han owns the browser checks and submissions above. Use `claude.ai/directory/manage` for Claude. Until review, Claude shows a warning before tools run. OpenAI checks identity and `/.well-known/openai-apps-challenge`.
 - Claude web and desktop were proven on 11-12-2026. Devin connected on dev and production on 14-12-2026. Also check the launch name, Claude Code cloud and Codex. Record which work, need a change or cannot connect. Confirm Grok's client identity.
 
 ## Known gaps
@@ -57,13 +54,27 @@ Run the joint #1A and #1B image check on `a11-dev`. The production S3 check pass
 
 ## Production verification
 
-On 15-12-2026, production checks confirmed the release of PRs #223 to #228 at `eff1784`.
+On 16-12-2026, production checks confirmed the release of PRs #230 to #235 at `014f1d2`.
 
-- **Hourly plan check.** A cold API Lambda invocation with `{"planCheck":true}` returned status 200 in 1613.56 ms and logged `plan_check checked 0 changed 0 gone 0 failed 0 left 0`.
-- **Production database.** `node scripts/prod-db-init.mjs --apply` applied `0046_billing_cancel_at.sql` without a `42501` role error. Production is current through migration 0046 (46 schema steps including the base schema). The Data API verified `papa_app` with `rolsuper=false`, `rolbypassrls=false` and 0 role memberships.
-- **Production headers.** `heypapa.pro` (200), `app.heypapa.pro` (200), `api.heypapa.pro/health` (200) and `api.heypapa.pro/mcp` (405) all returned `Strict-Transport-Security: max-age=31536000`, `X-Frame-Options: SAMEORIGIN` and `X-Content-Type-Options: nosniff`. The pricing page had 0 matches for `In alpha,`.
+- **Hourly plan check.** A direct call to the new 60-second `PlanCheckFunction` with `{"planCheck":true}` returned status 200 in 1075.57 ms. It logged `plan_check checked 0 changed 0 gone 0 failed 0 left 0`.
+- **Alarms.** At verification, 20 of 21 production alarms were `OK`. The three-hour window for `PlanCheckFailedAlarm` still included failures before deployment. The alarm should clear as successful hourly runs replace those results. Confirm recovery after the next scheduled runs.
+- **Production database.** `node scripts/prod-db-init.mjs --apply` applied `0047_orphan_scan.sql`. Production is current through migration 0047 (47 steps including the base schema). The runtime Data API check confirmed that `papa_app` had `rolsuper=false`, `rolbypassrls=false` and 0 role memberships.
+- **Endpoints.** `heypapa.pro`, `heypapa.pro/mcp`, `heypapa.pro/llms.txt`, `app.heypapa.pro` and `api.heypapa.pro/health` returned 200. `api.heypapa.pro/mcp` returned 405. All six responses included `Strict-Transport-Security: max-age=31536000`, `X-Frame-Options: SAMEORIGIN` and `X-Content-Type-Options: nosniff`.
+- **Marketing.** All seven app tabs were live on `heypapa.pro/mcp`. Home showed “A workflow you can depend on. Every brand, every week.” The footer had no `border-t` divider above the Papa. wordmark.
+- **Media lifecycle.** The AWS CLI confirmed that versioning was enabled. The active lifecycle rule expires noncurrent versions after seven days (`NoncurrentVersionExpiration`) and removes expired delete markers. Promise ledger row 18 is **Yes**.
 
 ## Done and live on a11-dev
+
+**16-12-2026, with images.** At `0c99795`, 76/76 checks passed with `PAPA_E2E_IMAGES=yes`. The 11 image steps covered real Nano Banana 3 renders, Pass 2, OCR, QA, finals, export, MCP images and refinement. AgentMail delivered 15/15 emails with 0 database fallbacks.
+
+- **Track #1A, photographic craft.** PR #230 (`5c49e74`) added five Nano Banana 3 camera and lighting setups. It updated MCP guidance on art direction and copy, balanced headline lines and improved logo contrast. See [Photographic craft](photographic-craft.md).
+- **Track #1B, product checks and Pass 2.** PR #231 (`dba1d1e`) added checks for product shape, cap alignment, cartons and marks on the backdrop. Pass 2 corrects measured lighting and paper faults before OCR and composition.
+- **Track #3, marketing.** PR #232 (`d9c4e81`) added the setup tabs and connector details on `/mcp`. At Han's request, PR #234 (`0c99795`) kept the tabs, restored the original workflow cards and replaced the three-stage Home strip with “Two kinds of ad”.
+- **Track #4, promise ledger and operations.** PR #233 (`0516061`) aligned the Activity wording with row 13. It added a step to record failed renders and a check for orphan workspaces. See **Operations** for the dry run. A forced render timeout still needs a live check.
+
+**16-12-2026, without images.** At `014f1d2`, 65/65 checks passed. The run skipped the 11 image steps.
+
+- **Task #14, hourly plan check.** PR #235 (`014f1d2`) starts the Stripe lists while Aurora wakes. A direct call to the new 60-second `PlanCheckFunction` on `PapaDevStack` logged `failed 0` in 1.77 seconds.
 
 - **Pre-deploy checks, 15-12-2026.** Before PRs #223 to #228 went live on production, `eff1784` passed 65/65 checks without images, then 75/76 with `PAPA_E2E_IMAGES=yes`. The only failure was a `page.waitForURL` timeout when joining by invitation. That step passed in the preceding run on the same commit. All 11/11 image, QA, export, MCP and refine steps passed. AgentMail delivered 15/15 real emails with 0 database fallbacks.
 - **Hourly plan check, PR #228 (`eff1784`).** A cold API Lambda invocation with `{"planCheck":true}` logged `failed 0` in 2.8 seconds on `a11-dev`.
@@ -266,7 +277,7 @@ Each link below starts with `org_id` on both sides after 0042. The parent column
 - Write tenant `org_billing` and deduplicate atomically. Database or Stripe failure returns 500 for retry. `stripe_events` keeps only id, type and time behind `app.stripe_webhook`. Old rows lack clean-up. Log id, type and outcome only (`saved`, `kept_as_is`, `repeat`, `not_ours`, `unknown_workspace`, `no_subscription` or `wrong_mode`). Matched disputes add `dispute` and allow `no_plan`.
 - Hourly `{"planCheck":true}` checks plans due after a day, oldest `plan_checked_at` first. Skip writes in the last hour and terminal `canceled` or `incomplete_expired` rows checked since last write. Also scan subscriptions started in the past two days for missed first messages. Never replace an active subscription. Limit both passes together to 200 workspaces.
 - Correct under lock with another Stripe read and owed mail. Only repeat trials change Stripe. Log workspace and changed field names only. Add `only` with workspace id for an immediate check without alarms. Live tests prove correction, idempotence and hourly selection. Missed first events and forced hourly corrections lack controlled live proof.
-- The hourly check currently shares the 30-second API Lambda and has a 20-second budget. Pending deployment, PR #235 moves the schedule to a separate 60-second Lambda (`PlanCheckFunctionName`) with the same log group and alarms. Both dispute lists and the subscription list will start alongside both database reads. New checks and Stripe requests will stop after 45 seconds or when Lambda has 10 seconds left, whichever comes first. Lists get half that budget and direct dispute reads have until two thirds.
+- The hourly check uses a separate 60-second Lambda (`PlanCheckFunctionName`). It shares the API log group and plan alarms. Both dispute lists and the subscription list start alongside both database reads. New checks and Stripe requests stop after 45 seconds or when Lambda has 10 seconds left, whichever comes first. Lists get half the budget. Direct dispute reads have until two thirds of the budget.
 - Scan the last three days every hour and a different slice of the previous 180 days each UTC hour (24 slices per day, up to 1,000 Stripe records per list). Also read stored open IDs of any age via the read-only `app.plan_check` policy. Rotate workspaces and cases. Check up to 200 disputes under tenant locks, new disputes first within each workspace. A confirmed closure clears its recorded ID even after the customer changes or is deleted. Missing or uncertain answers keep the hold. A targeted `only` check skips this scan.
 - `PlanCheckChanged` means a billing correction, missing Stripe subscription or `plan_check_stale_dispute` (open at least three days or a stored hold that cannot be verified). Log only the workspace and outcome for disputes. `PlanCheckFailed` means three faulty hourly runs, including incomplete scans. `StripeMessageFailed` means at least three failed events in an hour. Full alarm coverage remains unproven.
 
