@@ -24,15 +24,17 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 
 ## In work
 
-**Marketing, in review, not live.** On 16-12-2026 Han asked to restore the Home hero line, the sample ad description and the four AI tiles from before PR #232. Visitors can drag the sample strip with the left mouse button. On phones the footer uses the original two equal columns. Links inside paragraphs on Home, Pricing and the footer use normal line spacing.
+**MCP setup, in review, not live.** The Devin instructions on `/mcp` and in `/llms.txt` use Add custom MCP, HTTP and Automatic authentication. The Claude Code tab now says Verified.
 
-The samples came from a11-adgen. Han still needs to judge the new Papa. ads. Home names Claude, ChatGPT, Grok Bot and Devin. The seven tabs on `/mcp` show which apps are verified. ChatGPT and Grok Bot await Han's checks. See promise ledger rows 1 and 11.
+**Marketing, PR #237 (`ff85307`).** The deploy to `a11-dev` passed on 16-12-2026. The live test is pending. Han asked to restore the Home hero line, the sample ad description and the four AI tiles from before PR #232. Visitors can drag the sample strip with the left mouse button. On phones the footer uses the original two equal columns. Links inside paragraphs on Home, Pricing and the footer use normal line spacing.
+
+The samples came from a11-adgen. Han still needs to judge the new Papa. ads. Home names Claude, ChatGPT, Grok Bot and Devin. The seven tabs on `/mcp` show which apps are verified. See promise ledger rows 1 and 11.
 
 Local Playwright checks covered 75 layouts on five pages. At 320px “For in-house teams” wraps inside the footer column. The full link stays visible and at least 44px high. At 390px it fits on one line. The desktop drag test passed in Chromium, WebKit and Firefox.
 
 ## Next, in this order
 
-1. **Han's personal checks (Backlog #1).** Complete the five-minute Mac Safari check. Then test ChatGPT and Grok on the web and desktop. Finally, submit the short connector address to the Claude Connectors Directory and the ChatGPT app directory.
+1. **Han's personal checks (Backlog #1).** Test ChatGPT and Grok Bot on the web and desktop. Test Codex too. Complete the five-minute Mac Safari check. Then submit the short connector address to the Claude Connectors Directory and the ChatGPT app directory.
 2. **Human review of Track #1 ads.** Compare the new drafts with the real products at phone size and full size. Judge the photography, layout and copy. Check label words, carton shape and any missed faults or false warnings. Revisit targeted repair only if real renders show label or carton faults that prompting and OCR cannot resolve. Row 1 of the promise ledger stays open.
 
 The spend cap and usage ledger remain in the backlog.
@@ -40,7 +42,7 @@ The spend cap and usage ledger remain in the backlog.
 ## Needs the owner
 
 - **Backlog #1.** Han owns the browser checks and submissions above. Use `claude.ai/directory/manage` for Claude. Until review, Claude shows a warning before tools run. OpenAI checks identity and `/.well-known/openai-apps-challenge`.
-- Claude web and desktop were proven on 11-12-2026. Devin connected on dev and production on 14-12-2026. Also check the launch name, Claude Code cloud and Codex. Record which work, need a change or cannot connect. Confirm Grok's client identity.
+- Han will test ChatGPT, Grok Bot and Codex next. Record which work, need a change or cannot connect. Confirm Grok Bot's client identity and check the launch name.
 
 ## Known gaps
 
@@ -65,6 +67,7 @@ On 16-12-2026, production checks confirmed the release of PRs #230 to #235 at `0
 - **Production database.** `node scripts/prod-db-init.mjs --apply` applied `0047_orphan_scan.sql`. Production is current through migration 0047 (47 steps including the base schema). The runtime Data API check confirmed that `papa_app` had `rolsuper=false`, `rolbypassrls=false` and 0 role memberships.
 - **Endpoints.** `heypapa.pro`, `heypapa.pro/mcp`, `heypapa.pro/llms.txt`, `app.heypapa.pro` and `api.heypapa.pro/health` returned 200. `api.heypapa.pro/mcp` returned 405. All six responses included `Strict-Transport-Security: max-age=31536000`, `X-Frame-Options: SAMEORIGIN` and `X-Content-Type-Options: nosniff`.
 - **Marketing.** All seven app tabs were live on `heypapa.pro/mcp`. Home showed “A workflow you can depend on. Every brand, every week.” The footer had no `border-t` divider above the Papa. wordmark.
+- **MCP.** Claude (web and desktop), Devin and Claude Code are verified. On 16-12-2026, Claude connected to production through OAuth with a Client ID Metadata Document (CIMD) and listed all 41 tools. Devin connected on dev and production on 14-12-2026. See promise ledger rows 11 and 12 for the Claude Code checks.
 - **Media lifecycle.** The AWS CLI confirmed that versioning was enabled. The active lifecycle rule expires noncurrent versions after seven days (`NoncurrentVersionExpiration`) and removes expired delete markers. Promise ledger row 18 is **Yes**.
 
 ## Done and live on a11-dev

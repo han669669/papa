@@ -12,11 +12,11 @@ const apps = [
   {
     name: "Devin",
     status: "Verified",
-    setup: "In Customize, open MCPs. Add an HTTP server, paste the address and choose OAuth. Save, then choose Connect.",
+    setup: "Open MCP settings, click + and choose Add custom MCP. Name it Papa., switch Transport type to HTTP, paste the address into Server URL and leave Authentication on Automatic. Choose Add, then Connect.",
   },
   {
     name: "Claude Code",
-    status: "Tested in a development workspace. Cloud access is unverified.",
+    status: "Verified",
     setup: "Run this in your terminal. Then open /mcp in Claude Code and authenticate papa.",
     command: `claude mcp add --transport http papa ${connector}`,
   },
