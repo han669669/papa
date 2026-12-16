@@ -7,6 +7,8 @@ import type { Construct } from "constructs";
 /** Holds the operator address for alarm emails. The stage stacks read it at deploy time. */
 export const ALARM_EMAIL_PARAMETER = "/papa/alarm-email";
 
+export const contactTableName = (stage: "dev" | "prod") => `papa-${stage}-contact-rate-limit`;
+
 const GITHUB_ISSUER = "token.actions.githubusercontent.com";
 
 const CDK_CLI_BOOTSTRAP_ROLES = [
@@ -224,6 +226,17 @@ export class PapaGithubDeployStack extends Stack {
             sid: stage === "dev" ? "AllowDevStackServices" : "AllowProdStackServices",
             actions: [...COMMON_CFN_EXEC_ACTIONS, ...extraActions].sort(),
             resources: ["*"],
+          }),
+          new iam.PolicyStatement({
+            sid: "ManageContactRateLimitTable",
+            actions: [
+              "dynamodb:CreateTable", "dynamodb:UpdateTable", "dynamodb:DeleteTable",
+              "dynamodb:DescribeTable", "dynamodb:DescribeTimeToLive", "dynamodb:UpdateTimeToLive",
+              "dynamodb:DescribeContinuousBackups", "dynamodb:DescribeContributorInsights",
+              "dynamodb:DescribeKinesisStreamingDestination", "dynamodb:GetResourcePolicy",
+              "dynamodb:ListTagsOfResource", "dynamodb:TagResource", "dynamodb:UntagResource",
+            ],
+            resources: [this.formatArn({ service: "dynamodb", resource: "table", resourceName: contactTableName(stage) })],
           }),
           new iam.PolicyStatement({
             sid: "AllowOwnStackRoles",

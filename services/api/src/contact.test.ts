@@ -1,10 +1,10 @@
+import { createHash } from "node:crypto";
+import { ConditionalCheckFailedException, DynamoDBClient, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
 import { SESv2Client, type SendEmailCommand } from "@aws-sdk/client-sesv2";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApiApp } from "./app.js";
-import { withStore } from "./db/test-store.js";
+import { createContactRateLimiter } from "./contact-rate-limit.js";
 import { createSesContactMailer } from "./providers/mail.js";
-import { createTestEnvelopeVault } from "./security/kms-vault.js";
-import { MemoryPapaStore } from "./store/repository.js";
 
 const inbox = "han@heypapa.pro";
 const region = "ap-southeast-2";
@@ -16,19 +16,21 @@ const message = {
   message: "  We have 30 brands.\nCan you help?  ",
 };
 
-function fixture(configured = true) {
+function fixture({ mail = true, table = true } = {}) {
   const send = vi.spyOn(SESv2Client.prototype, "send").mockImplementation(async () => ({}));
-  const store = new MemoryPapaStore(createTestEnvelopeVault());
+  const update = vi.spyOn(DynamoDBClient.prototype, "send").mockImplementation(async () => ({}));
+  // No Aurora store. The public endpoint needs only DynamoDB and SES.
   const app = createApiApp({
-    region, stage: "dev", store,
-    sendContactMail: configured ? createSesContactMailer({ region, fromAddress: inbox, configurationSet: "dev" }) : undefined,
+    region, stage: "dev",
+    contactRateLimiter: table ? createContactRateLimiter(region, "contact-test") : undefined,
+    sendContactMail: mail ? createSesContactMailer({ region, fromAddress: inbox, configurationSet: "dev" }) : undefined,
   });
   const post = (data: unknown, sourceIp = "192.0.2.1", forwarded = sourceIp) => app.request(path, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Forwarded-For": forwarded },
     body: typeof data === "string" ? data : JSON.stringify(data),
   }, { requestContext: { http: { sourceIp } } });
-  return { app, post, send, store };
+  return { app, post, send, update };
 }
 
 afterEach(() => { vi.restoreAllMocks(); });
@@ -66,19 +68,18 @@ describe("public contact", () => {
   });
 
   it("silently accepts a filled honeypot before validation or the IP limit", async () => {
-    const { post, send, store } = fixture();
-    const reserve = vi.spyOn(store, "allowContactAttempt");
+    const { post, send, update } = fixture();
     for (const data of [{ ...message, companyFax: "fax" }, { companyFax: " " }]) {
       const result = await post(data);
       expect(result.status).toBe(200);
       expect(await result.json()).toEqual({ ok: true });
     }
     expect(send).not.toHaveBeenCalled();
-    expect(reserve).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
   });
 
   it("rejects malformed JSON, unknown fields, line breaks and out-of-range values before sending", async () => {
-    const { post, send } = fixture();
+    const { post, send, update } = fixture();
     expect((await post("{")).status).toBe(400);
     for (const fields of [
       { name: "  " }, { name: "a".repeat(121) }, { name: "\rAlex" }, { name: "Alex\n" },
@@ -91,35 +92,65 @@ describe("public contact", () => {
       expect((await post({ ...message, ...fields })).status).toBe(400);
     }
     expect(send).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
   });
 
-  it("limits the gateway IP to five messages per rolling 15 minutes regardless of forwarded headers", async () => {
-    const { post, send } = fixture();
-    const now = Date.now();
-    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-    for (let i = 0; i < 5; i++) expect((await post(message)).status).toBe(200);
-    clock.mockReturnValue(now + 899_999);
-    const blocked = await post(message, "192.0.2.1", "192.0.2.2");
-    expect(blocked.status).toBe(429);
-    expect(await blocked.json()).toMatchObject({ message: expect.stringContaining("15 minutes") });
-    expect(send).toHaveBeenCalledTimes(5);
-    expect((await post(message, "192.0.2.2")).status).toBe(200);
-    clock.mockReturnValue(now + 900_001);
+  it("reserves one of five slots atomically by gateway IP and rotates the key before TTL deletion", async () => {
+    const { post, update } = fixture();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_799_999);
+    const hash = createHash("sha256").update("192.0.2.1").digest("hex");
+    expect((await post(message, "192.0.2.1", "192.0.2.2")).status).toBe(200);
+    expect(update).toHaveBeenCalledOnce();
+    const first = update.mock.calls[0]![0] as UpdateItemCommand;
+    expect(first).toBeInstanceOf(UpdateItemCommand);
+    expect(first.input).toEqual({
+      TableName: "contact-test",
+      Key: { pk: { S: `contact#${hash}#1` } },
+      UpdateExpression: "SET expiresAt = :ttl ADD #attempts :one",
+      ConditionExpression: "attribute_not_exists(#attempts) OR #attempts < :limit",
+      ExpressionAttributeNames: { "#attempts": "attempts" },
+      ExpressionAttributeValues: { ":one": { N: "1" }, ":limit": { N: "5" }, ":ttl": { N: "2700" } },
+    });
+    clock.mockReturnValue(1_800_000);
     expect((await post(message)).status).toBe(200);
+    const next = update.mock.calls[1]![0] as UpdateItemCommand;
+    expect(next.input.Key).toEqual({ pk: { S: `contact#${hash}#2` } });
+    expect(next.input.ExpressionAttributeValues?.[":ttl"]).toEqual({ N: "3600" });
   });
 
-  it("serialises concurrent reservations in PostgreSQL and keeps the recovery window separate", () =>
-    withStore(async (store) => {
-      const tries = await Promise.all(Array.from({ length: 6 }, () => store.allowContactAttempt("hash")));
-      expect(tries.filter(Boolean)).toHaveLength(5);
-      for (let i = 0; i < 5; i++) expect(await store.allowMfaRecoveryAttempt("hash")).toBe(true);
-      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
-      expect(await store.allowContactAttempt("hash")).toBe(true);
-      expect(await store.allowMfaRecoveryAttempt("hash")).toBe(false);
-    }), 20_000);
+  it("returns 429 without sending when DynamoDB rejects the conditional increment", async () => {
+    const { post, send, update } = fixture();
+    update.mockRejectedValueOnce(new ConditionalCheckFailedException({ $metadata: {}, message: "limit" }));
+    const result = await post(message);
+    expect(result.status).toBe(429);
+    expect(await result.json()).toEqual({
+      error: "rate_limited", message: "Please wait 15 minutes before you send another message.",
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when DynamoDB is unavailable and logs only the fault name", async () => {
+    const { post, send, update } = fixture();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    update.mockRejectedValueOnce(new Error("private details"));
+    const response = await post(message);
+    expect(response.status).toBe(503);
+    expect(await response.text()).not.toContain("private details");
+    expect(log.mock.calls).toEqual([["contact_unavailable", "Error"]]);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("requires a table and gateway address even with a forwarded IP", async () => {
+    const missing = fixture({ table: false });
+    expect((await missing.post(message)).status).toBe(503);
+    const { post, update, send } = fixture();
+    expect((await post(message, "", "192.0.2.1")).status).toBe(503);
+    expect(update).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
 
   it("returns a safe error when mail is unavailable or SES refuses the message", async () => {
-    const missing = fixture(false);
+    const missing = fixture({ mail: false });
     expect((await missing.post(message)).status).toBe(503);
     expect(missing.send).not.toHaveBeenCalled();
     const { post, send } = fixture();

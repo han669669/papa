@@ -77,7 +77,7 @@ import { handleStripeWebhook, type StripeWebhookConfig } from "./billing/stripe.
 import { handleMcpMessage, mcpTarget } from "./mcp/server.js";
 import { reviewMailFailure, type ReviewNotice } from "./review-mail.js";
 import type { InviteMailer, MfaMailer } from "./providers/mail.js";
-import { contactHandler, type ContactMailer } from "./contact.js";
+import { contactHandler, type ContactMailer, type ContactRateLimiter } from "./contact.js";
 import { createParallelClient, type ParallelClient } from "./providers/parallel.js";
 import { AccountDeletedError, DELETED_LIST_MAX, KEY_SETUP_TOKEN_RE, eligibleForOwnership, SlugConflictError, imageVersion, selectedBrands, campaignForMember, type MembershipRecord, withMcpActor, type DeletableKind } from "./store/repository.js";
 import { deletionCodeHash, finishAccountRemoval, type AccountRemoval } from "./auth/account.js";
@@ -144,6 +144,7 @@ export interface ApiConfig extends HttpConfig {
   /** Sends the invite by email. Without it, the person who invites copies the link. */
   sendInviteMail?: InviteMailer;
   sendContactMail?: ContactMailer;
+  contactRateLimiter?: ContactRateLimiter;
   enqueueReviewMail?: (notice: ReviewNotice) => Promise<void>;
   /**
    * Sends the inbox code and the "This was not me" link. With it, `mfaDirectory` and `webAppUrl`, the first
@@ -254,7 +255,7 @@ function buildApi(config: ApiConfig) {
 
   // API Gateway adds the CORS headers. The preflight itself must still answer 2xx, or browsers block every call.
   app.options("*", (c) => c.body(null, 204));
-  app.post("/public/contact", contactHandler(store, config.sendContactMail));
+  app.post("/public/contact", contactHandler(config.contactRateLimiter, config.sendContactMail));
 
   app.get("/health", (c) =>
     c.json({

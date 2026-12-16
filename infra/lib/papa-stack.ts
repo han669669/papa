@@ -9,6 +9,7 @@ import * as cloudwatch from "aws-cdk-lib/aws-cloudwatch";
 import * as cloudwatchActions from "aws-cdk-lib/aws-cloudwatch-actions";
 import * as origins from "aws-cdk-lib/aws-cloudfront-origins";
 import * as cognito from "aws-cdk-lib/aws-cognito";
+import * as dynamodb from "aws-cdk-lib/aws-dynamodb";
 import * as ec2 from "aws-cdk-lib/aws-ec2";
 import * as ecrAssets from "aws-cdk-lib/aws-ecr-assets";
 import * as events from "aws-cdk-lib/aws-events";
@@ -36,7 +37,7 @@ import * as cr from "aws-cdk-lib/custom-resources";
 import * as triggers from "aws-cdk-lib/triggers";
 import * as wafv2 from "aws-cdk-lib/aws-wafv2";
 import type { Construct } from "constructs";
-import { ALARM_EMAIL_PARAMETER } from "./github-deploy-stack.js";
+import { ALARM_EMAIL_PARAMETER, contactTableName } from "./github-deploy-stack.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../..");
@@ -662,11 +663,21 @@ function handler(event) {
       DB_NAME: "papa",
       BYOK_KMS_KEY_ARN: dataKey.keyArn,
     };
+    // These short-lived counters must work while Aurora is paused.
+    const contactRateLimit = new dynamodb.Table(this, "ContactRateLimit", {
+      tableName: contactTableName(props.stage),
+      partitionKey: { name: "pk", type: dynamodb.AttributeType.STRING },
+      billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+      encryption: dynamodb.TableEncryption.AWS_MANAGED,
+      timeToLiveAttribute: "expiresAt",
+      removalPolicy: RemovalPolicy.DESTROY,
+    });
     const apiFunction = new lambdaNode.NodejsFunction(this, "ApiFunction", {
       ...apiHandler,
       timeout: Duration.seconds(30),
       environment: {
         ...storeEnvironment,
+        CONTACT_RATE_LIMIT_TABLE: contactRateLimit.tableName,
         COGNITO_ISSUER: cognitoIssuer,
         COGNITO_USER_POOL_ID: userPool.userPoolId,
         COGNITO_WEB_CLIENT_ID: webClient.userPoolClientId,
@@ -674,6 +685,11 @@ function handler(event) {
         MEDIA_BUCKET: mediaBucket.bucketName,
       },
     });
+
+    apiFunction.addToRolePolicy(new iam.PolicyStatement({
+      actions: ["dynamodb:UpdateItem"],
+      resources: [contactRateLimit.tableArn],
+    }));
 
     const mfaRecoveryFunction = new lambdaNode.NodejsFunction(this, "MfaRecoveryFunction", {
       entry: path.join(REPO_ROOT, "services/api/src/mfa-recovery.ts"),
@@ -856,9 +872,17 @@ function handler(event) {
       methods: [apigwv2.HttpMethod.POST],
       integration: new integrations.HttpLambdaIntegration("StripeWebhookIntegration", apiFunction),
     })[0]!;
+    const contactRoute = httpApi.addRoutes({
+      path: "/public/contact",
+      methods: [apigwv2.HttpMethod.POST],
+      integration: new integrations.HttpLambdaIntegration("ContactIntegration", apiFunction),
+    })[0]!;
     const defaultStage = httpApi.defaultStage!.node.defaultChild as apigwv2.CfnStage;
-    defaultStage.routeSettings = { "POST /v1/stripe/webhook": { ThrottlingRateLimit: 20, ThrottlingBurstLimit: 40 } };
-    defaultStage.node.addDependency(stripeWebhookRoute);
+    defaultStage.routeSettings = {
+      "POST /v1/stripe/webhook": { ThrottlingRateLimit: 20, ThrottlingBurstLimit: 40 },
+      "POST /public/contact": { ThrottlingRateLimit: 5, ThrottlingBurstLimit: 10 },
+    };
+    defaultStage.node.addDependency(stripeWebhookRoute, contactRoute);
 
     // Custom API domain (for example `api.heypapa.pro`) gives the web app and MCP connector a short stable address.
     const apiCustomDomain =

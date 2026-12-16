@@ -6,6 +6,7 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { handle } from "hono/aws-lambda";
 import { createReviewQueue, reviewMailEvent, reviewMailFailure, sendReviewMail } from "./review-mail.js";
 import { createApiApp } from "./app.js";
+import { createContactRateLimiter } from "./contact-rate-limit.js";
 import { isRemovalEvent, orphanRemovalId, removeDueOrg, removeExpiredDeletedItems, removeExpiredOrgs, type OrgRemovalDeps } from "./org-removal.js";
 import { createCognitoMfaChecker, createCognitoDirectory } from "./auth/mfa.js";
 import { createAccountRemover, retryAccountRemovals } from "./auth/account.js";
@@ -40,6 +41,7 @@ const mediaBucketName = process.env.MEDIA_BUCKET;
 const pixelFunctionName = process.env.PIXEL_FUNCTION_NAME;
 const mailFromAddress = process.env.MAIL_FROM_ADDRESS;
 const mailConfigurationSet = process.env.MAIL_CONFIGURATION_SET;
+const contactTable = process.env.CONTACT_RATE_LIMIT_TABLE;
 const webAppUrl = process.env.WEB_APP_URL;
 const mcpAppClientsParameter = process.env.MCP_APP_CLIENTS_PARAMETER;
 const cognitoDomainUrl = process.env.COGNITO_DOMAIN_URL;
@@ -128,6 +130,7 @@ const config: Parameters<typeof createApiApp>[0] = {
         }
       : undefined,
   sendPlanMails: planMails ? () => planMails(2_000) : undefined,
+  contactRateLimiter: contactTable ? createContactRateLimiter(region, contactTable) : undefined,
   sendContactMail:
     mailFromAddress && mailConfigurationSet
       ? createSesContactMailer({ region, fromAddress: mailFromAddress, configurationSet: mailConfigurationSet })

@@ -1038,8 +1038,6 @@ function filterHits(docs: SearchHit[], input: SearchQueryInput): SearchHit[] {
 
 /** Tries of the "lost your phone" form for one address in one hour. */
 export const MFA_RECOVERY_TRIES = 5;
-const CONTACT_LIMIT = 5;
-const CONTACT_WINDOW_MS = 15 * 60 * 1000;
 const MFA_RECOVERY_WINDOW_MS = 60 * 60 * 1000;
 /** An inbox code lasts this long, allows this many tries, and this many are sent to one person in an hour. */
 const MFA_INBOX_CODE_TTL_MS = 10 * 60 * 1000;
@@ -1272,8 +1270,6 @@ export interface PapaStore {
   finishMfaRecovery(userSub: string): Promise<void>;
   /** Records one try for this address. False when the address has had its tries for the hour. */
   allowMfaRecoveryAttempt(emailHash: string): Promise<boolean>;
-  /** Reserve one contact message in the rolling 15-minute window for this source. */
-  allowContactAttempt(ipHash: string): Promise<boolean>;
   /** Keeps this code as the person's one open inbox code. False when the person has had their codes for the hour. */
   issueMfaInboxCode(userSub: string, codeHash: string): Promise<boolean>;
   /** True once for the open code. A wrong code counts as a try; after the last try the code is dead. */
@@ -1787,7 +1783,7 @@ export class MemoryPapaStore implements PapaStore {
   constructor(private readonly vault: KmsEnvelopeVault) {}
 
   private recoveryCodes = new Map<string, Map<string, boolean>>();
-  private attempts = new Map<string, number[]>();
+  private recoveryAttempts = new Map<string, number[]>();
   private inboxCodes = new Map<string, { codeHash: string; expiresAt: number; tries: number; sends: number; windowStart: number; used: boolean }>();
   private undoLinks = new Map<string, Map<string, number>>();
 
@@ -1904,19 +1900,11 @@ export class MemoryPapaStore implements PapaStore {
     if (codes?.has(codeHash)) codes.set(codeHash, false);
   }
 
-  allowMfaRecoveryAttempt(emailHash: string) {
-    return this.allowAttempt(emailHash, MFA_RECOVERY_WINDOW_MS, MFA_RECOVERY_TRIES);
-  }
-
-  allowContactAttempt(ipHash: string) {
-    return this.allowAttempt(`contact:${ipHash}`, CONTACT_WINDOW_MS, CONTACT_LIMIT);
-  }
-
-  private async allowAttempt(key: string, windowMs: number, limit: number): Promise<boolean> {
+  async allowMfaRecoveryAttempt(emailHash: string): Promise<boolean> {
     const now = Date.now();
-    const recent = (this.attempts.get(key) ?? []).filter((at) => at > now - windowMs);
-    if (recent.length >= limit) return false;
-    this.attempts.set(key, [...recent, now]);
+    const recent = (this.recoveryAttempts.get(emailHash) ?? []).filter((at) => at > now - MFA_RECOVERY_WINDOW_MS);
+    if (recent.length >= MFA_RECOVERY_TRIES) return false;
+    this.recoveryAttempts.set(emailHash, [...recent, now]);
     return true;
   }
 
@@ -4288,30 +4276,22 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
-  allowMfaRecoveryAttempt(emailHash: string) {
-    return this.allowAttempt(emailHash, MFA_RECOVERY_WINDOW_MS, MFA_RECOVERY_TRIES);
-  }
-
-  allowContactAttempt(ipHash: string) {
-    return this.allowAttempt(`contact:${ipHash}`, CONTACT_WINDOW_MS, CONTACT_LIMIT);
-  }
-
-  // The existing attempt table holds opaque keys and times. Contact keys cannot match a recovery hash.
-  private async allowAttempt(key: string, windowMs: number, limit: number): Promise<boolean> {
+  async allowMfaRecoveryAttempt(emailHash: string): Promise<boolean> {
     return this.db.transaction(async (tx) => {
-      await tx.execute(sql`SELECT set_config('app.recovery_email_hash', ${key}, true)`);
+      await tx.execute(sql`SELECT set_config('app.recovery_email_hash', ${emailHash}, true)`);
       // Tries for one address run one after the other, so two at the same moment cannot both be the last one.
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`mfa-recovery:${key}`}, 0))`);
-      // Keep the full recovery window when a contact request cleans up old attempts.
-      const now = Date.now();
-      await tx.delete(mfaRecoveryAttempts).where(lt(mfaRecoveryAttempts.attemptedAt, new Date(now - MFA_RECOVERY_WINDOW_MS)));
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`mfa-recovery:${emailHash}`}, 0))`);
+      const since = new Date(Date.now() - MFA_RECOVERY_WINDOW_MS);
+      // Old tries of every address go here (the row rule lets any request delete a try older than the window),
+      // so an address that is tried once does not leave a row for ever.
+      await tx.delete(mfaRecoveryAttempts).where(lt(mfaRecoveryAttempts.attemptedAt, since));
       const recent = await tx
         .select({ at: mfaRecoveryAttempts.attemptedAt })
         .from(mfaRecoveryAttempts)
-        .where(and(eq(mfaRecoveryAttempts.emailHash, key), gte(mfaRecoveryAttempts.attemptedAt, new Date(now - windowMs))))
-        .limit(limit);
-      if (recent.length >= limit) return false;
-      await tx.insert(mfaRecoveryAttempts).values({ emailHash: key });
+        .where(and(eq(mfaRecoveryAttempts.emailHash, emailHash), gte(mfaRecoveryAttempts.attemptedAt, since)))
+        .limit(MFA_RECOVERY_TRIES);
+      if (recent.length >= MFA_RECOVERY_TRIES) return false;
+      await tx.insert(mfaRecoveryAttempts).values({ emailHash });
       return true;
     });
   }
