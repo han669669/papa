@@ -3,6 +3,18 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 for (const stage of ["Dev", "Prod"]) {
+  test(`${stage} hourly plan check has time for Aurora to wake and for Stripe rechecks`, () => {
+    const template = new URL(`../cdk.out/Papa${stage}Stack.template.json`, import.meta.url);
+    const { Resources } = JSON.parse(readFileSync(template, "utf8"));
+    const target = Object.values(Resources)
+      .filter((resource) => resource.Type === "AWS::Events::Rule")
+      .flatMap((rule) => rule.Properties.Targets ?? [])
+      .find((entry) => entry.Input === '{"planCheck":true}');
+    assert.ok(target, "missing plan check schedule");
+    const [functionId] = target.Arn["Fn::GetAtt"];
+    assert.equal(Resources[functionId].Properties.Timeout, 60);
+  });
+
   test(`${stage} stale disputes reach the existing hourly plan alarm and SNS topic`, () => {
     const template = new URL(`../cdk.out/Papa${stage}Stack.template.json`, import.meta.url);
     const { Resources } = JSON.parse(readFileSync(template, "utf8"));

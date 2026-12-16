@@ -643,7 +643,8 @@ function handler(event) {
       runtime: lambda.Runtime.NODEJS_26_X,
       architecture: lambda.Architecture.ARM_64,
       memorySize: 512,
-      timeout: Duration.seconds(30),
+      // The hourly plan check needs time for a 0-ACU Aurora wake and locked Stripe rechecks.
+      timeout: Duration.seconds(60),
       logGroup: apiLogGroup,
       environment: {
         PAPA_STAGE: props.stage,

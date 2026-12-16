@@ -219,6 +219,59 @@ describe("hourly reconciliation in Postgres", () => {
     }
   });
 
+  it.each([16_000, 20_000])("finishes all Stripe lists during a %i ms Aurora wake and reconciles afterwards", async (wakeMs) => {
+    const t = await setup();
+    const sub = subscription(t.org.id);
+    await t.told(sub);
+    await t.store.setOrgDispute(t.org.id, null, async () => ({ id: "du_open", open: true }));
+    const missed = await t.store.createOrg("owner-2", "two@example.test", { name: "Pop", slug: "pop" });
+    const newSub = subscription(missed.id, { id: "sub_2", customer: "cus_2" });
+    // setup() replaces only Date. Use one clock for both the store delay and Stripe deadlines.
+    vi.useRealTimers();
+    vi.useFakeTimers({ now: T0 + PLAN_CHECK_REST_MS + 1000, toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const awake = new Promise<void>((resolve) => setTimeout(resolve, wakeMs));
+    const plans = vi.spyOn(t.store, "listPlansToCheck").mockImplementation(async () => {
+      await awake;
+      return [{ orgId: t.org.id, subscriptionId: sub.id }];
+    });
+    const stored = vi.spyOn(t.store, "listOpenDisputes").mockImplementation(async () => {
+      await awake;
+      return [{ orgId: t.org.id, ids: ["du_open"] }];
+    });
+    const key = async () => "test";
+    const disputes = vi.fn(createStripeDisputeLister(key));
+    const subscriptions = vi.fn(createStripeSubscriptionLister(key));
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) =>
+      Response.json({ has_more: false, data: String(url).includes("/subscriptions?") ? [newSub] : [] }));
+    try {
+      const run = checkPlans({
+        store: t.store, live: false, note: (line) => t.notes.push(line),
+        stripe: {
+          listDisputesSince: disputes,
+          listSubscriptionsSince: subscriptions,
+          fetchDispute: async (id) => ({ id, livemode: false, status: "won" }),
+          fetchSubscription: async (id) => id === sub.id ? sub : newSub,
+          endTrial: async () => {},
+        },
+      });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(plans).toHaveBeenCalledOnce();
+      expect(stored).toHaveBeenCalledOnce();
+      expect(disputes.mock.settledResults).toMatchObject([
+        { type: "fulfilled", value: { cut: false } },
+        { type: "fulfilled", value: { cut: false } },
+      ]);
+      expect(subscriptions.mock.settledResults).toMatchObject([{ type: "fulfilled", value: { cut: false } }]);
+      await vi.advanceTimersByTimeAsync(wakeMs - 1000);
+      expect(await run).toEqual({ checked: 1, corrected: 2, failed: 0, missing: 0, left: 0 });
+      expect((await t.store.getOrgBilling(t.org.id))?.openDisputes).toEqual([]);
+      expect((await t.store.getOrgBilling(missed.id))?.stripeSubscriptionId).toBe(newSub.id);
+    } finally {
+      fetch.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("covers all 180 days in UTC partitions even if the recent list hits its page cap", async () => {
     const t = await setup();
     const day = 86_400_000;
@@ -536,6 +589,26 @@ describe("the check of each plan against Stripe", () => {
     expect(await t.check("00000000-0000-4000-8000-000000000000")).toMatchObject({ checked: 0, corrected: 0 });
   });
 
+  it("still checks due plans when the stored disputes and the subscription list both fail", async () => {
+    const t = await setup();
+    const sub = subscription(t.org.id);
+    await t.told(sub);
+    t.later(PLAN_CHECK_REST_MS + 1000);
+    vi.spyOn(t.store, "listOpenDisputes").mockRejectedValue(new Error("store unavailable"));
+    const count = await checkPlans({
+      store: t.store, live: false, note: (line) => t.notes.push(line),
+      stripe: {
+        fetchSubscription: async () => sub,
+        endTrial: async () => {},
+        listDisputesSince: async () => ({ disputes: [], cut: false }),
+        fetchDispute: async () => null,
+        listSubscriptionsSince: async () => { throw new Error("Stripe unavailable"); },
+      },
+    });
+    expect(count).toMatchObject({ checked: 1, failed: 2, left: 0 });
+    expect(t.notes).toContain("plan_check_dispute_store_failed");
+  });
+
   it("stops by the clock and leaves the rest", async () => {
     const t = await setup();
     const other = await t.store.createOrg("owner-2", "two@example.test", { name: "Pop", slug: "pop" });
@@ -555,7 +628,7 @@ describe("the check of each plan against Stripe", () => {
         endTrial: async () => {},
         listDisputesSince: async () => ({ disputes: [], cut: false }),
         fetchDispute: async () => null,
-        listSubscriptionsSince: async () => { throw new Error("not reached"); },
+        listSubscriptionsSince: async () => ({ subscriptions: [], cut: false }),
       },
     });
     expect(count).toMatchObject({ checked: 1, left: 1 });

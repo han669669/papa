@@ -10,8 +10,8 @@ export const PLAN_CHECK_EVERY_MS = DAY_MS;
 export const PLAN_CHECK_REST_MS = 3_600_000;
 /** Subscriptions that started at Stripe in this time are looked at, for a workspace whose first message never came. */
 export const PLAN_CHECK_NEW_MS = 2 * DAY_MS;
-/** Stop starting work after 20 seconds. In-flight Stripe calls share a separate deadline. */
-export const PLAN_CHECK_BUDGET_MS = 20_000;
+/** Allow a 20s Aurora wake plus reconciliation. The API Lambda has a 60s timeout. */
+export const PLAN_CHECK_BUDGET_MS = 45_000;
 /** Maximum workspaces across the due and recently created subscription passes together. */
 export const PLAN_CHECK_PAGE = 200;
 /** Independent cap on direct dispute reads, including multiple cases for the same workspace. */
@@ -76,33 +76,30 @@ function rotate<T>(items: T[], hour: number): T[] {
 }
 
 /** The list finds missed openings. Stored IDs also cover old cases and deleted or replaced customers. */
-async function checkDisputes(deps: PlanCheckDeps, start: number, until: number) {
+async function checkDisputes(deps: PlanCheckDeps, start: number, listDeadline: number, until: number) {
   const now = deps.now ?? Date.now;
   const note = deps.note ?? console.log;
   const result = { corrected: 0, failed: 0 };
   const candidates = new Map<string, Map<string, boolean>>();
-  try {
-    const rows = await deps.store.listOpenDisputes(DISPUTE_CHECK_LIMIT + 1);
-    for (const { orgId, ids } of rows) {
-      candidates.set(orgId, new Map(ids.map((id) => [id, true])));
-    }
-  } catch {
-    result.failed++;
-    note("plan_check_dispute_store_failed");
-  }
   // Always check recent openings. Scan a different 1/24 of the prior 180 days each UTC hour,
   // so a cut in one range cannot stop the next hour from reaching older cases.
   const hour = Math.floor(start / 3_600_000);
   const midnight = Math.floor(start / DAY_MS) * DAY_MS;
   const slice = 180 * DAY_MS / 24;
   const before = midnight - (hour % 24) * slice;
-  // Allow for a cold store read. Keep the last quarter of the remaining time for direct dispute reads.
-  const listStart = now();
-  const listDeadline = until - Math.ceil(Math.max(0, until - listStart) / 4);
-  const lists = await Promise.allSettled([
+  const [stored, ...lists] = await Promise.allSettled([
+    deps.store.listOpenDisputes(DISPUTE_CHECK_LIMIT + 1),
     deps.stripe.listDisputesSince(start - DISPUTE_STALE_MS, listDeadline),
     deps.stripe.listDisputesSince(before - slice, listDeadline, before),
   ]);
+  if (stored.status === "fulfilled") {
+    for (const { orgId, ids } of stored.value) {
+      candidates.set(orgId, new Map(ids.map((id) => [id, true])));
+    }
+  } else {
+    result.failed++;
+    note("plan_check_dispute_store_failed");
+  }
   for (const list of lists) {
     if (list.status === "rejected") {
       result.failed++;
@@ -186,20 +183,34 @@ export async function checkPlans(deps: PlanCheckDeps): Promise<{ checked: number
   const until = start + budget;
   const count = { checked: 0, corrected: 0, missing: 0, failed: 0, left: 0 };
   let due: Awaited<ReturnType<PapaStore["listPlansToCheck"]>>;
+  let subscriptions: StripeSubscription[] = [];
   if (deps.only) {
     const plan = await deps.store.getOrgBilling(deps.only);
     due = plan ? [{ orgId: plan.orgId, subscriptionId: plan.stripeSubscriptionId }] : [];
   } else {
-    // Overlap the independent due-plan query with dispute checks. Finish both even if one fails.
-    const [plans, disputes] = await Promise.allSettled([
+    // List from Stripe while Aurora wakes. Reserve the second half for direct reads and locked updates.
+    const listDeadline = start + Math.floor(budget / 2);
+    const disputeDeadline = start + Math.floor(2 * budget / 3);
+    const [plans, disputes, recent] = await Promise.allSettled([
       deps.store.listPlansToCheck(new Date(start - PLAN_CHECK_EVERY_MS), new Date(start - PLAN_CHECK_REST_MS), PLAN_CHECK_PAGE),
-      checkDisputes(deps, start, start + Math.floor(2 * budget / 3)),
+      checkDisputes(deps, start, listDeadline, disputeDeadline),
+      deps.stripe.listSubscriptionsSince(start - PLAN_CHECK_NEW_MS, listDeadline),
     ]);
     if (plans.status === "rejected") throw plans.reason;
     if (disputes.status === "rejected") throw disputes.reason;
     due = plans.value;
     count.corrected = disputes.value.corrected;
     count.failed = disputes.value.failed;
+    if (recent.status === "rejected") {
+      count.failed++;
+      console.error(`plan_check_list_failed ${recent.reason instanceof Error ? recent.reason.name : "unknown"}`);
+    } else {
+      subscriptions = recent.value.subscriptions;
+      if (recent.value.cut) {
+        count.failed++;
+        console.error("plan_check_list_cut");
+      }
+    }
   }
   // The word for a correction of the hourly run sets off the alarm. A check of one workspace by hand does not.
   const word = deps.only ? "plan_check_only" : "plan_check_corrected";
@@ -250,15 +261,9 @@ export async function checkPlans(deps: PlanCheckDeps): Promise<{ checked: number
     }
   }
   count.left = due.length - done;
-  if (deps.only || now() >= until) return count;
 
   // A workspace whose first message never came has no row to check: Stripe names it.
   try {
-    const { subscriptions, cut } = await deps.stripe.listSubscriptionsSince(now() - PLAN_CHECK_NEW_MS, until);
-    if (cut) {
-      count.failed += 1;
-      console.error("plan_check_list_cut");
-    }
     for (const subscription of subscriptions) {
       if (now() >= until || done >= PLAN_CHECK_PAGE) break;
       const ours = subscription.livemode === deps.live && !ENDED.has(subscription.status) ? billingFromSubscription(subscription) : null;

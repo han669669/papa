@@ -301,7 +301,7 @@ export const handler: typeof http = async (event, context) => {
     // Share one Stripe deadline across the initial read, locked recheck and any repeat-trial calls.
     // Keep the last three seconds for the database transaction and run log.
     const key = stripeSecret(stripeSecretKeyName);
-    const remaining = context?.getRemainingTimeInMillis() ?? 30_000;
+    const remaining = context?.getRemainingTimeInMillis() ?? 60_000;
     const stripeUntil = Date.now() + remaining - 3000;
     // A run with a fault logs one word, which reaches an alarm when three runs in a row have one.
     const count = await checkPlans({
