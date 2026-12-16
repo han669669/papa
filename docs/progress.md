@@ -24,7 +24,11 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 
 ## In work
 
-No engineering track is in progress. Han's checks are next.
+**Marketing, in review, not live.** On 16-12-2026 Han asked to restore the Home hero line, the sample ad description and the four AI tiles from before PR #232. Visitors can drag the sample strip with the left mouse button. On phones the footer uses the original two equal columns. Links inside paragraphs on Home, Pricing and the footer use normal line spacing.
+
+The samples came from a11-adgen. Han still needs to judge the new Papa. ads. Home names Claude, ChatGPT, Grok Bot and Devin. The seven tabs on `/mcp` show which apps are verified. ChatGPT and Grok Bot await Han's checks. See promise ledger rows 1 and 11.
+
+Local Playwright checks covered 75 layouts on five pages. At 320px “For in-house teams” wraps inside the footer column. The full link stays visible and at least 44px high. At 390px it fits on one line. The desktop drag test passed in Chromium, WebKit and Firefox.
 
 ## Next, in this order
 
