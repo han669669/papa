@@ -29,7 +29,7 @@ export async function removeExpiredOrgs(deps: OrgRemovalDeps): Promise<number> {
   return removed;
 }
 
-function checkPlan(deps: OrgRemovalDeps, orgId: string): OrgPlanStep<void> {
+export function removalPlanStep(deps: OrgRemovalDeps, orgId: string): OrgPlanStep<void> {
   return async ({ billing }) => {
     if (deps.endPlan) await deps.endPlan(orgId, billing);
     else if (billing && !subscriptionEnded(billing.status)) throw new Error("Plan service unavailable.");
@@ -38,7 +38,7 @@ function checkPlan(deps: OrgRemovalDeps, orgId: string): OrgPlanStep<void> {
 
 /** The operator can target a single committed removal. Check eligibility before touching its files. */
 export async function removeDueOrg(deps: OrgRemovalDeps, orgId: string): Promise<boolean> {
-  const eligible = await deps.store.endExpiredOrgPlan(orgId, checkPlan(deps, orgId));
+  const eligible = await deps.store.endExpiredOrgPlan(orgId, removalPlanStep(deps, orgId));
   return eligible && await finishOrgRemoval(deps, orgId) !== null;
 }
 
@@ -60,7 +60,7 @@ export async function finishOrgRemoval(deps: OrgRemovalDeps, orgId: string): Pro
   await deleteFiles(mediaKeys, deps.deleteMediaKeys);
   await deps.purgeSearch?.(orgId);
   // A plan that came in during cleanup must end under the lock before the records go.
-  const removed = await deps.store.removeExpiredOrg(orgId, checkPlan(deps, orgId));
+  const removed = await deps.store.removeExpiredOrg(orgId, removalPlanStep(deps, orgId));
   return removed ? mediaKeys.length : null;
 }
 

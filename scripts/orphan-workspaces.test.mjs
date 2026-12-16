@@ -48,6 +48,9 @@ it("continues after daily removal wins a race and reports only the workspace it 
     .mockResolvedValueOnce({ statusCode: 200, body: "removed" });
   const print = vi.fn();
   await run({ apply: true }, async () => ({ after: null, orphans: [first, second] }), remove, print);
+  expect(remove).toHaveBeenCalledTimes(2);
+  expect(remove).toHaveBeenNthCalledWith(1, first.org_id);
+  expect(remove).toHaveBeenNthCalledWith(2, second.org_id);
   expect(print).toHaveBeenCalledExactlyOnceWith(JSON.stringify(second));
 });
 

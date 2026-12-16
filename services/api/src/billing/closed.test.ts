@@ -280,6 +280,16 @@ describe("a restore", () => {
 });
 
 describe("a removal for good", () => {
+  it("leaves a closed workspace restorable when the active plan service is unavailable", async () => {
+    const t = await setup({ sells: false });
+    expect((await t.remove()).status).toBe(200);
+    const result = await t.call("DELETE", "/v1/orgs/:orgId/closed", "owner", { confirmSlug: "fizz" });
+    expect(result.status).toBe(502);
+    expect(await t.isClosed()).toBe(true);
+    expect(await t.store.listOrgsPastKeep()).toEqual([]);
+    expect((await t.call("POST", "/v1/orgs/:orgId/restore")).status).toBe(200);
+  });
+
   it("by the Owner ends the plan at once", async () => {
     const t = await setup();
     await t.remove();

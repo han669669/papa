@@ -69,7 +69,7 @@ import {
 import { appLinkOf, appOfRequest, mountOAuthLayer, type OAuthLayerConfig } from "./auth/oauth.js";
 import { changePlan, MAX_EXTRA_BRANDS, previewPlanChange, undoPlanChange, type Target } from "./billing/change.js";
 import { endPlanOnDelete, endPlanOnRemoval, keepPlanOnRestore, undoPlanEndOnDelete } from "./billing/closed.js";
-import { finishOrgRemoval } from "./org-removal.js";
+import { finishOrgRemoval, removalPlanStep, type OrgRemovalDeps } from "./org-removal.js";
 import { openPortal, PLANS, publicBilling, startCheckout, type BillingConfig, type Plan } from "./billing/checkout.js";
 import { DISPUTE_MESSAGE, NO_PLAN_MESSAGE, VIEW_ONLY_MESSAGE, hasNoPlanYet, hasOpenDispute, planHasEnded, hasTrialLeft } from "./billing/lock.js";
 import { BRAND_HOLD_MESSAGE, BRIEFS_AT_A_TIME, BrandLimitError, brandLimitMessage, brandLimitOf, brandRefOf } from "./billing/limits.js";
@@ -1928,24 +1928,24 @@ function buildApi(config: ApiConfig) {
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     // End the plan and commit the Owner's decision before touching any files.
     const end = config.billing?.end;
+    const { exportStorage, enqueueSearchIndex } = config;
+    const removal: OrgRemovalDeps = {
+      store,
+      deleteMediaKeys: exportStorage && ((keys) => exportStorage.deleteMediaKeys(keys)),
+      purgeSearch: enqueueSearchIndex && ((id) => enqueueSearchIndex(id, { purgeOrg: true })),
+      endPlan: end && ((id, billing) => endPlanOnRemoval({ end }, id, billing)),
+    };
     let res;
     try {
-      res = await store.beginOrgRemoval(orgId, user.sub, parsed.data.confirmSlug, end ? ({ billing }) => endPlanOnRemoval({ end }, orgId, billing) : undefined);
+      res = await store.beginOrgRemoval(orgId, user.sub, parsed.data.confirmSlug, removalPlanStep(removal, orgId));
     } catch (err) {
-      if (!end) throw err;
       console.error("stripe_plan_end_failed", "removal", err instanceof Error ? err.name : "unknown");
       return c.json({ error: "try_again", message: "That did not work, so the workspace is not removed. Try again." }, 502);
     }
     if (!res.ok && res.reason === "forbidden") return c.json({ error: "forbidden" }, 403);
     if (!res.ok) return c.json({ error: "confirm_slug_mismatch", message: res.reason }, 400);
-    const { exportStorage, enqueueSearchIndex } = config;
     try {
-      const count = await finishOrgRemoval({
-        store,
-        deleteMediaKeys: exportStorage && ((keys) => exportStorage.deleteMediaKeys(keys)),
-        purgeSearch: enqueueSearchIndex && ((id) => enqueueSearchIndex(id, { purgeOrg: true })),
-        endPlan: end && ((id, billing) => endPlanOnRemoval({ end }, id, billing)),
-      }, orgId);
+      const count = await finishOrgRemoval(removal, orgId);
       if (count !== null) return c.json({ ok: true, deletedOrgId: orgId, deletedMediaCount: count });
     } catch {
       // The daily removal retries from the retained records, including after a partial S3 delete.

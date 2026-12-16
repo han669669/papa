@@ -2,6 +2,8 @@
 import { connectAsOwner } from "./db/owner.js";
 import { checkPool, scanPage, type ScanRequest, type Transaction } from "./orphan-scan.js";
 
+class CognitoLookupError extends Error {}
+
 export async function handler(event: ScanRequest) {
   const exists = checkPool(process.env.COGNITO_USER_POOL_ID ?? "");
   const db = await connectAsOwner().catch(() => {
@@ -18,19 +20,18 @@ export async function handler(event: ScanRequest) {
       throw error;
     }
   };
-  // Operator alarms need the failing service, never a raw SDK message or query.
-  let failure = "Workspace scan failed during the database transaction.";
   try {
     return await scanPage(event, transaction, async (sub) => {
       try {
         return await exists(sub);
-      } catch (error) {
-        failure = "Workspace scan could not check Cognito membership.";
-        throw error;
+      } catch {
+        throw new CognitoLookupError("Workspace scan could not check Cognito membership.");
       }
     });
-  } catch {
-    throw new Error(failure);
+  } catch (error) {
+    // A failed rollback takes precedence over the original lookup error.
+    if (error instanceof CognitoLookupError) throw error;
+    throw new Error("Workspace scan failed during the database transaction.");
   } finally {
     await db.end();
   }
