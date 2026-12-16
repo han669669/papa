@@ -24,7 +24,7 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 
 ## In work
 
-**MCP guide, PR #241, in review, not live (16-12-2026).** The guide marks Codex and Meta Muse as verified. It explains where to choose Authenticate in the ChatGPT desktop app. The instructions in `/llms.txt` ask Muse to send the Client ID in a separate message with no other text. This lets a person long-press the message and tap Copy. The static publish needs Han's approval after merge.
+**MCP guide, PR #241, in review, not live (16-12-2026).** The guide marks Codex and Meta Muse as verified. It explains where to choose Authenticate in the ChatGPT desktop app. The Muse and Grok Bot tabs start with the same setup prompt. The instructions in `/llms.txt` ask Muse to show the connector card and send the Client ID in a separate message with no other text. The person can long-press that message and tap Copy. In Grok Bot, the person can also use Connect apps and leave Client ID empty. Two short lists explain access, Activity and the two decisions a person makes. Row 13 of the promise ledger and `/llms.txt` give the full Activity rule. The static publish needs Han's approval after merge.
 
 ## Next, in this order
 
@@ -80,7 +80,7 @@ The spend cap and usage ledger remain in the backlog.
 - **Home, PR #237 (`ff85307`).** Restored the hero line, sample description, four AI tiles and mobile footer spacing. Added mouse dragging to the sample strip. Local Playwright checks passed on 75 layouts. At 320px the footer link “For in-house teams” fits on two lines. See promise ledger rows 1 and 11.
 - **MCP setup, PR #238 (`9faf78f`).** Updated ChatGPT and Devin setup and recorded Claude Code verification.
 - **Codex and Grok Bot, PR #239 (`4668d40`).** Codex CLI and the ChatGPT desktop MCPs tab share `https://chatgpt.com/oauth/codex/client.json`. Grok Bot, Grok web and Cursor share `https://cursor.com/oauth/mcp-client.json`.
-- **Meta Muse, PR #240 (`7a5262f`).** Each API serves `/oauth/clients/muse.json`. The dev test uses the stack's `ApiUrl` for both the connector and Client ID. The only callback is `https://agent.meta.ai/api/hatch/oauth/callback`. The Muse tab copies the production Client ID.
+- **Meta Muse, PR #240 (`7a5262f`).** Each API serves `/oauth/clients/muse.json`. The dev test uses the stack's `ApiUrl` for both the connector and Client ID. The only callback is `https://agent.meta.ai/api/hatch/oauth/callback`. This release added the original Client ID copy button.
 
 **16-12-2026, with images.** At `0c99795`, 76/76 checks passed with `PAPA_E2E_IMAGES=yes`. The 11 image steps covered real Nano Banana 3 renders, Pass 2, OCR, QA, finals, export, MCP images and refinement. AgentMail delivered 15/15 emails with 0 database fallbacks.
 
