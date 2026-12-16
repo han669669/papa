@@ -356,7 +356,7 @@ function buildApi(config: ApiConfig) {
     // Discovery and protocol negotiation never need a default workspace.
     const grant = target.workspaceCall && grants.length === 1 ? grants[0] : undefined;
     const gap = grant ? await planGap(grant.orgId) : null;
-    const res = await withMcpActor(verified.sub, aiAppName(clientId) || clientId, () =>
+    const res = await withMcpActor(verified.sub, aiAppName(clientId, origin) || clientId, () =>
       handleMcpMessage(payload, grant ? {
         orgId: grant.orgId,
         actorSub: verified.sub,

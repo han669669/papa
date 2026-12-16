@@ -1802,6 +1802,7 @@ try {
       ["ChatGPT", "https://chatgpt.com/oauth/client.json", "https://chatgpt.com/connector_platform_oauth_redirect"],
       ["Codex", "https://chatgpt.com/oauth/codex/client.json", "http://127.0.0.1:49152/callback"],
       ["Grok Bot", "https://cursor.com/oauth/mcp-client.json", "https://www.cursor.com/bot/mcp/oauth/callback"],
+      ["Meta Muse", `${API}/oauth/clients/muse.json`, "https://agent.meta.ai/api/hatch/oauth/callback"],
       ["Devin", "https://api.devin.ai/mcp/oauth/client-metadata.json", "https://api.devin.ai/mcp/oauth/document-callback"],
     ]) {
       const first = await ask({ client_id: link, redirect_uri: redirect });

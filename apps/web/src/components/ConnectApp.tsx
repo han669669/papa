@@ -39,7 +39,7 @@ export function ConnectApp(props: {
   useEffect(() => {
     let stale = false;
     readAiAppRequest(config, request)
-      .then((link) => !stale && setApp(link ? aiAppName(link) : null))
+      .then((link) => !stale && setApp(link ? aiAppName(link, config.apiUrl) : null))
       .catch(() => !stale && setAppFailed(true));
     return () => {
       stale = true;

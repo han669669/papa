@@ -36,6 +36,8 @@ const WEB = "https://app.example.test";
 const CHATGPT = "https://chatgpt.com/oauth/client.json";
 const CODEX = "https://chatgpt.com/oauth/codex/client.json";
 const GROK_BOT = "https://cursor.com/oauth/mcp-client.json";
+const MUSE = `${API}/oauth/clients/muse.json`;
+const MUSE_REDIRECT = "https://agent.meta.ai/api/hatch/oauth/callback";
 const CLAUDE_CODE = "https://claude.ai/oauth/claude-code-client-metadata";
 const CHATGPT_REDIRECT = "https://chatgpt.com/connector_platform_oauth_redirect";
 const DOCS: Record<string, unknown> = {
@@ -65,6 +67,7 @@ const APP_CLIENTS = {
   [CHATGPT]: "pool-client-chatgpt",
   [CODEX]: "pool-client-codex",
   [GROK_BOT]: "pool-client-grok-bot",
+  [MUSE]: "pool-client-muse",
   [CLAUDE_CODE]: "pool-client-claude-code",
   "https://liar.example.test/client.json": "pool-client-liar",
 };
@@ -86,6 +89,7 @@ function setup(over: Partial<OAuthLayerConfig> = {}) {
       return new Response(JSON.stringify(tokenAnswer.body), { status: tokenAnswer.status, headers: { "content-type": "application/json" } });
     }
     documentReads.push(url);
+    if (url === MUSE) return app.request(url);
     if (!(url in DOCS)) return new Response("not found", { status: 404 });
     return new Response(JSON.stringify(DOCS[url]), { status: 200, headers: { "content-type": "application/json" } });
   }) as typeof fetch;
@@ -184,6 +188,63 @@ describe("the sign-in layer for AI apps", () => {
     });
     // Open registration stays off.
     expect(meta.registration_endpoint).toBeUndefined();
+  });
+
+  it("serves the fixed Meta Muse document at each API origin", async () => {
+    const { app } = setup();
+    for (const origin of ["https://api.heypapa.pro", "https://example.execute-api.ap-southeast-2.amazonaws.com"]) {
+      const link = `${origin}/oauth/clients/muse.json`;
+      const res = await app.request(link);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("cache-control")).toBe("public, max-age=3600");
+      expect(res.headers.get("content-type")).toBe("application/json");
+      expect(await res.json()).toEqual({
+        client_id: link,
+        client_name: "Meta Muse",
+        client_uri: "https://agent.meta.ai/",
+        redirect_uris: [MUSE_REDIRECT],
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+        token_endpoint_auth_method: "none",
+      });
+      expect(aiAppName(link)).toBe("Meta Muse");
+      expect(aiAppName(link, origin)).toBe("Meta Muse");
+      expect(aiAppName(`${link}?other=1`, origin)).toBe(new URL(origin).hostname);
+      for (const host of ["other.execute-api.ap-southeast-2.amazonaws.com", "other.heypapa.pro"]) {
+        expect(aiAppName(`https://${host}/oauth/clients/muse.json`, origin)).toBe(host);
+      }
+    }
+    expect(aiAppName("https://otherheypapa.pro/oauth/clients/muse.json")).toBe("otherheypapa.pro");
+    expect(aiAppName("https://api.heypapa.pro/oauth/clients/other.json")).toBe("api.heypapa.pro");
+  });
+
+  it("uses the API's Meta Muse document for sign-in and the code exchange", async () => {
+    const t = setup();
+    const params = { client_id: MUSE, redirect_uri: MUSE_REDIRECT };
+    const { toSignIn, toApp } = await t.signIn(params);
+    expect(t.documentReads).toEqual([MUSE]);
+    expect(toSignIn.searchParams.get("client_id")).toBe("pool-client-muse");
+    expect(toApp!.origin + toApp!.pathname).toBe(MUSE_REDIRECT);
+    expect(toApp!.searchParams.get("iss")).toBe(API);
+    expect(toApp!.searchParams.get("state")).toBe("app-state");
+    const res = await t.token({
+      ...params,
+      grant_type: "authorization_code",
+      code: toApp!.searchParams.get("code")!,
+      code_verifier: t.verifier,
+      resource: `${API}/mcp`,
+    });
+    expect(res.status).toBe(200);
+    expect(t.tokenCalls[0]!.get("client_id")).toBe("pool-client-muse");
+  });
+
+  it("requires the exact Meta Muse callback", async () => {
+    const { start } = setup();
+    for (const redirect of [`${MUSE_REDIRECT}/`, `${MUSE_REDIRECT}?other=1`, CHATGPT_REDIRECT, "http://localhost/callback"]) {
+      const res = await start({ client_id: MUSE, redirect_uri: redirect });
+      expect(res.status).toBe(400);
+      expect(res.headers.has("location")).toBe(false);
+    }
   });
 
   it("without the layer, the connector still names the sign-in service itself", async () => {

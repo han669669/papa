@@ -63,6 +63,7 @@ From your AI, over MCP:
 - To start sign-in, run codex mcp add papa --url https://api.heypapa.pro/mcp in your terminal. To sign in again, run codex mcp login papa.
 - Grok Bot, Grok web and Cursor share https://cursor.com/oauth/mcp-client.json. Papa. shows this client as Grok Bot / Cursor.
 - In Grok Bot, open Connect apps and choose Add a custom connector (Remote HTTPS). Name it Papa., paste the address into Server URL, leave Client ID empty and choose Add plugin, then Authenticate.
+- Meta Muse is awaiting a live production check. In a Muse chat, ask Muse to add https://api.heypapa.pro/mcp. Tap Add on the custom connector card, paste https://api.heypapa.pro/oauth/clients/muse.json into Client ID, and tap Add again.
 - See [Use with AI](${SITE}/mcp) for the status and setup instructions for each app.
 - In ChatGPT, open Plugins, choose Add and Add custom MCP server. Name it Papa., paste the address under Connection, keep OAuth, tick the confirmation and choose Create as a plugin. Choose Continue to Papa., sign in and allow access.
 - In Devin, open MCP settings, click + and choose Add custom MCP. Name it Papa., switch Transport type to HTTP, paste the address into Server URL and leave Authentication on Automatic. Choose Add, then Connect.
