@@ -41,6 +41,16 @@ it("prints only operational fields across pages and never invokes removal on a d
   expect(print).toHaveBeenCalledExactlyOnceWith(JSON.stringify(org));
 });
 
+it("continues after daily removal wins a race and reports only the workspace it removed", async () => {
+  const first = { org_id: randomUUID(), created: "2026-01-01", members: 1, brands: 0, briefs: 0 };
+  const second = { ...first, org_id: randomUUID() };
+  const remove = vi.fn().mockResolvedValueOnce({ statusCode: 409, body: "skipped" })
+    .mockResolvedValueOnce({ statusCode: 200, body: "removed" });
+  const print = vi.fn();
+  await run({ apply: true }, async () => ({ after: null, orphans: [first, second] }), remove, print);
+  expect(print).toHaveBeenCalledExactlyOnceWith(JSON.stringify(second));
+});
+
 it("binds the owner secret and rolls back an incomplete Data API read", async () => {
   const send = vi.fn().mockResolvedValueOnce({ transactionId: "transaction" })
     .mockResolvedValueOnce({ records: [[{ stringValue: "active" }]], columnMetadata: [{ name: "status" }] })
@@ -81,7 +91,7 @@ it("rechecks all active members under lock and removes only the orphan, retainin
     await pg.query("UPDATE org_memberships SET status = 'removed' WHERE org_id = $1", [id]);
     expect((await scan(true)).orphans).toEqual([]);
     await pg.query("UPDATE org_memberships SET status = 'active' WHERE org_id = $1 AND user_sub = $2", [id, gone]);
-    const remove = vi.fn();
+    const remove = vi.fn().mockResolvedValue({ statusCode: 200, body: "removed" });
     await run({ apply: true }, ({ apply }) => scan(apply), remove, vi.fn());
     expect(remove).toHaveBeenCalledExactlyOnceWith(id);
     expect(orphanRemovalId({ removeOrphanId: id })).toBe(id);

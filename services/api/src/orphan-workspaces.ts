@@ -4,7 +4,9 @@ import { checkPool, scanPage, type ScanRequest, type Transaction } from "./orpha
 
 export async function handler(event: ScanRequest) {
   const exists = checkPool(process.env.COGNITO_USER_POOL_ID ?? "");
-  const db = await connectAsOwner();
+  const db = await connectAsOwner().catch(() => {
+    throw new Error("Workspace scan could not connect to the database.");
+  });
   const transaction: Transaction = async (work) => {
     await db.query("BEGIN");
     try {
@@ -16,10 +18,19 @@ export async function handler(event: ScanRequest) {
       throw error;
     }
   };
+  // Operator alarms need the failing service, never a raw SDK message or query.
+  let failure = "Workspace scan failed during the database transaction.";
   try {
-    return await scanPage(event, transaction, exists);
+    return await scanPage(event, transaction, async (sub) => {
+      try {
+        return await exists(sub);
+      } catch (error) {
+        failure = "Workspace scan could not check Cognito membership.";
+        throw error;
+      }
+    });
   } catch {
-    throw new Error("Workspace scan failed.");
+    throw new Error(failure);
   } finally {
     await db.end();
   }

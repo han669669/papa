@@ -80,7 +80,12 @@ export async function run({ apply }, page, remove, print = console.log) {
     for (const { org_id, created, members, brands, briefs } of result.orphans) {
       if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(org_id) || !/^\d{4}-\d{2}-\d{2}$/.test(created)
         || ![members, brands, briefs].every((n) => Number.isSafeInteger(n) && n >= 0)) throw new Error("Invalid workspace result.");
-      if (apply) await remove(org_id);
+      // The daily task may already have finished this committed removal.
+      if (apply) {
+        const response = await remove(org_id);
+        if (response.statusCode === 409 && response.body === "skipped") continue;
+        if (response.statusCode !== 200 || response.body !== "removed") throw new Error("Removal was not confirmed.");
+      }
       print(JSON.stringify({ org_id, created, members, brands, briefs }));
     }
     after = result.after;
@@ -93,10 +98,7 @@ async function main() {
   const page = options.stack === "PapaDevStack"
     ? (request) => invoke(out.OrphanWorkspacesFunctionName, request)
     : (request) => scanPage(request, dataApi(out), checkPool(out.UserPoolId));
-  await run(options, page, async (id) => {
-    const response = await invoke(out.ApiFunctionName, { removeOrphanId: id });
-    if (response.statusCode !== 200 || response.body !== "removed") throw new Error("Removal was not confirmed.");
-  });
+  await run(options, page, (id) => invoke(out.ApiFunctionName, { removeOrphanId: id }));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

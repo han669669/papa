@@ -1,4 +1,5 @@
-import type { OrgBillingRecord, PapaStore } from "./store/repository.js";
+import { subscriptionEnded } from "./billing/closed.js";
+import type { OrgBillingRecord, OrgPlanStep, PapaStore } from "./store/repository.js";
 
 export interface OrgRemovalDeps {
   store: Pick<PapaStore, "listOrgsPastKeep" | "collectOrgMediaKeys" | "removeExpiredOrg" | "endExpiredOrgPlan">;
@@ -28,12 +29,16 @@ export async function removeExpiredOrgs(deps: OrgRemovalDeps): Promise<number> {
   return removed;
 }
 
+function checkPlan(deps: OrgRemovalDeps, orgId: string): OrgPlanStep<void> {
+  return async ({ billing }) => {
+    if (deps.endPlan) await deps.endPlan(orgId, billing);
+    else if (billing && !subscriptionEnded(billing.status)) throw new Error("Plan service unavailable.");
+  };
+}
+
 /** The operator can target a single committed removal. Check eligibility before touching its files. */
 export async function removeDueOrg(deps: OrgRemovalDeps, orgId: string): Promise<boolean> {
-  const eligible = await deps.store.endExpiredOrgPlan(orgId, async ({ billing }) => {
-    if (deps.endPlan) await deps.endPlan(orgId, billing);
-    else if (billing) throw new Error("Plan service unavailable.");
-  });
+  const eligible = await deps.store.endExpiredOrgPlan(orgId, checkPlan(deps, orgId));
   return eligible && await finishOrgRemoval(deps, orgId) !== null;
 }
 
@@ -55,8 +60,7 @@ export async function finishOrgRemoval(deps: OrgRemovalDeps, orgId: string): Pro
   await deleteFiles(mediaKeys, deps.deleteMediaKeys);
   await deps.purgeSearch?.(orgId);
   // A plan that came in during cleanup must end under the lock before the records go.
-  const endPlan = deps.endPlan;
-  const removed = await deps.store.removeExpiredOrg(orgId, endPlan ? ({ billing }) => endPlan(orgId, billing) : undefined);
+  const removed = await deps.store.removeExpiredOrg(orgId, checkPlan(deps, orgId));
   return removed ? mediaKeys.length : null;
 }
 

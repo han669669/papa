@@ -26,15 +26,27 @@ async function checkFailure(store: PapaStore) {
   expect(await read()).toMatchObject({ productionState: "failed", failureReason: "Papa. could not finish the image. Try making it again." });
   expect((await store.listAuditEvents(orgId, 100)).filter((event) => event.action === "creative.render_failed")).toHaveLength(1);
   await expect(store.completeRenderJob(orgId, timedOut.jobId, draft.id, "late.png", [], "pass")).rejects.toThrow("no longer active");
-  const retried = await queue();
-  await recordRenderFailure(store, timedOut);
-  expect((await read()).productionState).toBe("queued");
-  await store.completeRenderJob(orgId, retried.jobId, draft.id, "new.png", [], "pass");
-  await recordRenderFailure(store, retried);
-  expect(await read()).toMatchObject({ productionState: "review_ready", mediaKey: "new.png", failureReason: null });
-  await store.setCreativeApproval(orgId, "owner", draft.id, { approvalState: "approved", reviewedMediaKey: "new.png" });
-  await recordRenderFailure(store, await queue());
-  expect(await read()).toMatchObject({ productionState: "review_ready", approvalState: "approved", mediaKey: "new.png", failureReason: null });
+  const stale = await queue();
+  expect(await store.claimRenderJob(orgId, stale.jobId)).toBe(true);
+  const started = Date.now.bind(Date);
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => started() + 16 * 60_000);
+  try {
+    const retried = await queue();
+    const queued = structuredClone(await read());
+    expect(queued.productionState).toBe("queued");
+    await recordRenderFailure(store, stale);
+    expect(await read()).toEqual(queued);
+    expect(await store.claimRenderJob(orgId, retried.jobId)).toBe(true);
+    expect((await store.listAuditEvents(orgId, 100)).filter((event) => event.action === "creative.render_failed")).toHaveLength(1);
+    await store.completeRenderJob(orgId, retried.jobId, draft.id, "new.png", [], "pass");
+    await recordRenderFailure(store, retried);
+    expect(await read()).toMatchObject({ productionState: "review_ready", mediaKey: "new.png", failureReason: null });
+    await store.setCreativeApproval(orgId, "owner", draft.id, { approvalState: "approved", reviewedMediaKey: "new.png" });
+    await recordRenderFailure(store, await queue());
+    expect(await read()).toMatchObject({ productionState: "review_ready", approvalState: "approved", mediaKey: "new.png", failureReason: null });
+  } finally {
+    clock.mockRestore();
+  }
 }
 
 it("records a render failure once and protects a newer or approved image", () => checkFailure(new MemoryPapaStore(createTestEnvelopeVault())));

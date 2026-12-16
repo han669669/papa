@@ -306,6 +306,22 @@ describe("a removal for good", () => {
     expect(t.sub.status).toBe("active");
   });
 
+  it.each(["canceled", "incomplete_expired", "active"])("checks a %s subscription when Stripe is off", async (status) => {
+    const t = await setup({ status });
+    const check = async (id: string, plan?: OrgPlanStep<void>) => {
+      await plan?.({ billing: await t.store.getOrgBilling(id), setup: null });
+      return true;
+    };
+    const result = removeExpiredOrgs({ store: {
+      listOrgsPastKeep: async () => [t.org.id],
+      collectOrgMediaKeys: async () => [],
+      endExpiredOrgPlan: check,
+      removeExpiredOrg: check,
+    } });
+    if (status === "active") await expect(result).rejects.toThrow("Plan service unavailable");
+    else expect(await result).toBe(1);
+  });
+
   it("after the 30 days ends the plan first, and keeps the workspace when Stripe cannot be told", async () => {
     const t = await setup();
     const order: string[] = [];
