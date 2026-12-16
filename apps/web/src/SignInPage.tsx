@@ -51,9 +51,6 @@ export function SignInPage({ liveConfig, signup }: { liveConfig: LiveAuthConfig 
             <h1 id="signin-heading" className="text-[clamp(1.75rem,5vw,2.25rem)] leading-[1.15] font-bold tracking-[-0.05em]">
               {heading}
             </h1>
-            <p className="mt-3 text-sm leading-6 tracking-[-0.01em] text-balance text-[#575952]">
-              {signup ? "30 days free on Solo. Card required. Connect your AI or work in the app." : "4:5 static ads for food, drink, beauty and wellness brands."}
-            </p>
             <div className="mt-8 grid gap-3">
               {[signup, !signup].map((create, index) => (
                 <Button
@@ -63,7 +60,7 @@ export function SignInPage({ liveConfig, signup }: { liveConfig: LiveAuthConfig 
                   disabled={busy || !liveConfig}
                   onClick={() => void start(create)}
                 >
-                  {create ? "Create your workspace" : "Sign in"}
+                  {create ? "Create" : "Sign in"}
                 </Button>
               ))}
             </div>
@@ -86,20 +83,22 @@ export function SignInPage({ liveConfig, signup }: { liveConfig: LiveAuthConfig 
           </nav>
         </div>
       </section>
-      <aside aria-label="Sample ads and connected AI apps" className="flex flex-col items-center justify-center bg-[#0B0C0B] px-5 py-8 text-[#FBFAF7] sm:px-10">
-        <div className="grid w-full max-w-[660px] grid-cols-4 gap-2 sm:gap-3 lg:max-w-[clamp(330px,54vh,520px)] lg:grid-cols-2 lg:gap-4">
-          {samples.map(({ src, alt }) => (
-            <img key={src} src={src} alt={alt} width="480" height="600" className="h-auto w-full rounded-lg sm:rounded-xl lg:rounded-2xl" />
-          ))}
+      <aside aria-label="Sample ads and connected AI apps" className="flex flex-col items-center bg-[#0B0C0B] px-5 pt-8 pb-4 text-[#FBFAF7] sm:px-10 sm:pb-6">
+        <div className="my-auto flex w-full flex-col items-center">
+          <div className="grid w-full max-w-[660px] grid-cols-4 gap-2 sm:gap-3 lg:max-w-[clamp(330px,54vh,520px)] lg:grid-cols-2 lg:gap-4">
+            {samples.map(({ src, alt }) => (
+              <img key={src} src={src} alt={alt} width="480" height="600" className="h-auto w-full rounded-lg sm:rounded-xl lg:rounded-2xl" />
+            ))}
+          </div>
+          <p className="mt-7 text-[13px] font-semibold text-[#85CED1]">Connected AI apps</p>
+          <ul className="mt-2 flex flex-wrap justify-center gap-x-5 gap-y-2 text-sm font-semibold">
+            {["Claude", "ChatGPT", "Devin", "Codex", "Meta Muse"].map((app) => <li key={app}>{app}</li>)}
+          </ul>
         </div>
-        <p className="mt-5 max-w-[420px] text-center text-xs leading-5 text-[#B2B3AD]">
-          Not our clients. Sample ads only, made by a11 Studio, the team behind Papa. Want yours removed?{" "}
-          <a className="inline-flex min-h-11 items-center underline underline-offset-2 hover:text-white focus-visible:outline-[#85CED1]" href="mailto:han@heypapa.pro">Email han@heypapa.pro.</a>
+        <p className="mt-auto max-w-[420px] pt-8 text-center text-[11px] leading-[1.45] text-[#FBFAF7]/45">
+          Not our clients. Sample ads only, made by a11 Studio, the team behind Papa. Want yours removed? Email{" "}
+          <a className="underline underline-offset-2 hover:text-[#FBFAF7]/80 focus-visible:outline-[#85CED1]" href="mailto:han@heypapa.pro">han@heypapa.pro</a>.
         </p>
-        <p className="mt-7 text-[13px] font-semibold text-[#85CED1]">Connected AI apps</p>
-        <ul className="mt-2 flex flex-wrap justify-center gap-x-5 gap-y-2 text-sm font-semibold">
-          {["Claude", "ChatGPT", "Devin", "Codex", "Meta Muse"].map((app) => <li key={app}>{app}</li>)}
-        </ul>
       </aside>
     </main>
   );

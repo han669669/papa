@@ -338,7 +338,7 @@ try {
       sampleShown = false;
       for (const [path, heading, action] of [
         ["/sign-in", "Welcome back", "Sign in"],
-        ["/sign-in?mode=signup", "Create your workspace", "Create your workspace"],
+        ["/sign-in?mode=signup", "Create your workspace", "Create"],
       ]) {
         const gateway = new URL(path, WEB);
         await p.goto(gateway.href);
@@ -356,7 +356,7 @@ try {
           const url = new URL(res.url());
           return res.request().isNavigationRequest() && url.origin === new URL(COGNITO).origin && url.pathname === "/signup";
         }),
-        p.getByRole("button", { name: "Create your workspace", exact: true }).click(),
+        p.getByRole("button", { name: "Create", exact: true }).click(),
       ]);
       const params = new URL(signup.url()).searchParams;
       expect(params.get("client_id") === outputs.WebClientId && params.get("response_type") === "code", "wrong signup client or flow");
