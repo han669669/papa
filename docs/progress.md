@@ -83,7 +83,7 @@ The spend cap and usage ledger remain in the backlog.
 
 ## Done and live on a11-dev
 
-**Confirmed 17-12-2026, `3c937a1` (PR #243).** All 65/65 live E2E checks passed on `a11-dev`. The report did not specify the image mode.
+**17-12-2026, without images.** At `3c937a1` (PR #243), 65/65 live E2E checks passed on `a11-dev`. Separate checks passed for CORS, form validation, the hidden field and the link from Pricing to Contact.
 
 **16-12-2026, without images.** At `7a5262f`, 65/65 live E2E checks passed on `a11-dev`. The run included PRs #237 to #240.
 

@@ -118,15 +118,31 @@ describe("public contact", () => {
     expect(next.input.ExpressionAttributeValues?.[":ttl"]).toEqual({ N: "3600" });
   });
 
-  it("returns 429 without sending when DynamoDB rejects the conditional increment", async () => {
+  it("sends only five of six concurrent requests for the same gateway IP", async () => {
     const { post, send, update } = fixture();
-    update.mockRejectedValueOnce(new ConditionalCheckFailedException({ $metadata: {}, message: "limit" }));
-    const result = await post(message);
-    expect(result.status).toBe(429);
-    expect(await result.json()).toEqual({
+    vi.spyOn(Date, "now").mockReturnValue(1_799_999);
+    // Simulate DynamoDB's conditional increment as one synchronous operation per key.
+    const attempts = new Map<string, number>();
+    update.mockImplementation(async (command) => {
+      const { Key, ExpressionAttributeValues } = (command as UpdateItemCommand).input;
+      const key = Key!.pk!.S!;
+      const count = attempts.get(key) ?? 0;
+      if (count >= Number(ExpressionAttributeValues![":limit"]!.N)) {
+        throw new ConditionalCheckFailedException({ $metadata: {}, message: "limit" });
+      }
+      attempts.set(key, count + Number(ExpressionAttributeValues![":one"]!.N));
+      return {};
+    });
+
+    const results = await Promise.all(Array.from({ length: 6 }, (_, i) =>
+      post(message, "192.0.2.1", `192.0.2.${i + 2}`)));
+    expect(results.map((response) => response.status).sort()).toEqual([200, 200, 200, 200, 200, 429]);
+    const blocked = results.find((response) => response.status === 429)!;
+    expect(await blocked.json()).toEqual({
       error: "rate_limited", message: "Please wait 15 minutes before you send another message.",
     });
-    expect(send).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledTimes(6);
+    expect(send).toHaveBeenCalledTimes(5);
   });
 
   it("fails closed when DynamoDB is unavailable and logs only the fault name", async () => {
