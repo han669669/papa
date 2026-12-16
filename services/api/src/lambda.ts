@@ -290,7 +290,7 @@ export const handler: typeof http = async (event, context) => {
   }
   if (isPlanCheckEvent(event)) {
     // A stage with no Stripe has no plan to check.
-    if (!store || !config.stripe || !stripeSecretKeyName) {
+    if (!store || !stripeSecretKeyName) {
       console.log("plan_check_off");
       return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
     }
@@ -299,18 +299,19 @@ export const handler: typeof http = async (event, context) => {
       throw new Error("The check of one workspace's plan needs its id.");
     }
     // Share one Stripe deadline across the initial read, locked recheck and any repeat-trial calls.
-    // Keep the last three seconds for the database transaction and run log.
+    // Leave at least ten seconds for the database transaction and run log.
     const key = stripeSecret(stripeSecretKeyName);
-    const remaining = context?.getRemainingTimeInMillis() ?? 60_000;
-    const stripeUntil = Date.now() + remaining - 3000;
+    const remaining = context?.getRemainingTimeInMillis() ?? 30_000;
+    const budgetMs = Math.min(PLAN_CHECK_BUDGET_MS, Math.max(0, remaining - 10_000));
+    const stripeUntil = Date.now() + budgetMs;
     // A run with a fault logs one word, which reaches an alarm when three runs in a row have one.
     const count = await checkPlans({
       store,
-      budgetMs: Math.min(PLAN_CHECK_BUDGET_MS, Math.max(0, remaining - 10_000)),
+      budgetMs,
       stripe: {
         fetchSubscription: createStripeSubscriptionReader(key, stripeUntil),
         endTrial: createStripeTrialEnder(key, stripeUntil),
-        fetchDispute: config.stripe.fetchDispute,
+        fetchDispute: createStripeDisputeReader(key),
         listSubscriptionsSince: createStripeSubscriptionLister(key),
         listDisputesSince: createStripeDisputeLister(key),
       },

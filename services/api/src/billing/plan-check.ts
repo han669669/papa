@@ -10,7 +10,7 @@ export const PLAN_CHECK_EVERY_MS = DAY_MS;
 export const PLAN_CHECK_REST_MS = 3_600_000;
 /** Subscriptions that started at Stripe in this time are looked at, for a workspace whose first message never came. */
 export const PLAN_CHECK_NEW_MS = 2 * DAY_MS;
-/** Allow a 20s Aurora wake plus reconciliation. The API Lambda has a 60s timeout. */
+/** Allow a 20s Aurora wake plus reconciliation. The scheduled Lambda has a 60s timeout. */
 export const PLAN_CHECK_BUDGET_MS = 45_000;
 /** Maximum workspaces across the due and recently created subscription passes together. */
 export const PLAN_CHECK_PAGE = 200;

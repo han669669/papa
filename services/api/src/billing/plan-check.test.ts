@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { withStore } from "../db/test-store.js";
 import { publicBilling } from "./checkout.js";
 import { createTestEnvelopeVault } from "../security/kms-vault.js";
-import { MemoryPapaStore } from "../store/repository.js";
+import { MemoryPapaStore, PgPapaStore } from "../store/repository.js";
 import { checkPlans, isPlanCheckEvent, PLAN_CHECK_EVERY_MS, PLAN_CHECK_REST_MS, samePlan } from "./plan-check.js";
 import { createSecretReader } from "./secrets.js";
 import {
@@ -595,18 +595,58 @@ describe("the check of each plan against Stripe", () => {
     await t.told(sub);
     t.later(PLAN_CHECK_REST_MS + 1000);
     vi.spyOn(t.store, "listOpenDisputes").mockRejectedValue(new Error("store unavailable"));
-    const count = await checkPlans({
-      store: t.store, live: false, note: (line) => t.notes.push(line),
-      stripe: {
-        fetchSubscription: async () => sub,
-        endTrial: async () => {},
-        listDisputesSince: async () => ({ disputes: [], cut: false }),
-        fetchDispute: async () => null,
-        listSubscriptionsSince: async () => { throw new Error("Stripe unavailable"); },
-      },
-    });
-    expect(count).toMatchObject({ checked: 1, failed: 2, left: 0 });
-    expect(t.notes).toContain("plan_check_dispute_store_failed");
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const count = await checkPlans({
+        store: t.store, live: false, note: (line) => t.notes.push(line),
+        stripe: {
+          fetchSubscription: async () => sub,
+          endTrial: async () => {},
+          listDisputesSince: async () => ({ disputes: [], cut: false }),
+          fetchDispute: async () => null,
+          listSubscriptionsSince: async () => { throw new Error("Stripe unavailable"); },
+        },
+      });
+      expect(count).toMatchObject({ checked: 1, failed: 2, left: 0 });
+      expect(t.notes).toContain("plan_check_dispute_store_failed");
+      expect(error).toHaveBeenCalledWith("plan_check_list_failed Error");
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("runs without a webhook secret and leaves ten seconds for writes after a late subscription read", async () => {
+    const t = await setup();
+    for (const name of ["DB_CLUSTER_ARN", "DB_SECRET_ARN", "BYOK_KMS_KEY_ARN", "STRIPE_SECRET_KEY_NAME"]) {
+      vi.stubEnv(name, "test");
+    }
+    vi.stubEnv("STRIPE_WEBHOOK_SECRET_NAME", undefined);
+    try {
+      const { handler } = await import("../lambda.js");
+      vi.spyOn(PgPapaStore.prototype, "listPlansToCheck").mockResolvedValue([{ orgId: t.org.id, subscriptionId: "sub_1" }]);
+      vi.spyOn(PgPapaStore.prototype, "listOpenDisputes").mockResolvedValue([]);
+      const marked = vi.spyOn(PgPapaStore.prototype, "markPlanChecked").mockResolvedValue(undefined);
+      vi.spyOn(SSMClient.prototype, "send").mockImplementation(async () => ({ Parameter: { Value: "test" } }));
+      const timeout = vi.spyOn(AbortSignal, "timeout");
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+        if (String(url).includes("/subscriptions/sub_1")) return new Response(null, { status: 404 });
+        // Once all three list requests have started, only 16s remain in the invocation.
+        if (fetch.mock.calls.length === 3) t.later(20_000);
+        return Response.json({ has_more: false, data: [] });
+      });
+      await handler(
+        { planCheck: true } as unknown as Parameters<typeof handler>[0],
+        { getRemainingTimeInMillis: () => 36_000 } as Parameters<typeof handler>[1],
+      );
+      expect(fetch).toHaveBeenCalledTimes(4);
+      expect(timeout).toHaveBeenLastCalledWith(6000);
+      expect(marked).toHaveBeenCalledWith(t.org.id);
+      expect(log).toHaveBeenCalledWith("plan_check checked 1 changed 0 gone 1 failed 0 left 0");
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("stops by the clock and leaves the rest", async () => {

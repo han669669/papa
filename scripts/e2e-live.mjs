@@ -1196,9 +1196,11 @@ try {
       // The check against Stripe. The plan on record is made wrong by hand; the check of this one workspace
       // reads Stripe and puts it right, and a second check changes nothing. The check of one workspace logs
       // another word than the hourly run, so this sets off no alarm. An enabled hourly rule asks for the run.
-      const checks = (aws("events", "list-rule-names-by-target", "--target-arn", fnArn).RuleNames ?? []).filter((name) => {
+      const planFn = outputs.PlanCheckFunctionName;
+      const planArn = aws("lambda", "get-function-configuration", "--function-name", planFn).FunctionArn;
+      const checks = (aws("events", "list-rule-names-by-target", "--target-arn", planArn).RuleNames ?? []).filter((name) => {
         const rule = aws("events", "describe-rule", "--name", name);
-        const input = aws("events", "list-targets-by-rule", "--rule", name).Targets?.find((target) => target.Arn === fnArn)?.Input;
+        const input = aws("events", "list-targets-by-rule", "--rule", name).Targets?.find((target) => target.Arn === planArn)?.Input;
         return rule.State === "ENABLED" && rule.ScheduleExpression === "rate(1 hour)" && Boolean(input) && JSON.parse(input).planCheck === true;
       });
       expect(checks.length === 1, `${checks.length} hourly rule(s) ask the function for the check against Stripe`);
@@ -1207,7 +1209,7 @@ try {
       const checkPlan = (payload = { planCheck: true, only: orgId }) => {
         const file = path.join(tmpdir(), `papa-e2e-plan-check-${process.pid}.json`);
         try {
-          const res = aws("lambda", "invoke", "--function-name", fn, "--cli-binary-format", "raw-in-base64-out", "--payload", JSON.stringify(payload), file);
+          const res = aws("lambda", "invoke", "--function-name", planFn, "--cli-binary-format", "raw-in-base64-out", "--payload", JSON.stringify(payload), file);
           expect(!res.FunctionError, `the check against Stripe failed: ${res.FunctionError}`);
         } finally {
           rmSync(file, { force: true });
