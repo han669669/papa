@@ -637,31 +637,38 @@ function handler(event) {
 
     const cognitoIssuer = `https://cognito-idp.${this.region}.amazonaws.com/${userPool.userPoolId}`;
 
-    const apiFunction = new lambdaNode.NodejsFunction(this, "ApiFunction", {
+    // Share the handler and metric filters, but keep the HTTP timeout aligned with API Gateway.
+    const apiHandler: lambdaNode.NodejsFunctionProps = {
       entry: path.join(REPO_ROOT, "services/api/src/lambda.ts"),
       depsLockFilePath: path.join(REPO_ROOT, "package-lock.json"),
       runtime: lambda.Runtime.NODEJS_26_X,
       architecture: lambda.Architecture.ARM_64,
       memorySize: 512,
-      timeout: Duration.seconds(30),
       logGroup: apiLogGroup,
-      environment: {
-        PAPA_STAGE: props.stage,
-        COGNITO_ISSUER: cognitoIssuer,
-        COGNITO_USER_POOL_ID: userPool.userPoolId,
-        COGNITO_WEB_CLIENT_ID: webClient.userPoolClientId,
-        COGNITO_DOMAIN_URL: cognitoDomainUrl,
-        DB_CLUSTER_ARN: dbClusterArn,
-        DB_SECRET_ARN: dbSecretArn,
-        DB_NAME: "papa",
-        MEDIA_BUCKET: mediaBucket.bucketName,
-        BYOK_KMS_KEY_ARN: dataKey.keyArn,
-      },
       bundling: {
         format: lambdaNode.OutputFormat.ESM,
         target: "node22",
         mainFields: ["module", "main"],
         sourceMap: true,
+      },
+    };
+    const storeEnvironment = {
+      PAPA_STAGE: props.stage,
+      DB_CLUSTER_ARN: dbClusterArn,
+      DB_SECRET_ARN: dbSecretArn,
+      DB_NAME: "papa",
+      BYOK_KMS_KEY_ARN: dataKey.keyArn,
+    };
+    const apiFunction = new lambdaNode.NodejsFunction(this, "ApiFunction", {
+      ...apiHandler,
+      timeout: Duration.seconds(30),
+      environment: {
+        ...storeEnvironment,
+        COGNITO_ISSUER: cognitoIssuer,
+        COGNITO_USER_POOL_ID: userPool.userPoolId,
+        COGNITO_WEB_CLIENT_ID: webClient.userPoolClientId,
+        COGNITO_DOMAIN_URL: cognitoDomainUrl,
+        MEDIA_BUCKET: mediaBucket.bucketName,
       },
     });
 
@@ -763,6 +770,21 @@ function handler(event) {
     const stripeSecretNames = isProd
       ? ["STRIPE_PAPA_LIVE_SECRET_KEY", "STRIPE_PAPA_LIVE_WEBHOOK_SECRET"]
       : ["STRIPE_PAPA_SANDBOX_SECRET_KEY", "STRIPE_PAPA_SANDBOX_WEBHOOK_SECRET"];
+    const grantStripeSecrets = (fn: lambda.Function, names: string[]) => {
+      fn.addToRolePolicy(new iam.PolicyStatement({
+        actions: ["ssm:GetParameter"],
+        resources: names.map((name) =>
+          this.formatArn({ service: "ssm", resource: "parameter", resourceName: `aws/reference/secretsmanager/${name}` }),
+        ),
+      }));
+      fn.addToRolePolicy(new iam.PolicyStatement({
+        actions: ["secretsmanager:GetSecretValue"],
+        // Secrets Manager adds "-" and 6 characters to the name.
+        resources: names.map((name) =>
+          this.formatArn({ service: "secretsmanager", resource: "secret", resourceName: `${name}-??????`, arnFormat: ArnFormat.COLON_RESOURCE_NAME }),
+        ),
+      }));
+    };
     if (stripeSecretNames.length) {
       apiFunction.addEnvironment("STRIPE_SECRET_KEY_NAME", stripeSecretNames[0]!);
       apiFunction.addEnvironment("STRIPE_WEBHOOK_SECRET_NAME", stripeSecretNames[1]!);
@@ -774,23 +796,7 @@ function handler(event) {
       apiFunction.addEnvironment("BILLING_LOCK", "on");
       // Owner resets check the same plan state in Aurora without calling Stripe.
       mfaRecoveryFunction.addEnvironment("BILLING_LOCK", "on");
-      apiFunction.addToRolePolicy(
-        new iam.PolicyStatement({
-          actions: ["ssm:GetParameter"],
-          resources: stripeSecretNames.map((name) =>
-            this.formatArn({ service: "ssm", resource: "parameter", resourceName: `aws/reference/secretsmanager/${name}` }),
-          ),
-        }),
-      );
-      apiFunction.addToRolePolicy(
-        new iam.PolicyStatement({
-          actions: ["secretsmanager:GetSecretValue"],
-          // Secrets Manager adds "-" and 6 characters to the name.
-          resources: stripeSecretNames.map((name) =>
-            this.formatArn({ service: "secretsmanager", resource: "secret", resourceName: `${name}-??????`, arnFormat: ArnFormat.COLON_RESOURCE_NAME }),
-          ),
-        }),
-      );
+      grantStripeSecrets(apiFunction, stripeSecretNames);
     }
 
     grantDataApi(apiFunction);
@@ -1285,11 +1291,21 @@ function handler(event) {
       schedule: events.Schedule.rate(Duration.days(1)),
       targets: [new eventTargets.LambdaFunction(apiFunction, { event: events.RuleTargetInput.fromObject({ readOnlyKeep: true }) })],
     });
-    // Each hour: the plans not compared with Stripe for a day are compared, and corrected where they differ.
-    // A stage with no Stripe answers at once.
+    // Allow for a 0-ACU Aurora wake and locked rechecks. Only the Stripe API key is needed.
+    const planCheckFunction = new lambdaNode.NodejsFunction(this, "PlanCheckFunction", {
+      ...apiHandler,
+      timeout: Duration.seconds(60),
+      deadLetterTopic: alarmTopic,
+      environment: { ...storeEnvironment },
+    });
+    grantDataApi(planCheckFunction);
+    if (stripeSecretNames[0]) {
+      planCheckFunction.addEnvironment("STRIPE_SECRET_KEY_NAME", stripeSecretNames[0]);
+      grantStripeSecrets(planCheckFunction, [stripeSecretNames[0]]);
+    }
     new events.Rule(this, "PlanCheckSchedule", {
       schedule: events.Schedule.rate(Duration.hours(1)),
-      targets: [new eventTargets.LambdaFunction(apiFunction, { event: events.RuleTargetInput.fromObject({ planCheck: true }) })],
+      targets: [new eventTargets.LambdaFunction(planCheckFunction, { event: events.RuleTargetInput.fromObject({ planCheck: true }) })],
     });
     // Reuse the hourly alarm for stale disputes. No extra custom metric or alarm.
     const planCheckChanged = new logs.MetricFilter(this, "PlanCheckChangedFilter", {
@@ -1420,7 +1436,7 @@ function handler(event) {
       new triggers.Trigger(this, "MigrateTrigger", {
         handler: migrateFunction,
         executeOnHandlerChange: true,
-        executeBefore: [apiFunction, renderWorker, searchIndexer, passwordResetFunction, housePlanFunction, orphanWorkspaces, activityRetentionFunction],
+        executeBefore: [apiFunction, planCheckFunction, renderWorker, searchIndexer, passwordResetFunction, housePlanFunction, orphanWorkspaces, activityRetentionFunction],
         timeout: Duration.minutes(3),
       });
     }
@@ -1620,6 +1636,7 @@ function handler(event) {
     new CfnOutput(this, "DbSecretArn", { value: dbSecretArn });
     new CfnOutput(this, "MediaBucketName", { value: mediaBucket.bucketName });
     new CfnOutput(this, "ApiFunctionName", { value: apiFunction.functionName });
+    new CfnOutput(this, "PlanCheckFunctionName", { value: planCheckFunction.functionName });
     new CfnOutput(this, "PixelFunctionName", { value: pixelFunction.functionName });
     new CfnOutput(this, "ActivityRetentionFunctionName", { value: activityRetentionFunction.functionName });
     new CfnOutput(this, "PasswordResetFunctionName", { value: passwordResetFunction.functionName });

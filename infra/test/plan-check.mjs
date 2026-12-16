@@ -3,6 +3,28 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 for (const stage of ["Dev", "Prod"]) {
+  test(`${stage} hourly plan check has time for Aurora to wake and for Stripe rechecks`, () => {
+    const template = new URL(`../cdk.out/Papa${stage}Stack.template.json`, import.meta.url);
+    const { Resources, Outputs } = JSON.parse(readFileSync(template, "utf8"));
+    const target = Object.values(Resources)
+      .filter((resource) => resource.Type === "AWS::Events::Rule")
+      .flatMap((rule) => rule.Properties.Targets ?? [])
+      .find((entry) => entry.Input === '{"planCheck":true}');
+    assert.ok(target, "missing plan check schedule");
+    const [functionId] = target.Arn["Fn::GetAtt"];
+    assert.equal(functionId, Outputs.PlanCheckFunctionName.Value.Ref);
+    const scheduled = Resources[functionId].Properties;
+    const api = Resources[Outputs.ApiFunctionName.Value.Ref].Properties;
+    assert.equal(api.Timeout, 30);
+    assert.equal(scheduled.Timeout, 60);
+    assert.deepEqual(scheduled.LoggingConfig.LogGroup, api.LoggingConfig.LogGroup);
+    for (const name of ["PAPA_STAGE", "DB_CLUSTER_ARN", "DB_SECRET_ARN", "DB_NAME", "BYOK_KMS_KEY_ARN", "STRIPE_SECRET_KEY_NAME"]) {
+      assert.ok(scheduled.Environment.Variables[name], name);
+      assert.deepEqual(scheduled.Environment.Variables[name], api.Environment.Variables[name]);
+    }
+    assert.equal(scheduled.Environment.Variables.STRIPE_WEBHOOK_SECRET_NAME, undefined);
+  });
+
   test(`${stage} stale disputes reach the existing hourly plan alarm and SNS topic`, () => {
     const template = new URL(`../cdk.out/Papa${stage}Stack.template.json`, import.meta.url);
     const { Resources } = JSON.parse(readFileSync(template, "utf8"));
