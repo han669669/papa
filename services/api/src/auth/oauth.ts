@@ -167,6 +167,20 @@ export function mountOAuthLayer(app: Hono, config: OAuthLayerConfig): void {
     return c.redirect(to.toString(), 302);
   };
 
+  const musePath = "/oauth/clients/muse.json";
+  app.get(musePath, (c) => {
+    c.header("Cache-Control", "public, max-age=3600");
+    return c.json({
+      client_id: new URL(musePath, c.req.url).href,
+      client_name: "Meta Muse",
+      client_uri: "https://agent.meta.ai/",
+      redirect_uris: ["https://agent.meta.ai/api/hatch/oauth/callback"],
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+    });
+  });
+
   app.get("/.well-known/oauth-authorization-server", (c) => {
     const origin = new URL(c.req.url).origin;
     return c.json({

@@ -931,7 +931,8 @@ function handler(event) {
     // 6c. The sign-in layer: one public client per AI app. Each returns to the API, never to the app: the API
     // checks the app's own return address and adds the issuer (RFC 9207), which Cognito does not send.
     const mcpAppClients: Record<string, string> = {};
-    for (const mcpApp of MCP_APPS) {
+    const muse = { id: "MetaMuse", link: `${apiPublicUrl}/oauth/clients/muse.json` };
+    for (const mcpApp of [...MCP_APPS, muse]) {
       const client = userPool.addClient(`McpApp${mcpApp.id}Client`, {
         generateSecret: false,
         authFlows: {},
