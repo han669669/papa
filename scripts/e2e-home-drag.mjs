@@ -3,8 +3,16 @@ import assert from "node:assert/strict";
 import { chromium, firefox, webkit } from "playwright";
 
 const home = new URL("/", process.argv[2]);
+let tested = 0;
 for (const engine of [chromium, webkit, firefox]) {
-  const browser = await engine.launch();
+  let browser;
+  try {
+    browser = await engine.launch();
+  } catch (error) {
+    if (!error.message.includes("Executable doesn't exist")) throw error;
+    console.warn(`Skipping ${engine.name()}: browser is not installed`);
+    continue;
+  }
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     await page.goto(home.href);
@@ -24,8 +32,10 @@ for (const engine of [chromium, webkit, firefox]) {
     await page.mouse.up();
     assert.ok((await offset()) > start, "The strip must stay scrolled after release");
     assert.equal(await row.getAttribute("data-dragging"), null);
+    tested++;
     console.log(engine.name(), "sample strip scrollLeft", start, "to", await offset());
   } finally {
     await browser.close();
   }
 }
+assert.ok(tested > 0, "Install at least one Playwright browser to test the sample strip");
