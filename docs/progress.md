@@ -12,7 +12,7 @@ Last update: 16-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 ## The road to production, and after
 
-**Today.** On 16-12-2026, PRs #237 to #240 (`7a5262f`) went live on production. Han verified Codex CLI, the MCPs tab in the ChatGPT desktop app and Meta Muse on iOS. See **Production verification**.
+**Today.** The updated MCP guide went live on 16-12-2026 (PR #241, `e012e43`). Han completed the Mac Safari check. See **Production verification**.
 
 Public sign-up and paid plans opened on 14-12-2026 (PR #221, `708b5f9`). `PAID_PLANS_OPEN` and `signUpOpen` are true. Pricing sends users to `/sign-in`. The marketing site, workspace app, short MCP connector and custom Cognito sign-in use Papa.'s domain. Production has Cognito WAF, a seven-day media lifecycle and Aurora search at no extra cost. The production MCP check returned `workspace_ping` with `ok: true`.
 
@@ -24,19 +24,18 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 
 ## In work
 
-**MCP guide, PR #241, in review, not live (16-12-2026).** The guide marks Codex and Meta Muse as verified. It explains where to choose Authenticate in the ChatGPT desktop app. The Muse and Grok Bot tabs start with the same setup prompt. The instructions in `/llms.txt` ask Muse to show the connector card and send the Client ID in a separate message with no other text. The person can long-press that message and tap Copy. In Grok Bot, the person can also use Connect apps and leave Client ID empty. Two short lists explain access, Activity and the two decisions a person makes. Row 13 of the promise ledger and `/llms.txt` give the full Activity rule. The static publish needs Han's approval after merge.
+No engineering track is in progress. Han's remaining checks are next.
 
 ## Next, in this order
 
-1. **Han's personal checks (Backlog #1).** Test Grok Bot when the usage limit resets. Complete the five-minute Mac Safari check. Then submit the short connector address to the Claude Connectors Directory and the ChatGPT app directory.
+1. **Han's personal checks (Backlog #1).** Test Grok Bot when the usage limit resets. Then submit the short connector address to the Claude Connectors Directory and the ChatGPT app directory.
 2. **Human review of Track #1 ads.** Compare the new drafts with the real products at phone size and full size. Judge the photography, layout and copy. Check label words, carton shape and any missed faults or false warnings. Revisit targeted repair only if real renders show label or carton faults that prompting and OCR cannot resolve. Row 1 of the promise ledger stays open.
 
 The spend cap and usage ledger remain in the backlog.
 
 ## Needs the owner
 
-- **Backlog #1.** Han owns the browser checks and submissions above. Use `claude.ai/directory/manage` for Claude. Until review, Claude shows a warning before tools run. OpenAI checks identity and `/.well-known/openai-apps-challenge`.
-- After PR #241 merges, ask Han to approve the static publish of the updated guide.
+- **Backlog #1.** Han owns the directory submissions. Use `claude.ai/directory/manage` for Claude. Until review, Claude shows a warning before tools run. OpenAI checks identity and `/.well-known/openai-apps-challenge`.
 - Grok Bot is on hold until the usage limit resets. Check that Connected AI shows Grok Bot / Cursor. Grok web and Cursor each need their own live production check.
 
 ## Known gaps
@@ -55,6 +54,11 @@ The spend cap and usage ledger remain in the backlog.
 
 ## Production verification
 
+**16-12-2026, `e012e43` (PR #241).** The static update went live on `heypapa.pro` and `app.heypapa.pro`. Both sites passed live checks. The guide marks Codex and Meta Muse as verified. The Muse and Grok Bot tabs start with the same setup prompt.
+
+- **Mac Safari (Backlog #1).** Han checked both production sites in Safari on a Mac. On Home, he checked the rolling word, button centring, drag scrolling in the sample strip, rounded ad cards and footer. On `/mcp`, he tested the tabs and Copy URL button and checked both three-item lists. He also checked `/pricing`, `/product` and the workspace app. The pages had no sideways scroll when he narrowed the window. He found no issues.
+- **CloudWatch.** On 16-12-2026, CloudWatch reported `OK` for 21 of 21 `PapaProdStack` alarms in `ap-southeast-2`. `PlanCheckFailedAlarm` had recovered to `OK`.
+
 **16-12-2026, `7a5262f`.** The release of PRs #237, #238, #239 and #240 updated `PapaProdStack`, `app.heypapa.pro` and `heypapa.pro`. All production endpoint, OAuth and header checks passed. Han verified three connections on production.
 
 - **Codex CLI.** Han ran `codex mcp add papa --url https://api.heypapa.pro/mcp`, signed in and approved access. The `/mcp` command showed `papa: connected (41 tools)`.
@@ -64,7 +68,7 @@ The spend cap and usage ledger remain in the backlog.
 **16-12-2026, `014f1d2`.** The earlier release of PRs #230 to #235 updated `PapaProdStack`, applied `0047_orphan_scan.sql` and published both sites with CloudFront invalidations.
 
 - **Hourly plan check.** A direct call to the new 60-second `PlanCheckFunction` with `{"planCheck":true}` returned status 200 in 1075.57 ms. It logged `plan_check checked 0 changed 0 gone 0 failed 0 left 0`.
-- **Alarms.** At verification, 20 of 21 production alarms were `OK`. The three-hour window for `PlanCheckFailedAlarm` still included failures before deployment. The alarm should clear as successful hourly runs replace those results. Confirm recovery after the next scheduled runs.
+- **Alarms.** At this earlier check, 20 of 21 production alarms were `OK`. The three-hour window for `PlanCheckFailedAlarm` still included failures from before deployment.
 - **Production database.** `node scripts/prod-db-init.mjs --apply` applied `0047_orphan_scan.sql`. Production is current through migration 0047 (47 steps including the base schema). The runtime Data API check confirmed that `papa_app` had `rolsuper=false`, `rolbypassrls=false` and 0 role memberships.
 - **Endpoints.** `heypapa.pro`, `heypapa.pro/mcp`, `heypapa.pro/llms.txt`, `app.heypapa.pro` and `api.heypapa.pro/health` returned 200. `api.heypapa.pro/mcp` returned 405. All six responses included `Strict-Transport-Security: max-age=31536000`, `X-Frame-Options: SAMEORIGIN` and `X-Content-Type-Options: nosniff`.
 - **Marketing.** All seven app tabs were live on `heypapa.pro/mcp`. Home showed “A workflow you can depend on. Every brand, every week.” The footer had no `border-t` divider above the Papa. wordmark.
