@@ -21,6 +21,8 @@ const fan = [
 
 const agents = [
   { name: "Claude", logo: "claude.svg" },
+  { name: "ChatGPT", logo: "openai.svg" },
+  { name: "Grok Bot", logo: "grok-bot.svg" },
   { name: "Devin", logo: "devin.svg" },
 ];
 
@@ -99,7 +101,7 @@ const brandCount = new Set(samples.map((s) => s.brand)).size;
         Make more <span class="whitespace-nowrap">on-brand</span> ads for every brand you manage.
       </h1>
       <p class="mx-auto mt-5 max-w-[34rem] text-[17px] leading-snug text-[#FBFAF7]/60">
-        Static 4:5 ads for food, drink, beauty and wellness brands.
+        Your brand. Your creative judgement. Production-ready ads.
       </p>
       <div class="mt-8 flex flex-wrap items-center justify-center gap-2">
         <a href="/pricing" class="when-signed-out btn btn-aqua"><span class="centred-label">Get started</span></a>
@@ -139,25 +141,25 @@ const brandCount = new Set(samples.map((s) => s.brand)).size;
             </article>
           ))}
         </div>
-        <p class="mt-4 max-w-[44rem] text-[13px] leading-snug text-[#6B6D66]">Brands shown only as examples of each product type. They are not Papa. customers and do not endorse Papa. Logos belong to their owners. Want yours removed? Email <a class="underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center" href="mailto:han@heypapa.pro">han@heypapa.pro</a>.</p>
+        <p class="mt-4 max-w-[44rem] text-[13px] leading-snug text-[#6B6D66]">Brands shown only as examples of each product type. They are not Papa. customers and do not endorse Papa. Logos belong to their owners. Want yours removed? Email <a class="underline" href="mailto:han@heypapa.pro">han@heypapa.pro</a>.</p>
       </section>
 
       <section class="pb-24 sm:pb-32">
         <div class="flex flex-col gap-5">
           <h2 class="display max-w-[14em]">{samples.length} sample ads. {brandCount} real brands.</h2>
           <div class="max-w-[22rem]">
-            <p class="lede">Snacks, cakes, drinks, skincare and supplements by a11 Studio.</p>
+            <p class="lede">Snacks, cakes, drinks, skincare, and supplements, made with the same steps.</p>
             <a href="/examples" class="btn btn-ink mt-4"><span class="centred-label">See all examples</span></a>
           </div>
         </div>
-        <div class="swipe-row -mx-5 mt-10 flex gap-2.5 px-5 sm:-mx-10 sm:px-10" role="region" tabindex="0" aria-label="Sample ads. Swipe to see more.">
+        <div class="swipe-row -mx-5 mt-10 flex gap-2.5 px-5 sm:-mx-10 sm:px-10" role="region" tabindex="0" aria-label="Sample ads. Swipe to see more." data-sample-strip>
           {proofRow.map((image) => (
             <div class="w-[46vw] max-w-[240px] shrink-0 sm:w-[22vw]">
               <AdCard image={image} alt={sample(image).alt} />
             </div>
           ))}
         </div>
-        <p class="mt-4 text-[13px] text-[#6B6D66]">{sampleNote} Want yours removed? Email <a class="underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center" href="mailto:han@heypapa.pro">han@heypapa.pro</a>.</p>
+        <p class="mt-4 text-[13px] text-[#6B6D66]">{sampleNote} Want yours removed? Email <a class="underline" href="mailto:han@heypapa.pro">han@heypapa.pro</a>.</p>
       </section>
 
       <section class="pb-24 sm:pb-32">
@@ -204,8 +206,8 @@ const brandCount = new Set(samples.map((s) => s.brand)).size;
 
       <section class="py-16 text-center sm:py-24">
         <h2 class="display mx-auto max-w-[14em]">Agent native. Run Papa. from your AI.</h2>
-        <p class="lede mx-auto mt-5 max-w-[32rem]">Connect Claude or Devin once. Your AI builds the brand, writes the brief, makes drafts, and sends the review link. For Image with headline, approve the headline and subline first. For both kinds of ad, choose which drafts go on.</p>
-        <ul class="mx-auto mt-10 grid max-w-[22rem] grid-cols-2 gap-2.5">
+        <p class="lede mx-auto mt-5 max-w-[32rem]">Connect Claude, ChatGPT, Grok Bot, or Devin once. Your AI builds the brand, writes the brief, makes drafts, and sends the review link. You approve any headline and subline, then choose which drafts go on.</p>
+        <ul class="mx-auto mt-10 grid max-w-[44rem] grid-cols-2 gap-2.5 sm:grid-cols-4">
           {agents.map((agent) => (
             <li class="tile flex flex-col items-center gap-4 px-4 py-8">
               <img src={`/logos/${agent.logo}`} alt="" width="40" height="40" loading="lazy" decoding="async" class="h-10 w-10" />
@@ -253,11 +255,46 @@ const brandCount = new Set(samples.map((s) => s.brand)).size;
       </section>
     </div>
   </div>
+  <style>
+    @media (any-pointer: fine) {
+      [data-sample-strip] { cursor: grab; }
+    }
+    [data-sample-strip][data-dragging] {
+      cursor: grabbing;
+      user-select: none;
+      scroll-snap-type: none;
+    }
+  </style>
   <script is:inline>
     // The phone row opens on the middle sample, so there is a card to swipe to on each side.
     document.querySelectorAll("[data-start-centre]").forEach((row) => {
       const middle = row.children[Math.floor(row.children.length / 2)];
       row.scrollLeft = middle.offsetLeft - row.offsetLeft - (row.clientWidth - middle.clientWidth) / 2;
+    });
+
+    document.querySelectorAll("[data-sample-strip]").forEach((row) => {
+      let drag = null;
+      row.addEventListener("dragstart", (event) => event.preventDefault());
+      row.addEventListener("pointerdown", (event) => {
+        if (event.pointerType !== "mouse" || event.button !== 0) return;
+        row.setPointerCapture(event.pointerId);
+        drag = { pointerId: event.pointerId, startX: event.clientX, startScrollLeft: row.scrollLeft };
+        row.setAttribute("data-dragging", "");
+      });
+      const endDrag = (event) => {
+        if (event.pointerId !== drag?.pointerId) return;
+        drag = null;
+        row.removeAttribute("data-dragging");
+        if (row.hasPointerCapture(event.pointerId)) row.releasePointerCapture(event.pointerId);
+      };
+      row.addEventListener("pointermove", (event) => {
+        if (event.pointerType !== "mouse" || event.pointerId !== drag?.pointerId) return;
+        if (!(event.buttons & 1)) return endDrag(event);
+        row.scrollLeft = drag.startScrollLeft - (event.clientX - drag.startX);
+      });
+      row.addEventListener("pointerup", endDrag);
+      row.addEventListener("pointercancel", endDrag);
+      row.addEventListener("lostpointercapture", endDrag);
     });
 
     document.querySelectorAll("[data-roll]").forEach((slot) => {

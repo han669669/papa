@@ -50,13 +50,15 @@ What Papa. does:
 
 A person reviews, always:
 
+- Home says “Your brand. Your creative judgement. Production-ready ads.” Your team decides whether each ad is ready to publish.
 - Papa. does not run by itself from start to finish. For Image with headline, a person approves the headline and subline first. Image only has no ad copy to approve. For both, a person chooses which drafts go on.
 - This is the same in the app and from your AI. In an AI conversation, the AI stops at each point, shows the work and waits. It saves the person's decision; it does not make it.
 - A client can also review through the review link.
 
 From your AI, over MCP:
 
-- Claude web and desktop and Devin are verified. Claude Code was tested in a development workspace. Claude Code cloud, Codex, ChatGPT and Grok Bot are not verified yet.
+- Home shows Claude, ChatGPT, Grok Bot and Devin. Papa. has verified Devin and Claude (web and desktop). ChatGPT and Grok Bot are not verified yet. See [Use with AI](${SITE}/mcp) for each app’s status.
+- Claude Code was tested in a development workspace. Claude Code cloud and Codex are not verified yet.
 - Add https://api.heypapa.pro/mcp in an accepted remote HTTP MCP app. Sign in with OAuth. The workspace Owner or Admin approves Read only or Full access. Ask the app to run workspace_ping and check for ok: true.
 - Read only lets the app look up work. Activity records every change, export link and research request your AI makes. Read-only lookups leave no entry. Disconnect in Settings under Connected AI.
 - With Full access your AI can set up brands and products, add the facts you can prove, save a product photo, logo choice and words to leave out, run web research, write briefs, make drafts, record checks, save your approvals, make and revoke client review links, and search the workspace. With Full access, an Owner or Admin can download a ZIP of the approved finals for one brief.
@@ -81,7 +83,7 @@ ${PAID_PLANS_OPEN ? plansAtLaunch : plansToday}
 ## Product
 
 - [How it works](${SITE}/product): the five steps from brand setup to finished 4:5 ads.
-- [Examples](${SITE}/examples): sample ads for snacks, cakes, drinks, skincare and supplements.
+- [Examples](${SITE}/examples): a11 Studio made the sample ads for snacks, cakes, drinks, skincare and supplements with a11-adgen. See [How it works](${SITE}/product) for the steps in Papa.
 - [For agencies](${SITE}/agencies): static ad production for many client brands.
 - [For in-house teams](${SITE}/in-house): new ads every week, always on brand.
 - [Use with AI](${SITE}/mcp): how to connect an AI app, what it can do, and how to revoke it.
