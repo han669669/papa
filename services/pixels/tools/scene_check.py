@@ -135,6 +135,64 @@ def geometry_warnings(hero, reference):
     return []
 
 
+def _pack_chromaticity(rgba, region):
+    """Median true CIE Lab (a*, b*) and chroma C* inside the eroded pack interior."""
+    x, y, bw, bh = region.box
+    patch = rgba[y : y + bh, x : x + bw, :3]
+    if patch.shape[:2] != region.mask.shape:
+        return None
+    # Erode inward so edge anti-aliasing and backdrop bleed never contaminate pack colour.
+    kernel_size = min(13, max(5, (min(bw, bh) // 20) | 1))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
+    interior = cv2.erode(region.mask, kernel) > 0
+    if int(interior.sum()) < 200:
+        return None
+    lab = cv2.cvtColor(patch, cv2.COLOR_RGB2LAB).astype(np.float64)
+    l_star = lab[:, :, 0] * (100.0 / 255.0)
+    a_star = lab[:, :, 1] - 128.0
+    b_star = lab[:, :, 2] - 128.0
+    # Ignore crushed shadows and blown-out specular highlights while keeping white packs.
+    valid = interior & (l_star >= 12.0) & (l_star <= 98.0)
+    if int(valid.sum()) < 200:
+        return None
+    a_med = float(np.median(a_star[valid]))
+    b_med = float(np.median(b_star[valid]))
+    chroma = float(np.hypot(a_med, b_med))
+    hue = float(np.degrees(np.arctan2(b_med, a_med)) % 360.0)
+    return a_med, b_med, chroma, hue
+
+
+def colour_warning(creative, hero, reference, original):
+    """Conservative, non-blocking warning when the pack's main colour shifts clearly from the photo."""
+    if hero is None or original is None:
+        return []
+    hero_stats = _pack_chromaticity(creative, hero)
+    ref_stats = _pack_chromaticity(reference, original)
+    if hero_stats is None or ref_stats is None:
+        return []
+    a_hero, b_hero, c_hero, h_hero = hero_stats
+    a_ref, b_ref, c_ref, h_ref = ref_stats
+    dab = float(np.hypot(a_hero - a_ref, b_hero - b_ref))
+
+    shifted = False
+    if c_ref >= 18.0:
+        # Coloured pack: tolerate honest exposure/white-balance shifts; catch hue shifts or desaturation to grey.
+        hue_diff = abs(h_hero - h_ref)
+        hue_diff = min(hue_diff, 360.0 - hue_diff)
+        if hue_diff >= 20.0 and dab >= 22.0:
+            shifted = True
+        elif c_ref >= 30.0 and c_hero <= 10.0 and dab >= 24.0:
+            shifted = True
+    else:
+        # Neutral / white / beige pack: warn only on a strong chromatic cast clearly above studio white balance.
+        if dab >= 18.0 and (c_hero - c_ref) >= 14.0:
+            shifted = True
+
+    if shifted:
+        return [("PACK_COLOUR_SHIFT", "Pack colour looks shifted from your product photo. Check it against the photo.")]
+    return []
+
+
 def backdrop_height(scene, hero):
     """Keep clear of the entire product, including its own marks and lettering."""
     height = scene.shape[0]

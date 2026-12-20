@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { deriveQaStatus, isRenderDefect, RecordQaResultInputSchema } from "@papa/domain";
 import { labelDefects } from "./render-worker.js";
 
 describe("labelDefects", () => {
@@ -42,5 +43,32 @@ describe("labelDefects", () => {
     expect(cut!.message).toContain(`"${"y".repeat(24)}" for "${"x".repeat(24)}"`);
     expect(cut!.message).not.toContain("y".repeat(25));
     expect(cut!.message.length).toBeLessThanOrEqual(300);
+  });
+});
+
+describe("PACK_COLOUR_SHIFT render defect", () => {
+  it("is owned by Papa automatically and rejected from creative_record_qa submissions", () => {
+    const defect = {
+      code: "PACK_COLOUR_SHIFT",
+      severity: "warning" as const,
+      message: "Pack colour looks shifted from your product photo. Check it against the photo.",
+    };
+    expect(isRenderDefect(defect)).toBe(true);
+    const parsed = RecordQaResultInputSchema.safeParse({
+      reviewedMediaKey: "org/draft/render.png",
+      defects: [defect],
+    });
+    expect(parsed.success).toBe(false);
+  });
+
+  it("never causes deriveQaStatus to fail as a warning", () => {
+    const status = deriveQaStatus([
+      {
+        code: "PACK_COLOUR_SHIFT",
+        severity: "warning",
+        message: "Pack colour looks shifted from your product photo. Check it against the photo.",
+      },
+    ]);
+    expect(status).toBe("pass");
   });
 });
