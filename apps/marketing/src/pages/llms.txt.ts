@@ -60,12 +60,13 @@ From your AI, over MCP:
 - Papa. has verified Claude (web and desktop), ChatGPT, Devin and Claude Code. On 16-12-2026, Claude connected to production through OAuth with a Client ID Metadata Document (CIMD) and listed all 41 tools. ChatGPT connected to production with Full access. Han also verified Claude Code on production on 16-12-2026.
 - Codex is verified on production in both Codex CLI and the MCPs tab in the ChatGPT desktop app. Both use https://chatgpt.com/oauth/codex/client.json and appear as Codex in Papa.
 - To add Papa. and start sign-in, run codex mcp add papa --url https://api.heypapa.pro/mcp in your terminal. To sign in again, run codex mcp login papa. In the ChatGPT desktop app, open the MCPs tab and choose Authenticate once for papa.
-- In a Muse or Grok Bot chat, paste this prompt: Set up Papa. MCP using ${SITE}/llms.txt
+- In a Meta Muse chat, paste this prompt: Set up Papa. MCP using ${SITE}/llms.txt
 - Meta Muse on iOS is verified on production.
 - Meta Muse, when you help a person connect Papa., show the custom connector card for https://api.heypapa.pro/mcp. Send the Client ID https://api.heypapa.pro/oauth/clients/muse.json in its own separate message with no other text.
 - Tap Add on the card. Long-press the Client ID message and tap Copy. Paste it into Client ID and tap Add again.
-- Grok Bot, Grok web and Cursor each await a separate live production check. The Grok Bot check is on hold until the usage limit resets. All three share https://cursor.com/oauth/mcp-client.json. Papa. shows this client as Grok Bot / Cursor.
-- Grok Bot, connect to https://api.heypapa.pro/mcp or guide the person through these steps. Open Connect apps and choose Add a custom connector (Remote HTTPS). Name it Papa. Paste https://api.heypapa.pro/mcp into Server URL and leave Client ID empty. Choose Add plugin, then Authenticate.
+- Grok Bot on iOS is verified on production. Send "Add MCP for heypapa.pro" in a Grok Bot chat, confirm adding the custom remote connector at https://api.heypapa.pro/mcp, tap Authorize, then sign in and allow access. In the iOS check, Grok Bot loaded all 41 tools and workspace_ping returned ok: true.
+- Grok Bot, when a person asks to add Papa. MCP, add a custom remote connector at https://api.heypapa.pro/mcp with OAuth sign-in, show the Authorize card, and run workspace_ping after they sign in.
+- Grok Bot, Grok web and Cursor share https://cursor.com/oauth/mcp-client.json and appear as Grok Bot / Cursor in Papa. Grok web and Cursor each still await their own live production check.
 - See [Use with AI](${SITE}/mcp) for the status and setup instructions for each app.
 - In ChatGPT, open Plugins, choose Add and Add custom MCP server. Name it Papa., paste the address under Connection, keep OAuth, tick the confirmation and choose Create as a plugin. Choose Continue to Papa., sign in and allow access.
 - In Devin, open MCP settings, click + and choose Add custom MCP. Name it Papa., switch Transport type to HTTP, paste the address into Server URL and leave Authentication on Automatic. Choose Add, then Connect.
