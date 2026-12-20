@@ -2809,10 +2809,10 @@ try {
       expect(earlier1?.sourceRound === 0, `the first final does not name its draft and round: ${JSON.stringify(earlier1).slice(0, 200)}`);
       const early = await post(`/creatives/${draftId}/promote-final`);
       expect(early.status === 409, `a final of an image nobody approved -> ${early.status}`);
-      if (after.qaStatus !== "pass") {
-        const qa = await post(`/creatives/${draftId}/qa`, { reviewedMediaKey: after.mediaKey, defects: [], apcaLc: 75 });
-        expect(qa.status === 200 && qa.json.creative?.qaStatus === "pass", `refine qa -> ${qa.status}`);
+      for (let attempt = 0; attempt < 2 && after.qaStatus === "fail"; attempt += 1) {
+        after = await renderOnce(draftId);
       }
+      expect(after.qaStatus !== "fail", `refined draft failed QA: ${JSON.stringify(after.qaDefects ?? null).slice(0, 300)}`);
       const yes = await post(`/creatives/${draftId}/approval`, { approvalState: "approved", reviewedMediaKey: after.mediaKey });
       expect(yes.status === 200, `approve the changed draft -> ${yes.status}`);
       // Two requests at once: one final is made, the other is refused.
