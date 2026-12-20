@@ -1426,12 +1426,12 @@ function handler(event) {
     grantAlarmTopicKms(activityRetentionFunction);
     grantDbConnect(activityRetentionFunction, "papa_audit_prune");
     prodDb?.connections.allowDefaultPortFrom(activityRetentionFunction);
-    // Align hourly rules at :00 and daily rules at 18:01 UTC (02:01 SGT) so Aurora shares one warm wake
-    // window on production instead of waking separately for each rule. Disable background rules on dev
-    // where live E2E invokes the functions directly.
+    // Align PlanCheck at :00 (max 60s timeout) and PlanMail / daily rules at :02 (18:02 UTC / 02:02 SGT)
+    // so PlanCheck finishes waking Aurora before short-budget rules run inside the same 5-minute warm window.
+    // Disable background rules on dev where live E2E invokes the functions directly.
     const hourlySchedule = events.Schedule.cron({ minute: "0" });
-    const hourlyWarmSchedule = events.Schedule.cron({ minute: "1" });
-    const dailySchedule = events.Schedule.cron({ minute: "1", hour: "18" });
+    const hourlyWarmSchedule = events.Schedule.cron({ minute: "2" });
+    const dailySchedule = events.Schedule.cron({ minute: "2", hour: "18" });
     new events.Rule(this, "ActivityRetentionSchedule", {
       enabled: isProd,
       schedule: dailySchedule,
@@ -1452,7 +1452,7 @@ function handler(event) {
       });
       // Once an hour: the emails about a plan (trial started, payment failed, plan changed, a dispute opened)
       // that the mail service refused when Stripe's message came. Each is tried for 3 days.
-      // Run 1 minute after PlanCheckSchedule (:00) so Aurora is already warm and reminders do not time out on cold resume.
+      // Run 2 minutes after PlanCheckSchedule (:00, max 60s timeout) so Aurora is guaranteed warm and reminders do not time out on cold resume.
       new events.Rule(this, "PlanMailSchedule", {
         enabled: isProd,
         schedule: hourlyWarmSchedule,

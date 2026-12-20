@@ -831,7 +831,7 @@ try {
     const fnArn = config.FunctionArn;
     const rules = aws("events", "list-rule-names-by-target", "--target-arn", fnArn).RuleNames ?? [];
     const expectedState = STACK === "PapaDevStack" ? "DISABLED" : "ENABLED";
-    const daily = rules.map((name) => aws("events", "describe-rule", "--name", name)).filter((rule) => rule.State === expectedState && rule.ScheduleExpression === "cron(1 18 * * ? *)");
+    const daily = rules.map((name) => aws("events", "describe-rule", "--name", name)).filter((rule) => rule.State === expectedState && rule.ScheduleExpression === "cron(2 18 * * ? *)");
     expect(daily.length === 1, `the daily clean-up schedule is not there: ${rules.length} rule(s) call the function`);
     const input = aws("events", "list-targets-by-rule", "--rule", daily[0].Name).Targets?.find((target) => target.Arn === fnArn)?.Input;
     expect(input && JSON.parse(input).prune === true, "the daily schedule does not ask for the clean-up");
@@ -1214,7 +1214,7 @@ try {
         const rule = aws("events", "describe-rule", "--name", name);
         const input = aws("events", "list-targets-by-rule", "--rule", name).Targets?.find((target) => target.Arn === fnArn)?.Input;
         const expectedState = STACK === "PapaDevStack" ? "DISABLED" : "ENABLED";
-        return rule.State === expectedState && rule.ScheduleExpression === "cron(1 * * * ? *)" && Boolean(input) && JSON.parse(input).planMail === true;
+        return rule.State === expectedState && rule.ScheduleExpression === "cron(2 * * * ? *)" && Boolean(input) && JSON.parse(input).planMail === true;
       });
       expect(asks.length === 1, `${asks.length} hourly rule(s) ask the function for the emails about a plan`);
       const out = path.join(tmpdir(), `papa-e2e-plan-mail-${process.pid}.json`);
@@ -1314,7 +1314,7 @@ try {
       const rule = aws("events", "describe-rule", "--name", name);
       const input = aws("events", "list-targets-by-rule", "--rule", name).Targets?.find((target) => target.Arn === fnArn)?.Input;
       const expectedState = STACK === "PapaDevStack" ? "DISABLED" : "ENABLED";
-      return rule.State === expectedState && rule.ScheduleExpression === "cron(1 18 * * ? *)" && Boolean(input) && JSON.parse(input).trialMail === true;
+      return rule.State === expectedState && rule.ScheduleExpression === "cron(2 18 * * ? *)" && Boolean(input) && JSON.parse(input).trialMail === true;
     });
     expect(asks.length === 1, `${asks.length} daily rule(s) ask the function for the day-3 email`);
     const run = () => {
@@ -1432,7 +1432,7 @@ try {
       const rule = aws("events", "describe-rule", "--name", name);
       const input = aws("events", "list-targets-by-rule", "--rule", name).Targets?.find((target) => target.Arn === fnArn)?.Input;
       const expectedState = STACK === "PapaDevStack" ? "DISABLED" : "ENABLED";
-      return rule.State === expectedState && rule.ScheduleExpression === "cron(1 18 * * ? *)" && Boolean(input) && JSON.parse(input).readOnlyKeep === true;
+      return rule.State === expectedState && rule.ScheduleExpression === "cron(2 18 * * ? *)" && Boolean(input) && JSON.parse(input).readOnlyKeep === true;
     });
     expect(asks.length === 1, `${asks.length} daily rule(s) ask the function for the 90 days of a read-only workspace`);
     const run = () => {
@@ -2079,7 +2079,7 @@ try {
     const fnArn = aws("lambda", "get-function-configuration", "--function-name", fn).FunctionArn;
     const daily = (aws("events", "list-rule-names-by-target", "--target-arn", fnArn).RuleNames ?? [])
       .map((name) => aws("events", "describe-rule", "--name", name))
-      .filter((rule) => rule.State === (STACK === "PapaDevStack" ? "DISABLED" : "ENABLED") && rule.ScheduleExpression === "cron(1 18 * * ? *)")
+      .filter((rule) => rule.State === (STACK === "PapaDevStack" ? "DISABLED" : "ENABLED") && rule.ScheduleExpression === "cron(2 18 * * ? *)")
       // Other daily rules call the function too (the day-3 email of the trial). This one asks for the removal.
       .filter((rule) => {
         const input = aws("events", "list-targets-by-rule", "--rule", rule.Name).Targets?.find((target) => target.Arn === fnArn)?.Input;
@@ -3045,7 +3045,7 @@ try {
       const rule = aws("events", "describe-rule", "--name", name);
       const input = aws("events", "list-targets-by-rule", "--rule", name).Targets?.find((target) => target.Arn === fnArn)?.Input;
       const expectedState = STACK === "PapaDevStack" ? "DISABLED" : "ENABLED";
-      return rule.State === expectedState && rule.ScheduleExpression === "cron(1 18 * * ? *)" && Boolean(input) && JSON.parse(input).removeUnconfirmed === true;
+      return rule.State === expectedState && rule.ScheduleExpression === "cron(2 18 * * ? *)" && Boolean(input) && JSON.parse(input).removeUnconfirmed === true;
     });
     expect(asks.length === 1, `${asks.length} daily rule(s) ask the function to remove the accounts never confirmed`);
     const run = (payload) => {

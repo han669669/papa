@@ -12,12 +12,12 @@ function loadTemplate(stackName) {
 
 const EXPECTED_SCHEDULES = [
   { input: '{"planCheck":true}', expression: "cron(0 * * * ? *)" },
-  { input: '{"planMail":true}', expression: "cron(1 * * * ? *)" },
-  { input: '{"prune":true}', expression: "cron(1 18 * * ? *)" },
-  { input: '{"removeClosedOrgs":true}', expression: "cron(1 18 * * ? *)" },
-  { input: '{"trialMail":true}', expression: "cron(1 18 * * ? *)" },
-  { input: '{"readOnlyKeep":true}', expression: "cron(1 18 * * ? *)" },
-  { input: '{"removeUnconfirmed":true}', expression: "cron(1 18 * * ? *)" },
+  { input: '{"planMail":true}', expression: "cron(2 * * * ? *)" },
+  { input: '{"prune":true}', expression: "cron(2 18 * * ? *)" },
+  { input: '{"removeClosedOrgs":true}', expression: "cron(2 18 * * ? *)" },
+  { input: '{"trialMail":true}', expression: "cron(2 18 * * ? *)" },
+  { input: '{"readOnlyKeep":true}', expression: "cron(2 18 * * ? *)" },
+  { input: '{"removeUnconfirmed":true}', expression: "cron(2 18 * * ? *)" },
 ];
 
 test("PapaProdStack keeps all 7 aligned schedules enabled, WAF active, 21 alarms active, and public sign-up open", () => {
