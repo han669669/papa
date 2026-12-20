@@ -570,10 +570,60 @@ describe("PgPapaStore batched active-org gate summaries under Postgres RLS", () 
       expect(summaryOrgs.rows.map((r) => r.id)).toEqual([activeOrg.id]);
       await pg.exec("COMMIT");
 
-      // 4. Summary transaction summarizes active open workspace accurately while excluding closed workspace
+      // 4. Ordinary tenant context cannot use is_active_open_org as an existence oracle
+      await pg.exec("BEGIN");
+      await pg.query("SELECT set_config('app.org_id', $1, true)", [activeOrg.id]);
+      const oracle = await pg.query<{ ok: boolean }>("SELECT is_active_open_org($1) AS ok", [activeOrg.id]);
+      expect(oracle.rows[0]?.ok).toBe(false);
+      await pg.exec("COMMIT");
+
+      // 5. Summary transaction summarizes active open workspace accurately while excluding closed workspace
       const summary = await store.getPlanMailGateSummary(new Date(Date.now() + 2 * DAY_MS));
       expect(summary.planMailPending).toBe(false);
       expect(summary.nextMailDueAt).not.toBeNull();
+    });
+  });
+
+  it("0049 RLS sender scope: recent unsent mail is hidden from listPlanMailsDue while workspace is closed, and becomes eligible again after restore", async () => {
+    await withStore(async (store, pg) => {
+      const org = await store.createOrg("sub-close-restore", "owner@cr.test", { name: "Restore Co", slug: "restore-co" });
+      const periodEnd = new Date(BASE_NOW + 30 * DAY_MS).toISOString();
+      await store.updateOrgBilling(
+        org.id,
+        { id: "evt_unsent_cr", type: "customer.subscription.updated" },
+        async () => ({
+          stripeCustomerId: "cus_cr",
+          stripeSubscriptionId: "sub_cr",
+          plan: "team",
+          status: "past_due",
+          extraBrands: 0,
+          trialEnd: null,
+          currentPeriodEnd: periodEnd,
+          cancelAtPeriodEnd: false,
+          cancelAt: null,
+          pending: null,
+        }),
+        () => [{ kind: "payment_failed", key: `payment_failed:sub_cr:${periodEnd}`, facts: { plan: "team" } }],
+      );
+
+      // Unsent mail is visible while workspace is active
+      expect(await store.listPlanMailsDue()).toHaveLength(1);
+
+      // Close workspace WITHOUT sending the mail -> sender cannot see it AND organisations stays private under app.plan_mail
+      await store.closeOrg(org.id, "sub-close-restore", org.slug);
+      expect(await store.listPlanMailsDue()).toEqual([]);
+      await pg.exec("BEGIN");
+      await pg.exec("SELECT set_config('app.plan_mail', 'on', true)");
+      expect((await pg.query("SELECT id FROM plan_mail")).rows).toHaveLength(0);
+      expect((await pg.query("SELECT id FROM organisations")).rows).toHaveLength(0);
+      await pg.exec("COMMIT");
+
+      // Restore workspace -> unsent mail becomes eligible again for listPlanMailsDue and claimPlanMail
+      await store.restoreOrg(org.id, "sub-close-restore");
+      const dueAfterRestore = await store.listPlanMailsDue();
+      expect(dueAfterRestore).toHaveLength(1);
+      const claim = await store.claimPlanMail(dueAfterRestore[0]!.orgId, dueAfterRestore[0]!.id);
+      expect(claim).not.toBeNull();
     });
   });
 });
