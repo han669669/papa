@@ -1485,20 +1485,36 @@ function handler(event) {
       planCheckFunction.addEnvironment("STRIPE_SECRET_KEY_NAME", stripeSecretNames[0]);
       grantStripeSecrets(planCheckFunction, [stripeSecretNames[0]]);
     }
-    // Zero-cost Standard SSM Parameter billing gate so hourly PlanCheck and PlanMail skip Aurora when idle.
-    const billingGateParam = `/papa/${props.stage}/billing-gate`;
-    const billingGateArn = `arn:${this.partition}:ssm:${this.region}:${this.account}:parameter${billingGateParam}`;
-    const grantBillingGate = (fn: lambdaNode.NodejsFunction) => {
-      fn.addEnvironment("BILLING_GATE_PARAM", billingGateParam);
-      fn.addToRolePolicy(
-        new iam.PolicyStatement({
-          actions: ["ssm:GetParameter", "ssm:PutParameter"],
-          resources: [billingGateArn],
-        }),
-      );
-    };
-    grantBillingGate(apiFunction);
-    grantBillingGate(planCheckFunction);
+    // Zero-cost single-writer Standard SSM Parameters so hourly PlanCheck and PlanMail skip Aurora when idle without lost-update races.
+    const billingGatePrefix = `/papa/${props.stage}/billing-gate`;
+    const billingGateArn = (leaf: string) =>
+      `arn:${this.partition}:ssm:${this.region}:${this.account}:parameter${billingGatePrefix}/${leaf}`;
+    apiFunction.addEnvironment("BILLING_GATE_PREFIX", billingGatePrefix);
+    apiFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["ssm:GetParameter"],
+        resources: [billingGateArn("mail-dirty"), billingGateArn("mail-state")],
+      }),
+    );
+    apiFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["ssm:PutParameter"],
+        resources: [billingGateArn("plan-dirty"), billingGateArn("mail-dirty"), billingGateArn("mail-state")],
+      }),
+    );
+    planCheckFunction.addEnvironment("BILLING_GATE_PREFIX", billingGatePrefix);
+    planCheckFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["ssm:GetParameter"],
+        resources: [billingGateArn("plan-dirty"), billingGateArn("plan-state")],
+      }),
+    );
+    planCheckFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["ssm:PutParameter"],
+        resources: [billingGateArn("plan-state")],
+      }),
+    );
     new events.Rule(this, "PlanCheckSchedule", {
       enabled: isProd,
       schedule: hourlySchedule,

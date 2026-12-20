@@ -101,43 +101,54 @@ test("enableOpenSearch=true synthesises SearchOutboxReconcileSchedule ENABLED on
   }
 });
 
-test("PapaDevStack and PapaProdStack grant ApiFunction and PlanCheckFunction exact single-parameter SSM billing-gate access", () => {
+test("PapaDevStack and PapaProdStack grant ApiFunction and PlanCheckFunction exact single-writer SSM billing-gate access", () => {
+  const paramArn = (stage, leaf) => ({
+    "Fn::Join": ["", ["arn:", { Ref: "AWS::Partition" }, ":ssm:ap-southeast-2:", { Ref: "AWS::AccountId" }, `:parameter/papa/${stage}/billing-gate/${leaf}`]],
+  });
+  const toList = (v) => (Array.isArray(v) ? v : [v]);
+
   for (const [stackName, stage] of [
     ["PapaDevStack", "dev"],
     ["PapaProdStack", "prod"],
   ]) {
     const { Resources } = loadTemplate(stackName);
-    const expectedParam = `/papa/${stage}/billing-gate`;
-    const expectedArn = {
-      "Fn::Join": ["", ["arn:", { Ref: "AWS::Partition" }, ":ssm:ap-southeast-2:", { Ref: "AWS::AccountId" }, `:parameter${expectedParam}`]],
-    };
-    for (const prefix of ["ApiFunction", "PlanCheckFunction"]) {
+    const expectedPrefix = `/papa/${stage}/billing-gate`;
+    const expectations = [
+      {
+        prefix: "ApiFunction",
+        getArns: [paramArn(stage, "mail-dirty"), paramArn(stage, "mail-state")],
+        putArns: [paramArn(stage, "plan-dirty"), paramArn(stage, "mail-dirty"), paramArn(stage, "mail-state")],
+      },
+      {
+        prefix: "PlanCheckFunction",
+        getArns: [paramArn(stage, "plan-dirty"), paramArn(stage, "plan-state")],
+        putArns: [paramArn(stage, "plan-state")],
+      },
+    ];
+    for (const { prefix, getArns, putArns } of expectations) {
       const fnEntry = Object.entries(Resources).find(
         ([id, r]) => r.Type === "AWS::Lambda::Function" && id.startsWith(prefix) && !id.includes("ServiceRole"),
       );
       assert.ok(fnEntry, `${stackName}: missing ${prefix}`);
       const [fnId, fnRes] = fnEntry;
-      assert.equal(fnRes.Properties.Environment?.Variables?.BILLING_GATE_PARAM, expectedParam, `${stackName}: ${prefix} BILLING_GATE_PARAM mismatch`);
+      assert.equal(fnRes.Properties.Environment?.Variables?.BILLING_GATE_PREFIX, expectedPrefix, `${stackName}: ${prefix} BILLING_GATE_PREFIX mismatch`);
 
       const roleRef = fnRes.Properties.Role["Fn::GetAtt"][0];
-      const policies = Object.values(Resources).filter(
-        (r) => r.Type === "AWS::IAM::Policy" && (r.Properties.Roles ?? []).some((role) => role.Ref === roleRef),
+      const statements = Object.values(Resources)
+        .filter((r) => r.Type === "AWS::IAM::Policy" && (r.Properties.Roles ?? []).some((role) => role.Ref === roleRef))
+        .flatMap((p) => p.Properties.PolicyDocument?.Statement ?? []);
+
+      const gatePutStatements = statements.filter((s) => toList(s.Action).includes("ssm:PutParameter"));
+      assert.equal(gatePutStatements.length, 1, `${stackName}: ${fnId} must have exactly one ssm:PutParameter statement`);
+      assert.deepEqual(toList(gatePutStatements[0].Action), ["ssm:PutParameter"]);
+      assert.deepEqual(toList(gatePutStatements[0].Resource), putArns, `${stackName}: ${fnId} PutParameter ARNs mismatch`);
+
+      const gateGetStatements = statements.filter(
+        (s) => toList(s.Action).includes("ssm:GetParameter") && JSON.stringify(s.Resource).includes(`/papa/${stage}/billing-gate/`),
       );
-      const ssmStatements = policies
-        .flatMap((p) => p.Properties.PolicyDocument?.Statement ?? [])
-        .filter((s) => {
-          const actions = Array.isArray(s.Action) ? s.Action : [s.Action];
-          return actions.some((a) => a === "ssm:PutParameter" || a === "ssm:GetParameter");
-        });
-      const gateStatements = ssmStatements.filter((s) => {
-        const actions = Array.isArray(s.Action) ? s.Action : [s.Action];
-        return actions.includes("ssm:PutParameter");
-      });
-      assert.equal(gateStatements.length, 1, `${stackName}: ${fnId} must have exactly one billing-gate SSM statement`);
-      assert.deepEqual(gateStatements[0].Action, ["ssm:GetParameter", "ssm:PutParameter"]);
-      const resources = Array.isArray(gateStatements[0].Resource) ? gateStatements[0].Resource : [gateStatements[0].Resource];
-      assert.equal(resources.length, 1, `${stackName}: ${fnId} billing-gate SSM grant must target exactly one ARN`);
-      assert.deepEqual(resources[0], expectedArn, `${stackName}: ${fnId} billing-gate ARN mismatch`);
+      assert.equal(gateGetStatements.length, 1, `${stackName}: ${fnId} must have exactly one billing-gate ssm:GetParameter statement`);
+      assert.deepEqual(toList(gateGetStatements[0].Action), ["ssm:GetParameter"]);
+      assert.deepEqual(toList(gateGetStatements[0].Resource), getArns, `${stackName}: ${fnId} GetParameter ARNs mismatch`);
     }
   }
 });

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { OrgBillingInput, OrgBillingRecord, PapaStore } from "../store/repository.js";
-import { isPlanCheckGateOpen, type BillingGate, type BillingGateState } from "./billing-gate.js";
+import { isPlanCheckGateOpen, type BillingDirtySignal, type BillingGate } from "./billing-gate.js";
 import { planMailsFor } from "./plan-mail.js";
 import { billingFromSubscription, disputeIsOpen, disputeOf, planNext, planReader, type createStripeDisputeLister, type StripeSubscription, type StripeWebhookConfig } from "./stripe.js";
 
@@ -76,8 +76,27 @@ function rotate<T>(items: T[], hour: number): T[] {
   return [...items.slice(offset), ...items.slice(0, offset)];
 }
 
+type DisputeListResult = PromiseSettledResult<Awaited<ReturnType<PlanCheckDeps["stripe"]["listDisputesSince"]>>>;
+type SubscriptionListResult = PromiseSettledResult<Awaited<ReturnType<PlanCheckDeps["stripe"]["listSubscriptionsSince"]>>>;
+
+interface PlanCheckPreflight {
+  start: number;
+  disputeLists: [DisputeListResult, DisputeListResult];
+  recentSubscriptions: SubscriptionListResult;
+}
+
+function eligibleNewSubscription(subscription: StripeSubscription, live: boolean) {
+  return subscription.livemode === live && !ENDED.has(subscription.status) ? billingFromSubscription(subscription) : null;
+}
+
 /** The list finds missed openings. Stored IDs also cover old cases and deleted or replaced customers. */
-async function checkDisputes(deps: PlanCheckDeps, start: number, listDeadline: number, until: number) {
+async function checkDisputes(
+  deps: PlanCheckDeps,
+  start: number,
+  listDeadline: number,
+  until: number,
+  preflightLists?: [DisputeListResult, DisputeListResult],
+) {
   const now = deps.now ?? Date.now;
   const note = deps.note ?? console.log;
   const result = { corrected: 0, failed: 0 };
@@ -88,11 +107,20 @@ async function checkDisputes(deps: PlanCheckDeps, start: number, listDeadline: n
   const midnight = Math.floor(start / DAY_MS) * DAY_MS;
   const slice = 180 * DAY_MS / 24;
   const before = midnight - (hour % 24) * slice;
-  const [stored, ...lists] = await Promise.allSettled([
-    deps.store.listOpenDisputes(DISPUTE_CHECK_LIMIT + 1),
-    deps.stripe.listDisputesSince(start - DISPUTE_STALE_MS, listDeadline),
-    deps.stripe.listDisputesSince(before - slice, listDeadline, before),
-  ]);
+  let stored: PromiseSettledResult<Awaited<ReturnType<PapaStore["listOpenDisputes"]>>>;
+  let lists: DisputeListResult[];
+  if (preflightLists) {
+    [stored] = await Promise.allSettled([deps.store.listOpenDisputes(DISPUTE_CHECK_LIMIT + 1)]);
+    lists = preflightLists;
+  } else {
+    const settled = await Promise.allSettled([
+      deps.store.listOpenDisputes(DISPUTE_CHECK_LIMIT + 1),
+      deps.stripe.listDisputesSince(start - DISPUTE_STALE_MS, listDeadline),
+      deps.stripe.listDisputesSince(before - slice, listDeadline, before),
+    ]);
+    stored = settled[0];
+    lists = [settled[1], settled[2]];
+  }
   if (stored.status === "fulfilled") {
     for (const { orgId, ids } of stored.value) {
       candidates.set(orgId, new Map(ids.map((id) => [id, true])));
@@ -176,12 +204,17 @@ async function checkDisputes(deps: PlanCheckDeps, start: number, listDeadline: n
  * A workspace it cannot read does not stop the others. The oldest check goes first, so a run that stops by
  * the clock leaves the rest to the next hour. `failed` counts each fault, and a list of Stripe that was cut.
  */
-export async function checkPlans(deps: PlanCheckDeps): Promise<{ checked: number; corrected: number; missing: number; failed: number; left: number }> {
+export async function checkPlans(
+  deps: PlanCheckDeps,
+  preflight?: PlanCheckPreflight,
+): Promise<{ checked: number; corrected: number; missing: number; failed: number; left: number }> {
   const now = deps.now ?? Date.now;
   const note = deps.note ?? console.log;
-  const start = now();
+  const start = preflight?.start ?? now();
+  const baseNow = preflight ? now() : start;
   const budget = deps.budgetMs ?? PLAN_CHECK_BUDGET_MS;
-  const until = start + budget;
+  const remainingBudget = preflight ? Math.max(1_000, budget - Math.max(0, baseNow - preflight.start)) : budget;
+  const until = baseNow + remainingBudget;
   const count = { checked: 0, corrected: 0, missing: 0, failed: 0, left: 0 };
   let due: Awaited<ReturnType<PapaStore["listPlansToCheck"]>>;
   let subscriptions: StripeSubscription[] = [];
@@ -190,12 +223,16 @@ export async function checkPlans(deps: PlanCheckDeps): Promise<{ checked: number
     due = plan ? [{ orgId: plan.orgId, subscriptionId: plan.stripeSubscriptionId }] : [];
   } else {
     // List from Stripe while Aurora wakes. Reserve the second half for direct reads and locked updates.
-    const listDeadline = start + Math.floor(budget / 2);
-    const disputeDeadline = start + Math.floor(2 * budget / 3);
+    const listDeadline = baseNow + Math.floor(remainingBudget / 2);
+    const disputeDeadline = baseNow + Math.floor((2 * remainingBudget) / 3);
     const [plans, disputes, recent] = await Promise.allSettled([
       deps.store.listPlansToCheck(new Date(start - PLAN_CHECK_EVERY_MS), new Date(start - PLAN_CHECK_REST_MS), PLAN_CHECK_PAGE),
-      checkDisputes(deps, start, listDeadline, disputeDeadline),
-      deps.stripe.listSubscriptionsSince(start - PLAN_CHECK_NEW_MS, listDeadline),
+      checkDisputes(deps, start, listDeadline, disputeDeadline, preflight?.disputeLists),
+      preflight
+        ? preflight.recentSubscriptions.status === "fulfilled"
+          ? Promise.resolve(preflight.recentSubscriptions.value)
+          : Promise.reject(preflight.recentSubscriptions.reason)
+        : deps.stripe.listSubscriptionsSince(start - PLAN_CHECK_NEW_MS, listDeadline),
     ]);
     if (plans.status === "rejected") throw plans.reason;
     if (disputes.status === "rejected") throw disputes.reason;
@@ -265,11 +302,14 @@ export async function checkPlans(deps: PlanCheckDeps): Promise<{ checked: number
 
   // A workspace whose first message never came has no row to check: Stripe names it.
   try {
-    for (const subscription of subscriptions) {
+    const eligibleSubs = subscriptions
+      .map((subscription) => ({ subscription, ours: eligibleNewSubscription(subscription, deps.live) }))
+      .filter((entry): entry is { subscription: StripeSubscription; ours: NonNullable<ReturnType<typeof billingFromSubscription>> } => entry.ours !== null);
+    let subsChecked = 0;
+    for (const { subscription, ours } of eligibleSubs) {
       if (now() >= until || done >= PLAN_CHECK_PAGE) break;
-      const ours = subscription.livemode === deps.live && !ENDED.has(subscription.status) ? billingFromSubscription(subscription) : null;
-      if (!ours) continue;
       done += 1;
+      subsChecked += 1;
       try {
         const kept = await deps.store.getOrgBilling(ours.orgId);
         if (kept && !ENDED.has(kept.status)) continue;
@@ -279,16 +319,21 @@ export async function checkPlans(deps: PlanCheckDeps): Promise<{ checked: number
         console.error(`plan_check_failed ${ours.orgId} ${error instanceof Error ? error.name : "unknown"}`);
       }
     }
+    count.left += eligibleSubs.length - subsChecked;
   } catch (error) {
     count.failed += 1;
     console.error(`plan_check_list_failed ${error instanceof Error ? error.name : "unknown"}`);
+  }
+  // A full page of due plans means more rows may still wait in Postgres; do not claim left === 0.
+  if (!deps.only && due.length >= PLAN_CHECK_PAGE && count.left === 0) {
+    count.left = 1;
   }
   return count;
 }
 
 export interface GatedPlanCheckDeps extends Omit<PlanCheckDeps, "store"> {
-  store: PlanCheckDeps["store"] & Pick<PapaStore, "getBillingGateSummary">;
-  gate?: BillingGate;
+  store: PlanCheckDeps["store"] & Pick<PapaStore, "getPlanCheckGateSummary">;
+  gate?: Pick<BillingGate, "readPlanDirty" | "readPlanState" | "writePlanState">;
   force?: boolean;
 }
 
@@ -302,63 +347,72 @@ export interface GatedPlanCheckResult {
 }
 
 /**
- * Stripe-first hourly PlanCheck wrapper using the SSM billing gate.
+ * Stripe-first hourly PlanCheck wrapper using single-writer SSM billing-gate parameters.
+ * Reads plan-dirty BEFORE any DB work so concurrent webhooks can never be lost.
  * When the gate is clean (outside the daily 18:00 UTC sweep and non-forced runs), checks Stripe FIRST
- * with zero Aurora calls; only wakes Aurora if Stripe reports a dispute, a new subscription, or an error/cut.
+ * with zero Aurora calls and reuses preflight Stripe results + remaining budget if a wake is needed.
  */
 export async function runGatedPlanCheck(deps: GatedPlanCheckDeps): Promise<GatedPlanCheckResult> {
   const now = deps.now ?? Date.now;
   const start = now();
   const mustRun = !deps.gate || Boolean(deps.only) || Boolean(deps.force) || new Date(start).getUTCHours() === 18;
-  let existingGate: BillingGateState | null = null;
+  let seenDirty: BillingDirtySignal | null = null;
+  let preflight: PlanCheckPreflight | undefined;
 
-  if (!mustRun && deps.gate) {
-    existingGate = await deps.gate.read();
-    if (!isPlanCheckGateOpen(existingGate, start)) {
-      const budget = deps.budgetMs ?? PLAN_CHECK_BUDGET_MS;
-      const listDeadline = start + Math.floor(budget / 2);
-      const hour = Math.floor(start / 3_600_000);
-      const midnight = Math.floor(start / DAY_MS) * DAY_MS;
-      const slice = (180 * DAY_MS) / 24;
-      const before = midnight - (hour % 24) * slice;
-      const [recentDisputes, sliceDisputes, recentSubs] = await Promise.allSettled([
-        deps.stripe.listDisputesSince(start - DISPUTE_STALE_MS, listDeadline),
-        deps.stripe.listDisputesSince(before - slice, listDeadline, before),
-        deps.stripe.listSubscriptionsSince(start - PLAN_CHECK_NEW_MS, listDeadline),
-      ]);
-      const allClean =
-        recentDisputes.status === "fulfilled" &&
-        !recentDisputes.value.cut &&
-        sliceDisputes.status === "fulfilled" &&
-        !sliceDisputes.value.cut &&
-        recentSubs.status === "fulfilled" &&
-        !recentSubs.value.cut &&
-        !recentDisputes.value.disputes.some((d) => d.livemode === deps.live) &&
-        !sliceDisputes.value.disputes.some((d) => d.livemode === deps.live) &&
-        recentSubs.value.subscriptions.length === 0;
-      if (allClean) {
-        return { checked: 0, corrected: 0, missing: 0, failed: 0, left: 0, skipped: "gate_clean" };
+  if (deps.gate && !deps.only) {
+    if (mustRun) {
+      seenDirty = await deps.gate.readPlanDirty();
+    } else {
+      const [dirty, state] = await Promise.all([deps.gate.readPlanDirty(), deps.gate.readPlanState()]);
+      seenDirty = dirty;
+      if (!isPlanCheckGateOpen(state, dirty, start)) {
+        const budget = deps.budgetMs ?? PLAN_CHECK_BUDGET_MS;
+        const listDeadline = start + Math.floor(budget / 2);
+        const hour = Math.floor(start / 3_600_000);
+        const midnight = Math.floor(start / DAY_MS) * DAY_MS;
+        const slice = (180 * DAY_MS) / 24;
+        const before = midnight - (hour % 24) * slice;
+        const [recentDisputes, sliceDisputes, recentSubs] = await Promise.allSettled([
+          deps.stripe.listDisputesSince(start - DISPUTE_STALE_MS, listDeadline),
+          deps.stripe.listDisputesSince(before - slice, listDeadline, before),
+          deps.stripe.listSubscriptionsSince(start - PLAN_CHECK_NEW_MS, listDeadline),
+        ]);
+        const allClean =
+          recentDisputes.status === "fulfilled" &&
+          !recentDisputes.value.cut &&
+          sliceDisputes.status === "fulfilled" &&
+          !sliceDisputes.value.cut &&
+          recentSubs.status === "fulfilled" &&
+          !recentSubs.value.cut &&
+          !recentDisputes.value.disputes.some((d) => d.livemode === deps.live) &&
+          !sliceDisputes.value.disputes.some((d) => d.livemode === deps.live) &&
+          !recentSubs.value.subscriptions.some((s) => eligibleNewSubscription(s, deps.live) !== null);
+        if (allClean) {
+          return { checked: 0, corrected: 0, missing: 0, failed: 0, left: 0, skipped: "gate_clean" };
+        }
+        preflight = {
+          start,
+          disputeLists: [recentDisputes, sliceDisputes],
+          recentSubscriptions: recentSubs,
+        };
       }
     }
   }
 
-  const count = await checkPlans(deps);
-  if (deps.gate && !deps.only && count.failed === 0 && count.left === 0) {
+  const count = await checkPlans(deps, preflight);
+  if (deps.gate && !deps.only && seenDirty !== null && count.failed === 0 && count.left === 0) {
     try {
       const sweepNow = now();
-      const summary = await deps.store.getBillingGateSummary(new Date(sweepNow));
-      const current = existingGate ?? (await deps.gate.read());
-      await deps.gate.write({
+      const summary = await deps.store.getPlanCheckGateSummary(new Date(sweepNow));
+      await deps.gate.writePlanState({
         v: 1,
-        dirty: false,
+        ackDirtyAt: seenDirty.dirtyAt,
         hasOpenDisputes: summary.hasOpenDisputes,
-        planMailPending: (current?.planMailPending ?? false) || count.corrected > 0,
         nextPlanDueAt: summary.nextPlanDueAt,
-        nextMailDueAt: summary.nextMailDueAt,
         lastSweepAt: sweepNow,
       });
     } catch (error) {
-      console.error(`billing_gate_refresh_failed ${error instanceof Error ? error.name : "unknown"}`);
+      console.error(`billing_gate_refresh_failed plan ${error instanceof Error ? error.name : "unknown"}`);
     }
   }
   return count;

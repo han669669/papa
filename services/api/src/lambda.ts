@@ -55,8 +55,8 @@ function stripeSecret(secretName: string): SecretReader {
   return kept;
 }
 const stripeWebhookSecretName = process.env.STRIPE_WEBHOOK_SECRET_NAME;
-const billingGateParam = process.env.BILLING_GATE_PARAM;
-const billingGate = billingGateParam ? createSsmBillingGate({ region, parameterName: billingGateParam }) : undefined;
+const billingGatePrefix = process.env.BILLING_GATE_PREFIX;
+const billingGate = billingGatePrefix ? createSsmBillingGate({ region, prefix: billingGatePrefix }) : undefined;
 
 const sfn = renderStateMachineArn ? new SFNClient({ region }) : undefined;
 const sqs = renderQueueUrl || searchIndexQueueUrl ? new SQSClient({ region }) : undefined;

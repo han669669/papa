@@ -161,7 +161,7 @@ export interface ApiConfig extends HttpConfig {
   /** Sends the emails about a plan that are owed. Called after each message of Stripe; an hourly step tries again. */
   sendPlanMails?: () => Promise<unknown>;
   /** Best-effort hook to mark the SSM billing gate dirty after billing/dispute webhook writes or inline mail failures. */
-  markBillingGateDirty?: (opts?: { planMailPending?: boolean }) => Promise<void>;
+  markBillingGateDirty?: (opts?: { plan?: boolean; mail?: boolean }) => Promise<void>;
   /** The switch for purchases. Without it, the routes that start a Checkout or open Stripe's page answer 503. */
   billing?: BillingConfig;
 }
@@ -297,39 +297,28 @@ function buildApi(config: ApiConfig) {
       );
       // The message is kept by now. A fault of the mail never makes Stripe send it again, and a slow mail
       // never holds the answer for more than 4 seconds: an email this leaves is sent by the hourly step.
-      let planMailPending = false;
       if (answer.status === 200 && config.sendPlanMails) {
         let timer: ReturnType<typeof setTimeout> | undefined;
-        const timeout = Symbol("timeout");
         const mails = config
           .sendPlanMails()
-          .catch((err: unknown) => {
-            planMailPending = true;
-            console.error("plan_mail_after_webhook_failed", err instanceof Error ? err.name : "unknown");
-            return null;
-          });
-        const settled = await Promise.race([
+          .catch((err: unknown) => console.error("plan_mail_after_webhook_failed", err instanceof Error ? err.name : "unknown"));
+        await Promise.race([
           mails,
-          new Promise<typeof timeout>((resolve) => {
-            timer = setTimeout(() => resolve(timeout), PLAN_MAIL_AFTER_WEBHOOK_MS);
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, PLAN_MAIL_AFTER_WEBHOOK_MS);
           }),
         ]);
         clearTimeout(timer);
-        if (settled === timeout) {
-          planMailPending = true;
-        } else if (settled && typeof settled === "object" && "left" in settled && typeof (settled as { left: unknown }).left === "number" && (settled as { left: number }).left > 0) {
-          planMailPending = true;
-        }
       }
       if (answer.status === 200 && config.markBillingGateDirty) {
-        await config.markBillingGateDirty({ planMailPending }).catch(() => {});
+        await config.markBillingGateDirty({ plan: true, mail: true }).catch(() => {});
       }
       return c.json(answer.body, answer.status);
     } catch (err) {
       // Stripe sends the message again. The fault is named, not printed: it can hold an answer from Stripe.
       console.error("stripe_webhook_failed", err instanceof Error ? err.name : "unknown");
       if (config.markBillingGateDirty) {
-        await config.markBillingGateDirty().catch(() => {});
+        await config.markBillingGateDirty({ plan: true, mail: true }).catch(() => {});
       }
       return c.json({ error: "try_again" }, 500);
     }
@@ -1829,8 +1818,12 @@ function buildApi(config: ApiConfig) {
 
   // The change is made. When Papa. could not read the new state from Stripe, it shows no plan it is not sure of:
   // 202 says that Stripe's message brings it.
-  const changeDone = async (c: Context, orgId: string, kept: boolean) =>
-    kept ? c.json({ billing: publicBilling(await store!.getOrgBilling(orgId)) }) : c.json({ confirming: true }, 202);
+  const changeDone = async (c: Context, orgId: string, kept: boolean) => {
+    if (config.markBillingGateDirty) {
+      await config.markBillingGateDirty({ plan: true, mail: true }).catch(() => {});
+    }
+    return kept ? c.json({ billing: publicBilling(await store!.getOrgBilling(orgId)) }) : c.json({ confirming: true }, 202);
+  };
 
   // The amount and the date of a change of plan, read from Stripe. It changes nothing.
   app.post("/v1/orgs/:orgId/billing/change/preview", async (c) => {
