@@ -576,11 +576,24 @@ describe("PgPapaStore batched active-org gate summaries under Postgres RLS", () 
       expect(summaryOrgs.rows.map((r) => r.id)).toEqual([activeOrg.id]);
       await pg.exec("COMMIT");
 
-      // 4. Ordinary tenant context cannot use is_active_open_org as an existence oracle
+      // 4. Sent mail and ordinary tenant context cannot use plan_mail_send_eligible as a workspace status oracle
+      const sentMailId = due.find((r) => r.orgId === activeOrg.id)!.id;
+      await pg.exec("BEGIN");
+      await pg.exec("SELECT set_config('app.plan_mail', 'on', true)");
+      const sentOracle = await pg.query<{ ok: boolean }>(
+        "SELECT plan_mail_send_eligible($1, $2) AS ok",
+        [sentMailId, activeOrg.id],
+      );
+      expect(sentOracle.rows[0]?.ok).toBe(false);
+      await pg.exec("COMMIT");
+
       await pg.exec("BEGIN");
       await pg.query("SELECT set_config('app.org_id', $1, true)", [activeOrg.id]);
-      const oracle = await pg.query<{ ok: boolean }>("SELECT is_active_open_org($1) AS ok", [activeOrg.id]);
-      expect(oracle.rows[0]?.ok).toBe(false);
+      const tenantOracle = await pg.query<{ ok: boolean }>(
+        "SELECT plan_mail_send_eligible($1, $2) AS ok",
+        [sentMailId, activeOrg.id],
+      );
+      expect(tenantOracle.rows[0]?.ok).toBe(false);
       await pg.exec("COMMIT");
 
       // 5. Summary transaction summarizes active open workspace accurately while excluding closed workspace
@@ -655,7 +668,7 @@ describe("PgPapaStore batched active-org gate summaries under Postgres RLS", () 
         `SELECT r.rolname, r.rolsuper, r.rolbypassrls
          FROM pg_proc p
          JOIN pg_roles r ON r.oid = p.proowner
-         WHERE p.proname = 'is_active_open_org'`,
+         WHERE p.proname = 'plan_mail_send_eligible'`,
       );
       expect(ownerRes.rows).toEqual([{ rolname: "papa_migrator", rolsuper: false, rolbypassrls: false }]);
 
@@ -709,6 +722,32 @@ describe("PgPapaStore batched active-org gate summaries under Postgres RLS", () 
       expect(dueAfterRestore.map((r) => r.orgId)).toEqual([closedOrg.id]);
       const restoredClaim = await store.claimPlanMail(dueAfterRestore[0]!.orgId, dueAfterRestore[0]!.id);
       expect(restoredClaim).not.toBeNull();
+
+      // Regression: a workspace that has NEVER queued mail cannot be probed for active/closed status
+      // under app.plan_mail = 'on' before closure, while closed, or after restore.
+      const noMailOrg = await store.createOrg("sub-aurora-nomail", "nomail@aurora.test", {
+        name: "No Mail Co",
+        slug: "no-mail-co",
+      });
+      const probeNoMail = async () => {
+        await pg.exec("BEGIN");
+        await pg.exec("SELECT set_config('app.plan_mail', 'on', true)");
+        const res = await pg.query<{ ok: boolean }>(
+          "SELECT plan_mail_send_eligible(gen_random_uuid(), $1) AS ok",
+          [noMailOrg.id],
+        );
+        await pg.exec("COMMIT");
+        return res.rows[0]?.ok;
+      };
+      expect(await probeNoMail()).toBe(false);
+      await store.closeOrg(noMailOrg.id, "sub-aurora-nomail", noMailOrg.slug);
+      expect(await probeNoMail()).toBe(false);
+      await store.restoreOrg(noMailOrg.id, "sub-aurora-nomail");
+      expect(await probeNoMail()).toBe(false);
+
+      // Summary transaction also works cleanly under NOSUPERUSER NOBYPASSRLS migration owner.
+      const summary = await store.getPlanMailGateSummary(new Date(Date.now() + 2 * DAY_MS));
+      expect(summary.planMailPending).toBe(true);
     } finally {
       await pg.close();
     }
