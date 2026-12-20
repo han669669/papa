@@ -1,10 +1,10 @@
 -- Papa. additive migration: tighten billing-gate summary and PlanMail sender RLS policies.
 -- Prerequisite: migrations 0002 to 0048 are applied.
 -- Transactional and idempotent. Replaces only the 0048 summary policies and plan_mail_send_read; grants no writes.
--- Restricts summary reads to transactions setting app.billing_gate_summary = '1', keeps organisations
--- private to papa_app under app.plan_mail = 'on', removes any unrestricted workspace-status oracle,
--- and scopes both plan_mail_send_read and plan_mail_gate_read to active, open workspaces
--- (status = 'active' AND closed_at IS NULL).
+-- Restricts summary reads (including active, open organisations rows) to transactions setting
+-- app.billing_gate_summary = '1', keeps organisations private to papa_app under app.plan_mail = 'on',
+-- removes any unrestricted workspace-status oracle, and scopes both plan_mail_send_read and
+-- plan_mail_gate_read to active, open workspaces (status = 'active' AND closed_at IS NULL).
 
 BEGIN;
 
