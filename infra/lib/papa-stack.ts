@@ -1068,7 +1068,19 @@ function handler(event) {
         resources: [mediaBucket.arnForObjects("obj/*")],
       }),
     );
-    dataKey.grantEncryptDecrypt(pixelFunction);
+    // PixelFunction reads and writes MediaBucket (SSE-KMS with S3 Bucket Keys) and never touches BYOK keys.
+    pixelFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["kms:Decrypt", "kms:GenerateDataKey*"],
+        resources: [dataKey.keyArn],
+        conditions: {
+          StringEquals: { "kms:ViaService": `s3.${this.region}.amazonaws.com` },
+          ArnLike: {
+            "kms:EncryptionContext:aws:s3:arn": [mediaBucket.bucketArn, mediaBucket.arnForObjects("obj/*")],
+          },
+        },
+      }),
+    );
 
     // 8. Encrypted SQS render queue + async Node 26 render worker (fal.ai BYOK -> S3 -> Python pixels).
     const renderDlq = new sqs.Queue(this, "RenderDlq", {
@@ -1231,8 +1243,40 @@ function handler(event) {
     });
 
     grantDataApi(searchIndexer);
-    dataKey.grantEncryptDecrypt(searchIndexer);
-    searchIndexer.addEventSource(new lambdaEvents.SqsEventSource(searchIndexQueue, { batchSize: 5 }));
+    // SearchIndexerFunction only consumes SearchIndexQueue and never decrypts BYOK keys or S3 media.
+    // Attach the EventSourceMapping directly so CDK's SqsEventSource does not emit an unscoped kms:Decrypt grant.
+    searchIndexer.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: [
+          "sqs:ReceiveMessage",
+          "sqs:ChangeMessageVisibility",
+          "sqs:GetQueueUrl",
+          "sqs:DeleteMessage",
+          "sqs:GetQueueAttributes",
+        ],
+        resources: [searchIndexQueue.queueArn],
+      }),
+    );
+    searchIndexer.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["kms:Decrypt"],
+        resources: [dataKey.keyArn],
+        conditions: {
+          StringEquals: {
+            "kms:ViaService": `sqs.${this.region}.amazonaws.com`,
+            "kms:EncryptionContext:aws:sqs:arn": searchIndexQueue.queueArn,
+          },
+        },
+      }),
+    );
+    const searchIndexMapping = searchIndexer.addEventSourceMapping("SearchIndexQueueMapping", {
+      eventSourceArn: searchIndexQueue.queueArn,
+      batchSize: 5,
+    });
+    const searchIndexerDefaultPolicy = searchIndexer.role?.node.tryFindChild("DefaultPolicy");
+    if (searchIndexerDefaultPolicy) {
+      searchIndexMapping.node.addDependency(searchIndexerDefaultPolicy);
+    }
 
     // 11. What follows a step of the sign-in service (services/api/src/sign-in-events.ts): a new password forgets
     // the devices a person proved from their inbox, and a sign-in is written to Activity. The sign-in service

@@ -26,7 +26,8 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 
 | Work | On a11-dev | Still to prove or do |
 |---|---|---|
-| SNS alarm-topic KMS encryption (PR #252) | Branch `feat/sns-alarm-kms` in review, not live: encrypts `AlarmTopic` with `DataKey` (no additional KMS key-storage charge), adds split scoped CloudWatch/SNS KMS key policies and SNS-only DLQ Lambda KMS grants, plus CDK template tests for both stages. | Merge, let `Deploy a11-dev` update `PapaDevStack`, and verify live alarm email delivery on `a11-dev` before any production deploy. |
+| SNS alarm-topic KMS encryption (PR #252) | Merged (`6aceba3`), deploying to `a11-dev`. | Verify live alarm + DLQ email delivery on `a11-dev` before any production deploy. |
+| Worker KMS least privilege (`feat/narrow-worker-kms`) | In review, not live: scopes `PixelFunction` `DataKey` access to S3 `MediaBucket` and `SearchIndexerFunction` `DataKey` access to SQS `SearchIndexQueue` via `kms:ViaService` + encryption context. | Merge, let `Deploy a11-dev` update `PapaDevStack`, and verify live E2E. |
 
 ## Next, in this order
 
