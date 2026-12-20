@@ -25,7 +25,11 @@ for (const stage of ["Dev", "Prod"]) {
     assert.equal(scheduled.Environment.Variables.STRIPE_WEBHOOK_SECRET_NAME, undefined);
   });
 
-  test(`${stage} stale disputes reach the existing hourly plan alarm and SNS topic`, () => {
+  test(
+    stage === "Prod"
+      ? "Prod stale disputes reach the existing hourly plan alarm and SNS topic"
+      : "Dev records the stale dispute metric filter and omits plan alarms",
+    () => {
     const template = new URL(`../cdk.out/Papa${stage}Stack.template.json`, import.meta.url);
     const { Resources } = JSON.parse(readFileSync(template, "utf8"));
     const resources = Object.values(Resources);
@@ -36,12 +40,16 @@ for (const stage of ["Dev", "Prod"]) {
     const [metric] = filter.MetricTransformations;
     assert.equal(metric.MetricName, "PlanCheckChanged");
     const alarms = resources.filter((r) => r.Type === "AWS::CloudWatch::Alarm" && r.Properties.MetricName === metric.MetricName);
-    assert.equal(alarms.length, 1);
-    const alarm = alarms[0].Properties;
-    assert.equal(alarm.Namespace, metric.MetricNamespace);
-    assert.equal(alarm.Period, 3600);
-    assert.equal(alarm.Threshold, 1);
-    assert.equal(alarm.EvaluationPeriods, 1);
-    assert.equal(Resources[alarm.AlarmActions[0].Ref].Type, "AWS::SNS::Topic");
+    if (stage === "Prod") {
+      assert.equal(alarms.length, 1);
+      const alarm = alarms[0].Properties;
+      assert.equal(alarm.Namespace, metric.MetricNamespace);
+      assert.equal(alarm.Period, 3600);
+      assert.equal(alarm.Threshold, 1);
+      assert.equal(alarm.EvaluationPeriods, 1);
+      assert.equal(Resources[alarm.AlarmActions[0].Ref].Type, "AWS::SNS::Topic");
+    } else {
+      assert.equal(alarms.length, 0);
+    }
   });
 }

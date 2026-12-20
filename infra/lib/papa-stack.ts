@@ -416,7 +416,8 @@ export class PapaStack extends Stack {
     // 5. Cognito Essentials User Pool (OAuth 2.1 PKCE + ready for CIMD policies).
     const userPool = new cognito.UserPool(this, "UserPool", {
       featurePlan: cognito.FeaturePlan.ESSENTIALS,
-      selfSignUpEnabled: props.signUpOpen ?? true,
+      // Dev closes self-signup so removing dev WAF cannot expose the shared SES identity to sign-up bots.
+      selfSignUpEnabled: props.signUpOpen ?? isProd,
       signInAliases: { email: true },
       // Only a verified replacement may take over sign-in and password recovery.
       keepOriginal: { email: true },
@@ -467,51 +468,53 @@ export class PapaStack extends Stack {
     // firewall with two rules in front of the sign-in service. Nothing else is looked at: sign-in, the new
     // password and an AI app's sign-in pass untouched.
     const noTransform = [{ priority: 0, type: "NONE" }];
-    const signUpPage: wafv2.CfnWebACL.StatementProperty = {
-      byteMatchStatement: { fieldToMatch: { uriPath: {} }, positionalConstraint: "STARTS_WITH", searchString: "/signup", textTransformations: noTransform },
-    };
-    // The same sign-up asked for with no page, straight at the service. A CAPTCHA cannot be shown there.
-    const signUpCall: wafv2.CfnWebACL.StatementProperty = {
-      byteMatchStatement: {
-        fieldToMatch: { singleHeader: { Name: "x-amz-target" } },
-        positionalConstraint: "EXACTLY",
-        searchString: "AWSCognitoIdentityProviderService.SignUp",
-        textTransformations: noTransform,
-      },
-    };
-    const signUpAny: wafv2.CfnWebACL.StatementProperty = { orStatement: { statements: [signUpPage, signUpCall] } };
-    const seen = (metricName: string) => ({ cloudWatchMetricsEnabled: true, metricName, sampledRequestsEnabled: false });
-    const signUpFirewall = new wafv2.CfnWebACL(this, "SignUpFirewall", {
-      scope: "REGIONAL",
-      defaultAction: { allow: {} },
-      visibilityConfig: seen(`papa-${props.stage}-sign-in`),
-      rules: [
-        {
-          // One address that asks for sign-up more than 20 times in 5 minutes is refused until it slows down.
-          name: "SignUpRate",
-          priority: 0,
-          action: { block: {} },
-          statement: { rateBasedStatement: { aggregateKeyType: "IP", evaluationWindowSec: 300, limit: 20, scopeDownStatement: signUpAny } },
-          visibilityConfig: seen(`papa-${props.stage}-sign-up-rate`),
+    // WAF WebACL carries a fixed $7/mo fee per stage; keep it on production where public self-signup is open.
+    if (isProd) {
+      const signUpPage: wafv2.CfnWebACL.StatementProperty = {
+        byteMatchStatement: { fieldToMatch: { uriPath: {} }, positionalConstraint: "STARTS_WITH", searchString: "/signup", textTransformations: noTransform },
+      };
+      // The same sign-up asked for with no page, straight at the service. A CAPTCHA cannot be shown there.
+      const signUpCall: wafv2.CfnWebACL.StatementProperty = {
+        byteMatchStatement: {
+          fieldToMatch: { singleHeader: { Name: "x-amz-target" } },
+          positionalConstraint: "EXACTLY",
+          searchString: "AWSCognitoIdentityProviderService.SignUp",
+          textTransformations: noTransform,
         },
-        {
-          // The sign-up page asks a person to solve a puzzle first. On production the call with no page is held
-          // by the same rule, which refuses it, since no puzzle can be shown there: a person only ever uses the
-          // page. On a11-dev that call stays open, under the rate rule, because the live test makes its
-          // unconfirmed account with it.
-          name: "SignUpCaptcha",
-          priority: 1,
-          action: { captcha: {} },
-          statement: isProd ? signUpAny : signUpPage,
-          visibilityConfig: seen(`papa-${props.stage}-sign-up-captcha`),
-        },
-      ],
-    });
-    const signUpFirewallLink = new wafv2.CfnWebACLAssociation(this, "SignUpFirewallLink", {
-      resourceArn: userPool.userPoolArn,
-      webAclArn: signUpFirewall.attrArn,
-    });
-    signUpFirewallLink.node.addDependency(userPoolDomain);
+      };
+      const signUpAny: wafv2.CfnWebACL.StatementProperty = { orStatement: { statements: [signUpPage, signUpCall] } };
+      const seen = (metricName: string) => ({ cloudWatchMetricsEnabled: true, metricName, sampledRequestsEnabled: false });
+      const signUpFirewall = new wafv2.CfnWebACL(this, "SignUpFirewall", {
+        scope: "REGIONAL",
+        defaultAction: { allow: {} },
+        visibilityConfig: seen(`papa-${props.stage}-sign-in`),
+        rules: [
+          {
+            // One address that asks for sign-up more than 20 times in 5 minutes is refused until it slows down.
+            name: "SignUpRate",
+            priority: 0,
+            action: { block: {} },
+            statement: { rateBasedStatement: { aggregateKeyType: "IP", evaluationWindowSec: 300, limit: 20, scopeDownStatement: signUpAny } },
+            visibilityConfig: seen(`papa-${props.stage}-sign-up-rate`),
+          },
+          {
+            // The sign-up page asks a person to solve a puzzle first. On production the call with no page is held
+            // by the same rule, which refuses it, since no puzzle can be shown there: a person only ever uses the
+            // page.
+            name: "SignUpCaptcha",
+            priority: 1,
+            action: { captcha: {} },
+            statement: signUpAny,
+            visibilityConfig: seen(`papa-${props.stage}-sign-up-captcha`),
+          },
+        ],
+      });
+      const signUpFirewallLink = new wafv2.CfnWebACLAssociation(this, "SignUpFirewallLink", {
+        resourceArn: userPool.userPoolArn,
+        webAclArn: signUpFirewall.attrArn,
+      });
+      signUpFirewallLink.node.addDependency(userPoolDomain);
+    }
 
     const orgScope = new cognito.ResourceServerScope({
       scopeName: "org",
@@ -1423,37 +1426,50 @@ function handler(event) {
     grantAlarmTopicKms(activityRetentionFunction);
     grantDbConnect(activityRetentionFunction, "papa_audit_prune");
     prodDb?.connections.allowDefaultPortFrom(activityRetentionFunction);
+    // Align PlanCheck at :00 (max 60s timeout) and PlanMail / daily rules at :02 (18:02 UTC / 02:02 SGT)
+    // so PlanCheck finishes waking Aurora before short-budget rules run inside the same 5-minute warm window.
+    // Disable background rules on dev where live E2E invokes the functions directly.
+    const hourlySchedule = events.Schedule.cron({ minute: "0" });
+    const hourlyWarmSchedule = events.Schedule.cron({ minute: "2" });
+    const dailySchedule = events.Schedule.cron({ minute: "2", hour: "18" });
     new events.Rule(this, "ActivityRetentionSchedule", {
-      schedule: events.Schedule.rate(Duration.days(1)),
+      enabled: isProd,
+      schedule: dailySchedule,
       targets: [new eventTargets.LambdaFunction(activityRetentionFunction, { event: events.RuleTargetInput.fromObject({ prune: true }) })],
     });
     // A deleted workspace is kept 30 days. The API function holds the rights to its files, so it removes it.
     new events.Rule(this, "ClosedWorkspaceRemovalSchedule", {
-      schedule: events.Schedule.rate(Duration.days(1)),
+      enabled: isProd,
+      schedule: dailySchedule,
       targets: [new eventTargets.LambdaFunction(apiFunction, { event: events.RuleTargetInput.fromObject({ removeClosedOrgs: true }) })],
     });
     // Once a day: the email on day 3 of a free trial to a workspace that has made no image. No mail set, no rule.
     if (props.mail) {
       new events.Rule(this, "TrialMailSchedule", {
-        schedule: events.Schedule.rate(Duration.days(1)),
+        enabled: isProd,
+        schedule: dailySchedule,
         targets: [new eventTargets.LambdaFunction(apiFunction, { event: events.RuleTargetInput.fromObject({ trialMail: true }) })],
       });
       // Once an hour: the emails about a plan (trial started, payment failed, plan changed, a dispute opened)
       // that the mail service refused when Stripe's message came. Each is tried for 3 days.
+      // Run 2 minutes after PlanCheckSchedule (:00, max 60s timeout) so Aurora is guaranteed warm and reminders do not time out on cold resume.
       new events.Rule(this, "PlanMailSchedule", {
-        schedule: events.Schedule.rate(Duration.hours(1)),
+        enabled: isProd,
+        schedule: hourlyWarmSchedule,
         targets: [new eventTargets.LambdaFunction(apiFunction, { event: events.RuleTargetInput.fromObject({ planMail: true }) })],
       });
     }
     // Once a day: an account whose email address was never confirmed in 7 days is removed.
     new events.Rule(this, "UnconfirmedAccountsSchedule", {
-      schedule: events.Schedule.rate(Duration.days(1)),
+      enabled: isProd,
+      schedule: dailySchedule,
       targets: [new eventTargets.LambdaFunction(apiFunction, { event: events.RuleTargetInput.fromObject({ removeUnconfirmed: true }) })],
     });
     // Once a day: the 90 days a read-only workspace is kept, with emails to its Owner on day 60 and day 83.
     // With no mail set the function stops with a fault, which reaches its alarm, and deletes nothing.
     new events.Rule(this, "ReadOnlyKeepSchedule", {
-      schedule: events.Schedule.rate(Duration.days(1)),
+      enabled: isProd,
+      schedule: dailySchedule,
       targets: [new eventTargets.LambdaFunction(apiFunction, { event: events.RuleTargetInput.fromObject({ readOnlyKeep: true }) })],
     });
     // Allow for a 0-ACU Aurora wake and locked rechecks. Only the Stripe API key is needed.
@@ -1470,7 +1486,8 @@ function handler(event) {
       grantStripeSecrets(planCheckFunction, [stripeSecretNames[0]]);
     }
     new events.Rule(this, "PlanCheckSchedule", {
-      schedule: events.Schedule.rate(Duration.hours(1)),
+      enabled: isProd,
+      schedule: hourlySchedule,
       targets: [new eventTargets.LambdaFunction(planCheckFunction, { event: events.RuleTargetInput.fromObject({ planCheck: true }) })],
     });
     // Reuse the hourly alarm for stale disputes. No extra custom metric or alarm.
@@ -1627,6 +1644,7 @@ function handler(event) {
       new snsSubscriptions.EmailSubscription(ssm.StringParameter.valueForStringParameter(this, ALARM_EMAIL_PARAMETER)),
     );
     const alarm = (id: string, description: string, metric: cloudwatch.IMetric, threshold = 1, periods = 1) => {
+      if (!isProd) return;
       new cloudwatch.Alarm(this, id, {
         alarmDescription: description,
         metric,
@@ -1712,17 +1730,17 @@ function handler(event) {
     apiFunction.addEnvironment("SEARCH_INDEX_QUEUE_URL", searchIndexQueue.queueUrl);
     searchIndexQueue.grantSendMessages(apiFunction);
 
-    new events.Rule(this, "SearchOutboxReconcileSchedule", {
-      schedule: events.Schedule.rate(Duration.hours(1)),
-      targets: [new eventTargets.LambdaFunction(searchIndexer)],
-    });
-
     // Optional OpenSearch Serverless NextGen collection (opt-in only via props or -c enableOpenSearch=true;
     // carries a fixed 24/7 OCU cost, while Aurora PostgreSQL search works at zero extra fixed cost).
     const enableOpenSearch =
       props.enableOpenSearch ??
       (this.node.tryGetContext("enableOpenSearch") === "true");
     if (enableOpenSearch) {
+      new events.Rule(this, "SearchOutboxReconcileSchedule", {
+        enabled: isProd,
+        schedule: hourlySchedule,
+        targets: [new eventTargets.LambdaFunction(searchIndexer)],
+      });
       const collectionName = `papa-${props.stage}-search`;
       const encPolicy = new opensearchserverless.CfnSecurityPolicy(this, "SearchEncryptionPolicy", {
         name: `${collectionName}-enc`,
