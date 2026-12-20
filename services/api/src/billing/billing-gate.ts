@@ -51,6 +51,7 @@ export interface BillingGate {
   writeMailState(state: PlanMailGateState, opts?: { throwOnError?: boolean }): Promise<void>;
   markPlanDirty(opts?: { throwOnError?: boolean }): Promise<void>;
   markMailDirty(opts?: { throwOnError?: boolean }): Promise<void>;
+  enqueueDirtyFallback?(opts: { plan: boolean; mail: boolean }): Promise<void>;
 }
 
 function parseObject(raw: string | undefined | null): Record<string, unknown> | null {
@@ -357,5 +358,14 @@ export function createSsmBillingGate(options: {
     writeMailState: (state, opts) => writeState(mailStateParam, "mail_state", state, opts),
     markPlanDirty: (opts) => bumpDirtyVersion(planDirtyParam, "plan", opts),
     markMailDirty: (opts) => bumpDirtyVersion(mailDirtyParam, "mail", opts),
+    enqueueDirtyFallback: options.onDirtyExhausted
+      ? async (opts) => {
+          try {
+            await options.onDirtyExhausted!(opts);
+          } catch (fallbackError) {
+            console.error(JSON.stringify({ event: "billing_gate_fallback_failed", ...opts, error: fallbackError instanceof Error ? fallbackError.name : "unknown" }));
+          }
+        }
+      : undefined,
   };
 }

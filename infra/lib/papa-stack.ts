@@ -1525,6 +1525,11 @@ function handler(event) {
         resources: [billingGateArn("plan-state"), billingGateArn("mail-dirty")],
       }),
     );
+    // Async self-invoke fallback when both mail-dirty and plan-state SSM writes fail; separate Policy avoids an ARN cycle.
+    new iam.Policy(this, "PlanCheckBillingGateFallback", {
+      roles: [planCheckFunction.role!],
+      statements: [new iam.PolicyStatement({ actions: ["lambda:InvokeFunction"], resources: [planCheckFunction.functionArn] })],
+    });
     new events.Rule(this, "PlanCheckSchedule", {
       enabled: isProd,
       schedule: hourlySchedule,

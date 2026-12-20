@@ -1098,4 +1098,63 @@ describe("final distributed-systems edge cases (Checker 4 P1 + 4 P2)", () => {
     expect(releasePlanMail).toHaveBeenCalledWith("org-1", "mail-1", "tok-1");
     expect(res).toEqual({ sent: 0, left: 1 });
   });
+
+  it("P1 #1 (preflight anchor): clean-gate Stripe preflight uses the same lastSweepAt-anchored lookback (not fixed 50h)", async () => {
+    const nowMs = BASE_NOW + 6 * HOUR_MS;
+    const mem = makeInMemoryGate({
+      planDirty: { version: 4 },
+      planState: cleanPlanState({ ackVersion: 4, lastSweepAt: BASE_NOW, nextPlanDueAt: BASE_NOW + 24 * HOUR_MS }),
+    });
+    const seenSince: number[] = [];
+    const res = await runGatedPlanCheck(
+      makePlanCheckDeps({
+        gate: mem.gate,
+        now: () => nowMs,
+        stripe: {
+          ...makePlanCheckDeps().stripe,
+          listSubscriptionsSince: vi.fn(async (since: number) => {
+            seenSince.push(since);
+            return { subscriptions: [], cut: false };
+          }),
+        },
+      }),
+    );
+    expect(res.skipped).toBe("gate_clean");
+    expect(seenSince).toEqual([BASE_NOW - PLAN_CHECK_NEW_MS]);
+  });
+
+  it("P1 #2 (PlanCheck fallback): fires async self-invoke fallback when both markMailDirty and mailSignalPending plan-state write fail", async () => {
+    const enqueueDirtyFallback = vi.fn(async () => {});
+    const mem = makeInMemoryGate({ planDirty: { version: 2 }, planState: cleanPlanState({ ackVersion: 1 }) });
+    const failingGate: BillingGate = {
+      ...mem.gate,
+      markMailDirty: vi.fn(async () => { throw new Error("ssm_mail_dirty_down"); }),
+      writePlanState: vi.fn(async () => { throw new Error("ssm_plan_state_down"); }),
+      enqueueDirtyFallback,
+    };
+    const orgId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const sub: StripeSubscription = {
+      id: "sub_both_ssm_fail",
+      status: "active",
+      livemode: true,
+      cancel_at_period_end: false,
+      trial_end: null,
+      customer: "cus_bf",
+      metadata: { papa_org_id: orgId },
+      items: { data: [{ current_period_end: Math.floor((BASE_NOW + 30 * DAY_MS) / 1000), price: { lookup_key: PLAN_LOOKUP_KEY.solo } }] },
+    };
+    const deps = makePlanCheckDeps({
+      gate: failingGate,
+      store: { ...makePlanCheckDeps().store, updateOrgBilling: vi.fn(async () => "saved" as const) },
+      stripe: {
+        ...makePlanCheckDeps().stripe,
+        listSubscriptionsSince: vi.fn(async () => ({ subscriptions: [sub], cut: false })),
+        fetchSubscription: vi.fn(async () => sub),
+      },
+    });
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(runGatedPlanCheck(deps)).rejects.toThrow("ssm_mail_dirty_down");
+    expect(enqueueDirtyFallback).toHaveBeenCalledWith({ plan: false, mail: true });
+    errSpy.mockRestore();
+  });
 });

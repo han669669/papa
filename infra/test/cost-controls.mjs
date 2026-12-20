@@ -173,5 +173,19 @@ test("PapaDevStack and PapaProdStack grant ApiFunction and PlanCheckFunction exa
     for (const leaf of ["plan-state", "mail-state"]) {
       assert.ok(!params.some((p) => p.Name === `${expectedPrefix}/${leaf}`), `${stackName}: ${leaf} must stay Lambda-owned, not CDK-managed`);
     }
+
+    // PlanCheckFunction has exact self-invoke lambda:InvokeFunction for durable mail-dirty fallback.
+    const [planCheckLogicalId] = Object.entries(Resources).find(
+      ([id, r]) => r.Type === "AWS::Lambda::Function" && id.startsWith("PlanCheckFunction"),
+    ) ?? [];
+    assert.ok(planCheckLogicalId, `${stackName}: missing PlanCheckFunction`);
+    const fallbackPolicies = Object.entries(Resources).filter(
+      ([id, r]) => r.Type === "AWS::IAM::Policy" && id.startsWith("PlanCheckBillingGateFallback"),
+    );
+    assert.equal(fallbackPolicies.length, 1, `${stackName}: expected PlanCheckBillingGateFallback policy`);
+    const fallbackStatements = fallbackPolicies[0][1].Properties.PolicyDocument.Statement;
+    assert.equal(fallbackStatements.length, 1);
+    assert.deepEqual(toList(fallbackStatements[0].Action), ["lambda:InvokeFunction"]);
+    assert.deepEqual(fallbackStatements[0].Resource, { "Fn::GetAtt": [planCheckLogicalId, "Arn"] });
   }
 });

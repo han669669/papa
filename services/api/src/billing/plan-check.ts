@@ -440,7 +440,7 @@ export async function checkPlans(
 
 export interface GatedPlanCheckDeps extends Omit<PlanCheckDeps, "store"> {
   store: PlanCheckDeps["store"] & Pick<PapaStore, "getPlanCheckGateSummary">;
-  gate?: Pick<BillingGate, "readPlanDirty" | "readPlanState" | "readPlanStateStatus" | "writePlanState" | "markMailDirty">;
+  gate?: Pick<BillingGate, "readPlanDirty" | "readPlanState" | "readPlanStateStatus" | "writePlanState" | "markMailDirty" | "enqueueDirtyFallback">;
   force?: boolean;
 }
 
@@ -483,38 +483,6 @@ export async function runGatedPlanCheck(deps: GatedPlanCheckDeps): Promise<Gated
       stateReadFailed = true;
       existingState = null;
     }
-    if (!mustRun && !stateReadFailed && !isPlanCheckGateOpen(existingState, seenDirty, start)) {
-      const budget = deps.budgetMs ?? PLAN_CHECK_BUDGET_MS;
-      const listDeadline = start + Math.floor(budget / 2);
-      const subSinceMs = start - PLAN_CHECK_PREFLIGHT_NEW_MS;
-      const [recentDisputes, sliceDisputes, recentSubs] = await Promise.allSettled([
-        deps.stripe.listDisputesSince(start - DISPUTE_STALE_MS, listDeadline),
-        deps.stripe.listDisputesSince(currentSliceWindow.since, listDeadline, currentSliceWindow.before),
-        deps.stripe.listSubscriptionsSince(subSinceMs, listDeadline),
-      ]);
-      const allClean =
-        recentDisputes.status === "fulfilled" &&
-        !recentDisputes.value.cut &&
-        sliceDisputes.status === "fulfilled" &&
-        !sliceDisputes.value.cut &&
-        recentSubs.status === "fulfilled" &&
-        !recentSubs.value.cut &&
-        !recentDisputes.value.disputes.some((d) => !d || typeof d !== "object" || d.livemode === deps.live) &&
-        !sliceDisputes.value.disputes.some((d) => !d || typeof d !== "object" || d.livemode === deps.live) &&
-        !recentSubs.value.subscriptions.some((s) => {
-          const parsed = safeEligibleNewSubscription(s, deps.live);
-          return !parsed.ok || parsed.ours !== null;
-        });
-      if (allClean) {
-        return { checked: 0, corrected: 0, missing: 0, failed: 0, left: 0, skipped: "gate_clean" };
-      }
-      preflight = {
-        start,
-        subSinceMs,
-        disputeLists: [recentDisputes, sliceDisputes],
-        recentSubscriptions: recentSubs,
-      };
-    }
   }
 
   const baseSince = start - PLAN_CHECK_PREFLIGHT_NEW_MS;
@@ -526,6 +494,38 @@ export async function runGatedPlanCheck(deps: GatedPlanCheckDeps): Promise<Gated
     start - PLAN_CHECK_MAX_LOOKBACK_MS,
     Math.min(existingState?.retrySince ?? baseSince, sweepAnchoredSince, baseSince),
   );
+
+  if (deps.gate && !deps.only && !mustRun && !stateReadFailed && !isPlanCheckGateOpen(existingState, seenDirty, start)) {
+    const budget = deps.budgetMs ?? PLAN_CHECK_BUDGET_MS;
+    const listDeadline = start + Math.floor(budget / 2);
+    const [recentDisputes, sliceDisputes, recentSubs] = await Promise.allSettled([
+      deps.stripe.listDisputesSince(start - DISPUTE_STALE_MS, listDeadline),
+      deps.stripe.listDisputesSince(currentSliceWindow.since, listDeadline, currentSliceWindow.before),
+      deps.stripe.listSubscriptionsSince(subSinceMs, listDeadline),
+    ]);
+    const allClean =
+      recentDisputes.status === "fulfilled" &&
+      !recentDisputes.value.cut &&
+      sliceDisputes.status === "fulfilled" &&
+      !sliceDisputes.value.cut &&
+      recentSubs.status === "fulfilled" &&
+      !recentSubs.value.cut &&
+      !recentDisputes.value.disputes.some((d) => !d || typeof d !== "object" || d.livemode === deps.live) &&
+      !sliceDisputes.value.disputes.some((d) => !d || typeof d !== "object" || d.livemode === deps.live) &&
+      !recentSubs.value.subscriptions.some((s) => {
+        const parsed = safeEligibleNewSubscription(s, deps.live);
+        return !parsed.ok || parsed.ours !== null;
+      });
+    if (allClean) {
+      return { checked: 0, corrected: 0, missing: 0, failed: 0, left: 0, skipped: "gate_clean" };
+    }
+    preflight = {
+      start,
+      subSinceMs,
+      disputeLists: [recentDisputes, sliceDisputes],
+      recentSubscriptions: recentSubs,
+    };
+  }
   const progress: PlanCheckProgress = { committed: false, failedDisputeWindows: [] };
   let count: GatedPlanCheckResult | undefined;
   let threw = false;
@@ -551,7 +551,10 @@ export async function runGatedPlanCheck(deps: GatedPlanCheckDeps): Promise<Gated
     if (deps.gate && !deps.only) {
       if (stateReadFailed) {
         // Never overwrite/clear an existing retry cursor when plan-state could not be read from SSM;
-        // if work was incomplete, rethrow so Lambda async retry runs again and PlanCheckErrorAlarm fires.
+        // if mailSignalPending could not be persisted, fire the async self-invoke fallback before rethrowing.
+        if (mailSignalPending && deps.gate.enqueueDirtyFallback) {
+          await deps.gate.enqueueDirtyFallback({ plan: false, mail: true });
+        }
         if (hadIncomplete && !threw && !postRunError) {
           postRunError = new Error("billing_gate_plan_state_unreadable_after_incomplete");
         }
@@ -595,6 +598,9 @@ export async function runGatedPlanCheck(deps: GatedPlanCheckDeps): Promise<Gated
           );
         } catch (error) {
           console.error(`billing_gate_refresh_failed plan ${error instanceof Error ? error.name : "unknown"}`);
+          if (mailSignalPending && deps.gate.enqueueDirtyFallback) {
+            await deps.gate.enqueueDirtyFallback({ plan: false, mail: true });
+          }
           if (!threw && !postRunError) postRunError = error;
         }
       }
