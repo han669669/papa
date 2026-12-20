@@ -1538,6 +1538,8 @@ export interface PapaStore {
   listPlansToCheck(checkedBefore: Date, writtenBefore: Date, limit: number): Promise<Array<{ orgId: string; subscriptionId: string }>>;
   /** Keeps now as the last moment the plan was compared with Stripe. */
   markPlanChecked(orgId: string): Promise<void>;
+  /** Zero-PII aggregate summary used to refresh the SSM billing gate after a sweep. */
+  getBillingGateSummary(now?: Date): Promise<{ hasOpenDisputes: boolean; nextPlanDueAt: number | null; nextMailDueAt: number | null }>;
   /** Disputes to verify even when the subscription is terminal or the customer has since changed. */
   listOpenDisputes(limit: number): Promise<Array<{ orgId: string; ids: string[] }>>;
   /**
@@ -3744,6 +3746,35 @@ export class MemoryPapaStore implements PapaStore {
 
   async markPlanChecked(orgId: string): Promise<void> {
     if (this.billing.has(orgId)) this.planChecked.set(orgId, Date.now());
+  }
+
+  async getBillingGateSummary(now = new Date()): Promise<{ hasOpenDisputes: boolean; nextPlanDueAt: number | null; nextMailDueAt: number | null }> {
+    const nowMs = now.getTime();
+    let hasOpenDisputes = false;
+    let nextPlanDueAt: number | null = null;
+    let nextMailDueAt: number | null = null;
+    for (const b of this.billing.values()) {
+      if ((b.openDisputes?.length ?? 0) > 0) hasOpenDisputes = true;
+      const checked = this.planChecked.get(b.orgId);
+      const written = Date.parse(b.updatedAt);
+      let planDue: number | null = null;
+      if (checked === undefined) {
+        planDue = written + 3_600_000;
+      } else if ((b.status !== "canceled" && b.status !== "incomplete_expired") || checked < written) {
+        planDue = Math.max(checked + 86_400_000, written + 3_600_000);
+      }
+      if (planDue !== null && (nextPlanDueAt === null || planDue < nextPlanDueAt)) nextPlanDueAt = planDue;
+
+      let mailDue: number | null = null;
+      if (b.status === "past_due") {
+        mailDue = nowMs + 3_600_000;
+      } else if (b.status === "trialing" && !b.cancelAtPeriodEnd && b.trialEnd !== null) {
+        const due = Date.parse(b.trialEnd) - 3 * 86_400_000;
+        if (due > nowMs) mailDue = due;
+      }
+      if (mailDue !== null && (nextMailDueAt === null || mailDue < nextMailDueAt)) nextMailDueAt = mailDue;
+    }
+    return { hasOpenDisputes, nextPlanDueAt, nextMailDueAt };
   }
 
   async stepReadOnlyKeep(orgId: string, now = Date.now()): Promise<ReadOnlyKeepStep | null> {
@@ -7307,6 +7338,45 @@ export class PgPapaStore implements PapaStore {
   async markPlanChecked(orgId: string): Promise<void> {
     await withTenantTx(this.db, orgId, async (tx) => {
       await tx.update(orgBilling).set({ planCheckedAt: new Date() }).where(eq(orgBilling.orgId, orgId));
+    });
+  }
+
+  async getBillingGateSummary(now = new Date()): Promise<{ hasOpenDisputes: boolean; nextPlanDueAt: number | null; nextMailDueAt: number | null }> {
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.plan_check', 'on', true)`);
+      const nowIso = now.toISOString();
+      const [row] = await tx
+        .select({
+          hasOpenDisputes: sql<boolean>`COALESCE(BOOL_OR(${orgBilling.openDisputes} <> '{}'), false)`,
+          nextPlanDueAtMs: sql<string | null>`MIN(
+            CASE
+              WHEN ${orgBilling.planCheckedAt} IS NULL THEN FLOOR(EXTRACT(EPOCH FROM (${orgBilling.updatedAt} + INTERVAL '1 hour')) * 1000)
+              WHEN ${orgBilling.status} NOT IN ('canceled', 'incomplete_expired') OR ${orgBilling.planCheckedAt} < ${orgBilling.updatedAt}
+                THEN FLOOR(EXTRACT(EPOCH FROM GREATEST(${orgBilling.planCheckedAt} + INTERVAL '1 day', ${orgBilling.updatedAt} + INTERVAL '1 hour')) * 1000)
+              ELSE NULL
+            END
+          )::text`,
+          nextMailDueAtMs: sql<string | null>`MIN(
+            CASE
+              WHEN ${orgBilling.status} = 'past_due' THEN FLOOR(EXTRACT(EPOCH FROM (${nowIso}::timestamptz + INTERVAL '1 hour')) * 1000)
+              WHEN ${orgBilling.status} = 'trialing' AND ${orgBilling.trialEnd} IS NOT NULL AND NOT ${orgBilling.cancelAtPeriodEnd}
+                AND ${orgBilling.trialEnd} - INTERVAL '3 days' > ${nowIso}::timestamptz
+                THEN FLOOR(EXTRACT(EPOCH FROM (${orgBilling.trialEnd} - INTERVAL '3 days')) * 1000)
+              ELSE NULL
+            END
+          )::text`,
+        })
+        .from(orgBilling);
+      const toMs = (val: string | number | null | undefined): number | null => {
+        if (val === null || val === undefined) return null;
+        const n = Number(val);
+        return Number.isFinite(n) ? n : null;
+      };
+      return {
+        hasOpenDisputes: Boolean(row?.hasOpenDisputes),
+        nextPlanDueAt: toMs(row?.nextPlanDueAtMs),
+        nextMailDueAt: toMs(row?.nextMailDueAtMs),
+      };
     });
   }
 

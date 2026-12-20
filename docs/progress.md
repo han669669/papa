@@ -26,7 +26,8 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 
 | Work | On a11-dev | Still to prove or do |
 |---|---|---|
-| AWS cost-cut Phase 1 (PR #255) | In review, not live: gates dead `SearchOutboxReconcileSchedule` behind `enableOpenSearch`, aligns prod schedules on `cron(0 * * * ? *)` (`PlanCheck`), `cron(2 * * * ? *)` (`PlanMail`) and `cron(2 18 * * ? *)` (5 daily rules), disables dev background schedules/WAF/alarms and closes dev self-signup. | Merge, let `Deploy a11-dev` update `PapaDevStack`, run `npm run test:e2e:live` (and pre-release `PAPA_E2E_IMAGES=yes npm run test:e2e:live` before production), deploy `PapaProdStack` with owner approval, verify post-deploy production health/alarms, then proceed to Phase 2 zero-wake `PlanCheck` gate. |
+| AWS cost-cut Phase 1 (PR #255) | Merged at `63cf5f4`: gates dead `SearchOutboxReconcileSchedule` behind `enableOpenSearch`, aligns prod schedules on `cron(0 * * * ? *)` (`PlanCheck`), `cron(2 * * * ? *)` (`PlanMail`) and `cron(2 18 * * ? *)` (5 daily rules), disables dev background schedules/WAF/alarms and closes dev self-signup. | Wait for `Deploy a11-dev` to update `PapaDevStack`, run `npm run test:e2e:live` (and pre-release `PAPA_E2E_IMAGES=yes npm run test:e2e:live` before production), then deploy `PapaProdStack` with owner approval and verify post-deploy production health/alarms. |
+| AWS cost-cut Phase 2 (`feat/cost-cut-phase2-billing-gate`) | In review, not live: adds zero-cost Standard SSM Parameter `/papa/<stage>/billing-gate` with Stripe-first hourly `PlanCheck` and zero-wake hourly `PlanMail` (fail-open on missing/invalid/stale >= 23h, daily 18:00 UTC sweep, and webhook/mail dirtying). | Merge after Checker review, verify `a11-dev` live E2E, then ship with Phase 1 to `PapaProdStack` with owner approval. |
 
 ## Next, in this order
 

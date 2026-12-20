@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { OrgBillingInput, OrgBillingRecord, PapaStore } from "../store/repository.js";
+import { isPlanCheckGateOpen, type BillingGate, type BillingGateState } from "./billing-gate.js";
 import { planMailsFor } from "./plan-mail.js";
 import { billingFromSubscription, disputeIsOpen, disputeOf, planNext, planReader, type createStripeDisputeLister, type StripeSubscription, type StripeWebhookConfig } from "./stripe.js";
 
@@ -281,6 +282,84 @@ export async function checkPlans(deps: PlanCheckDeps): Promise<{ checked: number
   } catch (error) {
     count.failed += 1;
     console.error(`plan_check_list_failed ${error instanceof Error ? error.name : "unknown"}`);
+  }
+  return count;
+}
+
+export interface GatedPlanCheckDeps extends Omit<PlanCheckDeps, "store"> {
+  store: PlanCheckDeps["store"] & Pick<PapaStore, "getBillingGateSummary">;
+  gate?: BillingGate;
+  force?: boolean;
+}
+
+export interface GatedPlanCheckResult {
+  checked: number;
+  corrected: number;
+  missing: number;
+  failed: number;
+  left: number;
+  skipped?: "gate_clean";
+}
+
+/**
+ * Stripe-first hourly PlanCheck wrapper using the SSM billing gate.
+ * When the gate is clean (outside the daily 18:00 UTC sweep and non-forced runs), checks Stripe FIRST
+ * with zero Aurora calls; only wakes Aurora if Stripe reports a dispute, a new subscription, or an error/cut.
+ */
+export async function runGatedPlanCheck(deps: GatedPlanCheckDeps): Promise<GatedPlanCheckResult> {
+  const now = deps.now ?? Date.now;
+  const start = now();
+  const mustRun = !deps.gate || Boolean(deps.only) || Boolean(deps.force) || new Date(start).getUTCHours() === 18;
+  let existingGate: BillingGateState | null = null;
+
+  if (!mustRun && deps.gate) {
+    existingGate = await deps.gate.read();
+    if (!isPlanCheckGateOpen(existingGate, start)) {
+      const budget = deps.budgetMs ?? PLAN_CHECK_BUDGET_MS;
+      const listDeadline = start + Math.floor(budget / 2);
+      const hour = Math.floor(start / 3_600_000);
+      const midnight = Math.floor(start / DAY_MS) * DAY_MS;
+      const slice = (180 * DAY_MS) / 24;
+      const before = midnight - (hour % 24) * slice;
+      const [recentDisputes, sliceDisputes, recentSubs] = await Promise.allSettled([
+        deps.stripe.listDisputesSince(start - DISPUTE_STALE_MS, listDeadline),
+        deps.stripe.listDisputesSince(before - slice, listDeadline, before),
+        deps.stripe.listSubscriptionsSince(start - PLAN_CHECK_NEW_MS, listDeadline),
+      ]);
+      const allClean =
+        recentDisputes.status === "fulfilled" &&
+        !recentDisputes.value.cut &&
+        sliceDisputes.status === "fulfilled" &&
+        !sliceDisputes.value.cut &&
+        recentSubs.status === "fulfilled" &&
+        !recentSubs.value.cut &&
+        !recentDisputes.value.disputes.some((d) => d.livemode === deps.live) &&
+        !sliceDisputes.value.disputes.some((d) => d.livemode === deps.live) &&
+        recentSubs.value.subscriptions.length === 0;
+      if (allClean) {
+        return { checked: 0, corrected: 0, missing: 0, failed: 0, left: 0, skipped: "gate_clean" };
+      }
+    }
+  }
+
+  const count = await checkPlans(deps);
+  if (deps.gate && !deps.only && count.failed === 0 && count.left === 0) {
+    try {
+      const sweepNow = now();
+      const summary = await deps.store.getBillingGateSummary(new Date(sweepNow));
+      const current = existingGate ?? (await deps.gate.read());
+      await deps.gate.write({
+        v: 1,
+        dirty: false,
+        hasOpenDisputes: summary.hasOpenDisputes,
+        planMailPending: (current?.planMailPending ?? false) || count.corrected > 0,
+        nextPlanDueAt: summary.nextPlanDueAt,
+        nextMailDueAt: summary.nextMailDueAt,
+        lastSweepAt: sweepNow,
+      });
+    } catch (error) {
+      console.error(`billing_gate_refresh_failed ${error instanceof Error ? error.name : "unknown"}`);
+    }
   }
   return count;
 }

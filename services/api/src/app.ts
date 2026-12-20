@@ -160,6 +160,8 @@ export interface ApiConfig extends HttpConfig {
   stripe?: StripeWebhookConfig;
   /** Sends the emails about a plan that are owed. Called after each message of Stripe; an hourly step tries again. */
   sendPlanMails?: () => Promise<unknown>;
+  /** Best-effort hook to mark the SSM billing gate dirty after billing/dispute webhook writes or inline mail failures. */
+  markBillingGateDirty?: (opts?: { planMailPending?: boolean }) => Promise<void>;
   /** The switch for purchases. Without it, the routes that start a Checkout or open Stripe's page answer 503. */
   billing?: BillingConfig;
 }
@@ -295,16 +297,40 @@ function buildApi(config: ApiConfig) {
       );
       // The message is kept by now. A fault of the mail never makes Stripe send it again, and a slow mail
       // never holds the answer for more than 4 seconds: an email this leaves is sent by the hourly step.
+      let planMailPending = false;
       if (answer.status === 200 && config.sendPlanMails) {
         let timer: ReturnType<typeof setTimeout> | undefined;
-        const mails = config.sendPlanMails().catch((err: unknown) => console.error("plan_mail_after_webhook_failed", err instanceof Error ? err.name : "unknown"));
-        await Promise.race([mails, new Promise((resolve) => (timer = setTimeout(resolve, PLAN_MAIL_AFTER_WEBHOOK_MS)))]);
+        const timeout = Symbol("timeout");
+        const mails = config
+          .sendPlanMails()
+          .catch((err: unknown) => {
+            planMailPending = true;
+            console.error("plan_mail_after_webhook_failed", err instanceof Error ? err.name : "unknown");
+            return null;
+          });
+        const settled = await Promise.race([
+          mails,
+          new Promise<typeof timeout>((resolve) => {
+            timer = setTimeout(() => resolve(timeout), PLAN_MAIL_AFTER_WEBHOOK_MS);
+          }),
+        ]);
         clearTimeout(timer);
+        if (settled === timeout) {
+          planMailPending = true;
+        } else if (settled && typeof settled === "object" && "left" in settled && typeof (settled as { left: unknown }).left === "number" && (settled as { left: number }).left > 0) {
+          planMailPending = true;
+        }
+      }
+      if (answer.status === 200 && config.markBillingGateDirty) {
+        await config.markBillingGateDirty({ planMailPending }).catch(() => {});
       }
       return c.json(answer.body, answer.status);
     } catch (err) {
       // Stripe sends the message again. The fault is named, not printed: it can hold an answer from Stripe.
       console.error("stripe_webhook_failed", err instanceof Error ? err.name : "unknown");
+      if (config.markBillingGateDirty) {
+        await config.markBillingGateDirty().catch(() => {});
+      }
       return c.json({ error: "try_again" }, 500);
     }
   });

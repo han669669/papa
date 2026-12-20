@@ -1219,7 +1219,7 @@ try {
       expect(asks.length === 1, `${asks.length} hourly rule(s) ask the function for the emails about a plan`);
       const out = path.join(tmpdir(), `papa-e2e-plan-mail-${process.pid}.json`);
       try {
-        const res = aws("lambda", "invoke", "--function-name", fn, "--cli-binary-format", "raw-in-base64-out", "--payload", JSON.stringify({ planMail: true }), out);
+        const res = aws("lambda", "invoke", "--function-name", fn, "--cli-binary-format", "raw-in-base64-out", "--payload", JSON.stringify({ planMail: true, force: true }), out);
         expect(!res.FunctionError, `the step for the emails about a plan failed: ${res.FunctionError}`);
       } finally {
         rmSync(out, { force: true });
@@ -1261,7 +1261,7 @@ try {
       // The hourly run. The plan is right, so nothing is corrected and no alarm goes off; it is made to look
       // not checked and not just written, and the run must find it by its own list and mark it.
       inDb("app.org_id", orgId, "UPDATE org_billing SET plan_checked_at = NULL, updated_at = now() - interval '2 hours' WHERE org_id = :org::uuid", [["org", orgId]]);
-      checkPlan({ planCheck: true });
+      checkPlan({ planCheck: true, force: true });
       const hourly = planNow();
       expect(hourly[1] !== "" && hourly[0] === again[0], `the hourly run left the plan checked "${hourly[1]}", ends ${hourly[0]}`);
 
@@ -1379,7 +1379,7 @@ try {
     const run = () => {
       const out = path.join(tmpdir(), `papa-e2e-plan-date-mail-${process.pid}.json`);
       try {
-        const res = aws("lambda", "invoke", "--function-name", fn, "--cli-binary-format", "raw-in-base64-out", "--payload", JSON.stringify({ planMail: true }), out);
+        const res = aws("lambda", "invoke", "--function-name", fn, "--cli-binary-format", "raw-in-base64-out", "--payload", JSON.stringify({ planMail: true, force: true }), out);
         expect(!res.FunctionError, `the hourly step for the emails about a plan failed: ${res.FunctionError}`);
       } finally {
         rmSync(out, { force: true });

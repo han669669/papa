@@ -1485,6 +1485,20 @@ function handler(event) {
       planCheckFunction.addEnvironment("STRIPE_SECRET_KEY_NAME", stripeSecretNames[0]);
       grantStripeSecrets(planCheckFunction, [stripeSecretNames[0]]);
     }
+    // Zero-cost Standard SSM Parameter billing gate so hourly PlanCheck and PlanMail skip Aurora when idle.
+    const billingGateParam = `/papa/${props.stage}/billing-gate`;
+    const billingGateArn = `arn:${this.partition}:ssm:${this.region}:${this.account}:parameter${billingGateParam}`;
+    const grantBillingGate = (fn: lambdaNode.NodejsFunction) => {
+      fn.addEnvironment("BILLING_GATE_PARAM", billingGateParam);
+      fn.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ["ssm:GetParameter", "ssm:PutParameter"],
+          resources: [billingGateArn],
+        }),
+      );
+    };
+    grantBillingGate(apiFunction);
+    grantBillingGate(planCheckFunction);
     new events.Rule(this, "PlanCheckSchedule", {
       enabled: isProd,
       schedule: hourlySchedule,

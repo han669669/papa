@@ -100,3 +100,44 @@ test("enableOpenSearch=true synthesises SearchOutboxReconcileSchedule ENABLED on
     rmSync(outDir, { recursive: true, force: true });
   }
 });
+
+test("PapaDevStack and PapaProdStack grant ApiFunction and PlanCheckFunction exact single-parameter SSM billing-gate access", () => {
+  for (const [stackName, stage] of [
+    ["PapaDevStack", "dev"],
+    ["PapaProdStack", "prod"],
+  ]) {
+    const { Resources } = loadTemplate(stackName);
+    const expectedParam = `/papa/${stage}/billing-gate`;
+    const expectedArn = {
+      "Fn::Join": ["", ["arn:", { Ref: "AWS::Partition" }, ":ssm:ap-southeast-2:", { Ref: "AWS::AccountId" }, `:parameter${expectedParam}`]],
+    };
+    for (const prefix of ["ApiFunction", "PlanCheckFunction"]) {
+      const fnEntry = Object.entries(Resources).find(
+        ([id, r]) => r.Type === "AWS::Lambda::Function" && id.startsWith(prefix) && !id.includes("ServiceRole"),
+      );
+      assert.ok(fnEntry, `${stackName}: missing ${prefix}`);
+      const [fnId, fnRes] = fnEntry;
+      assert.equal(fnRes.Properties.Environment?.Variables?.BILLING_GATE_PARAM, expectedParam, `${stackName}: ${prefix} BILLING_GATE_PARAM mismatch`);
+
+      const roleRef = fnRes.Properties.Role["Fn::GetAtt"][0];
+      const policies = Object.values(Resources).filter(
+        (r) => r.Type === "AWS::IAM::Policy" && (r.Properties.Roles ?? []).some((role) => role.Ref === roleRef),
+      );
+      const ssmStatements = policies
+        .flatMap((p) => p.Properties.PolicyDocument?.Statement ?? [])
+        .filter((s) => {
+          const actions = Array.isArray(s.Action) ? s.Action : [s.Action];
+          return actions.some((a) => a === "ssm:PutParameter" || a === "ssm:GetParameter");
+        });
+      const gateStatements = ssmStatements.filter((s) => {
+        const actions = Array.isArray(s.Action) ? s.Action : [s.Action];
+        return actions.includes("ssm:PutParameter");
+      });
+      assert.equal(gateStatements.length, 1, `${stackName}: ${fnId} must have exactly one billing-gate SSM statement`);
+      assert.deepEqual(gateStatements[0].Action, ["ssm:GetParameter", "ssm:PutParameter"]);
+      const resources = Array.isArray(gateStatements[0].Resource) ? gateStatements[0].Resource : [gateStatements[0].Resource];
+      assert.equal(resources.length, 1, `${stackName}: ${fnId} billing-gate SSM grant must target exactly one ARN`);
+      assert.deepEqual(resources[0], expectedArn, `${stackName}: ${fnId} billing-gate ARN mismatch`);
+    }
+  }
+});

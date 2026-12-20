@@ -1,5 +1,6 @@
 import type { PlanMailer } from "../providers/mail.js";
 import type { OrgBillingInput, OrgBillingRecord, PapaStore, PlanMailDraft } from "../store/repository.js";
+import { isPlanMailGateOpen, type BillingGate, type BillingGateState } from "./billing-gate.js";
 
 /** Stripe's words for a plan that is on. */
 const ON = new Set(["trialing", "active", "past_due"]);
@@ -138,4 +139,64 @@ export async function sendPlanMails(deps: PlanMailDeps): Promise<{ sent: number;
     sent += 1;
   }
   return { sent, left: refused };
+}
+
+export interface GatedPlanMailDeps extends Omit<PlanMailDeps, "store"> {
+  store: PlanMailDeps["store"] & Pick<PapaStore, "listPlanDateOrgs" | "owePlanDateMails" | "getBillingGateSummary">;
+  gate?: BillingGate;
+  force?: boolean;
+}
+
+export interface GatedPlanMailResult {
+  owed: number;
+  sent: number;
+  left: number;
+  failed: number;
+  skipped?: "gate_clean";
+}
+
+/**
+ * Zero-wake hourly PlanMail wrapper using the SSM billing gate.
+ * Skips Aurora entirely when the gate is clean (outside the daily 18:00 UTC sweep and non-forced runs).
+ */
+export async function runGatedPlanMail(deps: GatedPlanMailDeps): Promise<GatedPlanMailResult> {
+  const now = deps.now ?? Date.now;
+  const start = now();
+  let existingGate: BillingGateState | null = null;
+
+  if (deps.gate && !deps.force && new Date(start).getUTCHours() !== 18) {
+    existingGate = await deps.gate.read();
+    if (!isPlanMailGateOpen(existingGate, start)) {
+      return { owed: 0, sent: 0, left: 0, failed: 0, skipped: "gate_clean" };
+    }
+  }
+
+  let dateMailFailed = false;
+  const owed = await owePlanDateMails({ store: deps.store, now: deps.now }).catch((error) => {
+    dateMailFailed = true;
+    console.error(`plan_date_mails_failed ${error instanceof Error ? error.name : "unknown"}`);
+    return 0;
+  });
+  const { sent, left } = await sendPlanMails(deps);
+
+  if (deps.gate) {
+    try {
+      const sweepNow = now();
+      const summary = await deps.store.getBillingGateSummary(new Date(sweepNow));
+      const current = existingGate ?? (await deps.gate.read());
+      await deps.gate.write({
+        v: 1,
+        dirty: current?.dirty ?? false,
+        hasOpenDisputes: current?.hasOpenDisputes ?? summary.hasOpenDisputes,
+        planMailPending: dateMailFailed || left > 0,
+        nextPlanDueAt: current?.nextPlanDueAt ?? summary.nextPlanDueAt,
+        nextMailDueAt: summary.nextMailDueAt,
+        lastSweepAt: current?.lastSweepAt ?? 0,
+      });
+    } catch (error) {
+      console.error(`billing_gate_refresh_failed ${error instanceof Error ? error.name : "unknown"}`);
+    }
+  }
+
+  return { owed, sent, left, failed: dateMailFailed ? 1 : 0 };
 }
