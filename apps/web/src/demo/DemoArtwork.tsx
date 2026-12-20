@@ -20,7 +20,7 @@ export function DemoArtwork({
         srcSet={`${ad.image480} 480w, ${ad.image800} 800w`}
         sizes={sizes}
         alt={ad.imageAlt}
-        loading="eager"
+        loading={priority ? "eager" : "lazy"}
         fetchPriority={priority ? "high" : "auto"}
         decoding="async"
         className="h-full w-full object-cover object-center"

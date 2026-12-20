@@ -13,7 +13,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { DemoArtwork } from "./DemoArtwork.js";
-import { statusLabel, treatmentLabel } from "./state.js";
+import { isQaPassed, statusLabel, treatmentLabel } from "./state.js";
 import type { DemoAd, DemoFact, DemoProduct } from "./types.js";
 import { useDialogA11y } from "./useDialogA11y.js";
 
@@ -103,6 +103,9 @@ export function ReviewLoupeModal({
 
   const product = products.find((p) => p.id === ad.productId);
   const linkedFacts = facts.filter((f) => ad.factIds.includes(f.id));
+  const qaPassed = isQaPassed(ad);
+  const isFinal = ad.status === "final";
+  const canSendChanges = selectedTags.length > 0 || changeNote.trim().length > 0;
   const hasPrev = index > 0;
   const hasNext = index < ads.length - 1;
 
@@ -113,7 +116,7 @@ export function ReviewLoupeModal({
   }
 
   function submitChanges() {
-    if (!ad) return;
+    if (!ad || (selectedTags.length === 0 && !changeNote.trim())) return;
     onRequestChanges(ad.id, selectedTags, changeNote);
     setChangeFormOpen(false);
   }
@@ -217,6 +220,15 @@ export function ReviewLoupeModal({
           <div className="flex-1 space-y-5 px-5 py-4">
             {/* Primary decision actions */}
             <section aria-label="Review decision" className="space-y-2.5">
+              {isFinal ? (
+                <div className="rounded-xl border border-[#1F7A7E]/25 bg-[#1F7A7E]/8 px-3.5 py-3 text-[13px] text-[#191B19]">
+                  <p className="font-medium text-[#1F7A7E]">Final ad · locked for export</p>
+                  <p className="mt-0.5 text-[12px] text-[#5E625E]">
+                    Approved finals are ready for ZIP export in Share and cannot be demoted.
+                  </p>
+                </div>
+              ) : (
+              <>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
@@ -240,7 +252,7 @@ export function ReviewLoupeModal({
                 {ad.status === "approved" && (
                   <button
                     type="button"
-                    disabled={!ad.qaPassed}
+                    disabled={!qaPassed}
                     onClick={() => onPromoteToFinal(ad.id)}
                     className="inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#1F7A7E] px-3.5 text-[13px] font-medium text-white transition-colors motion-reduce:transition-none hover:bg-[#186366] disabled:cursor-not-allowed disabled:bg-[#E6E3DB] disabled:text-[#5E625E]"
                   >
@@ -266,10 +278,12 @@ export function ReviewLoupeModal({
                 </button>
               </div>
 
-              {ad.status === "approved" && !ad.qaPassed && (
+              {ad.status === "approved" && !qaPassed && (
                 <p role="alert" className="rounded-xl border border-[#B83227]/20 bg-[#FCECEB] px-3 py-2 text-[12px] text-[#B83227]">
                   Promotion to final is blocked until critical QA checks pass.
                 </p>
+              )}
+              </>
               )}
 
               {changeFormOpen && (
@@ -282,6 +296,7 @@ export function ReviewLoupeModal({
                         <button
                           key={tag}
                           type="button"
+                          aria-pressed={active}
                           onClick={() => toggleTag(tag)}
                           className={`inline-flex min-h-9 items-center rounded-full border px-2.5 text-[12px] transition-colors motion-reduce:transition-none ${
                             active
@@ -314,8 +329,9 @@ export function ReviewLoupeModal({
                     </button>
                     <button
                       type="button"
+                      disabled={!canSendChanges}
                       onClick={submitChanges}
-                      className="inline-flex min-h-10 items-center rounded-lg bg-[#191B19] px-3.5 text-[12px] font-medium text-[#FBFAF7] hover:bg-[#0B0C0B]"
+                      className="inline-flex min-h-10 items-center rounded-lg bg-[#191B19] px-3.5 text-[12px] font-medium text-[#FBFAF7] hover:bg-[#0B0C0B] disabled:cursor-not-allowed disabled:opacity-45"
                     >
                       <span className="centred-label">Send note</span>
                     </button>
@@ -340,6 +356,7 @@ export function ReviewLoupeModal({
                 <h3 className="text-[12px] font-semibold uppercase tracking-[0.04em] text-[#5E625E]">
                   Automated checks
                 </h3>
+                {!isFinal && (
                 <button
                   type="button"
                   onClick={() => onToggleQaFailure(ad.id)}
@@ -347,9 +364,10 @@ export function ReviewLoupeModal({
                 >
                   <RefreshCw className="h-3 w-3" />
                   <span className="centred-label">
-                    {ad.qaPassed ? "Simulate failed check" : "Restore passing checks"}
+                    {qaPassed ? "Simulate failed check" : "Restore passing checks"}
                   </span>
                 </button>
+                )}
               </div>
               <ul className="space-y-1.5">
                 {ad.qaChecks.map((check) => (

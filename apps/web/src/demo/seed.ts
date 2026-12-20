@@ -1,18 +1,31 @@
 import type { DemoQaCheck, DemoState } from "./types.js";
 
-export function makeQaChecks(apcaScore: number, passed: boolean): DemoQaCheck[] {
+export function makeQaChecks(
+  apcaScore: number,
+  passed: boolean,
+  treatment: "headline" | "wild" = "headline",
+): DemoQaCheck[] {
+  const compositionCheck: DemoQaCheck =
+    treatment === "headline"
+      ? passed
+        ? { label: `Contrast ${apcaScore} APCA`, detail: "Headline legible on mobile feed", passed: true }
+        : { label: `Contrast ${apcaScore} APCA`, detail: "Below 60 APCA minimum on light background", passed: false }
+      : passed
+        ? { label: "Safe margins", detail: "Product centred with clear 4:5 bleed", passed: true }
+        : { label: "Safe margins", detail: "Simulated framing check failed", passed: false };
+
   if (passed) {
     return [
       { label: "Image ready", detail: "4:5 static PNG/WebP, 1817 x 2272", passed: true },
-      { label: "Checks passed", detail: "No cropped copy or edge bleed", passed: true },
-      { label: `Contrast ${apcaScore} APCA`, detail: "Headline legible on mobile feed", passed: true },
+      { label: "Checks passed", detail: treatment === "headline" ? "No cropped copy or edge bleed" : "Clean edges, zero artefacting", passed: true },
+      compositionCheck,
       { label: "Product label intact", detail: "Packaging lock matches source photo", passed: true },
     ];
   }
   return [
     { label: "Image ready", detail: "4:5 static PNG/WebP, 1817 x 2272", passed: true },
     { label: "Checks failed", detail: "Simulated QA failure blocks final promotion", passed: false },
-    { label: "Contrast 34 APCA", detail: "Below 60 APCA minimum on light background", passed: false },
+    compositionCheck,
     { label: "Product label intact", detail: "Packaging lock matches source photo", passed: true },
   ];
 }
@@ -129,7 +142,7 @@ export function createInitialDemoState(): DemoState {
       { id: "photo-serum", brandId: "brand-sora", productId: "prod-serum", label: "Barrier Dew dropper bottle", image480: "/samples/serum-480.webp", image800: "/samples/serum-800.webp", dimensions: "1817 x 2272" },
       { id: "photo-hydration", brandId: "brand-sora", productId: "prod-hydration", label: "Cloud Mist morning light", image480: "/samples/hydration-480.webp", image800: "/samples/hydration-800.webp", dimensions: "1817 x 2272" },
       { id: "photo-granola", brandId: "brand-sungrain", productId: "prod-granola", label: "Sea Salt Maple clusters bowl", image480: "/samples/granola-480.webp", image800: "/samples/granola-800.webp", dimensions: "1817 x 2272" },
-      { id: "photo-oatbar", brandId: "brand-sungrain", productId: "prod-oatbar", label: "Morning oat latte pour", image480: "/samples/oatlatte-480.webp", image800: "/samples/oatlatte-800.webp", dimensions: "1817 x 2272" },
+      { id: "photo-oatbar", brandId: "brand-sungrain", productId: "prod-oatbar", label: "Morning granola bowl pairing", image480: "/samples/granola-480.webp", image800: "/samples/granola-800.webp", dimensions: "1817 x 2272" },
     ],
     ads: [
       // Kopi Lab (6 ads)
@@ -148,7 +161,6 @@ export function createInitialDemoState(): DemoState {
         subline: "Single-origin Sumatran beans, steeped cold.",
         dimensions: "1817 x 2272",
         apcaScore: 78,
-        qaPassed: true,
         qaChecks: makeQaChecks(78, true),
         factIds: ["fact-kopi-1"],
         version: 1,
@@ -167,9 +179,8 @@ export function createInitialDemoState(): DemoState {
         imageAlt: "Kopi Lab cold brew studio composition with ice",
         dimensions: "1817 x 2272",
         apcaScore: 82,
-        qaPassed: true,
-        qaChecks: makeQaChecks(82, true),
-        factIds: ["fact-kopi-1"],
+        qaChecks: makeQaChecks(82, true, "wild"),
+        factIds: [],
         version: 1,
         createdAtLabel: "14m ago",
       },
@@ -188,7 +199,6 @@ export function createInitialDemoState(): DemoState {
         subline: "Bright, clean finish with zero sweetener.",
         dimensions: "1817 x 2272",
         apcaScore: 84,
-        qaPassed: true,
         qaChecks: makeQaChecks(84, true),
         factIds: ["fact-kopi-2"],
         version: 2,
@@ -207,9 +217,8 @@ export function createInitialDemoState(): DemoState {
         imageAlt: "Kopi Lab oat flat white can with chilled droplets",
         dimensions: "1817 x 2272",
         apcaScore: 86,
-        qaPassed: true,
-        qaChecks: makeQaChecks(86, true),
-        factIds: ["fact-kopi-3"],
+        qaChecks: makeQaChecks(86, true, "wild"),
+        factIds: [],
         version: 2,
         createdAtLabel: "3h ago",
       },
@@ -228,7 +237,6 @@ export function createInitialDemoState(): DemoState {
         subline: "Silky espresso balance, ready in the fridge.",
         dimensions: "1817 x 2272",
         apcaScore: 79,
-        qaPassed: true,
         qaChecks: makeQaChecks(79, true),
         factIds: ["fact-kopi-3"],
         version: 1,
@@ -249,7 +257,6 @@ export function createInitialDemoState(): DemoState {
         subline: "Stone-milled Uji matcha in 30 seconds.",
         dimensions: "1817 x 2272",
         apcaScore: 76,
-        qaPassed: true,
         qaChecks: makeQaChecks(76, true),
         factIds: ["fact-kopi-2"],
         version: 1,
@@ -274,7 +281,6 @@ export function createInitialDemoState(): DemoState {
         subline: "Three skin-identical ceramides, zero fragrance.",
         dimensions: "1817 x 2272",
         apcaScore: 81,
-        qaPassed: true,
         qaChecks: makeQaChecks(81, true),
         factIds: ["fact-sora-1"],
         version: 1,
@@ -293,9 +299,8 @@ export function createInitialDemoState(): DemoState {
         imageAlt: "Sora Skin Cloud Mist bottle in bright morning light",
         dimensions: "1817 x 2272",
         apcaScore: 85,
-        qaPassed: true,
-        qaChecks: makeQaChecks(85, true),
-        factIds: ["fact-sora-2"],
+        qaChecks: makeQaChecks(85, true, "wild"),
+        factIds: [],
         version: 1,
         createdAtLabel: "2h ago",
       },
@@ -314,7 +319,6 @@ export function createInitialDemoState(): DemoState {
         subline: "Fragrance-free barrier support that absorbs clean.",
         dimensions: "1817 x 2272",
         apcaScore: 83,
-        qaPassed: true,
         qaChecks: makeQaChecks(83, true),
         factIds: ["fact-sora-2"],
         version: 2,
@@ -335,7 +339,6 @@ export function createInitialDemoState(): DemoState {
         subline: "Weightless hydration under SPF.",
         dimensions: "1817 x 2272",
         apcaScore: 77,
-        qaPassed: true,
         qaChecks: makeQaChecks(77, true),
         factIds: ["fact-sora-1"],
         version: 1,
@@ -360,7 +363,6 @@ export function createInitialDemoState(): DemoState {
         subline: "Real Canadian maple and flaky sea salt.",
         dimensions: "1817 x 2272",
         apcaScore: 80,
-        qaPassed: true,
         qaChecks: makeQaChecks(80, true),
         factIds: ["fact-sun-1"],
         version: 1,
@@ -379,9 +381,8 @@ export function createInitialDemoState(): DemoState {
         imageAlt: "Sungrain granola clusters with cold milk pour",
         dimensions: "1817 x 2272",
         apcaScore: 84,
-        qaPassed: true,
-        qaChecks: makeQaChecks(84, true),
-        factIds: ["fact-sun-2"],
+        qaChecks: makeQaChecks(84, true, "wild"),
+        factIds: [],
         version: 1,
         createdAtLabel: "4h ago",
       },
@@ -393,14 +394,13 @@ export function createInitialDemoState(): DemoState {
         briefName: "Bundle Launch",
         treatment: "headline",
         status: "final",
-        image480: "/samples/oatlatte-480.webp",
-        image800: "/samples/oatlatte-800.webp",
+        image480: "/samples/granola-480.webp",
+        image800: "/samples/granola-800.webp",
         imageAlt: "Sungrain breakfast oat pairing on timber table",
         headline: "4.5g fibre before 9am.",
         subline: "Whole rolled oats, slow-baked in small trays.",
         dimensions: "1817 x 2272",
         apcaScore: 82,
-        qaPassed: true,
         qaChecks: makeQaChecks(82, true),
         factIds: ["fact-sun-2"],
         version: 2,

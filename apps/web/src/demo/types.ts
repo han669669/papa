@@ -27,7 +27,6 @@ export interface DemoAd {
   subline?: string;
   dimensions: string;
   apcaScore: number;
-  qaPassed: boolean;
   qaChecks: DemoQaCheck[];
   factIds: string[];
   version: number;

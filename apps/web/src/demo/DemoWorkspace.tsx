@@ -27,6 +27,7 @@ import {
   demoReducer,
   filterAds,
   getBrandAds,
+  isQaPassed,
   isValidHttpsUrl,
   statusLabel,
   treatmentLabel,
@@ -117,14 +118,37 @@ export function DemoWorkspace({
   }
 
   async function copyText(text: string, id: string, label: string) {
+    let copied = false;
     try {
-      await navigator.clipboard.writeText(text);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
     } catch {
-      // Clipboard may be unavailable in restricted contexts; still confirm the demo action.
+      copied = false;
     }
-    setCopiedId(id);
-    notify(`Copied ${label}.`);
-    window.setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1800);
+    if (!copied) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
+      setCopiedId(id);
+      notify(`Copied ${label}.`);
+      window.setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1800);
+    } else {
+      notify(`Could not copy ${label} automatically — select and copy it manually.`);
+    }
   }
 
   const activeBrand = state.brands.find((b) => b.id === state.activeBrandId) ?? state.brands[0]!;
@@ -138,12 +162,30 @@ export function DemoWorkspace({
   const brandExports = state.exports.filter((e) => e.brandId === activeBrand.id);
   const brandActivities = state.activities.filter((a) => a.brandId === activeBrand.id);
 
-  const reviewQueue = filteredAds.length > 0 ? filteredAds : brandAds;
+  const reviewQueue = filteredAds;
   const toReviewCount = counts.to_review;
 
+  useEffect(() => {
+    if (reviewAdId && !reviewQueue.some((a) => a.id === reviewAdId)) {
+      setReviewAdId(null);
+    }
+  }, [reviewAdId, reviewQueue]);
+
   function startReview() {
-    const firstPending = brandAds.find((a) => a.status === "to_review") ?? reviewQueue[0];
-    if (firstPending) setReviewAdId(firstPending.id);
+    const inQueue = reviewQueue.find((a) => a.status === "to_review" && isQaPassed(a));
+    if (inQueue) {
+      setReviewAdId(inQueue.id);
+      return;
+    }
+    const brandPending = brandAds.find((a) => a.status === "to_review" && isQaPassed(a));
+    if (brandPending) {
+      dispatch({ type: "SELECT_FILTER", filter: "all" });
+      setReviewAdId(brandPending.id);
+      return;
+    }
+    if (reviewQueue[0]) {
+      setReviewAdId(reviewQueue[0].id);
+    }
   }
 
   function handleAddProduct(e: FormEvent) {
@@ -366,7 +408,7 @@ export function DemoWorkspace({
             {/* Compact horizontal segmented filter bar */}
             <div className="-mx-3 overflow-x-auto px-3 sm:mx-0 sm:px-0">
               <div
-                role="tablist"
+                role="group"
                 aria-label="Filter studio ads"
                 className="inline-flex min-w-max items-center gap-1 rounded-xl border border-[rgba(25,27,25,0.08)] bg-[#FFFFFF] p-1"
               >
@@ -377,8 +419,7 @@ export function DemoWorkspace({
                     <button
                       key={id}
                       type="button"
-                      role="tab"
-                      aria-selected={active}
+                      aria-pressed={active}
                       onClick={() => dispatch({ type: "SELECT_FILTER", filter: id })}
                       className={`inline-flex min-h-11 sm:min-h-9 items-center gap-1.5 rounded-lg px-3 text-[13px] font-medium transition-colors duration-100 motion-reduce:transition-none ${
                         active
@@ -451,17 +492,17 @@ export function DemoWorkspace({
                         <div className="pointer-events-none absolute right-2.5 top-2.5">
                           <span
                             className={`inline-flex h-6 items-center gap-1 rounded-full px-2 text-[11px] font-medium backdrop-blur-sm ${
-                              ad.qaPassed
+                              isQaPassed(ad)
                                 ? "bg-[#0B0C0B]/75 text-[#85CED1]"
                                 : "bg-[#B83227] text-white"
                             }`}
                           >
-                            {ad.qaPassed ? (
+                            {isQaPassed(ad) ? (
                               <CheckCircle2 className="h-3 w-3" />
                             ) : (
                               <AlertTriangle className="h-3 w-3" />
                             )}
-                            <span className="centred-label">{ad.qaPassed ? "QA pass" : "QA fail"}</span>
+                            <span className="centred-label">{isQaPassed(ad) ? "QA pass" : "QA fail"}</span>
                           </span>
                         </div>
 
@@ -814,8 +855,9 @@ export function DemoWorkspace({
                         <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
+                            disabled={!share.active}
                             onClick={() => setPreviewShare(share)}
-                            className="inline-flex min-h-11 sm:min-h-9 items-center gap-1.5 rounded-lg bg-[#0B0C0B] px-3 text-[12px] font-medium text-[#FBFAF7] hover:bg-[#191B19]"
+                            className="inline-flex min-h-11 sm:min-h-9 items-center gap-1.5 rounded-lg bg-[#0B0C0B] px-3 text-[12px] font-medium text-[#FBFAF7] hover:bg-[#191B19] disabled:cursor-not-allowed disabled:opacity-45"
                           >
                             <Eye className="h-3.5 w-3.5 text-[#85CED1]" />
                             <span className="centred-label">Preview client view</span>
@@ -871,11 +913,13 @@ export function DemoWorkspace({
                   <h2 className="text-[15px] font-semibold text-[#191B19]">ZIP exports</h2>
                   <button
                     type="button"
+                    disabled={counts.final === 0}
                     onClick={() => {
+                      if (counts.final === 0) return;
                       dispatch({ type: "CREATE_EXPORT" });
-                      notify("Prepared demo ZIP export.");
+                      notify(`Prepared demo ZIP export (${counts.final} ${counts.final === 1 ? "final" : "finals"}).`);
                     }}
-                    className="inline-flex min-h-11 sm:min-h-9 items-center gap-1.5 rounded-xl bg-[#0B0C0B] px-3.5 text-[12px] font-medium text-[#FBFAF7] hover:bg-[#191B19]"
+                    className="inline-flex min-h-11 sm:min-h-9 items-center gap-1.5 rounded-xl bg-[#0B0C0B] px-3.5 text-[12px] font-medium text-[#FBFAF7] hover:bg-[#191B19] disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     <Download className="h-3.5 w-3.5 text-[#85CED1]" />
                     <span className="centred-label">Create export</span>
@@ -890,7 +934,7 @@ export function DemoWorkspace({
                       <div className="min-w-0">
                         <p className="truncate text-[14px] font-medium text-[#191B19]">{exp.title}</p>
                         <p className="text-[12px] text-[#5E625E]">
-                          {exp.fileCount} files · <span className="font-mono text-[11px]">{exp.sizeLabel}</span> · {exp.createdAtLabel}
+                          {exp.fileCount} {exp.fileCount === 1 ? "file" : "files"} · <span className="font-mono text-[11px]">{exp.sizeLabel}</span> · {exp.createdAtLabel}
                         </p>
                       </div>
                       <button
@@ -1087,6 +1131,7 @@ export function DemoWorkspace({
         open={briefModalOpen}
         brandName={activeBrand.name}
         products={brandProducts}
+        photos={brandPhotos}
         facts={brandFacts}
         onClose={() => setBriefModalOpen(false)}
         onSubmit={(input) => {

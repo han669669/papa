@@ -27,7 +27,7 @@ export function ClientPreviewModal({
 
   if (!share) return null;
 
-  const visibleAds = ads.filter((a) => a.status !== "rejected").slice(0, 4);
+  const visibleAds = ads.filter((a) => a.status !== "rejected").slice(0, Math.max(1, share.adCount));
 
   return (
     <div

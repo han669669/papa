@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -8,41 +8,42 @@ export function useDialogA11y(
   containerRef: RefObject<HTMLElement | null>,
   onClose: () => void,
 ) {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!open) return;
-    const prevFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const prevFocused = document.activeElement as HTMLElement | null;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
 
     const container = containerRef.current;
-    const focusables = container
-      ? Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE))
-      : [];
-    const first = focusables[0] ?? container;
-    first?.focus();
+    if (container) {
+      const first = container.querySelector<HTMLElement>(FOCUSABLE);
+      (first ?? container).focus();
+    }
 
     function handleKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
         e.preventDefault();
-        onClose();
+        onCloseRef.current();
         return;
       }
-      if (e.key !== "Tab" || !container) return;
-      const items = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE));
-      if (!items.length) {
-        e.preventDefault();
-        return;
-      }
-      const firstEl = items[0]!;
-      const lastEl = items[items.length - 1]!;
+      if (e.key !== "Tab" || !containerRef.current) return;
+      const nodes = Array.from(
+        containerRef.current.querySelectorAll<HTMLElement>(FOCUSABLE),
+      ).filter((el) => el.offsetParent !== null);
+      if (nodes.length === 0) return;
+      const first = nodes[0];
+      const last = nodes[nodes.length - 1];
       if (e.shiftKey) {
-        if (document.activeElement === firstEl || !container.contains(document.activeElement)) {
+        if (document.activeElement === first || !containerRef.current.contains(document.activeElement)) {
           e.preventDefault();
-          lastEl.focus();
+          last.focus();
         }
-      } else if (document.activeElement === lastEl || !container.contains(document.activeElement)) {
+      } else if (document.activeElement === last || !containerRef.current.contains(document.activeElement)) {
         e.preventDefault();
-        firstEl.focus();
+        first.focus();
       }
     }
 
@@ -50,7 +51,12 @@ export function useDialogA11y(
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
       document.body.style.overflow = prevOverflow;
-      prevFocused?.focus();
+      if (prevFocused && prevFocused.isConnected) {
+        prevFocused.focus();
+      } else {
+        const fallback = document.querySelector<HTMLElement>("[data-demo-focus-fallback], main");
+        fallback?.focus();
+      }
     };
-  }, [open, containerRef, onClose]);
+  }, [open, containerRef]);
 }

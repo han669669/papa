@@ -43,12 +43,19 @@ export function isValidHttpsUrl(raw: string): boolean {
   }
 }
 
+export function isQaPassed(ad: DemoAd): boolean {
+  return ad.qaChecks.every((c) => c.passed);
+}
+
 export function getBrandAds(state: DemoState, brandId = state.activeBrandId): DemoAd[] {
   return state.ads.filter((ad) => ad.brandId === brandId);
 }
 
 export function filterAds(ads: DemoAd[], filter: DemoStudioFilter): DemoAd[] {
   if (filter === "all") return ads;
+  if (filter === "to_review") {
+    return ads.filter((ad) => ad.status === "to_review" && isQaPassed(ad));
+  }
   return ads.filter((ad) => ad.status === filter);
 }
 
@@ -62,6 +69,7 @@ export function countAdsByFilter(ads: DemoAd[]): Record<DemoStudioFilter, number
     rejected: 0,
   };
   for (const ad of ads) {
+    if (ad.status === "to_review" && !isQaPassed(ad)) continue;
     counts[ad.status] += 1;
   }
   return counts;
@@ -116,7 +124,7 @@ export function demoReducer(state: DemoState, action: DemoAction): DemoState {
 
     case "APPROVE_AD": {
       const target = state.ads.find((a) => a.id === action.adId);
-      if (!target) return state;
+      if (!target || target.status === "final") return state;
       const actor = action.actor ?? "You";
       return {
         ...state,
@@ -133,10 +141,11 @@ export function demoReducer(state: DemoState, action: DemoAction): DemoState {
 
     case "REQUEST_CHANGES": {
       const target = state.ads.find((a) => a.id === action.adId);
-      if (!target) return state;
+      if (!target || target.status === "final") return state;
       const actor = action.actor ?? "You";
       const note = action.note.trim();
       const tags = action.tags.filter(Boolean);
+      if (tags.length === 0 && !note) return state;
       return {
         ...state,
         edited: true,
@@ -157,7 +166,7 @@ export function demoReducer(state: DemoState, action: DemoAction): DemoState {
 
     case "REJECT_AD": {
       const target = state.ads.find((a) => a.id === action.adId);
-      if (!target) return state;
+      if (!target || target.status === "final") return state;
       return {
         ...state,
         edited: true,
@@ -170,7 +179,7 @@ export function demoReducer(state: DemoState, action: DemoAction): DemoState {
     case "PROMOTE_TO_FINAL": {
       const target = state.ads.find((a) => a.id === action.adId);
       // Papa. blocks promotion to final when QA checks fail or draft is not approved.
-      if (!target || !target.qaPassed || target.status !== "approved") return state;
+      if (!target || !isQaPassed(target) || target.status !== "approved") return state;
       return {
         ...state,
         edited: true,
@@ -182,7 +191,7 @@ export function demoReducer(state: DemoState, action: DemoAction): DemoState {
 
     case "REFINE_AD": {
       const target = state.ads.find((a) => a.id === action.adId);
-      if (!target) return state;
+      if (!target || target.status === "final") return state;
       const nextVersion = target.version + 1;
       const refinedScore = Math.min(92, Math.max(78, target.apcaScore + 2));
       return {
@@ -195,9 +204,8 @@ export function demoReducer(state: DemoState, action: DemoAction): DemoState {
                 ...ad,
                 version: nextVersion,
                 status: "to_review",
-                qaPassed: true,
                 apcaScore: refinedScore,
-                qaChecks: makeQaChecks(refinedScore, true),
+                qaChecks: makeQaChecks(refinedScore, true, ad.treatment),
                 changeNote: undefined,
                 changeTags: undefined,
                 createdAtLabel: "Just now",
@@ -210,8 +218,9 @@ export function demoReducer(state: DemoState, action: DemoAction): DemoState {
 
     case "TOGGLE_QA_FAILURE": {
       const target = state.ads.find((a) => a.id === action.adId);
-      if (!target) return state;
-      const nextPassed = !target.qaPassed;
+      if (!target || target.status === "final") return state;
+      const nextPassed = !isQaPassed(target);
+      const nextScore = nextPassed ? Math.max(78, target.apcaScore) : 34;
       return {
         ...state,
         edited: true,
@@ -219,8 +228,8 @@ export function demoReducer(state: DemoState, action: DemoAction): DemoState {
           ad.id === action.adId
             ? {
                 ...ad,
-                qaPassed: nextPassed,
-                qaChecks: makeQaChecks(ad.apcaScore, nextPassed),
+                apcaScore: nextScore,
+                qaChecks: makeQaChecks(nextScore, nextPassed, ad.treatment),
               }
             : ad,
         ),
@@ -232,14 +241,14 @@ export function demoReducer(state: DemoState, action: DemoAction): DemoState {
       if (!briefName) return state;
       const product = state.products.find((p) => p.id === action.productId && p.brandId === state.activeBrandId);
       if (!product) return state;
-      const brandPhotos = state.photos.filter((p) => p.brandId === state.activeBrandId);
-      const matchingPhoto =
-        brandPhotos.find((p) => p.productId === product.id) ?? brandPhotos[0];
-      const image480 = matchingPhoto?.image480 ?? "/samples/coldbrew-480.webp";
-      const image800 = matchingPhoto?.image800 ?? "/samples/coldbrew-800.webp";
-      const fact = action.factId
-        ? state.facts.find((f) => f.id === action.factId && f.brandId === state.activeBrandId)
-        : undefined;
+      const matchingPhoto = state.photos.find(
+        (p) => p.brandId === state.activeBrandId && p.productId === product.id,
+      );
+      if (!matchingPhoto) return state;
+      const fact =
+        action.treatment === "headline" && action.factId
+          ? state.facts.find((f) => f.id === action.factId && f.brandId === state.activeBrandId)
+          : undefined;
 
       const angles = ["Hero frame", "Close-up", "Tabletop", "Clean crop"];
       const created: DemoAd[] = Array.from({ length: action.count }, (_, idx) => {
@@ -252,8 +261,8 @@ export function demoReducer(state: DemoState, action: DemoAction): DemoState {
           briefName,
           treatment: action.treatment,
           status: "to_review",
-          image480,
-          image800,
+          image480: matchingPhoto.image480,
+          image800: matchingPhoto.image800,
           imageAlt: `${product.name} static ad draft for ${briefName}`,
           headline: action.treatment === "headline" ? `${briefName}. Made for ${product.name}.` : undefined,
           subline:
@@ -262,8 +271,7 @@ export function demoReducer(state: DemoState, action: DemoAction): DemoState {
               : undefined,
           dimensions: "1817 x 2272",
           apcaScore: score,
-          qaPassed: true,
-          qaChecks: makeQaChecks(score, true),
+          qaChecks: makeQaChecks(score, true, action.treatment),
           factIds: fact ? [fact.id] : [],
           version: 1,
           createdAtLabel: "Just now",
@@ -383,12 +391,10 @@ export function demoReducer(state: DemoState, action: DemoAction): DemoState {
 
     case "CREATE_EXPORT": {
       const brand = state.brands.find((b) => b.id === state.activeBrandId);
-      const readyCount = state.ads.filter(
-        (ad) =>
-          ad.brandId === state.activeBrandId &&
-          (ad.status === "final" || ad.status === "approved"),
+      const finalCount = state.ads.filter(
+        (ad) => ad.brandId === state.activeBrandId && ad.status === "final",
       ).length;
-      const count = Math.max(1, readyCount);
+      if (finalCount === 0) return state;
       return {
         ...state,
         edited: true,
@@ -398,13 +404,13 @@ export function demoReducer(state: DemoState, action: DemoAction): DemoState {
             id: `exp-demo-${state.nextSeq}`,
             brandId: state.activeBrandId,
             title: `${brand?.name ?? "Brand"} · Export #${state.nextSeq}`,
-            fileCount: count,
-            sizeLabel: `${(count * 4.6).toFixed(1)} MB ZIP`,
+            fileCount: finalCount,
+            sizeLabel: `${(finalCount * 4.6).toFixed(1)} MB ZIP`,
             createdAtLabel: "Just now",
           },
           ...state.exports,
         ],
-        activities: prependActivity(state, "You", `Prepared ZIP export (${count} files)`),
+        activities: prependActivity(state, "You", `Prepared ZIP export (${finalCount} ${finalCount === 1 ? "file" : "files"})`),
       };
     }
 
