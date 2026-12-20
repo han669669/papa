@@ -1302,7 +1302,19 @@ function handler(event) {
 
     // The schedule gets its own IAM login and no Data API secret. Use the existing alarm
     // topic for failed asynchronous invocations after Lambda has exhausted its retries.
-    const alarmTopic = new sns.Topic(this, "AlarmTopic", { enforceSSL: true });
+    const alarmTopic = new sns.Topic(this, "AlarmTopic", { enforceSSL: true, masterKey: dataKey });
+    // CloudWatch alarms and SNS email delivery both need KMS permissions to publish to an encrypted topic.
+    dataKey.addToResourcePolicy(
+      new iam.PolicyStatement({
+        actions: ["kms:Decrypt", "kms:GenerateDataKey*"],
+        principals: [
+          new iam.ServicePrincipal("cloudwatch.amazonaws.com"),
+          new iam.ServicePrincipal("sns.amazonaws.com"),
+        ],
+        resources: ["*"],
+        conditions: { StringEquals: { "aws:SourceAccount": this.account } },
+      }),
+    );
     const activityRetentionFunction = new lambdaNode.NodejsFunction(this, "ActivityRetentionFunction", {
       entry: path.join(REPO_ROOT, "services/api/src/activity-retention.ts"),
       depsLockFilePath: path.join(REPO_ROOT, "package-lock.json"),
@@ -1327,6 +1339,7 @@ function handler(event) {
         banner: "import { createRequire } from 'module'; const require = createRequire(import.meta.url);",
       },
     });
+    dataKey.grant(activityRetentionFunction, "kms:Decrypt", "kms:GenerateDataKey*");
     grantDbConnect(activityRetentionFunction, "papa_audit_prune");
     prodDb?.connections.allowDefaultPortFrom(activityRetentionFunction);
     new events.Rule(this, "ActivityRetentionSchedule", {
@@ -1369,6 +1382,7 @@ function handler(event) {
       deadLetterTopic: alarmTopic,
       environment: { ...storeEnvironment },
     });
+    dataKey.grant(planCheckFunction, "kms:Decrypt", "kms:GenerateDataKey*");
     grantDataApi(planCheckFunction);
     if (stripeSecretNames[0]) {
       planCheckFunction.addEnvironment("STRIPE_SECRET_KEY_NAME", stripeSecretNames[0]);
