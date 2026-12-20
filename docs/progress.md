@@ -1,6 +1,6 @@
 # Progress and scope
 
-Last update: 20-12-2026. Read `AGENTS.md` first. Any agent can take open work. Finish work in flight first. Check `main`, open PRs and the last deploy before starting.
+Last update: 21-12-2026. Read `AGENTS.md` first. Any agent can take open work. Finish work in flight first. Check `main`, open PRs and the last deploy before starting.
 
 **Goal.** Agencies and in-house teams make truthful, on-brand 4:5 ads for paid social. Han uses Papa. first and decides when to launch. Build what the site promises or correct the claim.
 
@@ -12,7 +12,7 @@ Last update: 20-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 ## The road to production, and after
 
-**Today (20-12-2026).** Production runs `9259cf8` on `PapaProdStack` (PR #252 encrypted SNS `AlarmTopic`, PR #253 `PixelFunction` and `SearchIndexerFunction` KMS least privilege), `app.heypapa.pro`, `auth.heypapa.pro` and `heypapa.pro` (including PR #250 `22c26ce`, Grok Bot verified on iOS; Grok web and Cursor still pending). The release also includes the agent handover (PR #246), the Path A `/sign-in` gateway and Papa.-branded Cognito Managed Login (PR #247), and the gateway layout changes (PR #248).
+**Today (21-12-2026).** Production runs `41359dd` on `PapaProdStack` (PR #255 Phase 1 schedule alignment and dev cost controls, PR #256 Phase 2 zero-wake Stripe-first + SSM billing gate, migration `0048_billing_gate_summary_rls.sql` applied), along with the workspace app, custom Cognito sign-in and marketing site (including PR #250 `22c26ce`, Grok Bot verified on iOS; Grok web and Cursor still pending). The release also includes encrypted SNS `AlarmTopic` and scoped worker KMS least privilege (PR #252, PR #253), the agent handover (PR #246), the Path A `/sign-in` gateway and Papa.-branded Cognito Managed Login (PR #247), and the gateway layout changes (PR #248).
 
 Public sign-up and paid plans opened on 14-12-2026 (PR #221, `708b5f9`). `PAID_PLANS_OPEN` and `signUpOpen` are true. Pricing sends Solo, Team and Agency users to `/sign-in?mode=signup`. Agency Scale links to `/contact`. The marketing site, workspace app, short MCP connector and custom Cognito sign-in use Papa.'s domain. Production has Cognito WAF, a seven-day media lifecycle and Aurora search at no extra cost. The production MCP check returned `workspace_ping` with `ok: true`.
 
@@ -26,8 +26,7 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 
 | Work | On a11-dev | Still to prove or do |
 |---|---|---|
-| AWS cost-cut Phase 1 (PR #255) | Merged at `63cf5f4`: gates dead `SearchOutboxReconcileSchedule` behind `enableOpenSearch`, aligns prod schedules on `cron(0 * * * ? *)` (`PlanCheck`), `cron(2 * * * ? *)` (`PlanMail`) and `cron(2 18 * * ? *)` (5 daily rules), disables dev background schedules/WAF/alarms and closes dev self-signup. | Wait for `Deploy a11-dev` to update `PapaDevStack`, run `npm run test:e2e:live` (and pre-release `PAPA_E2E_IMAGES=yes npm run test:e2e:live` before production), then deploy `PapaProdStack` with owner approval and verify post-deploy production health/alarms. |
-| AWS cost-cut Phase 2 (PR #256, `feat/cost-cut-phase2-billing-gate`) | In review, not live: adds 4 Standard SSM Parameters under `/papa/<stage>/billing-gate/{plan-dirty,mail-dirty,plan-state,mail-state}` ($0.00/mo; CDK-seeded `plan-dirty` & `mail-dirty` using atomic server-assigned `Parameter.Version`), 90s `PlanCheckFunction` with Stripe-first preflight reuse, `retrySince` age-out protection and `mail-dirty` signaling on corrections, zero-wake `PlanMail` with post-wake 8s budget start and batched active-org Postgres summary (`0048_billing_gate_summary_rls.sql`), and committed-only webhook/plan-change dirtying. | Merge after Checker review, verify `a11-dev` live E2E, then ship with Phase 1 to `PapaProdStack` with owner approval. |
+| Post-cost-cut follow-up (`41359dd`) | Live on `PapaDevStack` and `PapaProdStack` (PRs #255–#256, `0048_billing_gate_summary_rls.sql` applied; 100% of Stripe/billing and SSM gate checks passed). | Trace and clear the two non-billing `a11-dev` live E2E failures (`refine` concurrent `promote-final` `409,409` and `people` invite acceptance `waitForURL` timeout) until a full 76/76 run passes; re-check AWS Cost Explorer on 28-12-2026 (7 days after prod deploy) to confirm daily AWS spend dropped from ~US$6.50/day to ~US$0.50–0.60/day. |
 
 ## Next, in this order
 
@@ -58,6 +57,8 @@ The spend cap and usage ledger remain in the backlog.
 - **Operations.** The dry run on `a11-dev` found nine stranded workspaces on 16-12-2026. It deleted none. After #4 and migration 0047, `node scripts/orphan-workspaces.mjs` lists active workspaces on `PapaDevStack` where every active member is missing from Cognito. It skips workspaces with no active members. Dev uses the IAM owner function. Production uses the owner secret with the Data API and requires `--stack PapaProdStack` and `PAPA_ALLOW_PROD=yes` even to list. `--apply` checks under lock, commits permanent removal and calls the usual plan, file, search and transactional record cleanup. The daily task retries interrupted removals. Aurora backup restore and a real fault alarm passed on 14-12-2026.
 
 ## Production verification
+
+**21-12-2026, `41359dd` (PR #255 + PR #256).** Han approved deploying `PapaProdStack` in place (`UPDATE_COMPLETE` in 97.6s, zero resource replacements, dead `SearchOutboxReconcileSchedule` deleted) and `node scripts/prod-db-init.mjs --apply` applied `0048_billing_gate_summary_rls.sql` (verified `papa_app` runtime Data API connection: `rolsuper=false`, `rolbypassrls=false`, `memberships=0`). Live production checks confirmed all five production endpoints (marketing home, `/mcp`, `/llms.txt`, workspace app, API `/health`) returned `200 OK`, 21/21 `PapaProdStack` CloudWatch alarms are `OK`, 7/7 production schedules are `ENABLED` (`cron(0 * * * ? *)`, `cron(2 * * * ? *)`, `cron(2 18 * * ? *)`), production Cognito WAF is active and public self-signup remains open (`AllowAdminCreateUserOnly: false`), and both `/papa/prod/billing-gate/plan-state` and `/papa/prod/billing-gate/mail-state` populated on initial runs and skipped Aurora cleanly on subsequent runs with zero database wake.
 
 **20-12-2026, `9259cf8` (PR #252 + PR #253).** Han approved deploying `PapaProdStack` in place (zero resource replacements, zero DB migrations; static sites already live at `22c26ce`). Live checks confirmed all five endpoints (`heypapa.pro`, `/mcp`, `/llms.txt`, `app.heypapa.pro`, `api.heypapa.pro/health`) returned `200 OK`, 21/21 `PapaProdStack` CloudWatch alarms are `OK`, `AlarmTopic` `KmsMasterKeyId` matches `DataKey` (no extra KMS key-storage charge; KMS API-request charges apply per published alarm), a real `ApiErrorAlarm` transition succeeded on encrypted SNS (restored to `OK` immediately), and IAM simulation confirmed `allowed` via scoped service context and `implicitDeny` for direct `DataKey` access on all four hardened roles (`ActivityRetentionFunction`, `PlanCheckFunction`, `PixelFunction`, `SearchIndexerFunction`).
 
