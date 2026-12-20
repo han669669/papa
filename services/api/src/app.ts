@@ -160,6 +160,8 @@ export interface ApiConfig extends HttpConfig {
   stripe?: StripeWebhookConfig;
   /** Sends the emails about a plan that are owed. Called after each message of Stripe; an hourly step tries again. */
   sendPlanMails?: () => Promise<unknown>;
+  /** Best-effort hook to mark the SSM billing gate dirty after billing/dispute webhook writes or inline mail failures. */
+  markBillingGateDirty?: (opts?: { plan?: boolean; mail?: boolean }) => Promise<void>;
   /** The switch for purchases. Without it, the routes that start a Checkout or open Stripe's page answer 503. */
   billing?: BillingConfig;
 }
@@ -297,14 +299,27 @@ function buildApi(config: ApiConfig) {
       // never holds the answer for more than 4 seconds: an email this leaves is sent by the hourly step.
       if (answer.status === 200 && config.sendPlanMails) {
         let timer: ReturnType<typeof setTimeout> | undefined;
-        const mails = config.sendPlanMails().catch((err: unknown) => console.error("plan_mail_after_webhook_failed", err instanceof Error ? err.name : "unknown"));
-        await Promise.race([mails, new Promise((resolve) => (timer = setTimeout(resolve, PLAN_MAIL_AFTER_WEBHOOK_MS)))]);
+        const mails = config
+          .sendPlanMails()
+          .catch((err: unknown) => console.error("plan_mail_after_webhook_failed", err instanceof Error ? err.name : "unknown"));
+        await Promise.race([
+          mails,
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, PLAN_MAIL_AFTER_WEBHOOK_MS);
+          }),
+        ]);
         clearTimeout(timer);
+      }
+      if (answer.status === 200 && answer.committed && config.markBillingGateDirty) {
+        await config.markBillingGateDirty({ plan: true, mail: true }).catch(() => {});
       }
       return c.json(answer.body, answer.status);
     } catch (err) {
       // Stripe sends the message again. The fault is named, not printed: it can hold an answer from Stripe.
       console.error("stripe_webhook_failed", err instanceof Error ? err.name : "unknown");
+      if (config.markBillingGateDirty) {
+        await config.markBillingGateDirty({ plan: true, mail: true }).catch(() => {});
+      }
       return c.json({ error: "try_again" }, 500);
     }
   });
@@ -1839,10 +1854,19 @@ function buildApi(config: ApiConfig) {
     if ((when !== "now" && when !== "period_end") || typeof amount !== "number" || !Number.isSafeInteger(amount) || typeof prorationDate !== "number" || !Number.isSafeInteger(prorationDate) || prorationDate <= 0 || (when === "period_end" ? typeof at !== "string" || at.length === 0 : at !== undefined && typeof at !== "string")) {
       return c.json({ error: "invalid_request", message: "when, amount, prorationDate and (for period_end) at are the ones the preview gave." }, 400);
     }
-    const answer = await changePlan({ store: store!, stripe: config.billing.change, now: config.billing.now }, member.orgId, target, {
-      when, amount, prorationDate, at: typeof at === "string" ? at : undefined,
-      paymentMethodToken: typeof paymentMethodToken === "string" ? paymentMethodToken : undefined,
-    });
+    let committed = false;
+    const answer = await changePlan(
+      { store: store!, stripe: config.billing.change, now: config.billing.now, onCommitted: () => { committed = true; } },
+      member.orgId,
+      target,
+      {
+        when, amount, prorationDate, at: typeof at === "string" ? at : undefined,
+        paymentMethodToken: typeof paymentMethodToken === "string" ? paymentMethodToken : undefined,
+      },
+    );
+    if ((answer.ok || committed) && config.markBillingGateDirty) {
+      await config.markBillingGateDirty({ plan: true, mail: true }).catch(() => {});
+    }
     if (answer.ok) return changeDone(c, member.orgId, answer.kept);
     if (answer.error === "forbidden") return c.json({ error: "forbidden" }, 403);
     if (answer.error === "try_again") return c.json({ error: "try_again", message: "Stripe did not answer. Try again." }, 502);
@@ -1858,7 +1882,14 @@ function buildApi(config: ApiConfig) {
     if (!member || member.role !== "owner") return c.json({ error: "forbidden" }, 403);
     if (!config.billing?.change) return c.json({ error: "service_unavailable" }, 503);
     await requireSecondStep(member, user.sub, c.req.header("x-papa-device"));
-    const answer = await undoPlanChange({ store: store!, stripe: config.billing.change }, member.orgId);
+    let committed = false;
+    const answer = await undoPlanChange(
+      { store: store!, stripe: config.billing.change, onCommitted: () => { committed = true; } },
+      member.orgId,
+    );
+    if ((answer.ok || committed) && config.markBillingGateDirty) {
+      await config.markBillingGateDirty({ plan: true, mail: true }).catch(() => {});
+    }
     if (answer.ok) return changeDone(c, member.orgId, answer.kept);
     if (answer.error === "forbidden") return c.json({ error: "forbidden" }, 403);
     if (answer.error === "try_again") return c.json({ error: "try_again", message: "Stripe did not answer. Try again." }, 502);
@@ -1917,6 +1948,9 @@ function buildApi(config: ApiConfig) {
         : undefined,
     );
     if (!restored) return c.json({ error: "forbidden" }, 403);
+    if (config.markBillingGateDirty) {
+      await config.markBillingGateDirty({ plan: true, mail: true }).catch(() => {});
+    }
     return c.json({ ok: true, restoredOrgId: orgId, ...(plan ? { plan } : {}) });
   });
 

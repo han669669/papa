@@ -1,5 +1,6 @@
 import type { PlanMailer } from "../providers/mail.js";
 import type { OrgBillingInput, OrgBillingRecord, PapaStore, PlanMailDraft } from "../store/repository.js";
+import { isPlanMailGateOpen, type BillingDirtyVersion, type BillingGate, type PlanMailGateState } from "./billing-gate.js";
 
 /** Stripe's words for a plan that is on. */
 const ON = new Set(["trialing", "active", "past_due"]);
@@ -34,6 +35,10 @@ export function planMailsFor(before: OrgBillingRecord | null, after: OrgBillingI
 
 const DAY_MS = 86_400_000;
 export const PLAN_DATE_BUDGET_MS = 8_000;
+/** Safety reserve subtracted from Lambda remaining time so PlanMail never times out mid-send. */
+export const PLAN_MAIL_SAFETY_RESERVE_MS = 4_000;
+/** Stop starting new SES sends once remaining Lambda time drops below 5s so Postgres always has room to record delivery. */
+export const PLAN_MAIL_MIN_SEND_REMAINING_MS = 5_000;
 /** The email before the first charge goes out when the free trial has this long left, or less. */
 export const CHARGE_SOON_MS = 3 * DAY_MS;
 /** A plan with an open payment is on for 7 days. The email goes out from day 5: 2 days before read-only. */
@@ -67,16 +72,30 @@ export function planDateMailsFor(billing: OrgBillingRecord, failedAt: string | n
  * read does not stop the others, and it stops by the clock so the sending keeps its time: the next hour asks
  * again. Answers how many were new.
  */
-export async function owePlanDateMails(deps: { store: Pick<PapaStore, "listPlanDateOrgs" | "owePlanDateMails">; now?: () => number; budgetMs?: number; random?: () => number }): Promise<number> {
+export async function owePlanDateMailsDetailed(deps: {
+  store: Pick<PapaStore, "listPlanDateOrgs" | "owePlanDateMails">;
+  now?: () => number;
+  budgetMs?: number;
+  getRemainingTimeInMillis?: () => number;
+  random?: () => number;
+}): Promise<{ owed: number; failed: number; incomplete: number }> {
   const now = deps.now ?? Date.now;
-  const until = now() + (deps.budgetMs ?? PLAN_DATE_BUDGET_MS);
   let owed = 0;
   let failed = 0;
+  let visited = 0;
   const orgs = await deps.store.listPlanDateOrgs();
+  // Start the 8s scan budget AFTER listPlanDateOrgs() returns, capped to remaining Lambda time minus 4s reserve.
+  const rawBudget = deps.budgetMs ?? PLAN_DATE_BUDGET_MS;
+  const remainingCap = deps.getRemainingTimeInMillis
+    ? Math.max(1_000, deps.getRemainingTimeInMillis() - PLAN_MAIL_SAFETY_RESERVE_MS)
+    : rawBudget;
+  const until = now() + Math.min(rawBudget, remainingCap);
   // Each run starts at another workspace, so one that stops by the clock does not leave the same ones out.
   const first = orgs.length ? Math.floor((deps.random ?? Math.random)() * orgs.length) : 0;
-  for (const orgId of [...orgs.slice(first), ...orgs.slice(0, first)]) {
+  const ordered = [...orgs.slice(first), ...orgs.slice(0, first)];
+  for (const orgId of ordered) {
     if (now() >= until) break;
+    visited += 1;
     try {
       owed += await deps.store.owePlanDateMails(orgId, (billing, failedAt) => planDateMailsFor(billing, failedAt, now()));
     } catch (error) {
@@ -84,8 +103,13 @@ export async function owePlanDateMails(deps: { store: Pick<PapaStore, "listPlanD
       console.error(`plan_date_mail_failed ${orgId} ${error instanceof Error ? error.name : "unknown"}`);
     }
   }
+  const incomplete = ordered.length - visited;
   if (failed) console.error(`plan_date_mails_failed ${failed}`);
-  return owed;
+  return { owed, failed, incomplete };
+}
+
+export async function owePlanDateMails(deps: { store: Pick<PapaStore, "listPlanDateOrgs" | "owePlanDateMails">; now?: () => number; budgetMs?: number; random?: () => number }): Promise<number> {
+  return (await owePlanDateMailsDetailed(deps)).owed;
 }
 
 export interface PlanMailDeps {
@@ -96,6 +120,7 @@ export interface PlanMailDeps {
   /** The clock, for tests. */
   now?: () => number;
   budgetMs?: number;
+  getRemainingTimeInMillis?: () => number;
 }
 
 /** The hourly schedule sends this event to the API function. A web request cannot have this shape. */
@@ -120,12 +145,25 @@ export async function sendPlanMails(deps: PlanMailDeps): Promise<{ sent: number;
   let refused = 0;
   for (const [at, { orgId, id }] of due.entries()) {
     if (now() >= until) return { sent, left: refused + due.length - at };
+    if (deps.getRemainingTimeInMillis && deps.getRemainingTimeInMillis() < PLAN_MAIL_MIN_SEND_REMAINING_MS) {
+      return { sent, left: refused + due.length - at };
+    }
     const claim = await deps.store.claimPlanMail(orgId, id);
     if (!claim) continue;
+    if (deps.getRemainingTimeInMillis && deps.getRemainingTimeInMillis() < PLAN_MAIL_MIN_SEND_REMAINING_MS) {
+      await deps.store.releasePlanMail(orgId, id, claim.token).catch(() => deps.store.releasePlanMail(orgId, id, claim.token));
+      return { sent, left: refused + due.length - at };
+    }
     const { token, ...mail } = claim;
+    const sendTimeoutMs = deps.getRemainingTimeInMillis
+      ? Math.max(500, Math.min(8_000, deps.getRemainingTimeInMillis() - PLAN_MAIL_SAFETY_RESERVE_MS))
+      : undefined;
     let ok = false;
     try {
-      ok = await deps.send({ ...mail, link: deps.webAppUrl });
+      ok = await deps.send(
+        { ...mail, link: deps.webAppUrl },
+        sendTimeoutMs !== undefined ? { timeoutMs: sendTimeoutMs } : undefined,
+      );
     } finally {
       // Also when the send threw. One more try if the first could not write. If both fail, the hold ends by itself.
       if (!ok) await deps.store.releasePlanMail(orgId, id, token).catch(() => deps.store.releasePlanMail(orgId, id, token));
@@ -138,4 +176,97 @@ export async function sendPlanMails(deps: PlanMailDeps): Promise<{ sent: number;
     sent += 1;
   }
   return { sent, left: refused };
+}
+
+export interface GatedPlanMailDeps extends Omit<PlanMailDeps, "store"> {
+  store: PlanMailDeps["store"] & Pick<PapaStore, "listPlanDateOrgs" | "owePlanDateMails" | "getPlanMailGateSummary">;
+  gate?: Pick<BillingGate, "readMailDirty" | "readMailState" | "writeMailState">;
+  dateBudgetMs?: number;
+  getRemainingTimeInMillis?: () => number;
+  force?: boolean;
+}
+
+export interface GatedPlanMailResult {
+  owed: number;
+  sent: number;
+  left: number;
+  failed: number;
+  incomplete: number;
+  skipped?: "gate_clean";
+}
+
+/**
+ * Zero-wake hourly PlanMail wrapper using single-writer SSM billing-gate parameters.
+ * Reads mail-dirty BEFORE any DB work so concurrent webhooks/plan changes can never be lost.
+ * Skips Aurora entirely when the gate is clean (outside the daily 18:00 UTC sweep and non-forced runs).
+ */
+export async function runGatedPlanMail(deps: GatedPlanMailDeps): Promise<GatedPlanMailResult> {
+  const now = deps.now ?? Date.now;
+  const start = now();
+  const mustRun = !deps.gate || Boolean(deps.force) || new Date(start).getUTCHours() === 18;
+  let seenDirty: BillingDirtyVersion | null = null;
+  let existingState: PlanMailGateState | null = null;
+
+  if (deps.gate) {
+    if (mustRun) {
+      [seenDirty, existingState] = await Promise.all([deps.gate.readMailDirty(), deps.gate.readMailState()]);
+    } else {
+      [seenDirty, existingState] = await Promise.all([deps.gate.readMailDirty(), deps.gate.readMailState()]);
+      if (!isPlanMailGateOpen(existingState, seenDirty, start)) {
+        return { owed: 0, sent: 0, left: 0, failed: 0, incomplete: 0, skipped: "gate_clean" };
+      }
+    }
+  }
+
+  const dateResult = await owePlanDateMailsDetailed({
+    store: deps.store,
+    now: deps.now,
+    budgetMs: deps.dateBudgetMs,
+    getRemainingTimeInMillis: deps.getRemainingTimeInMillis,
+  }).catch((error: unknown) => {
+    console.error(`plan_date_mails_failed ${error instanceof Error ? error.name : "unknown"}`);
+    return { owed: 0, failed: 1, incomplete: 1 };
+  });
+  let sent = 0;
+  let left = 0;
+  let sendSkippedForReserve = 0;
+  const remainingBeforeSend = deps.getRemainingTimeInMillis?.();
+  if (remainingBeforeSend !== undefined && remainingBeforeSend < PLAN_MAIL_MIN_SEND_REMAINING_MS) {
+    sendSkippedForReserve = 1;
+  } else {
+    const sendCap = remainingBeforeSend !== undefined
+      ? Math.max(1_000, remainingBeforeSend - PLAN_MAIL_SAFETY_RESERVE_MS)
+      : deps.budgetMs;
+    const sendBudgetMs =
+      deps.budgetMs !== undefined && sendCap !== undefined ? Math.min(deps.budgetMs, sendCap) : sendCap;
+    const sendRes = await sendPlanMails(sendBudgetMs !== undefined ? { ...deps, budgetMs: sendBudgetMs } : deps);
+    sent = sendRes.sent;
+    left = sendRes.left;
+  }
+  const incomplete = dateResult.incomplete + left + sendSkippedForReserve;
+
+  if (deps.gate && seenDirty !== null) {
+    try {
+      if (dateResult.failed > 0 || incomplete > 0) {
+        // Do NOT mark mail-state clean or advance ackVersion / lastSweepAt when any scan was incomplete or failed.
+        if (existingState && !existingState.planMailPending) {
+          await deps.gate.writeMailState({ ...existingState, planMailPending: true });
+        }
+      } else {
+        const sweepNow = now();
+        const summary = await deps.store.getPlanMailGateSummary(new Date(sweepNow));
+        await deps.gate.writeMailState({
+          v: 1,
+          ackVersion: seenDirty.version,
+          planMailPending: summary.planMailPending,
+          nextMailDueAt: summary.nextMailDueAt,
+          lastSweepAt: sweepNow,
+        });
+      }
+    } catch (error) {
+      console.error(`billing_gate_refresh_failed mail ${error instanceof Error ? error.name : "unknown"}`);
+    }
+  }
+
+  return { owed: dateResult.owed, sent, left, failed: dateResult.failed, incomplete };
 }

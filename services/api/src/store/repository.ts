@@ -1536,8 +1536,12 @@ export interface PapaStore {
    * again: Stripe never changes it.
    */
   listPlansToCheck(checkedBefore: Date, writtenBefore: Date, limit: number): Promise<Array<{ orgId: string; subscriptionId: string }>>;
+  listKnownSubscriptionIds(subscriptionIds: string[]): Promise<Set<string>>;
   /** Keeps now as the last moment the plan was compared with Stripe. */
   markPlanChecked(orgId: string): Promise<void>;
+  /** Zero-PII aggregate summary used to refresh the SSM billing gate after a sweep. */
+  getPlanCheckGateSummary(now?: Date): Promise<{ hasOpenDisputes: boolean; nextPlanDueAt: number | null }>;
+  getPlanMailGateSummary(now?: Date): Promise<{ planMailPending: boolean; nextMailDueAt: number | null }>;
   /** Disputes to verify even when the subscription is terminal or the customer has since changed. */
   listOpenDisputes(limit: number): Promise<Array<{ orgId: string; ids: string[] }>>;
   /**
@@ -3742,8 +3746,80 @@ export class MemoryPapaStore implements PapaStore {
       .map((b) => ({ orgId: b.orgId, subscriptionId: b.stripeSubscriptionId }));
   }
 
+  async listKnownSubscriptionIds(subscriptionIds: string[]): Promise<Set<string>> {
+    if (subscriptionIds.length === 0) return new Set();
+    const wanted = new Set(subscriptionIds);
+    const known = new Set<string>();
+    for (const b of this.billing.values()) {
+      if (wanted.has(b.stripeSubscriptionId) && b.status !== "canceled" && b.status !== "incomplete_expired") {
+        known.add(b.stripeSubscriptionId);
+      }
+    }
+    return known;
+  }
+
   async markPlanChecked(orgId: string): Promise<void> {
     if (this.billing.has(orgId)) this.planChecked.set(orgId, Date.now());
+  }
+
+  async getPlanCheckGateSummary(): Promise<{ hasOpenDisputes: boolean; nextPlanDueAt: number | null }> {
+    let hasOpenDisputes = false;
+    let nextPlanDueAt: number | null = null;
+    for (const b of this.billing.values()) {
+      if ((b.openDisputes?.length ?? 0) > 0) hasOpenDisputes = true;
+      const checked = this.planChecked.get(b.orgId);
+      const written = Date.parse(b.updatedAt);
+      let planDue: number | null = null;
+      if (checked === undefined) {
+        planDue = written + 3_600_000;
+      } else if ((b.status !== "canceled" && b.status !== "incomplete_expired") || checked < written) {
+        planDue = Math.max(checked + 86_400_000, written + 3_600_000);
+      }
+      if (planDue !== null && (nextPlanDueAt === null || planDue < nextPlanDueAt)) nextPlanDueAt = planDue;
+    }
+    return { hasOpenDisputes, nextPlanDueAt };
+  }
+
+  async getPlanMailGateSummary(now = new Date()): Promise<{ planMailPending: boolean; nextMailDueAt: number | null }> {
+    const nowMs = now.getTime();
+    let planMailPending = false;
+    let nextMailDueAt: number | null = null;
+    for (const m of this.planMails.values()) {
+      if (!m.sent && m.createdAt > nowMs - PLAN_MAIL_KEEP_MS && this.orgs.has(m.orgId) && !this.closedOrgs.has(m.orgId)) {
+        planMailPending = true;
+        break;
+      }
+    }
+    for (const b of this.billing.values()) {
+      if (!this.orgs.has(b.orgId) || this.closedOrgs.has(b.orgId)) continue;
+      if (b.status === "trialing" && !b.cancelAtPeriodEnd && b.trialEnd !== null) {
+        const trialEndMs = Date.parse(b.trialEnd);
+        const dueAt = trialEndMs - 3 * 86_400_000;
+        if (dueAt > nowMs) {
+          if (nextMailDueAt === null || dueAt < nextMailDueAt) nextMailDueAt = dueAt;
+        } else if (trialEndMs > nowMs) {
+          const chargeSoonKey = `charge_soon:${b.stripeSubscriptionId}`;
+          const hasChargeSoon = [...this.planMails.values()].some((m) => m.orgId === b.orgId && m.key === chargeSoonKey);
+          if (!hasChargeSoon) planMailPending = true;
+        }
+      } else if (b.status === "past_due") {
+        const failed = [...this.planMails.values()]
+          .filter((m) => m.orgId === b.orgId && m.kind === "payment_failed")
+          .sort((a, bMail) => bMail.createdAt - a.createdAt)[0];
+        if (!failed) continue;
+        const readOnlyKey = `read_only_soon:${b.stripeSubscriptionId}:${b.currentPeriodEnd}`;
+        const hasReadOnlySoon = [...this.planMails.values()].some((m) => m.orgId === b.orgId && m.key === readOnlyKey);
+        if (hasReadOnlySoon) continue;
+        const dueAt = failed.createdAt + 5 * 86_400_000;
+        const graceEnd = failed.createdAt + 7 * 86_400_000;
+        if (dueAt <= nowMs && nowMs < graceEnd) {
+          planMailPending = true;
+        } else if (dueAt > nowMs) {
+          if (nextMailDueAt === null || dueAt < nextMailDueAt) nextMailDueAt = dueAt;
+        }
+      }
+    }
+    return { planMailPending, nextMailDueAt };
   }
 
   async stepReadOnlyKeep(orgId: string, now = Date.now()): Promise<ReadOnlyKeepStep | null> {
@@ -7304,9 +7380,139 @@ export class PgPapaStore implements PapaStore {
     });
   }
 
+  async listKnownSubscriptionIds(subscriptionIds: string[]): Promise<Set<string>> {
+    if (subscriptionIds.length === 0) return new Set();
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.plan_check', 'on', true)`);
+      const rows = await tx
+        .select({ subscriptionId: orgBilling.stripeSubscriptionId })
+        .from(orgBilling)
+        .where(
+          and(
+            inArray(orgBilling.stripeSubscriptionId, subscriptionIds),
+            sql`${orgBilling.status} NOT IN ('canceled', 'incomplete_expired')`,
+          ),
+        );
+      return new Set(rows.map((r) => r.subscriptionId));
+    });
+  }
+
   async markPlanChecked(orgId: string): Promise<void> {
     await withTenantTx(this.db, orgId, async (tx) => {
       await tx.update(orgBilling).set({ planCheckedAt: new Date() }).where(eq(orgBilling.orgId, orgId));
+    });
+  }
+
+  async getPlanCheckGateSummary(): Promise<{ hasOpenDisputes: boolean; nextPlanDueAt: number | null }> {
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.plan_check', 'on', true)`);
+      const [row] = await tx
+        .select({
+          hasOpenDisputes: sql<boolean>`COALESCE(BOOL_OR(${orgBilling.openDisputes} <> '{}'), false)`,
+          nextPlanDueAtMs: sql<string | null>`MIN(
+            CASE
+              WHEN ${orgBilling.planCheckedAt} IS NULL THEN FLOOR(EXTRACT(EPOCH FROM (${orgBilling.updatedAt} + INTERVAL '1 hour')) * 1000)
+              WHEN ${orgBilling.status} NOT IN ('canceled', 'incomplete_expired') OR ${orgBilling.planCheckedAt} < ${orgBilling.updatedAt}
+                THEN FLOOR(EXTRACT(EPOCH FROM GREATEST(${orgBilling.planCheckedAt} + INTERVAL '1 day', ${orgBilling.updatedAt} + INTERVAL '1 hour')) * 1000)
+              ELSE NULL
+            END
+          )::text`,
+        })
+        .from(orgBilling);
+      const n = row?.nextPlanDueAtMs !== null && row?.nextPlanDueAtMs !== undefined ? Number(row.nextPlanDueAtMs) : Number.NaN;
+      return {
+        hasOpenDisputes: Boolean(row?.hasOpenDisputes),
+        nextPlanDueAt: Number.isFinite(n) ? n : null,
+      };
+    });
+  }
+
+  async getPlanMailGateSummary(now = new Date()): Promise<{ planMailPending: boolean; nextMailDueAt: number | null }> {
+    const nowMs = now.getTime();
+    const nowIso = now.toISOString();
+    const keepSinceIso = new Date(nowMs - PLAN_MAIL_KEEP_MS).toISOString();
+    // Single transaction with batched active-org queries (no N+1 tenant transactions; closed/removing workspaces excluded).
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.plan_mail', 'on', true)`);
+      await tx.execute(sql`SELECT set_config('app.plan_check', 'on', true)`);
+      const [unsentRow] = await tx
+        .select({ id: planMail.id })
+        .from(planMail)
+        .innerJoin(organisations, eq(organisations.id, planMail.orgId))
+        .where(
+          and(
+            isNull(planMail.sentAt),
+            gt(planMail.createdAt, new Date(keepSinceIso)),
+            eq(organisations.status, "active"),
+            isNull(organisations.closedAt),
+          ),
+        )
+        .limit(1);
+      const [aggRow] = await tx
+        .select({
+          hasDue: sql<boolean>`COALESCE(BOOL_OR(
+            (
+              ${orgBilling.status} = 'trialing'
+              AND NOT ${orgBilling.cancelAtPeriodEnd}
+              AND ${orgBilling.trialEnd} IS NOT NULL
+              AND ${orgBilling.trialEnd} > ${nowIso}::timestamptz
+              AND ${orgBilling.trialEnd} - INTERVAL '3 days' <= ${nowIso}::timestamptz
+              AND NOT EXISTS (
+                SELECT 1 FROM plan_mail pm
+                WHERE pm.org_id = ${orgBilling.orgId}
+                  AND pm.key = 'charge_soon:' || ${orgBilling.stripeSubscriptionId}
+              )
+            )
+            OR (
+              ${orgBilling.status} = 'past_due'
+              AND NOT EXISTS (
+                SELECT 1 FROM plan_mail pm
+                WHERE pm.org_id = ${orgBilling.orgId}
+                  AND pm.key = 'read_only_soon:' || ${orgBilling.stripeSubscriptionId} || ':' || to_char(${orgBilling.currentPeriodEnd} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+              )
+              AND (
+                SELECT MAX(pm.created_at) FROM plan_mail pm
+                WHERE pm.org_id = ${orgBilling.orgId} AND pm.kind = 'payment_failed'
+              ) + INTERVAL '5 days' <= ${nowIso}::timestamptz
+              AND ${nowIso}::timestamptz < (
+                SELECT MAX(pm.created_at) FROM plan_mail pm
+                WHERE pm.org_id = ${orgBilling.orgId} AND pm.kind = 'payment_failed'
+              ) + INTERVAL '7 days'
+            )
+          ), false)`,
+          nextMailDueAtMs: sql<string | null>`MIN(
+            CASE
+              WHEN ${orgBilling.status} = 'trialing'
+                AND NOT ${orgBilling.cancelAtPeriodEnd}
+                AND ${orgBilling.trialEnd} IS NOT NULL
+                AND ${orgBilling.trialEnd} - INTERVAL '3 days' > ${nowIso}::timestamptz
+                THEN FLOOR(EXTRACT(EPOCH FROM (${orgBilling.trialEnd} - INTERVAL '3 days')) * 1000)
+              WHEN ${orgBilling.status} = 'past_due'
+                AND NOT EXISTS (
+                  SELECT 1 FROM plan_mail pm
+                  WHERE pm.org_id = ${orgBilling.orgId}
+                    AND pm.key = 'read_only_soon:' || ${orgBilling.stripeSubscriptionId} || ':' || to_char(${orgBilling.currentPeriodEnd} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+                )
+                AND (
+                  SELECT MAX(pm.created_at) FROM plan_mail pm
+                  WHERE pm.org_id = ${orgBilling.orgId} AND pm.kind = 'payment_failed'
+                ) + INTERVAL '5 days' > ${nowIso}::timestamptz
+                THEN FLOOR(EXTRACT(EPOCH FROM ((
+                  SELECT MAX(pm.created_at) FROM plan_mail pm
+                  WHERE pm.org_id = ${orgBilling.orgId} AND pm.kind = 'payment_failed'
+                ) + INTERVAL '5 days')) * 1000)
+              ELSE NULL
+            END
+          )::text`,
+        })
+        .from(orgBilling)
+        .innerJoin(organisations, eq(organisations.id, orgBilling.orgId))
+        .where(and(eq(organisations.status, "active"), isNull(organisations.closedAt)));
+      const nextNum = aggRow?.nextMailDueAtMs !== null && aggRow?.nextMailDueAtMs !== undefined ? Number(aggRow.nextMailDueAtMs) : Number.NaN;
+      return {
+        planMailPending: Boolean(unsentRow) || Boolean(aggRow?.hasDue),
+        nextMailDueAt: Number.isFinite(nextNum) ? nextNum : null,
+      };
     });
   }
 

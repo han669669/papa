@@ -1472,10 +1472,10 @@ function handler(event) {
       schedule: dailySchedule,
       targets: [new eventTargets.LambdaFunction(apiFunction, { event: events.RuleTargetInput.fromObject({ readOnlyKeep: true }) })],
     });
-    // Allow for a 0-ACU Aurora wake and locked rechecks. Only the Stripe API key is needed.
+    // Allow for a Stripe preflight, 0-ACU Aurora cold resume, and locked rechecks. Only the Stripe API key is needed.
     const planCheckFunction = new lambdaNode.NodejsFunction(this, "PlanCheckFunction", {
       ...apiHandler,
-      timeout: Duration.seconds(60),
+      timeout: Duration.seconds(90),
       deadLetterTopic: alarmTopic,
       environment: { ...storeEnvironment },
     });
@@ -1485,6 +1485,51 @@ function handler(event) {
       planCheckFunction.addEnvironment("STRIPE_SECRET_KEY_NAME", stripeSecretNames[0]);
       grantStripeSecrets(planCheckFunction, [stripeSecretNames[0]]);
     }
+    // Zero-cost Standard SSM Parameters using atomic server-assigned Parameter.Version so hourly PlanCheck and PlanMail skip Aurora when idle without lost-update races.
+    const billingGatePrefix = `/papa/${props.stage}/billing-gate`;
+    const billingGateArn = (leaf: string) =>
+      `arn:${this.partition}:ssm:${this.region}:${this.account}:parameter${billingGatePrefix}/${leaf}`;
+    new ssm.StringParameter(this, "BillingGatePlanDirtyParam", {
+      parameterName: `${billingGatePrefix}/plan-dirty`,
+      stringValue: "init",
+      description: "Monotonic SSM Version counter signaling PlanCheck to wake Aurora ($0/mo).",
+    });
+    new ssm.StringParameter(this, "BillingGateMailDirtyParam", {
+      parameterName: `${billingGatePrefix}/mail-dirty`,
+      stringValue: "init",
+      description: "Monotonic SSM Version counter signaling PlanMail to wake Aurora ($0/mo).",
+    });
+    apiFunction.addEnvironment("BILLING_GATE_PREFIX", billingGatePrefix);
+    apiFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["ssm:GetParameter"],
+        resources: [billingGateArn("mail-dirty"), billingGateArn("mail-state")],
+      }),
+    );
+    apiFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["ssm:PutParameter"],
+        resources: [billingGateArn("plan-dirty"), billingGateArn("mail-dirty"), billingGateArn("mail-state")],
+      }),
+    );
+    planCheckFunction.addEnvironment("BILLING_GATE_PREFIX", billingGatePrefix);
+    planCheckFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["ssm:GetParameter"],
+        resources: [billingGateArn("plan-dirty"), billingGateArn("plan-state")],
+      }),
+    );
+    planCheckFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["ssm:PutParameter"],
+        resources: [billingGateArn("plan-state"), billingGateArn("mail-dirty")],
+      }),
+    );
+    // Async self-invoke fallback when both mail-dirty and plan-state SSM writes fail; separate Policy avoids an ARN cycle.
+    new iam.Policy(this, "PlanCheckBillingGateFallback", {
+      roles: [planCheckFunction.role!],
+      statements: [new iam.PolicyStatement({ actions: ["lambda:InvokeFunction"], resources: [planCheckFunction.functionArn] })],
+    });
     new events.Rule(this, "PlanCheckSchedule", {
       enabled: isProd,
       schedule: hourlySchedule,

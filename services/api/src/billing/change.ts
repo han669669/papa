@@ -132,7 +132,7 @@ export async function previewPlanChange(
  * says so, with no second change.
  */
 export async function changePlan(
-  deps: { store: Pick<PapaStore, "withOrgBillingLock">; stripe: StripePlanChange; now?: () => number },
+  deps: { store: Pick<PapaStore, "withOrgBillingLock">; stripe: StripePlanChange; now?: () => number; onCommitted?: () => void },
   orgId: string,
   target: Target,
   shown: { when: When; amount: number; prorationDate: number; at?: string; paymentMethodToken?: string },
@@ -161,6 +161,7 @@ export async function changePlan(
     try {
       const judged = await judge(deps.stripe, orgId, billing, target);
       if (!judged.ok) {
+        if (judged.now) deps.onCommitted?.();
         // The change was made by an earlier press: keep what Stripe has and say so.
         if (judged.now && reached(judged.now)) return { answer: { ok: true, kept: true }, billing: judged.now };
         return { answer: { ok: false, error: judged.error }, billing: judged.now };
@@ -204,7 +205,7 @@ export async function changePlan(
 }
 
 /** Undoes a change that waits for the end of the paid month. */
-export async function undoPlanChange(deps: { store: Pick<PapaStore, "withOrgBillingLock">; stripe: StripePlanChange }, orgId: string): Promise<UndoAnswer> {
+export async function undoPlanChange(deps: { store: Pick<PapaStore, "withOrgBillingLock">; stripe: StripePlanChange; onCommitted?: () => void }, orgId: string): Promise<UndoAnswer> {
   const answer = await deps.store.withOrgBillingLock<UndoAnswer>(orgId, async ({ billing }) => {
     if (!billing) return { answer: { ok: false, error: "no_plan" } };
     let undone = false;
@@ -215,7 +216,10 @@ export async function undoPlanChange(deps: { store: Pick<PapaStore, "withOrgBill
       if (!subscription || !read || read.orgId !== orgId) return { answer: { ok: false, error: "no_plan" } };
       const schedule = subscription.schedule;
       // Nothing waits at Stripe: keep that, so the screen stops showing a change.
-      if (!read.billing.pending || !schedule || typeof schedule !== "object") return { answer: { ok: false, error: "no_pending" }, billing: read.billing };
+      if (!read.billing.pending || !schedule || typeof schedule !== "object") {
+        deps.onCommitted?.();
+        return { answer: { ok: false, error: "no_pending" }, billing: read.billing };
+      }
       asked = true;
       await deps.stripe.undoPending(schedule.id);
       undone = true;

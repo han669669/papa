@@ -17,12 +17,13 @@ import { createStripeBilling } from "./billing/checkout.js";
 import { createStripePlanEnd, endPlanOnRemoval } from "./billing/closed.js";
 import { createSecretReader, type SecretReader } from "./billing/secrets.js";
 import { createStripeDisputeLister, createStripeDisputeReader, createStripeSubscriptionLister, createStripeSubscriptionReader, createStripeTrialEnder } from "./billing/stripe.js";
-import { checkPlans, isPlanCheckEvent, PLAN_CHECK_BUDGET_MS } from "./billing/plan-check.js";
+import { createSsmBillingGate, markBillingGateDirty } from "./billing/billing-gate.js";
+import { isPlanCheckEvent, PLAN_CHECK_BUDGET_MS, runGatedPlanCheck } from "./billing/plan-check.js";
 import { createCognitoUnconfirmedAccounts, isUnconfirmedRemovalEvent, removeUnconfirmedAccounts } from "./auth/unconfirmed.js";
 import { createSesContactMailer, createSesFirstDraftsMailer, createSesInviteMailer, createSesMfaMailer, createSesPlanMailer, createSesReadOnlyMailer, createSesReviewMailer } from "./providers/mail.js";
 import { isTrialMailEvent, sendFirstDraftsMails } from "./billing/trial-mail.js";
 import { isReadOnlyKeepEvent, keepReadOnlyWorkspaces } from "./billing/keep.js";
-import { isPlanMailEvent, owePlanDateMails, sendPlanMails } from "./billing/plan-mail.js";
+import { isPlanMailEvent, runGatedPlanMail, sendPlanMails } from "./billing/plan-mail.js";
 import { createDataApiDb } from "./db/rls.js";
 import { createAwsKmsVault } from "./security/kms-vault.js";
 import { PgPapaStore } from "./store/repository.js";
@@ -54,6 +55,7 @@ function stripeSecret(secretName: string): SecretReader {
   return kept;
 }
 const stripeWebhookSecretName = process.env.STRIPE_WEBHOOK_SECRET_NAME;
+const billingGatePrefix = process.env.BILLING_GATE_PREFIX;
 
 const sfn = renderStateMachineArn ? new SFNClient({ region }) : undefined;
 const sqs = renderQueueUrl || searchIndexQueueUrl ? new SQSClient({ region }) : undefined;
@@ -82,6 +84,25 @@ const reviewMailer =
     ? createSesReviewMailer({ region, fromAddress: mailFromAddress, configurationSet: mailConfigurationSet })
     : undefined;
 const functionName = process.env.AWS_LAMBDA_FUNCTION_NAME;
+const billingGateFallbackClient = billingGatePrefix && functionName ? new LambdaClient({ region }) : undefined;
+const billingGate = billingGatePrefix
+  ? createSsmBillingGate({
+      region,
+      prefix: billingGatePrefix,
+      onDirtyExhausted:
+        billingGateFallbackClient && functionName
+          ? async (opts) => {
+              await billingGateFallbackClient.send(
+                new InvokeCommand({
+                  FunctionName: functionName,
+                  InvocationType: "Event",
+                  Payload: new TextEncoder().encode(JSON.stringify({ markBillingGateDirty: opts })),
+                }),
+              );
+            }
+          : undefined,
+    })
+  : undefined;
 
 const config: Parameters<typeof createApiApp>[0] = {
   enqueueReviewMail: reviewMailer && functionName ? createReviewQueue(region, functionName) : undefined,
@@ -130,6 +151,7 @@ const config: Parameters<typeof createApiApp>[0] = {
         }
       : undefined,
   sendPlanMails: planMails ? () => planMails(2_000) : undefined,
+  markBillingGateDirty: billingGate ? (opts) => markBillingGateDirty(billingGate, opts) : undefined,
   contactRateLimiter: contactTable ? createContactRateLimiter(region, contactTable) : undefined,
   sendContactMail:
     mailFromAddress && mailConfigurationSet
@@ -274,16 +296,39 @@ export const handler: typeof http = async (event, context) => {
     }
     return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
   }
+  if (
+    event &&
+    typeof event === "object" &&
+    "markBillingGateDirty" in event &&
+    !("requestContext" in event) &&
+    (event as { markBillingGateDirty?: unknown }).markBillingGateDirty &&
+    typeof (event as { markBillingGateDirty?: unknown }).markBillingGateDirty === "object"
+  ) {
+    const flags = (event as { markBillingGateDirty: { plan?: boolean; mail?: boolean } }).markBillingGateDirty;
+    if (billingGate) {
+      if (flags.plan) await billingGate.markPlanDirty({ throwOnError: true });
+      if (flags.mail) await billingGate.markMailDirty({ throwOnError: true });
+    }
+    return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
+  }
   if (isPlanMailEvent(event)) {
-    if (!planMails) throw new Error("No database or no mail is set for the emails about a plan.");
-    // First the emails by date that are owed by now, then all that are owed go out.
-    // A fault there does not stop the sending: the next hour asks again.
-    const owed = await owePlanDateMails({ store: store! }).catch((error) => {
-      console.error(`plan_date_mails_failed ${error instanceof Error ? error.name : "unknown"}`);
-      return 0;
+    if (!store || !mailFromAddress || !mailConfigurationSet || !webAppUrl) {
+      throw new Error("No database or no mail is set for the emails about a plan.");
+    }
+    const force = (event as { force?: unknown }).force === true;
+    const result = await runGatedPlanMail({
+      store,
+      send: createSesPlanMailer({ region, fromAddress: mailFromAddress, configurationSet: mailConfigurationSet }),
+      webAppUrl,
+      gate: billingGate,
+      force,
+      getRemainingTimeInMillis: context?.getRemainingTimeInMillis ? () => context.getRemainingTimeInMillis() : undefined,
     });
-    const { sent, left } = await planMails();
-    console.log(`plan_mails_sent ${sent} left ${left} owed_by_date ${owed}`);
+    if (result.skipped) {
+      console.log(`plan_mails_skipped ${result.skipped}`);
+    } else {
+      console.log(`plan_mails_sent ${result.sent} left ${result.left} owed_by_date ${result.owed}`);
+    }
     return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
   }
   if (isTrialMailEvent(event)) {
@@ -312,7 +357,8 @@ export const handler: typeof http = async (event, context) => {
     const budgetMs = Math.min(PLAN_CHECK_BUDGET_MS, Math.max(0, remaining - 10_000));
     const stripeUntil = Date.now() + budgetMs;
     // A run with a fault logs one word, which reaches an alarm when three runs in a row have one.
-    const count = await checkPlans({
+    const force = (event as { force?: unknown }).force === true;
+    const count = await runGatedPlanCheck({
       store,
       budgetMs,
       stripe: {
@@ -324,13 +370,19 @@ export const handler: typeof http = async (event, context) => {
       },
       live: config.stage === "prod",
       only,
+      gate: billingGate,
+      force,
     }).catch((error: unknown) => {
       // The check of one workspace by hand logs another word, so it sets off no alarm.
       console.error(`${only ? "plan_check_one_failed" : "plan_check_run_failed"} ${error instanceof Error ? error.name : "unknown"}`);
       throw error;
     });
-    if (count.failed && !only) console.error(`plan_check_run_failed ${count.failed}`);
-    console.log(`plan_check checked ${count.checked} changed ${count.corrected} gone ${count.missing} failed ${count.failed} left ${count.left}`);
+    if (count.skipped) {
+      console.log(`plan_check_skipped ${count.skipped}`);
+    } else {
+      if (count.failed && !only) console.error(`plan_check_run_failed ${count.failed}`);
+      console.log(`plan_check checked ${count.checked} changed ${count.corrected} gone ${count.missing} failed ${count.failed} left ${count.left}`);
+    }
     return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
   }
   if (isReadOnlyKeepEvent(event)) {

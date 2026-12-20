@@ -100,3 +100,92 @@ test("enableOpenSearch=true synthesises SearchOutboxReconcileSchedule ENABLED on
     rmSync(outDir, { recursive: true, force: true });
   }
 });
+
+test("PapaDevStack and PapaProdStack grant ApiFunction and PlanCheckFunction exact single-writer SSM billing-gate access", () => {
+  const paramArn = (stage, leaf) => ({
+    "Fn::Join": ["", ["arn:", { Ref: "AWS::Partition" }, ":ssm:ap-southeast-2:", { Ref: "AWS::AccountId" }, `:parameter/papa/${stage}/billing-gate/${leaf}`]],
+  });
+  const toList = (v) => (Array.isArray(v) ? v : [v]);
+
+  for (const [stackName, stage] of [
+    ["PapaDevStack", "dev"],
+    ["PapaProdStack", "prod"],
+  ]) {
+    const { Resources } = loadTemplate(stackName);
+    const expectedPrefix = `/papa/${stage}/billing-gate`;
+    const expectations = [
+      {
+        prefix: "ApiFunction",
+        getArns: [paramArn(stage, "mail-dirty"), paramArn(stage, "mail-state")],
+        putArns: [paramArn(stage, "plan-dirty"), paramArn(stage, "mail-dirty"), paramArn(stage, "mail-state")],
+      },
+      {
+        prefix: "PlanCheckFunction",
+        getArns: [paramArn(stage, "plan-dirty"), paramArn(stage, "plan-state")],
+        putArns: [paramArn(stage, "plan-state"), paramArn(stage, "mail-dirty")],
+      },
+    ];
+    for (const { prefix, getArns, putArns } of expectations) {
+      const fnEntry = Object.entries(Resources).find(
+        ([id, r]) => r.Type === "AWS::Lambda::Function" && id.startsWith(prefix) && !id.includes("ServiceRole"),
+      );
+      assert.ok(fnEntry, `${stackName}: missing ${prefix}`);
+      const [fnId, fnRes] = fnEntry;
+      assert.equal(fnRes.Properties.Environment?.Variables?.BILLING_GATE_PREFIX, expectedPrefix, `${stackName}: ${prefix} BILLING_GATE_PREFIX mismatch`);
+
+      const roleRef = fnRes.Properties.Role["Fn::GetAtt"][0];
+      const statements = Object.values(Resources)
+        .filter((r) => r.Type === "AWS::IAM::Policy" && (r.Properties.Roles ?? []).some((role) => role.Ref === roleRef))
+        .flatMap((p) => p.Properties.PolicyDocument?.Statement ?? []);
+
+      const gatePutStatements = statements.filter((s) => toList(s.Action).includes("ssm:PutParameter"));
+      assert.equal(gatePutStatements.length, 1, `${stackName}: ${fnId} must have exactly one ssm:PutParameter statement`);
+      assert.deepEqual(toList(gatePutStatements[0].Action), ["ssm:PutParameter"]);
+      assert.deepEqual(toList(gatePutStatements[0].Resource), putArns, `${stackName}: ${fnId} PutParameter ARNs mismatch`);
+
+      const gateGetStatements = statements.filter(
+        (s) => toList(s.Action).includes("ssm:GetParameter") && JSON.stringify(s.Resource).includes(`/papa/${stage}/billing-gate/`),
+      );
+      assert.equal(gateGetStatements.length, 1, `${stackName}: ${fnId} must have exactly one billing-gate ssm:GetParameter statement`);
+      assert.deepEqual(toList(gateGetStatements[0].Action), ["ssm:GetParameter"]);
+      assert.deepEqual(toList(gateGetStatements[0].Resource), getArns, `${stackName}: ${fnId} GetParameter ARNs mismatch`);
+
+      // No broader SSM wildcard (e.g. parameter/papa/<stage>/* or billing-gate/*) on any SSM statement.
+      for (const s of statements.filter((st) => toList(st.Action).some((a) => String(a).startsWith("ssm:")))) {
+        for (const resource of toList(s.Resource)) {
+          const flat = JSON.stringify(resource);
+          assert.ok(!flat.includes("*"), `${stackName}: ${fnId} has a wildcard SSM resource ${flat}`);
+        }
+      }
+    }
+
+    // plan-dirty and mail-dirty are CDK-created so their server-assigned Version is always >= 1.
+    const params = Object.values(Resources)
+      .filter((r) => r.Type === "AWS::SSM::Parameter")
+      .map((r) => r.Properties);
+    for (const leaf of ["plan-dirty", "mail-dirty"]) {
+      const param = params.find((p) => p.Name === `${expectedPrefix}/${leaf}`);
+      assert.ok(param, `${stackName}: missing StringParameter ${expectedPrefix}/${leaf}`);
+      assert.equal(param.Type, "String");
+      assert.equal(param.Value, "init");
+      assert.equal(param.Tier ?? "Standard", "Standard");
+    }
+    for (const leaf of ["plan-state", "mail-state"]) {
+      assert.ok(!params.some((p) => p.Name === `${expectedPrefix}/${leaf}`), `${stackName}: ${leaf} must stay Lambda-owned, not CDK-managed`);
+    }
+
+    // PlanCheckFunction has exact self-invoke lambda:InvokeFunction for durable mail-dirty fallback.
+    const [planCheckLogicalId] = Object.entries(Resources).find(
+      ([id, r]) => r.Type === "AWS::Lambda::Function" && id.startsWith("PlanCheckFunction"),
+    ) ?? [];
+    assert.ok(planCheckLogicalId, `${stackName}: missing PlanCheckFunction`);
+    const fallbackPolicies = Object.entries(Resources).filter(
+      ([id, r]) => r.Type === "AWS::IAM::Policy" && id.startsWith("PlanCheckBillingGateFallback"),
+    );
+    assert.equal(fallbackPolicies.length, 1, `${stackName}: expected PlanCheckBillingGateFallback policy`);
+    const fallbackStatements = fallbackPolicies[0][1].Properties.PolicyDocument.Statement;
+    assert.equal(fallbackStatements.length, 1);
+    assert.deepEqual(toList(fallbackStatements[0].Action), ["lambda:InvokeFunction"]);
+    assert.deepEqual(fallbackStatements[0].Resource, { "Fn::GetAtt": [planCheckLogicalId, "Arn"] });
+  }
+});
