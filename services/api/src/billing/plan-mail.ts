@@ -1,6 +1,6 @@
 import type { PlanMailer } from "../providers/mail.js";
 import type { OrgBillingInput, OrgBillingRecord, PapaStore, PlanMailDraft } from "../store/repository.js";
-import { isPlanMailGateOpen, type BillingDirtySignal, type BillingGate, type PlanMailGateState } from "./billing-gate.js";
+import { isPlanMailGateOpen, type BillingDirtyVersion, type BillingGate, type PlanMailGateState } from "./billing-gate.js";
 
 /** Stripe's words for a plan that is on. */
 const ON = new Set(["trialing", "active", "past_due"]);
@@ -75,11 +75,12 @@ export async function owePlanDateMailsDetailed(deps: {
   random?: () => number;
 }): Promise<{ owed: number; failed: number; incomplete: number }> {
   const now = deps.now ?? Date.now;
-  const until = now() + (deps.budgetMs ?? PLAN_DATE_BUDGET_MS);
   let owed = 0;
   let failed = 0;
   let visited = 0;
   const orgs = await deps.store.listPlanDateOrgs();
+  // Start the 8s scan budget AFTER listPlanDateOrgs() returns so Aurora cold resume never consumes it.
+  const until = now() + (deps.budgetMs ?? PLAN_DATE_BUDGET_MS);
   // Each run starts at another workspace, so one that stops by the clock does not leave the same ones out.
   const first = orgs.length ? Math.floor((deps.random ?? Math.random)() * orgs.length) : 0;
   const ordered = [...orgs.slice(first), ...orgs.slice(0, first)];
@@ -179,7 +180,7 @@ export async function runGatedPlanMail(deps: GatedPlanMailDeps): Promise<GatedPl
   const now = deps.now ?? Date.now;
   const start = now();
   const mustRun = !deps.gate || Boolean(deps.force) || new Date(start).getUTCHours() === 18;
-  let seenDirty: BillingDirtySignal | null = null;
+  let seenDirty: BillingDirtyVersion | null = null;
   let existingState: PlanMailGateState | null = null;
 
   if (deps.gate) {
@@ -207,7 +208,7 @@ export async function runGatedPlanMail(deps: GatedPlanMailDeps): Promise<GatedPl
   if (deps.gate && seenDirty !== null) {
     try {
       if (dateResult.failed > 0 || incomplete > 0) {
-        // Do NOT mark mail-state clean or advance ackDirtyAt / lastSweepAt when any scan was incomplete or failed.
+        // Do NOT mark mail-state clean or advance ackVersion / lastSweepAt when any scan was incomplete or failed.
         if (existingState && !existingState.planMailPending) {
           await deps.gate.writeMailState({ ...existingState, planMailPending: true });
         }
@@ -216,7 +217,7 @@ export async function runGatedPlanMail(deps: GatedPlanMailDeps): Promise<GatedPl
         const summary = await deps.store.getPlanMailGateSummary(new Date(sweepNow));
         await deps.gate.writeMailState({
           v: 1,
-          ackDirtyAt: seenDirty.dirtyAt,
+          ackVersion: seenDirty.version,
           planMailPending: summary.planMailPending,
           nextMailDueAt: summary.nextMailDueAt,
           lastSweepAt: sweepNow,

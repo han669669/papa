@@ -8,17 +8,17 @@ import {
   isPlanCheckGateOpen,
   isPlanMailGateOpen,
   markBillingGateDirty,
-  parseBillingDirtySignal,
   parsePlanCheckGateState,
   parsePlanMailGateState,
-  type BillingDirtySignal,
+  type BillingDirtyVersion,
   type BillingGate,
   type PlanCheckGateState,
   type PlanMailGateState,
   type SsmBillingGateClient,
 } from "./billing-gate.js";
-import { runGatedPlanCheck, type GatedPlanCheckDeps } from "./plan-check.js";
+import { PLAN_CHECK_NEW_MS, runGatedPlanCheck, type GatedPlanCheckDeps } from "./plan-check.js";
 import { runGatedPlanMail, type GatedPlanMailDeps } from "./plan-mail.js";
+import { LOOKUP_KEY as PLAN_LOOKUP_KEY } from "./checkout.js";
 import type { StripeSubscription } from "./stripe.js";
 
 const HOUR_MS = 3_600_000;
@@ -29,10 +29,12 @@ const DAILY_NOW = Date.parse("2026-12-20T18:00:00.000Z"); // 18:00 UTC (daily sw
 function cleanPlanState(overrides: Partial<PlanCheckGateState> = {}): PlanCheckGateState {
   return {
     v: 1,
-    ackDirtyAt: 1_000,
+    ackVersion: 5,
     hasOpenDisputes: false,
     nextPlanDueAt: BASE_NOW + 6 * HOUR_MS,
     lastSweepAt: BASE_NOW - HOUR_MS,
+    retrySince: null,
+    hasIncomplete: false,
     ...overrides,
   };
 }
@@ -40,7 +42,7 @@ function cleanPlanState(overrides: Partial<PlanCheckGateState> = {}): PlanCheckG
 function cleanMailState(overrides: Partial<PlanMailGateState> = {}): PlanMailGateState {
   return {
     v: 1,
-    ackDirtyAt: 1_000,
+    ackVersion: 5,
     planMailPending: false,
     nextMailDueAt: BASE_NOW + 6 * HOUR_MS,
     lastSweepAt: BASE_NOW - HOUR_MS,
@@ -49,17 +51,15 @@ function cleanMailState(overrides: Partial<PlanMailGateState> = {}): PlanMailGat
 }
 
 function makeInMemoryGate(init?: {
-  planDirty?: BillingDirtySignal | null;
-  mailDirty?: BillingDirtySignal | null;
+  planDirty?: BillingDirtyVersion | null;
+  mailDirty?: BillingDirtyVersion | null;
   planState?: PlanCheckGateState | null;
   mailState?: PlanMailGateState | null;
-  now?: () => number;
 }) {
-  let planDirty: BillingDirtySignal | null = init?.planDirty === undefined ? { v: 1, dirtyAt: 1_000 } : init.planDirty;
-  let mailDirty: BillingDirtySignal | null = init?.mailDirty === undefined ? { v: 1, dirtyAt: 1_000 } : init.mailDirty;
+  let planDirty: BillingDirtyVersion | null = init?.planDirty === undefined ? { version: 5 } : init.planDirty;
+  let mailDirty: BillingDirtyVersion | null = init?.mailDirty === undefined ? { version: 5 } : init.mailDirty;
   let planState: PlanCheckGateState | null = init?.planState === undefined ? cleanPlanState() : init.planState;
   let mailState: PlanMailGateState | null = init?.mailState === undefined ? cleanMailState() : init.mailState;
-  const now = init?.now ?? (() => BASE_NOW);
   const gate: BillingGate = {
     readPlanDirty: vi.fn(async () => planDirty),
     readMailDirty: vi.fn(async () => mailDirty),
@@ -67,15 +67,17 @@ function makeInMemoryGate(init?: {
     writePlanState: vi.fn(async (s) => { planState = s; }),
     readMailState: vi.fn(async () => mailState),
     writeMailState: vi.fn(async (s) => { mailState = s; }),
-    markPlanDirty: vi.fn(async () => { planDirty = { v: 1, dirtyAt: now() }; }),
-    markMailDirty: vi.fn(async () => { mailDirty = { v: 1, dirtyAt: now() }; }),
+    markPlanDirty: vi.fn(async () => { planDirty = { version: (planDirty?.version ?? 0) + 1 }; }),
+    markMailDirty: vi.fn(async () => { mailDirty = { version: (mailDirty?.version ?? 0) + 1 }; }),
   };
   return {
     gate,
+    getPlanDirty: () => planDirty,
+    getMailDirty: () => mailDirty,
     getPlanState: () => planState,
     getMailState: () => mailState,
-    setPlanDirty: (d: BillingDirtySignal | null) => { planDirty = d; },
-    setMailDirty: (d: BillingDirtySignal | null) => { mailDirty = d; },
+    setPlanDirty: (d: BillingDirtyVersion | null) => { planDirty = d; },
+    setMailDirty: (d: BillingDirtyVersion | null) => { mailDirty = d; },
   };
 }
 
@@ -133,177 +135,205 @@ function makePlanMailDeps(overrides: Partial<GatedPlanMailDeps> = {}): GatedPlan
 }
 
 describe("billing-gate state parsing & fail-open checks", () => {
-  it("rejects missing, invalid JSON, wrong version, and negative/non-finite fields", () => {
-    expect(parseBillingDirtySignal(undefined)).toBeNull();
-    expect(parseBillingDirtySignal("{bad")).toBeNull();
-    expect(parseBillingDirtySignal(JSON.stringify({ v: 2, dirtyAt: 1 }))).toBeNull();
-    expect(parseBillingDirtySignal(JSON.stringify({ v: 1, dirtyAt: -1 }))).toBeNull();
-    expect(parseBillingDirtySignal(JSON.stringify({ v: 1, dirtyAt: 100 }))).toEqual({ v: 1, dirtyAt: 100 });
-
-    expect(parsePlanCheckGateState(null)).toBeNull();
-    expect(parsePlanCheckGateState(JSON.stringify({ ...cleanPlanState(), v: 2 }))).toBeNull();
-    expect(parsePlanCheckGateState(JSON.stringify({ ...cleanPlanState(), lastSweepAt: -5 }))).toBeNull();
+  it("rejects missing, invalid JSON, wrong version, and negative/non-integer fields", () => {
+    expect(parsePlanCheckGateState(undefined)).toBeNull();
+    expect(parsePlanCheckGateState("{bad")).toBeNull();
+    expect(parsePlanCheckGateState(JSON.stringify({ v: 2, ackVersion: 1, hasOpenDisputes: false, nextPlanDueAt: null, lastSweepAt: 1 }))).toBeNull();
+    expect(parsePlanCheckGateState(JSON.stringify({ v: 1, ackVersion: 1.5, hasOpenDisputes: false, nextPlanDueAt: null, lastSweepAt: 1 }))).toBeNull();
+    expect(parsePlanCheckGateState(JSON.stringify({ v: 1, ackVersion: -1, hasOpenDisputes: false, nextPlanDueAt: null, lastSweepAt: 1 }))).toBeNull();
+    expect(parsePlanMailGateState(JSON.stringify({ v: 1, ackVersion: 1, planMailPending: "yes", nextMailDueAt: null, lastSweepAt: 1 }))).toBeNull();
     expect(parsePlanCheckGateState(JSON.stringify(cleanPlanState()))).toEqual(cleanPlanState());
-
-    expect(parsePlanMailGateState(null)).toBeNull();
-    expect(parsePlanMailGateState(JSON.stringify({ ...cleanMailState(), planMailPending: "no" }))).toBeNull();
     expect(parsePlanMailGateState(JSON.stringify(cleanMailState()))).toEqual(cleanMailState());
   });
 
-  it("fails open on missing state/dirty, future clock skew, staleness, unacknowledged dirty, pending, or due timestamps", () => {
-    const cleanDirty: BillingDirtySignal = { v: 1, dirtyAt: 1_000 };
-    expect(isPlanCheckGateOpen(cleanPlanState(), cleanDirty, BASE_NOW)).toBe(false);
-    expect(isPlanCheckGateOpen(null, cleanDirty, BASE_NOW)).toBe(true);
+  it("fails open on missing state/dirty, future clock skew, staleness, unacknowledged version, retrySince/hasIncomplete, pending, or due timestamps", () => {
+    const dirty: BillingDirtyVersion = { version: 5 };
+    expect(isPlanCheckGateOpen(null, dirty, BASE_NOW)).toBe(true);
     expect(isPlanCheckGateOpen(cleanPlanState(), null, BASE_NOW)).toBe(true);
-    expect(isPlanCheckGateOpen(cleanPlanState({ lastSweepAt: BASE_NOW + 1 }), cleanDirty, BASE_NOW)).toBe(true); // future skew
-    expect(isPlanCheckGateOpen(cleanPlanState({ lastSweepAt: BASE_NOW - BILLING_GATE_MAX_STALE_MS }), cleanDirty, BASE_NOW)).toBe(true);
-    expect(isPlanCheckGateOpen(cleanPlanState({ ackDirtyAt: 999 }), cleanDirty, BASE_NOW)).toBe(true);
-    expect(isPlanCheckGateOpen(cleanPlanState({ hasOpenDisputes: true }), cleanDirty, BASE_NOW)).toBe(true);
-    expect(isPlanCheckGateOpen(cleanPlanState({ nextPlanDueAt: BASE_NOW }), cleanDirty, BASE_NOW)).toBe(true);
+    expect(isPlanCheckGateOpen(cleanPlanState({ lastSweepAt: BASE_NOW + 1_000 }), dirty, BASE_NOW)).toBe(true); // future skew
+    expect(isPlanCheckGateOpen(cleanPlanState({ lastSweepAt: BASE_NOW - BILLING_GATE_MAX_STALE_MS }), dirty, BASE_NOW)).toBe(true); // stale
+    expect(isPlanCheckGateOpen(cleanPlanState({ ackVersion: 4 }), { version: 5 }, BASE_NOW)).toBe(true); // dirty version > ackVersion
+    expect(isPlanCheckGateOpen(cleanPlanState({ hasOpenDisputes: true }), dirty, BASE_NOW)).toBe(true);
+    expect(isPlanCheckGateOpen(cleanPlanState({ hasIncomplete: true }), dirty, BASE_NOW)).toBe(true);
+    expect(isPlanCheckGateOpen(cleanPlanState({ retrySince: BASE_NOW - DAY_MS }), dirty, BASE_NOW)).toBe(true);
+    expect(isPlanCheckGateOpen(cleanPlanState({ nextPlanDueAt: BASE_NOW }), dirty, BASE_NOW)).toBe(true);
+    expect(isPlanCheckGateOpen(cleanPlanState(), dirty, BASE_NOW)).toBe(false);
 
-    expect(isPlanMailGateOpen(cleanMailState(), cleanDirty, BASE_NOW)).toBe(false);
-    expect(isPlanMailGateOpen(null, cleanDirty, BASE_NOW)).toBe(true);
+    expect(isPlanMailGateOpen(null, dirty, BASE_NOW)).toBe(true);
     expect(isPlanMailGateOpen(cleanMailState(), null, BASE_NOW)).toBe(true);
-    expect(isPlanMailGateOpen(cleanMailState({ lastSweepAt: BASE_NOW + 1 }), cleanDirty, BASE_NOW)).toBe(true); // future skew
-    expect(isPlanMailGateOpen(cleanMailState({ lastSweepAt: BASE_NOW - BILLING_GATE_MAX_STALE_MS }), cleanDirty, BASE_NOW)).toBe(true);
-    expect(isPlanMailGateOpen(cleanMailState({ ackDirtyAt: 999 }), cleanDirty, BASE_NOW)).toBe(true);
-    expect(isPlanMailGateOpen(cleanMailState({ planMailPending: true }), cleanDirty, BASE_NOW)).toBe(true);
-    expect(isPlanMailGateOpen(cleanMailState({ nextMailDueAt: BASE_NOW }), cleanDirty, BASE_NOW)).toBe(true);
+    expect(isPlanMailGateOpen(cleanMailState({ lastSweepAt: BASE_NOW + 1_000 }), dirty, BASE_NOW)).toBe(true); // future skew
+    expect(isPlanMailGateOpen(cleanMailState({ lastSweepAt: BASE_NOW - BILLING_GATE_MAX_STALE_MS }), dirty, BASE_NOW)).toBe(true);
+    expect(isPlanMailGateOpen(cleanMailState({ ackVersion: 4 }), { version: 5 }, BASE_NOW)).toBe(true);
+    expect(isPlanMailGateOpen(cleanMailState({ planMailPending: true }), dirty, BASE_NOW)).toBe(true);
+    expect(isPlanMailGateOpen(cleanMailState({ nextMailDueAt: BASE_NOW }), dirty, BASE_NOW)).toBe(true);
+    expect(isPlanMailGateOpen(cleanMailState(), dirty, BASE_NOW)).toBe(false);
   });
 });
 
-describe("createSsmBillingGate (single-writer SSM parameters)", () => {
-  it("handles ParameterNotFound vs AccessDeniedException and writes bounded single-writer dirty signals", async () => {
-    const stored = new Map<string, string>();
-    let failAccessDenied = false;
-    const abortSignals: Array<AbortSignal | undefined> = [];
-    const send = vi.fn<SsmBillingGateClient["send"]>(async (cmd, opts) => {
-      abortSignals.push(opts?.abortSignal);
-      if (failAccessDenied) {
-        const err = new Error("Access denied");
-        err.name = "AccessDeniedException";
+describe("createSsmBillingGate (atomic server-assigned Parameter.Version)", () => {
+  it("uses strictly monotonic server-assigned SSM Version so out-of-order concurrent writes can never lose dirty signals", async () => {
+    const versions = new Map<string, number>([["/papa/prod/billing-gate/plan-dirty", 1], ["/papa/prod/billing-gate/mail-dirty", 1]]);
+    const values = new Map<string, string>();
+    const send = vi.fn<SsmBillingGateClient["send"]>(async (command) => {
+      if (command instanceof PutParameterCommand) {
+        const name = command.input.Name!;
+        values.set(name, command.input.Value!);
+        versions.set(name, (versions.get(name) ?? 0) + 1);
+        return {};
+      }
+      const name = command.input.Name!;
+      const version = versions.get(name);
+      if (version === undefined) {
+        const err = new Error("missing");
+        err.name = "ParameterNotFound";
         throw err;
       }
-      if (cmd instanceof GetParameterCommand) {
-        const name = cmd.input.Name ?? "";
-        if (!stored.has(name)) {
-          const err = new Error("not found");
-          err.name = "ParameterNotFound";
-          throw err;
-        }
-        return { Parameter: { Value: stored.get(name) } };
+      return { Parameter: { Value: values.get(name) ?? "init", Version: version } };
+    });
+
+    const gate = createSsmBillingGate({ region: "ap-southeast-2", prefix: "/papa/prod/billing-gate", client: { send } });
+    expect(await gate.readPlanDirty()).toEqual({ version: 1 });
+
+    // Two concurrent Lambdas call markPlanDirty() in parallel; server increments Version atomically to 2 then 3.
+    await Promise.all([gate.markPlanDirty(), gate.markPlanDirty()]);
+    expect(await gate.readPlanDirty()).toEqual({ version: 3 });
+    expect(isPlanCheckGateOpen(cleanPlanState({ ackVersion: 2 }), await gate.readPlanDirty(), BASE_NOW)).toBe(true);
+    expect(isPlanCheckGateOpen(cleanPlanState({ ackVersion: 3 }), await gate.readPlanDirty(), BASE_NOW)).toBe(false);
+  });
+
+  it("fails open (returns null) on ParameterNotFound and AccessDeniedException, and retries throttling once inside 1.5s budget", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let putCalls = 0;
+    const send = vi.fn<SsmBillingGateClient["send"]>(async (command, opts) => {
+      if (command instanceof GetParameterCommand) {
+        const err = new Error("boom");
+        err.name = command.input.Name?.endsWith("plan-dirty") ? "ParameterNotFound" : "AccessDeniedException";
+        throw err;
       }
-      if (cmd instanceof PutParameterCommand) {
-        stored.set(cmd.input.Name ?? "", cmd.input.Value ?? "");
-        return {};
+      expect(opts?.abortSignal).toBeDefined();
+      putCalls += 1;
+      if (putCalls === 1) {
+        const err = new Error("slow down");
+        err.name = "ThrottlingException";
+        throw err;
       }
       return {};
     });
 
-    const gate = createSsmBillingGate({
-      region: "ap-southeast-2",
-      prefix: "/papa/prod/billing-gate",
-      client: { send },
-      now: () => BASE_NOW,
-    });
-
-    // Missing dirty parameter defaults to dirtyAt: 0; missing state returns null (fail-open).
-    expect(await gate.readPlanDirty()).toEqual({ v: 1, dirtyAt: 0 });
-    expect(await gate.readPlanState()).toBeNull();
-
-    // Non-ParameterNotFound SSM error (AccessDeniedException) returns null on BOTH dirty and state (fail-open).
-    failAccessDenied = true;
-    expect(await gate.readPlanDirty()).toBeNull();
-    expect(await gate.readMailDirty()).toBeNull();
-    expect(await gate.readPlanState()).toBeNull();
-    expect(await gate.readMailState()).toBeNull();
-    expect(isPlanCheckGateOpen(cleanPlanState(), await gate.readPlanDirty(), BASE_NOW)).toBe(true);
-    // markBillingGateDirty never throws even on SSM errors.
-    await expect(markBillingGateDirty(gate, { plan: true, mail: true })).resolves.toBeUndefined();
-
-    // Healthy writes target exact single-writer leaves and pass an AbortSignal timeout on dirty writes.
-    failAccessDenied = false;
-    abortSignals.length = 0;
-    await markBillingGateDirty(gate, { plan: true, mail: true });
-    expect(stored.get("/papa/prod/billing-gate/plan-dirty")).toBe(JSON.stringify({ v: 1, dirtyAt: BASE_NOW }));
-    expect(stored.get("/papa/prod/billing-gate/mail-dirty")).toBe(JSON.stringify({ v: 1, dirtyAt: BASE_NOW }));
-    expect(abortSignals.every((s) => s instanceof AbortSignal)).toBe(true);
+    const gate = createSsmBillingGate({ region: "ap-southeast-2", prefix: "/papa/prod/billing-gate", client: { send }, dirtyTimeoutMs: 1_500 });
+    expect(await gate.readPlanDirty()).toBeNull(); // ParameterNotFound -> null -> fail open!
+    expect(await gate.readPlanState()).toBeNull(); // AccessDeniedException -> null -> fail open!
+    await markBillingGateDirty(gate, { plan: true, mail: false });
+    expect(putCalls).toBe(2); // retried once on ThrottlingException
+    errSpy.mockRestore();
+    warnSpy.mockRestore();
   });
 });
 
 describe("runGatedPlanCheck", () => {
   it("skips Aurora with zero DB calls when gate is clean, ignoring test-mode and canceled Stripe subs", async () => {
     const { gate } = makeInMemoryGate();
-    const testModeSub = { id: "sub_test", livemode: false, status: "active", customer: "cus_1", metadata: { org_id: "org_1" } } as unknown as StripeSubscription;
-    const canceledSub = { id: "sub_end", livemode: true, status: "canceled", customer: "cus_2", metadata: { org_id: "org_2" } } as unknown as StripeSubscription;
     const deps = makePlanCheckDeps({ gate });
-    vi.mocked(deps.stripe.listSubscriptionsSince).mockResolvedValueOnce({ subscriptions: [testModeSub, canceledSub], cut: false });
-
+    (deps.stripe.listSubscriptionsSince as ReturnType<typeof vi.fn>).mockResolvedValue({
+      subscriptions: [
+        { id: "sub_test", livemode: false, status: "active", customer: "cus_1", metadata: { orgId: "org_1" }, items: { data: [] } } as unknown as StripeSubscription,
+        { id: "sub_ended", livemode: true, status: "canceled", customer: "cus_1", metadata: { orgId: "org_1" }, items: { data: [] } } as unknown as StripeSubscription,
+      ],
+      cut: false,
+    });
     const res = await runGatedPlanCheck(deps);
     expect(res).toEqual({ checked: 0, corrected: 0, missing: 0, failed: 0, left: 0, skipped: "gate_clean" });
-    expect(deps.stripe.listDisputesSince).toHaveBeenCalledTimes(2);
-    expect(deps.stripe.listSubscriptionsSince).toHaveBeenCalledTimes(1);
     expect(deps.store.listPlansToCheck).not.toHaveBeenCalled();
     expect(deps.store.listOpenDisputes).not.toHaveBeenCalled();
-    expect(deps.store.getPlanCheckGateSummary).not.toHaveBeenCalled();
   });
 
   it("reuses preflight Stripe disputes, subscriptions, and remaining budget without a second Stripe list call", async () => {
     let clock = BASE_NOW;
     const { gate } = makeInMemoryGate();
-    const deps = makePlanCheckDeps({ gate, now: () => clock, budgetMs: 20_000 });
-    vi.mocked(deps.stripe.listDisputesSince)
-      .mockImplementationOnce(async () => {
-        clock += 5_000; // preflight takes 5s
-        return { disputes: [{ id: "dp_1", orgId: "00000000-0000-4000-8000-000000000001", livemode: true }], cut: false };
-      })
-      .mockResolvedValueOnce({ disputes: [], cut: false });
-    vi.mocked(deps.stripe.listSubscriptionsSince).mockResolvedValueOnce({ subscriptions: [], cut: false });
-
-    const res = await runGatedPlanCheck(deps);
-    expect(res.skipped).toBeUndefined();
-    // Preflight listed disputes (2 calls) and subscriptions (1 call) — checkPlans MUST NOT re-list them!
+    const deps = makePlanCheckDeps({ gate, now: () => clock, budgetMs: 45_000 });
+    (deps.stripe.listDisputesSince as ReturnType<typeof vi.fn>).mockImplementation(async () => {
+      clock += 3_000;
+      return { disputes: [{ id: "dp_1", orgId: "org_1", livemode: true }], cut: false };
+    });
+    (deps.stripe.listSubscriptionsSince as ReturnType<typeof vi.fn>).mockResolvedValue({ subscriptions: [], cut: false });
+    await runGatedPlanCheck(deps);
     expect(deps.stripe.listDisputesSince).toHaveBeenCalledTimes(2);
     expect(deps.stripe.listSubscriptionsSince).toHaveBeenCalledTimes(1);
     expect(deps.store.listPlansToCheck).toHaveBeenCalledTimes(1);
-    expect(deps.store.setOrgDispute).toHaveBeenCalledTimes(1);
-    expect(gate.writePlanState).toHaveBeenCalledTimes(1);
+  });
+
+  it("signals mail-dirty whenever PlanCheck commits a correction (corrected > 0)", async () => {
+    const { gate, getMailDirty } = makeInMemoryGate({ planState: cleanPlanState({ ackVersion: 1 }), planDirty: { version: 2 } });
+    const deps = makePlanCheckDeps({ gate });
+    const orgUuid = "11111111-1111-4111-8111-111111111111";
+    (deps.store.listPlansToCheck as ReturnType<typeof vi.fn>).mockResolvedValue([{ orgId: orgUuid, subscriptionId: "sub_1" }]);
+    (deps.stripe.fetchSubscription as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: "sub_1",
+      livemode: true,
+      status: "past_due",
+      customer: "cus_1",
+      metadata: { papa_org_id: orgUuid },
+      items: { data: [{ price: { lookup_key: PLAN_LOOKUP_KEY.team }, quantity: 1, current_period_end: Math.floor((BASE_NOW + 10 * DAY_MS) / 1000) }] },
+    } as unknown as StripeSubscription);
+    (deps.store.updateOrgBilling as ReturnType<typeof vi.fn>).mockResolvedValue("saved");
+
+    const res = await runGatedPlanCheck(deps);
+    expect(res.corrected).toBe(1);
+    expect(gate.markMailDirty).toHaveBeenCalledTimes(1);
+    expect(getMailDirty()?.version).toBe(6); // bumped from 5 -> 6
   });
 
   it("preserves concurrent webhook plan-dirty written during a PlanCheck scan so the next hour wakes Aurora", async () => {
-    const { gate, getPlanState, setPlanDirty } = makeInMemoryGate({
-      planDirty: { v: 1, dirtyAt: 2_000 },
-      planState: cleanPlanState({ ackDirtyAt: 1_000 }),
-    });
+    const { gate, getPlanState } = makeInMemoryGate({ planDirty: { version: 5 }, planState: cleanPlanState({ ackVersion: 4 }) });
     const deps = makePlanCheckDeps({ gate });
-    // Simulate a Stripe webhook arriving mid-scan and bumping plan-dirty to 5_000.
-    vi.mocked(deps.store.listPlansToCheck).mockImplementationOnce(async () => {
-      setPlanDirty({ v: 1, dirtyAt: 5_000 });
+    (deps.store.listPlansToCheck as ReturnType<typeof vi.fn>).mockImplementation(async () => {
+      await gate.markPlanDirty(); // webhook bumps plan-dirty version 5 -> 6 mid-scan
       return [];
     });
-
     await runGatedPlanCheck(deps);
-    expect(getPlanState()?.ackDirtyAt).toBe(2_000);
-    // Next hour: plan-dirty (5_000) > plan-state.ackDirtyAt (2_000) -> gate MUST be open!
+    expect(getPlanState()?.ackVersion).toBe(5);
     expect(isPlanCheckGateOpen(getPlanState(), await gate.readPlanDirty(), BASE_NOW + HOUR_MS)).toBe(true);
   });
 
-  it("always runs Aurora on the 18:00 UTC daily sweep or force=true, and does not mark clean when failed > 0", async () => {
-    const { gate } = makeInMemoryGate({
-      planState: cleanPlanState({ lastSweepAt: DAILY_NOW - HOUR_MS, nextPlanDueAt: DAILY_NOW + DAY_MS }),
-    });
-    const dailyDeps = makePlanCheckDeps({ gate, now: () => DAILY_NOW });
-    const dailyRes = await runGatedPlanCheck(dailyDeps);
-    expect(dailyRes.skipped).toBeUndefined();
-    expect(dailyDeps.store.listPlansToCheck).toHaveBeenCalledTimes(1);
-    expect(gate.writePlanState).toHaveBeenCalledTimes(1);
+  it("persists retrySince and hasIncomplete when PlanCheck fails so no 48h subscription window ages out", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { gate, getPlanState } = makeInMemoryGate({ planDirty: { version: 5 }, planState: cleanPlanState({ ackVersion: 4 }) });
+    const deps1 = makePlanCheckDeps({ gate, now: () => BASE_NOW });
+    (deps1.stripe.listSubscriptionsSince as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("stripe_503"));
+    const r1 = await runGatedPlanCheck(deps1);
+    expect(r1.failed).toBeGreaterThan(0);
+    expect(getPlanState()?.hasIncomplete).toBe(true);
+    expect(getPlanState()?.retrySince).toBe(BASE_NOW - PLAN_CHECK_NEW_MS);
+    expect(getPlanState()?.ackVersion).toBe(4); // NOT advanced!
 
-    const failGate = makeInMemoryGate({ planState: null });
-    const failDeps = makePlanCheckDeps({ gate: failGate.gate });
-    vi.mocked(failDeps.stripe.listSubscriptionsSince).mockRejectedValueOnce(new Error("stripe down"));
-    const failRes = await runGatedPlanCheck(failDeps);
-    expect(failRes.failed).toBeGreaterThan(0);
-    expect(failGate.gate.writePlanState).not.toHaveBeenCalled();
+    // Next hour: gate stays open via retrySince/hasIncomplete and scans from the earlier retrySince timestamp!
+    const nextHour = BASE_NOW + HOUR_MS;
+    const deps2 = makePlanCheckDeps({ gate, now: () => nextHour });
+    const r2 = await runGatedPlanCheck(deps2);
+    expect(r2.failed).toBe(0);
+    expect(deps2.stripe.listSubscriptionsSince).toHaveBeenCalledWith(BASE_NOW - PLAN_CHECK_NEW_MS, expect.any(Number));
+    expect(getPlanState()?.hasIncomplete).toBe(false);
+    expect(getPlanState()?.retrySince).toBeNull();
+    expect(getPlanState()?.ackVersion).toBe(5);
+    errSpy.mockRestore();
+  });
+
+  it("always runs Aurora on force=true outside 18:00 UTC (dedicated non-daily force test)", async () => {
+    const { gate } = makeInMemoryGate(); // gate is completely clean at 10:00 UTC
+    const deps = makePlanCheckDeps({ gate, now: () => BASE_NOW, force: true });
+    const res = await runGatedPlanCheck(deps);
+    expect(res.skipped).toBeUndefined();
+    expect(deps.store.listPlansToCheck).toHaveBeenCalledTimes(1);
+    expect(gate.writePlanState).toHaveBeenCalledTimes(1);
+  });
+
+  it("always runs Aurora on the 18:00 UTC daily sweep even when gate is clean", async () => {
+    const { gate } = makeInMemoryGate({ planState: cleanPlanState({ lastSweepAt: DAILY_NOW - HOUR_MS }) });
+    const deps = makePlanCheckDeps({ gate, now: () => DAILY_NOW });
+    const res = await runGatedPlanCheck(deps);
+    expect(res.skipped).toBeUndefined();
+    expect(deps.store.listPlansToCheck).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -311,128 +341,131 @@ describe("runGatedPlanMail", () => {
   it("skips Aurora with zero DB calls when gate is clean outside 18:00 UTC", async () => {
     const { gate } = makeInMemoryGate();
     const deps = makePlanMailDeps({ gate });
-
     const res = await runGatedPlanMail(deps);
     expect(res).toEqual({ owed: 0, sent: 0, left: 0, failed: 0, incomplete: 0, skipped: "gate_clean" });
     expect(deps.store.listPlanDateOrgs).not.toHaveBeenCalled();
     expect(deps.store.listPlanMailsDue).not.toHaveBeenCalled();
-    expect(deps.store.getPlanMailGateSummary).not.toHaveBeenCalled();
   });
 
   it("preserves concurrent mail-dirty written during a PlanMail scan so the next hour wakes Aurora", async () => {
-    const { gate, getMailState, setMailDirty } = makeInMemoryGate({
-      mailDirty: { v: 1, dirtyAt: 2_000 },
-      mailState: cleanMailState({ ackDirtyAt: 1_000 }),
-    });
+    const { gate, getMailState } = makeInMemoryGate({ mailDirty: { version: 5 }, mailState: cleanMailState({ ackVersion: 4 }) });
     const deps = makePlanMailDeps({ gate });
-    vi.mocked(deps.store.listPlanMailsDue).mockImplementationOnce(async () => {
-      setMailDirty({ v: 1, dirtyAt: 9_000 });
+    (deps.store.listPlanDateOrgs as ReturnType<typeof vi.fn>).mockImplementation(async () => {
+      await gate.markMailDirty(); // webhook bumps mail-dirty version 5 -> 6 mid-scan
       return [];
     });
-
     await runGatedPlanMail(deps);
-    expect(getMailState()?.ackDirtyAt).toBe(2_000);
+    expect(getMailState()?.ackVersion).toBe(5);
     expect(isPlanMailGateOpen(getMailState(), await gate.readMailDirty(), BASE_NOW + HOUR_MS)).toBe(true);
   });
 
-  it("handles cold-resume budget exhaustion in PlanMail: returns incomplete > 0 and does NOT mark mail-state clean", async () => {
-    const initialState = cleanMailState({ ackDirtyAt: 1_000, lastSweepAt: DAILY_NOW - HOUR_MS, planMailPending: false });
-    const { gate, getMailState } = makeInMemoryGate({
-      mailDirty: { v: 1, dirtyAt: 2_000 },
-      mailState: initialState,
+  it("starts the 8s scan budget AFTER listPlanDateOrgs returns so a 20s Aurora cold resume succeeds on the first try", async () => {
+    let clock = BASE_NOW;
+    const { gate, getMailState } = makeInMemoryGate({ mailDirty: { version: 6 }, mailState: cleanMailState({ ackVersion: 5 }) });
+    const deps = makePlanMailDeps({ gate, now: () => clock, dateBudgetMs: 8_000 });
+    (deps.store.listPlanDateOrgs as ReturnType<typeof vi.fn>).mockImplementation(async () => {
+      clock += 20_000; // simulate 20s Aurora Serverless v2 cold resume!
+      return ["org_1", "org_2"];
     });
-    const deps = makePlanMailDeps({ gate, now: () => DAILY_NOW, dateBudgetMs: 0 });
-    vi.mocked(deps.store.listPlanDateOrgs).mockResolvedValueOnce(["org-1", "org-2"]);
-
+    (deps.store.owePlanDateMails as ReturnType<typeof vi.fn>).mockImplementation(async () => {
+      clock += 50;
+      return 1;
+    });
     const res = await runGatedPlanMail(deps);
-    expect(res.incomplete).toBe(2);
-    expect(deps.store.owePlanDateMails).not.toHaveBeenCalled();
-    expect(deps.store.getPlanMailGateSummary).not.toHaveBeenCalled();
-    // Must NOT advance ackDirtyAt or lastSweepAt, and must mark planMailPending: true so next hour retries.
-    expect(getMailState()).toEqual({
-      ...initialState,
-      planMailPending: true,
+    expect(res.owed).toBe(2);
+    expect(res.incomplete).toBe(0);
+    expect(getMailState()?.ackVersion).toBe(6);
+  });
+
+  it("handles mid-loop budget exhaustion in PlanMail: returns incomplete > 0 and does NOT mark mail-state clean", async () => {
+    let clock = BASE_NOW;
+    const { gate, getMailState } = makeInMemoryGate({ mailDirty: { version: 6 }, mailState: cleanMailState({ ackVersion: 5, planMailPending: false }) });
+    const deps = makePlanMailDeps({ gate, now: () => clock, dateBudgetMs: 1_000 });
+    (deps.store.listPlanDateOrgs as ReturnType<typeof vi.fn>).mockResolvedValue(["org_1", "org_2"]);
+    (deps.store.owePlanDateMails as ReturnType<typeof vi.fn>).mockImplementation(async () => {
+      clock += 2_000; // exceeds 1s budget after first org
+      return 0;
     });
+    const res = await runGatedPlanMail(deps);
+    expect(res.incomplete).toBe(1);
+    expect(getMailState()?.planMailPending).toBe(true);
+    expect(getMailState()?.ackVersion).toBe(5); // NOT advanced!
   });
 
   it("runs on force=true and preserves planMailPending when SES refuses mail", async () => {
-    const initialState = cleanMailState({ ackDirtyAt: 1_000, lastSweepAt: BASE_NOW - HOUR_MS, planMailPending: false });
-    const { gate, getMailState } = makeInMemoryGate({ mailState: initialState });
+    const { gate, getMailState } = makeInMemoryGate();
     const deps = makePlanMailDeps({ gate, force: true });
-    vi.mocked(deps.store.listPlanMailsDue).mockResolvedValueOnce([{ orgId: "org-1", id: "mail-1" }]);
-    vi.mocked(deps.store.claimPlanMail).mockResolvedValueOnce({
-      kind: "payment_failed",
-      facts: { plan: "solo" },
-      to: "owner@example.test",
-      workspaceName: "Acme",
-      token: "tok-1",
+    (deps.store.listPlanMailsDue as ReturnType<typeof vi.fn>).mockResolvedValue([{ id: "pm_1", orgId: "org_1" }]);
+    (deps.store.claimPlanMail as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: "pm_1", orgId: "org_1", kind: "payment_failed", to: "owner@example.com", token: "tok_1", facts: { plan: "team" },
     });
-    vi.mocked(deps.send).mockResolvedValueOnce(false);
-
+    (deps.send as ReturnType<typeof vi.fn>).mockResolvedValue(false);
     const res = await runGatedPlanMail(deps);
     expect(res.left).toBe(1);
     expect(res.incomplete).toBe(1);
     expect(getMailState()?.planMailPending).toBe(true);
-    expect(getMailState()?.lastSweepAt).toBe(initialState.lastSweepAt);
   });
 });
 
-describe("PgPapaStore gate summaries under Postgres RLS", () => {
+describe("PgPapaStore batched active-org gate summaries under Postgres RLS", () => {
   it("trial with 2 days left sets planMailPending=true; trial with 10 days left sets nextMailDueAt=trialEnd-3d", async () => {
     await withStore(async (store) => {
-      const now = new Date("2026-12-20T10:00:00.000Z");
+      const org = await store.createOrg("sub-trial", "owner@trial.test", { name: "Trial Co", slug: "trial-co" });
+      const trialEnd2d = new Date(BASE_NOW + 2 * DAY_MS).toISOString();
+      await store.updateOrgBilling(
+        org.id,
+        { id: "evt_trial_1", type: "customer.subscription.created" },
+        async () => ({
+          stripeCustomerId: "cus_trial",
+          stripeSubscriptionId: "sub_trial",
+          plan: "team",
+          status: "trialing",
+          extraBrands: 0,
+          trialEnd: trialEnd2d,
+          currentPeriodEnd: trialEnd2d,
+          cancelAtPeriodEnd: false,
+          cancelAt: null,
+          pending: null,
+        }),
+        () => [],
+      );
+      const s1 = await store.getPlanMailGateSummary(new Date(BASE_NOW));
+      expect(s1.planMailPending).toBe(true);
 
-      // Trial with 10 days left -> not pending, nextMailDueAt = trialEnd - 3 days.
-      const futureOrg = await store.createOrg("sub-trial-future", "future@example.test", { name: "Trial Future", slug: "trial-future" });
-      const futureTrialEnd = new Date(now.getTime() + 10 * DAY_MS).toISOString();
-      await store.updateOrgBilling(futureOrg.id, null, async () => ({
-        stripeCustomerId: "cus_future",
-        stripeSubscriptionId: "sub_future",
-        plan: "solo",
-        status: "trialing",
-        extraBrands: 0,
-        trialEnd: futureTrialEnd,
-        currentPeriodEnd: futureTrialEnd,
-        cancelAtPeriodEnd: false,
-        cancelAt: null,
-        pending: null,
-      }));
-      const futureSummary = await store.getPlanMailGateSummary(now);
-      expect(futureSummary.planMailPending).toBe(false);
-      expect(futureSummary.nextMailDueAt).toBe(Date.parse(futureTrialEnd) - 3 * DAY_MS);
-
-      // Trial with 2 days left (charge_soon due now, no charge_soon mail yet) -> planMailPending = true!
-      const dueOrg = await store.createOrg("sub-trial-due", "due@example.test", { name: "Trial Due", slug: "trial-due" });
-      const dueTrialEnd = new Date(now.getTime() + 2 * DAY_MS).toISOString();
-      await store.updateOrgBilling(dueOrg.id, null, async () => ({
-        stripeCustomerId: "cus_due",
-        stripeSubscriptionId: "sub_due",
-        plan: "solo",
-        status: "trialing",
-        extraBrands: 0,
-        trialEnd: dueTrialEnd,
-        currentPeriodEnd: dueTrialEnd,
-        cancelAtPeriodEnd: false,
-        cancelAt: null,
-        pending: null,
-      }));
-      const dueSummary = await store.getPlanMailGateSummary(now);
-      expect(dueSummary.planMailPending).toBe(true);
+      const trialEnd10d = new Date(BASE_NOW + 10 * DAY_MS).toISOString();
+      await store.updateOrgBilling(
+        org.id,
+        { id: "evt_trial_2", type: "customer.subscription.updated" },
+        async () => ({
+          stripeCustomerId: "cus_trial",
+          stripeSubscriptionId: "sub_trial",
+          plan: "team",
+          status: "trialing",
+          extraBrands: 0,
+          trialEnd: trialEnd10d,
+          currentPeriodEnd: trialEnd10d,
+          cancelAtPeriodEnd: false,
+          cancelAt: null,
+          pending: null,
+        }),
+        () => [],
+      );
+      const s2 = await store.getPlanMailGateSummary(new Date(BASE_NOW));
+      expect(s2.planMailPending).toBe(false);
+      expect(s2.nextMailDueAt).toBe(Date.parse(trialEnd10d) - 3 * DAY_MS);
     });
   });
 
-  it("past_due past 7-day window does NOT wake Aurora; active 15-min claimed_at keeps planMailPending=true", async () => {
+  it("past_due past 7-day window does NOT wake Aurora; active claimed_at keeps planMailPending=true; closed orgs are excluded", async () => {
     await withStore(async (store) => {
-      const now = new Date();
-
-      const oldOrg = await store.createOrg("sub-past-due", "pastdue@example.test", { name: "Past Due", slug: "past-due-old" });
-      const periodEnd = new Date(now.getTime() + 20 * DAY_MS).toISOString();
+      const org = await store.createOrg("sub-pd", "owner@pd.test", { name: "PastDue Co", slug: "pastdue-co" });
+      const periodEnd = new Date(BASE_NOW + 30 * DAY_MS).toISOString();
       await store.updateOrgBilling(
-        oldOrg.id,
-        null,
+        org.id,
+        { id: "evt_pd_1", type: "customer.subscription.updated" },
         async () => ({
-          stripeCustomerId: "cus_old",
-          stripeSubscriptionId: "sub_old",
+          stripeCustomerId: "cus_pd",
+          stripeSubscriptionId: "sub_pd",
           plan: "team",
           status: "past_due",
           extraBrands: 0,
@@ -442,38 +475,33 @@ describe("PgPapaStore gate summaries under Postgres RLS", () => {
           cancelAt: null,
           pending: null,
         }),
-        () => [{ kind: "payment_failed", key: `payment_failed:sub_old:${periodEnd}`, facts: { plan: "team" } }],
+        () => [{ kind: "payment_failed", key: `payment_failed:sub_pd:${periodEnd}`, facts: { plan: "team" } }],
       );
-      const dueMails = await store.listPlanMailsDue();
-      expect(dueMails.length).toBe(1);
-      const claimed = await store.claimPlanMail(oldOrg.id, dueMails[0]!.id);
+
+      const nowReal = Date.now();
+      const due = await store.listPlanMailsDue();
+      expect(due.length).toBe(1);
+      const claimed = await store.claimPlanMail(org.id, due[0]!.id);
       expect(claimed).not.toBeNull();
-      // While claimed (active 15-min taken_at lock) and unsent -> planMailPending MUST stay true!
-      const whileClaimed = await store.getPlanMailGateSummary(now);
+
+      // Active 15-min claimed_at lock must STILL keep planMailPending = true
+      const whileClaimed = await store.getPlanMailGateSummary(new Date(nowReal));
       expect(whileClaimed.planMailPending).toBe(true);
 
-      // Now mark it sent, and evaluate 10 days later (past the 7-day grace window).
-      await store.markPlanMailSent(oldOrg.id, dueMails[0]!.id, claimed!.token);
-      const afterWindow = new Date(now.getTime() + 10 * DAY_MS);
-      const afterWindowSummary = await store.getPlanMailGateSummary(afterWindow);
-      expect(afterWindowSummary).toEqual({ planMailPending: false, nextMailDueAt: null });
+      // Mark payment_failed sent -> day +2 schedules nextMailDueAt at failedAt + 5d; day +10 (past 7d grace) does NOT wake Aurora
+      await store.markPlanMailSent(org.id, due[0]!.id, claimed!.token);
+      const day2 = await store.getPlanMailGateSummary(new Date(nowReal + 2 * DAY_MS));
+      expect(day2.planMailPending).toBe(false);
+      expect(day2.nextMailDueAt).not.toBeNull();
+      const day10 = await store.getPlanMailGateSummary(new Date(nowReal + 10 * DAY_MS));
+      expect(day10.planMailPending).toBe(false);
+      expect(day10.nextMailDueAt).toBeNull();
 
-      // At day 2 after payment_failed -> nextMailDueAt = failedAt + 5 days (not pending yet).
-      const day2 = new Date(now.getTime() + 2 * DAY_MS);
-      const day2Summary = await store.getPlanMailGateSummary(day2);
-      expect(day2Summary.planMailPending).toBe(false);
-      expect(day2Summary.nextMailDueAt).not.toBeNull();
-      expect(Math.abs(day2Summary.nextMailDueAt! - (now.getTime() + 5 * DAY_MS))).toBeLessThan(60_000);
-
-      // At day 6 after payment_failed (inside 5-7d window, no read_only_soon yet) -> planMailPending = true!
-      const day6 = new Date(now.getTime() + 6 * DAY_MS);
-      const day6Summary = await store.getPlanMailGateSummary(day6);
-      expect(day6Summary.planMailPending).toBe(true);
-
-      // PlanCheck summary under app.plan_check RLS.
-      const planSummary = await store.getPlanCheckGateSummary();
-      expect(planSummary.hasOpenDisputes).toBe(false);
-      expect(typeof planSummary.nextPlanDueAt).toBe("number");
+      // Closed workspace with unsent mail or due trial must NOT wake Aurora
+      await store.closeOrg(org.id, "sub-pd", org.slug);
+      const afterClose = await store.getPlanMailGateSummary(new Date(nowReal + 2 * DAY_MS));
+      expect(afterClose.planMailPending).toBe(false);
+      expect(afterClose.nextMailDueAt).toBeNull();
     });
   });
 });

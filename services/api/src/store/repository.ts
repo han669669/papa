@@ -7401,89 +7401,89 @@ export class PgPapaStore implements PapaStore {
     const nowMs = now.getTime();
     const nowIso = now.toISOString();
     const keepSinceIso = new Date(nowMs - PLAN_MAIL_KEEP_MS).toISOString();
-    // Step 1: check any unsent plan_mail row within the 3-day retry window (including rows with an active 15-min taken_at claim).
-    let planMailPending = await this.db.transaction(async (tx) => {
+    // Single transaction with batched active-org queries (no N+1 tenant transactions; closed/removing workspaces excluded).
+    return this.db.transaction(async (tx) => {
       await tx.execute(sql`SELECT set_config('app.plan_mail', 'on', true)`);
-      const [row] = await tx
+      await tx.execute(sql`SELECT set_config('app.plan_check', 'on', true)`);
+      const [unsentRow] = await tx
         .select({ id: planMail.id })
         .from(planMail)
-        .where(and(isNull(planMail.sentAt), gt(planMail.createdAt, new Date(keepSinceIso))))
+        .innerJoin(organisations, eq(organisations.id, planMail.orgId))
+        .where(
+          and(
+            isNull(planMail.sentAt),
+            gt(planMail.createdAt, new Date(keepSinceIso)),
+            eq(organisations.status, "active"),
+            isNull(organisations.closedAt),
+          ),
+        )
         .limit(1);
-      return Boolean(row);
-    });
-    // Step 2: compute future trial reminder timestamps and list active trial-due / past_due candidates under app.plan_check RLS.
-    const { nextTrialDueAt, candidates } = await this.db.transaction(async (tx) => {
-      await tx.execute(sql`SELECT set_config('app.plan_check', 'on', true)`);
-      const [trialRow] = await tx
+      const [aggRow] = await tx
         .select({
-          nextTrialDueAtMs: sql<string | null>`MIN(
+          hasDue: sql<boolean>`COALESCE(BOOL_OR(
+            (
+              ${orgBilling.status} = 'trialing'
+              AND NOT ${orgBilling.cancelAtPeriodEnd}
+              AND ${orgBilling.trialEnd} IS NOT NULL
+              AND ${orgBilling.trialEnd} > ${nowIso}::timestamptz
+              AND ${orgBilling.trialEnd} - INTERVAL '3 days' <= ${nowIso}::timestamptz
+              AND NOT EXISTS (
+                SELECT 1 FROM plan_mail pm
+                WHERE pm.org_id = ${orgBilling.orgId}
+                  AND pm.key = 'charge_soon:' || ${orgBilling.stripeSubscriptionId}
+              )
+            )
+            OR (
+              ${orgBilling.status} = 'past_due'
+              AND NOT EXISTS (
+                SELECT 1 FROM plan_mail pm
+                WHERE pm.org_id = ${orgBilling.orgId}
+                  AND pm.key = 'read_only_soon:' || ${orgBilling.stripeSubscriptionId} || ':' || to_char(${orgBilling.currentPeriodEnd} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+              )
+              AND (
+                SELECT MAX(pm.created_at) FROM plan_mail pm
+                WHERE pm.org_id = ${orgBilling.orgId} AND pm.kind = 'payment_failed'
+              ) + INTERVAL '5 days' <= ${nowIso}::timestamptz
+              AND ${nowIso}::timestamptz < (
+                SELECT MAX(pm.created_at) FROM plan_mail pm
+                WHERE pm.org_id = ${orgBilling.orgId} AND pm.kind = 'payment_failed'
+              ) + INTERVAL '7 days'
+            )
+          ), false)`,
+          nextMailDueAtMs: sql<string | null>`MIN(
             CASE
-              WHEN ${orgBilling.status} = 'trialing' AND ${orgBilling.trialEnd} IS NOT NULL AND NOT ${orgBilling.cancelAtPeriodEnd}
+              WHEN ${orgBilling.status} = 'trialing'
+                AND NOT ${orgBilling.cancelAtPeriodEnd}
+                AND ${orgBilling.trialEnd} IS NOT NULL
                 AND ${orgBilling.trialEnd} - INTERVAL '3 days' > ${nowIso}::timestamptz
                 THEN FLOOR(EXTRACT(EPOCH FROM (${orgBilling.trialEnd} - INTERVAL '3 days')) * 1000)
+              WHEN ${orgBilling.status} = 'past_due'
+                AND NOT EXISTS (
+                  SELECT 1 FROM plan_mail pm
+                  WHERE pm.org_id = ${orgBilling.orgId}
+                    AND pm.key = 'read_only_soon:' || ${orgBilling.stripeSubscriptionId} || ':' || to_char(${orgBilling.currentPeriodEnd} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+                )
+                AND (
+                  SELECT MAX(pm.created_at) FROM plan_mail pm
+                  WHERE pm.org_id = ${orgBilling.orgId} AND pm.kind = 'payment_failed'
+                ) + INTERVAL '5 days' > ${nowIso}::timestamptz
+                THEN FLOOR(EXTRACT(EPOCH FROM ((
+                  SELECT MAX(pm.created_at) FROM plan_mail pm
+                  WHERE pm.org_id = ${orgBilling.orgId} AND pm.kind = 'payment_failed'
+                ) + INTERVAL '5 days')) * 1000)
               ELSE NULL
             END
           )::text`,
         })
-        .from(orgBilling);
-      const dueOrPastDue = await tx
-        .select({
-          orgId: orgBilling.orgId,
-          status: orgBilling.status,
-          stripeSubscriptionId: orgBilling.stripeSubscriptionId,
-          currentPeriodEnd: orgBilling.currentPeriodEnd,
-        })
         .from(orgBilling)
-        .where(
-          sql`${orgBilling.status} = 'past_due'
-            OR (${orgBilling.status} = 'trialing' AND NOT ${orgBilling.cancelAtPeriodEnd} AND ${orgBilling.trialEnd} IS NOT NULL
-              AND ${orgBilling.trialEnd} > ${nowIso}::timestamptz
-              AND ${orgBilling.trialEnd} - INTERVAL '3 days' <= ${nowIso}::timestamptz)`,
-        );
-      const n = trialRow?.nextTrialDueAtMs !== null && trialRow?.nextTrialDueAtMs !== undefined ? Number(trialRow.nextTrialDueAtMs) : Number.NaN;
-      return { nextTrialDueAt: Number.isFinite(n) ? n : null, candidates: dueOrPastDue };
+        .innerJoin(organisations, eq(organisations.id, orgBilling.orgId))
+        .where(and(eq(organisations.status, "active"), isNull(organisations.closedAt)));
+      const nextNum = aggRow?.nextMailDueAtMs !== null && aggRow?.nextMailDueAtMs !== undefined ? Number(aggRow.nextMailDueAtMs) : Number.NaN;
+      return {
+        planMailPending: Boolean(unsentRow) || Boolean(aggRow?.hasDue),
+        nextMailDueAt: Number.isFinite(nextNum) ? nextNum : null,
+      };
     });
-    let nextMailDueAt: number | null = nextTrialDueAt;
-    // Step 3: inspect tenant-scoped plan_mail rows for each due trial or past_due workspace.
-    for (const candidate of candidates) {
-      await withTenantTx(this.db, candidate.orgId, async (tx) => {
-        const [org] = await tx.select({ status: organisations.status }).from(organisations).where(eq(organisations.id, candidate.orgId)).limit(1);
-        if (org?.status !== "active") return;
-        if (candidate.status === "trialing") {
-          if (planMailPending) return;
-          const [existing] = await tx
-            .select({ id: planMail.id })
-            .from(planMail)
-            .where(and(eq(planMail.orgId, candidate.orgId), eq(planMail.key, `charge_soon:${candidate.stripeSubscriptionId}`)))
-            .limit(1);
-          if (!existing) planMailPending = true;
-          return;
-        }
-        const [failed] = await tx
-          .select({ createdAt: planMail.createdAt })
-          .from(planMail)
-          .where(and(eq(planMail.orgId, candidate.orgId), eq(planMail.kind, "payment_failed")))
-          .orderBy(desc(planMail.createdAt))
-          .limit(1);
-        if (!failed) return;
-        const readOnlyKey = `read_only_soon:${candidate.stripeSubscriptionId}:${candidate.currentPeriodEnd.toISOString()}`;
-        const [existing] = await tx
-          .select({ id: planMail.id })
-          .from(planMail)
-          .where(and(eq(planMail.orgId, candidate.orgId), eq(planMail.key, readOnlyKey)))
-          .limit(1);
-        if (existing) return;
-        const failedMs = failed.createdAt.getTime();
-        const dueAt = failedMs + 5 * 86_400_000;
-        const graceEnd = failedMs + 7 * 86_400_000;
-        if (dueAt <= nowMs && nowMs < graceEnd) {
-          planMailPending = true;
-        } else if (dueAt > nowMs) {
-          if (nextMailDueAt === null || dueAt < nextMailDueAt) nextMailDueAt = dueAt;
-        }
-      });
-    }
-    return { planMailPending, nextMailDueAt };
   }
 
   async listReadOnlyKeepDue(): Promise<string[]> {

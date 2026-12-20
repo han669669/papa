@@ -122,7 +122,7 @@ test("PapaDevStack and PapaProdStack grant ApiFunction and PlanCheckFunction exa
       {
         prefix: "PlanCheckFunction",
         getArns: [paramArn(stage, "plan-dirty"), paramArn(stage, "plan-state")],
-        putArns: [paramArn(stage, "plan-state")],
+        putArns: [paramArn(stage, "plan-state"), paramArn(stage, "mail-dirty")],
       },
     ];
     for (const { prefix, getArns, putArns } of expectations) {
@@ -149,6 +149,29 @@ test("PapaDevStack and PapaProdStack grant ApiFunction and PlanCheckFunction exa
       assert.equal(gateGetStatements.length, 1, `${stackName}: ${fnId} must have exactly one billing-gate ssm:GetParameter statement`);
       assert.deepEqual(toList(gateGetStatements[0].Action), ["ssm:GetParameter"]);
       assert.deepEqual(toList(gateGetStatements[0].Resource), getArns, `${stackName}: ${fnId} GetParameter ARNs mismatch`);
+
+      // No broader SSM wildcard (e.g. parameter/papa/<stage>/* or billing-gate/*) on any SSM statement.
+      for (const s of statements.filter((st) => toList(st.Action).some((a) => String(a).startsWith("ssm:")))) {
+        for (const resource of toList(s.Resource)) {
+          const flat = JSON.stringify(resource);
+          assert.ok(!flat.includes("*"), `${stackName}: ${fnId} has a wildcard SSM resource ${flat}`);
+        }
+      }
+    }
+
+    // plan-dirty and mail-dirty are CDK-created so their server-assigned Version is always >= 1.
+    const params = Object.values(Resources)
+      .filter((r) => r.Type === "AWS::SSM::Parameter")
+      .map((r) => r.Properties);
+    for (const leaf of ["plan-dirty", "mail-dirty"]) {
+      const param = params.find((p) => p.Name === `${expectedPrefix}/${leaf}`);
+      assert.ok(param, `${stackName}: missing StringParameter ${expectedPrefix}/${leaf}`);
+      assert.equal(param.Type, "String");
+      assert.equal(param.Value, "init");
+      assert.equal(param.Tier ?? "Standard", "Standard");
+    }
+    for (const leaf of ["plan-state", "mail-state"]) {
+      assert.ok(!params.some((p) => p.Name === `${expectedPrefix}/${leaf}`), `${stackName}: ${leaf} must stay Lambda-owned, not CDK-managed`);
     }
   }
 });

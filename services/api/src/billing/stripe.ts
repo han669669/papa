@@ -199,7 +199,7 @@ export function trialCardHash(subscription: StripeSubscription): string | null {
   return createHash("sha256").update(`papa.trial_card:${fingerprint}`).digest("hex");
 }
 
-export type WebhookAnswer = { status: 200; body: { received: true } } | { status: 400; body: { error: "bad_signature" | "bad_event" } };
+export type WebhookAnswer = { status: 200; body: { received: true }; committed?: boolean } | { status: 400; body: { error: "bad_signature" | "bad_event" } };
 
 /**
  * Handles one message. It throws when Stripe or the database cannot be reached: the route then answers 500
@@ -261,7 +261,7 @@ export async function handleStripeWebhook(
       // The message came before the one that brings the plan: Stripe sends it again, and nothing is marked.
       if (kept === "no_plan" && first.open) throw new Error("A dispute came before its plan.");
       note(`dispute ${kept}`);
-      return done;
+      return kept === "saved" ? { ...done, committed: true } : done;
     }
     outcome = "not_ours";
   }
@@ -282,7 +282,7 @@ export async function handleStripeWebhook(
         (before, after) => planMailsFor(before, after, event.id),
       );
       note(outcome + trial);
-      return done;
+      return outcome === "saved" ? { ...done, committed: true } : done;
     }
   }
   await deps.store.recordStripeEvent(event.id, event.type);

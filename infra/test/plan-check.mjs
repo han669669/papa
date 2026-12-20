@@ -16,7 +16,7 @@ for (const stage of ["Dev", "Prod"]) {
     const scheduled = Resources[functionId].Properties;
     const api = Resources[Outputs.ApiFunctionName.Value.Ref].Properties;
     assert.equal(api.Timeout, 30);
-    assert.equal(scheduled.Timeout, 60);
+    assert.equal(scheduled.Timeout, 90);
     assert.deepEqual(scheduled.LoggingConfig.LogGroup, api.LoggingConfig.LogGroup);
     for (const name of ["PAPA_STAGE", "DB_CLUSTER_ARN", "DB_SECRET_ARN", "DB_NAME", "BYOK_KMS_KEY_ARN", "STRIPE_SECRET_KEY_NAME"]) {
       assert.ok(scheduled.Environment.Variables[name], name);

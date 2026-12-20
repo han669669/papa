@@ -310,7 +310,7 @@ function buildApi(config: ApiConfig) {
         ]);
         clearTimeout(timer);
       }
-      if (answer.status === 200 && config.markBillingGateDirty) {
+      if (answer.status === 200 && answer.committed && config.markBillingGateDirty) {
         await config.markBillingGateDirty({ plan: true, mail: true }).catch(() => {});
       }
       return c.json(answer.body, answer.status);
@@ -1818,12 +1818,8 @@ function buildApi(config: ApiConfig) {
 
   // The change is made. When Papa. could not read the new state from Stripe, it shows no plan it is not sure of:
   // 202 says that Stripe's message brings it.
-  const changeDone = async (c: Context, orgId: string, kept: boolean) => {
-    if (config.markBillingGateDirty) {
-      await config.markBillingGateDirty({ plan: true, mail: true }).catch(() => {});
-    }
-    return kept ? c.json({ billing: publicBilling(await store!.getOrgBilling(orgId)) }) : c.json({ confirming: true }, 202);
-  };
+  const changeDone = async (c: Context, orgId: string, kept: boolean) =>
+    kept ? c.json({ billing: publicBilling(await store!.getOrgBilling(orgId)) }) : c.json({ confirming: true }, 202);
 
   // The amount and the date of a change of plan, read from Stripe. It changes nothing.
   app.post("/v1/orgs/:orgId/billing/change/preview", async (c) => {
@@ -1858,10 +1854,19 @@ function buildApi(config: ApiConfig) {
     if ((when !== "now" && when !== "period_end") || typeof amount !== "number" || !Number.isSafeInteger(amount) || typeof prorationDate !== "number" || !Number.isSafeInteger(prorationDate) || prorationDate <= 0 || (when === "period_end" ? typeof at !== "string" || at.length === 0 : at !== undefined && typeof at !== "string")) {
       return c.json({ error: "invalid_request", message: "when, amount, prorationDate and (for period_end) at are the ones the preview gave." }, 400);
     }
-    const answer = await changePlan({ store: store!, stripe: config.billing.change, now: config.billing.now }, member.orgId, target, {
-      when, amount, prorationDate, at: typeof at === "string" ? at : undefined,
-      paymentMethodToken: typeof paymentMethodToken === "string" ? paymentMethodToken : undefined,
-    });
+    let committed = false;
+    const answer = await changePlan(
+      { store: store!, stripe: config.billing.change, now: config.billing.now, onCommitted: () => { committed = true; } },
+      member.orgId,
+      target,
+      {
+        when, amount, prorationDate, at: typeof at === "string" ? at : undefined,
+        paymentMethodToken: typeof paymentMethodToken === "string" ? paymentMethodToken : undefined,
+      },
+    );
+    if ((answer.ok || committed) && config.markBillingGateDirty) {
+      await config.markBillingGateDirty({ plan: true, mail: true }).catch(() => {});
+    }
     if (answer.ok) return changeDone(c, member.orgId, answer.kept);
     if (answer.error === "forbidden") return c.json({ error: "forbidden" }, 403);
     if (answer.error === "try_again") return c.json({ error: "try_again", message: "Stripe did not answer. Try again." }, 502);
@@ -1877,7 +1882,14 @@ function buildApi(config: ApiConfig) {
     if (!member || member.role !== "owner") return c.json({ error: "forbidden" }, 403);
     if (!config.billing?.change) return c.json({ error: "service_unavailable" }, 503);
     await requireSecondStep(member, user.sub, c.req.header("x-papa-device"));
-    const answer = await undoPlanChange({ store: store!, stripe: config.billing.change }, member.orgId);
+    let committed = false;
+    const answer = await undoPlanChange(
+      { store: store!, stripe: config.billing.change, onCommitted: () => { committed = true; } },
+      member.orgId,
+    );
+    if ((answer.ok || committed) && config.markBillingGateDirty) {
+      await config.markBillingGateDirty({ plan: true, mail: true }).catch(() => {});
+    }
     if (answer.ok) return changeDone(c, member.orgId, answer.kept);
     if (answer.error === "forbidden") return c.json({ error: "forbidden" }, 403);
     if (answer.error === "try_again") return c.json({ error: "try_again", message: "Stripe did not answer. Try again." }, 502);
