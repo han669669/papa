@@ -270,6 +270,8 @@ class TestScene(unittest.TestCase):
         cases = [
             ("pure white to blue", (255, 255, 255), (175, 200, 238), (60, 60, 60)),
             ("beige(172) to yellow", (218, 204, 172), (235, 210, 95), (60, 60, 60)),
+            ("beige(158) to yellow", (218, 204, 158), (235, 210, 95), (60, 60, 60)),
+            ("vivid red to blue-grey", (195, 35, 35), (125, 128, 146), (230, 230, 230)),
             ("pure red to orange", (255, 0, 0), (255, 128, 0), (230, 230, 230)),
         ]
         for label, ref_rgb, draft_rgb, bg in cases:

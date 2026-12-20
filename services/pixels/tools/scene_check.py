@@ -197,11 +197,11 @@ def colour_warning(creative, hero, reference, original):
         hue_diff = min(hue_diff, 360.0 - hue_diff)
         if hue_diff >= 15.0 and dab >= 22.0:
             shifted = True
-    if c_ref >= 30.0 and c_hero <= 10.0 and dab >= 24.0:
+    if c_ref >= 30.0 and c_hero <= 12.0 and dab >= 24.0:
         shifted = True
     if c_ref < 18.0 and dab >= 18.0 and dc >= 14.0:
         shifted = True
-    if c_ref < 25.0 and dab >= 24.0 and dc >= 24.0:
+    if dab >= 26.0 and dc >= 26.0:
         shifted = True
 
     if shifted:
