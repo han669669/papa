@@ -36,12 +36,16 @@ for (const stage of ["Dev", "Prod"]) {
     const [metric] = filter.MetricTransformations;
     assert.equal(metric.MetricName, "PlanCheckChanged");
     const alarms = resources.filter((r) => r.Type === "AWS::CloudWatch::Alarm" && r.Properties.MetricName === metric.MetricName);
-    assert.equal(alarms.length, 1);
-    const alarm = alarms[0].Properties;
-    assert.equal(alarm.Namespace, metric.MetricNamespace);
-    assert.equal(alarm.Period, 3600);
-    assert.equal(alarm.Threshold, 1);
-    assert.equal(alarm.EvaluationPeriods, 1);
-    assert.equal(Resources[alarm.AlarmActions[0].Ref].Type, "AWS::SNS::Topic");
+    if (stage === "Prod") {
+      assert.equal(alarms.length, 1);
+      const alarm = alarms[0].Properties;
+      assert.equal(alarm.Namespace, metric.MetricNamespace);
+      assert.equal(alarm.Period, 3600);
+      assert.equal(alarm.Threshold, 1);
+      assert.equal(alarm.EvaluationPeriods, 1);
+      assert.equal(Resources[alarm.AlarmActions[0].Ref].Type, "AWS::SNS::Topic");
+    } else {
+      assert.equal(alarms.length, 0);
+    }
   });
 }

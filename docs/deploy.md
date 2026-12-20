@@ -10,6 +10,8 @@ A merge to `main` deploys a11-dev. The workflow `.github/workflows/deploy.yml` s
 
 The role cannot read customer media and cannot deploy production.
 
+To keep idle AWS spend low on `a11-dev`, `PapaDevStack` disables all 7 background EventBridge schedules (live E2E invokes the functions directly), omits the Cognito WAF WebACL and CloudWatch alarms, and closes public self-signup so bots cannot abuse the shared SES identity. `PapaProdStack` keeps all 7 schedules enabled (aligned at `cron(0 * * * ? *)` for hourly billing/mail and `cron(1 18 * * ? *)` for daily maintenance so Aurora shares one warm wake), keeps the WAF WebACL and all 21 CloudWatch alarms active, and keeps public self-signup open.
+
 One repository variable is necessary (Settings, Secrets and variables, Actions, Variables):
 
 | Name | Value |

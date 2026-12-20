@@ -363,7 +363,9 @@ try {
       expect(params.get("redirect_uri") === new URL("/auth/callback", WEB).href, "wrong signup callback");
       expect(params.get("code_challenge_method") === "S256" && /^[\w-]{43}$/.test(params.get("code_challenge") ?? ""), "missing signup PKCE");
       expect(params.has("state") && params.get("state"), "missing signup state");
-      expect(signup.status() === 405 && signup.headers()["x-amzn-waf-action"] === "captcha", "missing signup puzzle");
+      if (STACK !== "PapaDevStack") {
+        expect(signup.status() === 405 && signup.headers()["x-amzn-waf-action"] === "captcha", "missing signup puzzle");
+      }
     } finally {
       await ctx.close();
     }
@@ -828,7 +830,8 @@ try {
     expect(config.Environment?.Variables?.DB_HOST && !config.Environment.Variables.DB_SECRET_ARN, "Activity clean-up needs IAM sign-in");
     const fnArn = config.FunctionArn;
     const rules = aws("events", "list-rule-names-by-target", "--target-arn", fnArn).RuleNames ?? [];
-    const daily = rules.map((name) => aws("events", "describe-rule", "--name", name)).filter((rule) => rule.State === "ENABLED" && rule.ScheduleExpression === "rate(1 day)");
+    const expectedState = STACK === "PapaDevStack" ? "DISABLED" : "ENABLED";
+    const daily = rules.map((name) => aws("events", "describe-rule", "--name", name)).filter((rule) => rule.State === expectedState && rule.ScheduleExpression === "cron(1 18 * * ? *)");
     expect(daily.length === 1, `the daily clean-up schedule is not there: ${rules.length} rule(s) call the function`);
     const input = aws("events", "list-targets-by-rule", "--rule", daily[0].Name).Targets?.find((target) => target.Arn === fnArn)?.Input;
     expect(input && JSON.parse(input).prune === true, "the daily schedule does not ask for the clean-up");
@@ -1210,7 +1213,8 @@ try {
       const asks = (aws("events", "list-rule-names-by-target", "--target-arn", fnArn).RuleNames ?? []).filter((name) => {
         const rule = aws("events", "describe-rule", "--name", name);
         const input = aws("events", "list-targets-by-rule", "--rule", name).Targets?.find((target) => target.Arn === fnArn)?.Input;
-        return rule.State === "ENABLED" && rule.ScheduleExpression === "rate(1 hour)" && Boolean(input) && JSON.parse(input).planMail === true;
+        const expectedState = STACK === "PapaDevStack" ? "DISABLED" : "ENABLED";
+        return rule.State === expectedState && rule.ScheduleExpression === "cron(0 * * * ? *)" && Boolean(input) && JSON.parse(input).planMail === true;
       });
       expect(asks.length === 1, `${asks.length} hourly rule(s) ask the function for the emails about a plan`);
       const out = path.join(tmpdir(), `papa-e2e-plan-mail-${process.pid}.json`);
@@ -1229,7 +1233,8 @@ try {
       const checks = (aws("events", "list-rule-names-by-target", "--target-arn", planArn).RuleNames ?? []).filter((name) => {
         const rule = aws("events", "describe-rule", "--name", name);
         const input = aws("events", "list-targets-by-rule", "--rule", name).Targets?.find((target) => target.Arn === planArn)?.Input;
-        return rule.State === "ENABLED" && rule.ScheduleExpression === "rate(1 hour)" && Boolean(input) && JSON.parse(input).planCheck === true;
+        const expectedState = STACK === "PapaDevStack" ? "DISABLED" : "ENABLED";
+        return rule.State === expectedState && rule.ScheduleExpression === "cron(0 * * * ? *)" && Boolean(input) && JSON.parse(input).planCheck === true;
       });
       expect(checks.length === 1, `${checks.length} hourly rule(s) ask the function for the check against Stripe`);
       const planNow = () =>
@@ -1308,7 +1313,8 @@ try {
     const asks = (aws("events", "list-rule-names-by-target", "--target-arn", fnArn).RuleNames ?? []).filter((name) => {
       const rule = aws("events", "describe-rule", "--name", name);
       const input = aws("events", "list-targets-by-rule", "--rule", name).Targets?.find((target) => target.Arn === fnArn)?.Input;
-      return rule.State === "ENABLED" && rule.ScheduleExpression === "rate(1 day)" && Boolean(input) && JSON.parse(input).trialMail === true;
+      const expectedState = STACK === "PapaDevStack" ? "DISABLED" : "ENABLED";
+      return rule.State === expectedState && rule.ScheduleExpression === "cron(1 18 * * ? *)" && Boolean(input) && JSON.parse(input).trialMail === true;
     });
     expect(asks.length === 1, `${asks.length} daily rule(s) ask the function for the day-3 email`);
     const run = () => {
@@ -1425,7 +1431,8 @@ try {
     const asks = (aws("events", "list-rule-names-by-target", "--target-arn", fnArn).RuleNames ?? []).filter((name) => {
       const rule = aws("events", "describe-rule", "--name", name);
       const input = aws("events", "list-targets-by-rule", "--rule", name).Targets?.find((target) => target.Arn === fnArn)?.Input;
-      return rule.State === "ENABLED" && rule.ScheduleExpression === "rate(1 day)" && Boolean(input) && JSON.parse(input).readOnlyKeep === true;
+      const expectedState = STACK === "PapaDevStack" ? "DISABLED" : "ENABLED";
+      return rule.State === expectedState && rule.ScheduleExpression === "cron(1 18 * * ? *)" && Boolean(input) && JSON.parse(input).readOnlyKeep === true;
     });
     expect(asks.length === 1, `${asks.length} daily rule(s) ask the function for the 90 days of a read-only workspace`);
     const run = () => {
@@ -2072,7 +2079,7 @@ try {
     const fnArn = aws("lambda", "get-function-configuration", "--function-name", fn).FunctionArn;
     const daily = (aws("events", "list-rule-names-by-target", "--target-arn", fnArn).RuleNames ?? [])
       .map((name) => aws("events", "describe-rule", "--name", name))
-      .filter((rule) => rule.State === "ENABLED" && rule.ScheduleExpression === "rate(1 day)")
+      .filter((rule) => rule.State === (STACK === "PapaDevStack" ? "DISABLED" : "ENABLED") && rule.ScheduleExpression === "cron(1 18 * * ? *)")
       // Other daily rules call the function too (the day-3 email of the trial). This one asks for the removal.
       .filter((rule) => {
         const input = aws("events", "list-targets-by-rule", "--rule", rule.Name).Targets?.find((target) => target.Arn === fnArn)?.Input;
@@ -3012,14 +3019,17 @@ try {
   await browser.close();
   await step("sign-up: the sign-up page asks for a puzzle first, and the sign-in page does not", async () => {
     const page = (path, headers = {}) => fetch(`${COGNITO}${path}?${new URLSearchParams({ client_id: outputs.WebClientId, response_type: "code", scope: "openid", redirect_uri: `${outputs.WebUrl}/auth/callback` })}`, { redirect: "manual", headers });
+    const signIn = await page("/login", { accept: "text/html" });
+    expect(signIn.status === 200 && !signIn.headers.get("x-amzn-waf-action"), `the sign-in page -> ${signIn.status} ${signIn.headers.get("x-amzn-waf-action") ?? ""}`);
+    if (STACK === "PapaDevStack") {
+      return { signIn: signIn.status, skipped: "dev WAF and self-signup disabled" };
+    }
     // A browser asks for HTML: the firewall answers 405 with its own header and the puzzle page, before the sign-in service sees the request.
     const signUp = await page("/signup", { accept: "text/html" });
     expect(signUp.status === 405 && signUp.headers.get("x-amzn-waf-action") === "captcha", `the sign-up page -> ${signUp.status} ${signUp.headers.get("x-amzn-waf-action") ?? "no puzzle"}`);
-    // A request that does not ask for HTML gets no puzzle page, and no form either (seen on a11-dev: 204, no body).
+    // A request that does not ask for HTML gets no puzzle page, and no form either.
     const bare = await page("/signup");
     expect(bare.status !== 200 && !bare.headers.get("x-amzn-waf-action") && !(await bare.text()).includes("<form"), `the sign-up page, asked for without HTML -> ${bare.status}`);
-    const signIn = await page("/login", { accept: "text/html" });
-    expect(signIn.status === 200 && !signIn.headers.get("x-amzn-waf-action"), `the sign-in page -> ${signIn.status} ${signIn.headers.get("x-amzn-waf-action") ?? ""}`);
     return { signUp: signUp.status, bare: bare.status, signIn: signIn.status };
   });
 
@@ -3029,7 +3039,8 @@ try {
     const asks = (aws("events", "list-rule-names-by-target", "--target-arn", fnArn).RuleNames ?? []).filter((name) => {
       const rule = aws("events", "describe-rule", "--name", name);
       const input = aws("events", "list-targets-by-rule", "--rule", name).Targets?.find((target) => target.Arn === fnArn)?.Input;
-      return rule.State === "ENABLED" && rule.ScheduleExpression === "rate(1 day)" && Boolean(input) && JSON.parse(input).removeUnconfirmed === true;
+      const expectedState = STACK === "PapaDevStack" ? "DISABLED" : "ENABLED";
+      return rule.State === expectedState && rule.ScheduleExpression === "cron(1 18 * * ? *)" && Boolean(input) && JSON.parse(input).removeUnconfirmed === true;
     });
     expect(asks.length === 1, `${asks.length} daily rule(s) ask the function to remove the accounts never confirmed`);
     const run = (payload) => {
@@ -3049,8 +3060,15 @@ try {
         throw err;
       }
     };
-    // Production has sign-up closed until launch, so no account never confirmed can be made there.
-    if (STACK.includes("Prod")) return;
+    // Self-signup is closed on dev (WAF is prod-only) and prod is not mutated with synthetic sign-ups.
+    // Still invoke the removal handler directly and confirm the active test account is never deleted.
+    if (STACK === "PapaDevStack" || STACK.includes("Prod")) {
+      run({ removeUnconfirmed: true });
+      const before = statusOf(email);
+      run({ removeUnconfirmed: true, only: email });
+      expect(before !== "gone" && before !== "UNCONFIRMED" && statusOf(email) === before, `the test's own account read ${before}, then ${statusOf(email)}`);
+      return;
+    }
     // The sign-up form's own call, with no rights: the account waits for a code that is never typed.
     const fresh = simulated("e2e-unconfirmed");
     aws("cognito-idp", "sign-up", "--client-id", outputs.WebClientId, "--username", fresh, "--password", `E2e-${randomBytes(12).toString("base64url")}9aA`);

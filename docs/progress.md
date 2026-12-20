@@ -24,7 +24,9 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 
 ## In work
 
-No pull requests in work.
+| Work | On a11-dev | Still to prove or do |
+|---|---|---|
+| AWS cost-cut Phase 1 (`feat/cost-cut-phase1-schedules-dev`) | In review, not live: gates dead `SearchOutboxReconcileSchedule` behind `enableOpenSearch`, aligns prod schedules on `cron(0 * * * ? *)` (hourly) and `cron(1 18 * * ? *)` (daily), disables dev background schedules/WAF/alarms and closes dev self-signup. | Merge, let `Deploy a11-dev` update `PapaDevStack`, run `npm run test:e2e:live`, then deploy `PapaProdStack` with owner approval and proceed to Phase 2 zero-wake `PlanCheck` gate. |
 
 ## Next, in this order
 

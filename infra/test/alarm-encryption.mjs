@@ -105,9 +105,14 @@ for (const stage of ["Dev", "Prod"]) {
       },
     });
 
-    // Confirm every CloudWatch alarm uses default stack-prefixed naming and routes AlarmActions to AlarmTopic.
+    // CloudWatch alarms are prod-only (dev omits them to save fixed alarm fees); every prod alarm uses
+    // default stack-prefixed naming and routes AlarmActions to AlarmTopic.
     const alarms = Object.entries(Resources).filter(([, r]) => r.Type === "AWS::CloudWatch::Alarm");
-    assert.ok(alarms.length > 0, `${stage}: expected CloudWatch alarms`);
+    if (stage === "Prod") {
+      assert.equal(alarms.length, 21, `${stage}: expected 21 CloudWatch alarms`);
+    } else {
+      assert.equal(alarms.length, 0, `${stage}: expected no CloudWatch alarms on dev`);
+    }
     for (const [alarmId, alarm] of alarms) {
       assert.equal(
         alarm.Properties.AlarmName,
