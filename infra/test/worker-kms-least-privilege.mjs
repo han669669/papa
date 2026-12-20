@@ -4,6 +4,12 @@ import { test } from "node:test";
 
 const asArray = (value) => (Array.isArray(value) ? value : value ? [value] : []);
 
+// Original SqsEventSource logical IDs — changing these causes CloudFormation HTTP 409 duplicate mapping errors.
+const EXPECTED_SEARCH_MAPPING_IDS = {
+  Dev: "SearchIndexerFunctionSqsEventSourcePapaDevStackSearchIndexQueueA974FB3B4444C20A",
+  Prod: "SearchIndexerFunctionSqsEventSourcePapaProdStackSearchIndexQueueBB02940ED089830F",
+};
+
 function roleStatements(Resources, fnPrefix) {
   const fnEntry = Object.entries(Resources).find(
     ([id, r]) => r.Type === "AWS::Lambda::Function" && id.startsWith(fnPrefix),
@@ -21,7 +27,7 @@ function roleStatements(Resources, fnPrefix) {
 for (const stage of ["Dev", "Prod"]) {
   const stackName = `Papa${stage}Stack`;
 
-  test(`${stage} PixelFunction KMS grant on DataKey is scoped to S3 MediaBucket only`, () => {
+  test(`${stage} PixelFunction S3 and KMS grants are scoped to MediaBucket only`, () => {
     const template = new URL(`../cdk.out/${stackName}.template.json`, import.meta.url);
     const { Resources } = JSON.parse(readFileSync(template, "utf8"));
 
@@ -31,8 +37,17 @@ for (const stage of ["Dev", "Prod"]) {
     const [mediaBucketId] = Object.entries(Resources).find(
       ([id, r]) => r.Type === "AWS::S3::Bucket" && id.startsWith("MediaBucket"),
     );
+    const mediaBucketObjArn = { "Fn::Join": ["", [{ "Fn::GetAtt": [mediaBucketId, "Arn"] }, "/obj/*"]] };
 
     const { statements } = roleStatements(Resources, "PixelFunction");
+
+    const s3Statements = statements.filter(
+      (s) => s.Effect === "Allow" && asArray(s.Action).some((action) => action.startsWith("s3:")),
+    );
+    assert.equal(s3Statements.length, 1, `${stage}: PixelFunction must have exactly one S3 statement`);
+    assert.deepEqual(asArray(s3Statements[0].Action).sort(), ["s3:GetObject", "s3:PutObject"]);
+    assert.deepEqual(asArray(s3Statements[0].Resource), [mediaBucketObjArn]);
+
     const kmsStatements = statements.filter(
       (s) => s.Effect === "Allow" && asArray(s.Action).some((action) => action.startsWith("kms:")),
     );
@@ -45,13 +60,13 @@ for (const stage of ["Dev", "Prod"]) {
       ArnLike: {
         "kms:EncryptionContext:aws:s3:arn": [
           { "Fn::GetAtt": [mediaBucketId, "Arn"] },
-          { "Fn::Join": ["", [{ "Fn::GetAtt": [mediaBucketId, "Arn"] }, "/obj/*"]] },
+          mediaBucketObjArn,
         ],
       },
     });
   });
 
-  test(`${stage} SearchIndexerFunction KMS grant on DataKey is scoped to SQS SearchIndexQueue only`, () => {
+  test(`${stage} SearchIndexerFunction KMS grant is scoped to SQS SearchIndexQueue and keeps its mapping logical ID`, () => {
     const template = new URL(`../cdk.out/${stackName}.template.json`, import.meta.url);
     const { Resources } = JSON.parse(readFileSync(template, "utf8"));
 
@@ -91,13 +106,16 @@ for (const stage of ["Dev", "Prod"]) {
     ]);
     assert.deepEqual(asArray(sqsStatements[0].Resource), [{ "Fn::GetAtt": [searchQueueId, "Arn"] }]);
 
-    const mapping = Object.values(Resources).find(
-      (r) =>
+    const mappings = Object.entries(Resources).filter(
+      ([, r]) =>
         r.Type === "AWS::Lambda::EventSourceMapping" &&
         r.Properties.FunctionName?.Ref === fnId &&
         r.Properties.EventSourceArn?.["Fn::GetAtt"]?.[0] === searchQueueId,
     );
-    assert.ok(mapping, `${stage}: missing SearchIndexQueue EventSourceMapping`);
+    assert.equal(mappings.length, 1, `${stage}: expected exactly one SearchIndexQueue EventSourceMapping`);
+    const [[mappingId, mapping]] = mappings;
+    assert.equal(mappingId, EXPECTED_SEARCH_MAPPING_IDS[stage]);
+    assert.notEqual(mapping.Properties.Enabled, false);
     assert.equal(mapping.Properties.BatchSize, 5);
     assert.ok(
       policyIds.some((pid) => asArray(mapping.DependsOn).includes(pid)),

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ArnFormat, CfnOutput, CfnResource, Duration, RemovalPolicy, Stack, Tags, type StackProps } from "aws-cdk-lib";
+import { ArnFormat, CfnOutput, CfnResource, Duration, Names, RemovalPolicy, Stack, Tags, type StackProps } from "aws-cdk-lib";
 import * as acm from "aws-cdk-lib/aws-certificatemanager";
 import * as apigwv2 from "aws-cdk-lib/aws-apigatewayv2";
 import * as integrations from "aws-cdk-lib/aws-apigatewayv2-integrations";
@@ -1269,10 +1269,15 @@ function handler(event) {
         },
       }),
     );
-    const searchIndexMapping = searchIndexer.addEventSourceMapping("SearchIndexQueueMapping", {
-      eventSourceArn: searchIndexQueue.queueArn,
-      batchSize: 5,
-    });
+    // Keep the exact construct ID SqsEventSource generated so CloudFormation updates in place
+    // instead of triggering an HTTP 409 duplicate EventSourceMapping conflict on stack update.
+    const searchIndexMapping = searchIndexer.addEventSourceMapping(
+      `SqsEventSource:${Names.nodeUniqueId(searchIndexQueue.node)}`,
+      {
+        eventSourceArn: searchIndexQueue.queueArn,
+        batchSize: 5,
+      },
+    );
     const searchIndexerDefaultPolicy = searchIndexer.role?.node.tryFindChild("DefaultPolicy");
     if (searchIndexerDefaultPolicy) {
       searchIndexMapping.node.addDependency(searchIndexerDefaultPolicy);
