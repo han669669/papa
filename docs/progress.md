@@ -12,7 +12,7 @@ Last update: 20-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 ## The road to production, and after
 
-**Today (20-12-2026).** Production runs `a3e90da` on `PapaProdStack`, `app.heypapa.pro`, `heypapa.pro` and `auth.heypapa.pro`. The release includes the agent handover (PR #246), the Path A `/sign-in` gateway and Papa.-branded Cognito Managed Login (PR #247), and the gateway layout changes (PR #248).
+**Today (20-12-2026).** Production runs `a3e90da` on `PapaProdStack`, `app.heypapa.pro` and `auth.heypapa.pro`, and `heypapa.pro` includes PR #250 (`22c26ce`, Grok Bot verified on production; all seven `/mcp` apps verified). The release also includes the agent handover (PR #246), the Path A `/sign-in` gateway and Papa.-branded Cognito Managed Login (PR #247), and the gateway layout changes (PR #248).
 
 Public sign-up and paid plans opened on 14-12-2026 (PR #221, `708b5f9`). `PAID_PLANS_OPEN` and `signUpOpen` are true. Pricing sends Solo, Team and Agency users to `/sign-in?mode=signup`. Agency Scale links to `/contact`. The marketing site, workspace app, short MCP connector and custom Cognito sign-in use Papa.'s domain. Production has Cognito WAF, a seven-day media lifecycle and Aurora search at no extra cost. The production MCP check returned `workspace_ping` with `ok: true`.
 
@@ -24,7 +24,9 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 
 ## In work
 
-Nothing in flight.
+| Work | On a11-dev | Still to prove or do |
+|---|---|---|
+| Cognito ledger & sign-in footnote decision (PR A) | Branch `docs/cognito-ledger-and-decisions` in review, not live: moves `docs/promise-ledger.md` row 21 from **Not checked** to **Partly**, records PR #250 (`22c26ce`) live on `heypapa.pro`, and moves the 40% sign-in footnote opacity into Decisions. | Merge and verify production `/auth/callback` + PKCE token exchange to turn row 21 to **Yes**. |
 
 ## Next, in this order
 
@@ -41,8 +43,7 @@ The spend cap and usage ledger remain in the backlog.
 ## Known gaps
 
 - **Pre-release image run (`a3e90da`).** Check the release logs for a full image run before deployment. Record the result only if the logs confirm it. Before the next production deployment, run the full image suite and record the result.
-- **Cognito evidence (17-12-2026).** Row 21 of `docs/promise-ledger.md` still says “Not checked”. Update it with the dev results and the production checks below. The production check reached the hosted pages. Callback completion and token exchange on production remain unverified.
-- **Sign-in footnote (PR #248).** At the requested 40% opacity, the 10px sample note measured 3.66:1 in Playwright. WCAG AA requires 4.5:1 for text this size. With increased contrast on, the note measured 11.96:1.
+- **Cognito evidence (20-12-2026).** Row 21 of `docs/promise-ledger.md` is now **Partly** with the 17-12-2026 `a11-dev` 65/65 passes (`62f5540`, `a3e90da`) and `a3e90da` production hosted-page checks. Production `/auth/callback` completion and PKCE token exchange on `app.heypapa.pro` remain unverified.
 - **SNS encryption (17-12-2026).** Both stage templates enforce TLS on the alarm topic but omit the KMS key. Check alarm delivery when enabling encryption.
 - **Restored cards (16-12-2026).** The review and download cards show separate B/SKIN and Allies of Skin samples. They do not demonstrate a pixel match. The download card omits the check required for a final. How it works and `/llms.txt` explain that only approved drafts that pass checks become finals.
 - **Skip to content (16-12-2026).** In the revert, the original fixed link keeps the header still. On keyboard focus it is about 12px high and covers the top of the Papa. logo. The label stayed readable and Enter reached the main content in all 45 local HTML layouts. The footer wordmark kept its spacing after removal of the line above it.
@@ -164,6 +165,7 @@ The spend cap and usage ledger remain in the backlog.
 
 ## Decisions the owner made
 
+- **20-12-2026.** Han confirmed the 40% opacity (`text-[#FBFAF7]/40`, measured 3.66:1) on the `/sign-in` sample footnote in `apps/web/src/SignInPage.tsx` is intentional; increased-contrast mode (`contrast-more:text-[#FBFAF7]/80`) gives 11.96:1.
 - **17-12-2026.** Han chose to keep the Meta infinity mark (`meta.svg`) for Meta Muse on `/sign-in` and declined the Muse squiggle icon.
 
 - **17-12-2026, agent handover.** Keep the six pixel tools listed on 16-12-2026 parked. Do not delete them. Wait for human review after Engine v2 to show whether targeted repair is necessary.
