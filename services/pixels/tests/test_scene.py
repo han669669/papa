@@ -173,3 +173,118 @@ class TestScene(unittest.TestCase):
             read = handler.label_read_tool.read_label(path, label)
             self.assertEqual(read["verdict"], "pass", read)
             self.assertEqual(read["read"], read["total"])
+
+    def pack(self, fill, backdrop=(230, 230, 230)):
+        image = Image.new("RGB", (640, 800), backdrop)
+        ImageDraw.Draw(image).rectangle(FRONT, fill=fill)
+        return image
+
+    def test_pack_colour_shift_warns_on_noticeable_hue_cast_and_desaturation(self):
+        cases = [
+            ("red to orange", (195, 35, 35), (225, 115, 25), (230, 230, 230)),
+            ("white to blue", (235, 233, 230), (175, 200, 238), (60, 60, 60)),
+            ("beige to yellow", (218, 204, 182), (235, 210, 95), (60, 60, 60)),
+            ("vivid blue to grey", (35, 95, 205), (125, 128, 132), (230, 230, 230)),
+        ]
+        for label, ref_rgb, draft_rgb, bg in cases:
+            with self.subTest(label=label):
+                result = self.check(self.pack(draft_rgb, bg), self.pack(ref_rgb, bg))
+                self.assertTrue(result["measured"])
+                self.assertTrue(result["passes_product_lock"])
+                codes = [d["code"] for d in result["defects"]]
+                self.assertIn("PACK_COLOUR_SHIFT", codes)
+                defect = next(d for d in result["defects"] if d["code"] == "PACK_COLOUR_SHIFT")
+                self.assertEqual(defect["severity"], "warning")
+
+    def test_pack_colour_shift_tolerates_honest_studio_lighting_and_specular_highlights(self):
+        red = (195, 35, 35)
+        white = (235, 233, 230)
+        beige = (218, 204, 182)
+        honest_cases = [
+            ("red +25% brighter", red, (235, 65, 65), (230, 230, 230)),
+            ("red -25% darker", red, (146, 26, 26), (230, 230, 230)),
+            ("red warm studio WB", red, (205, 42, 28), (230, 230, 230)),
+            ("red cool studio WB", red, (186, 38, 48), (230, 230, 230)),
+            ("white warm studio WB", white, (242, 235, 220), (60, 60, 60)),
+            ("white cool studio WB", white, (224, 232, 242), (60, 60, 60)),
+            ("beige warm studio WB", beige, (226, 207, 176), (60, 60, 60)),
+            ("beige -25% darker", beige, (164, 153, 136), (60, 60, 60)),
+        ]
+        for label, ref_rgb, draft_rgb, bg in honest_cases:
+            with self.subTest(label=label):
+                result = self.check(self.pack(draft_rgb, bg), self.pack(ref_rgb, bg))
+                self.assertTrue(result["measured"])
+                self.assertEqual([d for d in result["defects"] if d["code"] == "PACK_COLOUR_SHIFT"], [])
+
+        # Glossy specular highlight strip + cast shadow across part of the pack
+        glossy = self.pack(red)
+        draw = ImageDraw.Draw(glossy)
+        draw.rectangle((250, 360, 285, 680), fill=(254, 254, 254))
+        draw.rectangle((360, 560, 420, 680), fill=(18, 10, 10))
+        result = self.check(glossy, self.pack(red))
+        self.assertTrue(result["measured"])
+        self.assertEqual([d for d in result["defects"] if d["code"] == "PACK_COLOUR_SHIFT"], [])
+
+    def test_pack_colour_shift_skips_gracefully_when_silhouette_unisolated(self):
+        blank = Image.new("RGB", (640, 800), (200, 100, 50))
+        result = self.check(blank, self.pack((195, 35, 35)))
+        self.assertFalse(result["measured"])
+        self.assertEqual([d for d in result["defects"] if d["code"] == "PACK_COLOUR_SHIFT"], [])
+
+    def test_pack_colour_shift_backdrop_change_never_leaks_into_unchanged_white_or_black_pack(self):
+        for label, pack_rgb in (
+            ("pure white", (255, 255, 255)),
+            ("near white", (249, 249, 249)),
+            ("matte black", (18, 18, 18)),
+        ):
+            with self.subTest(label=label):
+                ref = self.pack(pack_rgb, backdrop=(30, 80, 210))
+                draft = self.pack(pack_rgb, backdrop=(210, 40, 40))
+                result = self.check(draft, ref)
+                self.assertEqual([d for d in result["defects"] if d["code"] == "PACK_COLOUR_SHIFT"], [])
+
+    def test_pack_colour_shift_skips_bimodal_two_tone_packs_without_false_alarm(self):
+        def two_tone(label_share, scale=1.0):
+            bg = (230, 230, 230)
+            red = tuple(int(np.clip(round(c * scale), 0, 255)) for c in (195, 35, 35))
+            off_white = tuple(int(np.clip(round(c * scale), 0, 255)) for c in (242, 240, 235))
+            image = Image.new("RGB", (640, 800), bg)
+            draw = ImageDraw.Draw(image)
+            x0, y0, x1, y1 = FRONT
+            draw.rectangle((x0, y0, x1, y1), fill=red)
+            label_h = int(round((y1 - y0) * label_share))
+            draw.rectangle((x0 + 8, y0 + 8, x1 - 8, y0 + label_h), fill=off_white)
+            return image
+
+        ref = two_tone(0.48)
+        for label, draft in (
+            ("label share 48% to 52%", two_tone(0.52)),
+            ("two-tone +25% exposure", two_tone(0.52, scale=1.25)),
+            ("two-tone -25% exposure", two_tone(0.52, scale=0.75)),
+        ):
+            with self.subTest(label=label):
+                result = self.check(draft, ref)
+                self.assertEqual([d for d in result["defects"] if d["code"] == "PACK_COLOUR_SHIFT"], [])
+
+    def test_pack_colour_shift_catches_pure_white_beige_cliff_and_pure_red_to_orange(self):
+        cases = [
+            ("pure white to blue", (255, 255, 255), (175, 200, 238), (60, 60, 60)),
+            ("beige(172) to yellow", (218, 204, 172), (235, 210, 95), (60, 60, 60)),
+            ("beige(158) to yellow", (218, 204, 158), (235, 210, 95), (60, 60, 60)),
+            ("vivid red to blue-grey", (195, 35, 35), (125, 128, 146), (230, 230, 230)),
+            ("pure red to orange", (255, 0, 0), (255, 128, 0), (230, 230, 230)),
+        ]
+        for label, ref_rgb, draft_rgb, bg in cases:
+            with self.subTest(label=label):
+                result = self.check(self.pack(draft_rgb, bg), self.pack(ref_rgb, bg))
+                self.assertTrue(result["measured"])
+                codes = [d["code"] for d in result["defects"]]
+                self.assertIn("PACK_COLOUR_SHIFT", codes)
+                defect = next(d for d in result["defects"] if d["code"] == "PACK_COLOUR_SHIFT")
+                self.assertEqual(defect["severity"], "warning")
+
+        # Pure red with golden-hour warm / cool studio lighting still produces zero false alarms.
+        for label, draft_rgb in (("golden-hour warm", (255, 24, 0)), ("cool studio", (235, 10, 25))):
+            with self.subTest(label=label):
+                result = self.check(self.pack(draft_rgb, (230, 230, 230)), self.pack((255, 0, 0), (230, 230, 230)))
+                self.assertEqual([d for d in result["defects"] if d["code"] == "PACK_COLOUR_SHIFT"], [])

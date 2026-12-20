@@ -199,6 +199,7 @@ def check_product_lock_proportions(creative_path: str, reference_path: str) -> d
     passes = False
     if measured:
         warnings.extend(scene_check.geometry_warnings(hero, original))
+        warnings.extend(scene_check.colour_warning(creative, hero, reference, original))
         # Tighten only for two near-rectangular frontal views. A side face can add width.
         frontal = min(hero.fill, original.fill) > .96
         passes = ratio_delta <= (.25 if frontal else .35)
