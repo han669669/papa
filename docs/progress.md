@@ -1,6 +1,6 @@
 # Progress and scope
 
-Last update: 17-12-2026. Read `AGENTS.md` first. Any agent can take open work. Finish work in flight first. Check `main`, open PRs and the last deploy before starting.
+Last update: 20-12-2026. Read `AGENTS.md` first. Any agent can take open work. Finish work in flight first. Check `main`, open PRs and the last deploy before starting.
 
 **Goal.** Agencies and in-house teams make truthful, on-brand 4:5 ads for paid social. Han uses Papa. first and decides when to launch. Build what the site promises or correct the claim.
 
@@ -28,7 +28,7 @@ Nothing in flight.
 
 ## Next, in this order
 
-1. **Han's personal checks (Backlog #1).** Test Grok Bot when the usage limit resets. Then submit the short connector address to the Claude Connectors Directory and the ChatGPT app directory.
+1. **Han's personal checks (Backlog #1).** Submit the short connector address to the Claude Connectors Directory and the ChatGPT app directory.
 2. **Human review of Track #1 ads.** Compare the new drafts with the real products at phone size and full size. Judge the photography, layout and copy. Check label words, carton shape and any missed faults or false warnings. Revisit targeted repair only if real renders show label or carton faults that prompting and OCR cannot resolve. Row 1 of the promise ledger stays open.
 
 The spend cap and usage ledger remain in the backlog.
@@ -36,7 +36,7 @@ The spend cap and usage ledger remain in the backlog.
 ## Needs the owner
 
 - **Backlog #1.** Han owns the directory submissions. Use `claude.ai/directory/manage` for Claude. Until review, Claude shows a warning before tools run. OpenAI checks identity and `/.well-known/openai-apps-challenge`.
-- Grok Bot is on hold until the usage limit resets. Check that Connected AI shows Grok Bot / Cursor. Grok web and Cursor each need their own live production check.
+- Grok web and Cursor each still need their own live production check (Grok Bot on iOS is verified as of 20-12-2026).
 
 ## Known gaps
 
@@ -57,6 +57,8 @@ The spend cap and usage ledger remain in the backlog.
 - **Operations.** The dry run on `a11-dev` found nine stranded workspaces on 16-12-2026. It deleted none. After #4 and migration 0047, `node scripts/orphan-workspaces.mjs` lists active workspaces on `PapaDevStack` where every active member is missing from Cognito. It skips workspaces with no active members. Dev uses the IAM owner function. Production uses the owner secret with the Data API and requires `--stack PapaProdStack` and `PAPA_ALLOW_PROD=yes` even to list. `--apply` checks under lock, commits permanent removal and calls the usual plan, file, search and transactional record cleanup. The daily task retries interrupted removals. Aurora backup restore and a real fault alarm passed on 14-12-2026.
 
 ## Production verification
+
+**20-12-2026, Grok Bot on iOS.** Han sent `Add MCP for heypapa.pro` in Grok Bot on mobile. Grok Bot discovered `https://api.heypapa.pro/mcp`, prompted to add Papa. as a custom remote connector with OAuth, and displayed the **Authorize** card. Han tapped Authorize, signed in on `app.heypapa.pro`, and approved Full access. Connected AI showed `Grok Bot / Cursor · Connected · Full access`, and Grok Bot loaded all 41 tools and confirmed `workspace_ping` returned `ok: true`. All 7 AI apps listed on `/mcp` are now live-verified on production (promise ledger row 11 is **Yes**).
 
 **17-12-2026, `a3e90da`.** Han approved the deployment to `PapaProdStack`, `app.heypapa.pro` and `heypapa.pro`. The stack updated all 11 `AWS::Cognito::ManagedLoginBranding` resources for `auth.heypapa.pro`.
 
