@@ -26,7 +26,7 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 
 | Work | On a11-dev | Still to prove or do |
 |---|---|---|
-| Cognito ledger & sign-in footnote decision (PR #251) | Branch `docs/cognito-ledger-and-decisions` in review, not live: moves `docs/promise-ledger.md` row 21 from **Not checked** to **Partly**, records PR #250 (`22c26ce`) live on `heypapa.pro`, and moves the 40% sign-in footnote opacity into Decisions. | Merge and verify production `/auth/callback` + PKCE token exchange to turn row 21 to **Yes**. |
+| SNS alarm-topic KMS encryption (PR #252) | Branch `feat/sns-alarm-kms` in review, not live: encrypts `AlarmTopic` with `DataKey` (no additional KMS key-storage charge), adds split scoped CloudWatch/SNS KMS key policies and SNS-only DLQ Lambda KMS grants, plus CDK template tests for both stages. | Merge, let `Deploy a11-dev` update `PapaDevStack`, and verify live alarm email delivery on `a11-dev` before any production deploy. |
 
 ## Next, in this order
 
@@ -44,7 +44,7 @@ The spend cap and usage ledger remain in the backlog.
 
 - **Pre-release image run (`a3e90da`).** Check the release logs for a full image run before deployment. Record the result only if the logs confirm it. Before the next production deployment, run the full image suite and record the result.
 - **Cognito evidence (20-12-2026).** Row 21 of `docs/promise-ledger.md` is now **Partly** with the 17-12-2026 `a11-dev` 65/65 passes (`62f5540`, `a3e90da`) and `a3e90da` production hosted-page checks. Production `/auth/callback` completion and PKCE token exchange on `app.heypapa.pro` remain unverified.
-- **SNS encryption (17-12-2026).** Both stage templates enforce TLS on the alarm topic but omit the KMS key. Check alarm delivery when enabling encryption.
+- **SNS encryption (20-12-2026).** PR #252 (in review, not live) encrypts `AlarmTopic` with the existing stage `DataKey` (no additional KMS key-storage charge; KMS API-request charges apply per published alarm) and scopes CloudWatch, SNS and DLQ Lambda KMS grants. Live `a11-dev` alarm email delivery remains to be verified after merge.
 - **Restored cards (16-12-2026).** The review and download cards show separate B/SKIN and Allies of Skin samples. They do not demonstrate a pixel match. The download card omits the check required for a final. How it works and `/llms.txt` explain that only approved drafts that pass checks become finals.
 - **Skip to content (16-12-2026).** In the revert, the original fixed link keeps the header still. On keyboard focus it is about 12px high and covers the top of the Papa. logo. The label stayed readable and Enter reached the main content in all 45 local HTML layouts. The footer wordmark kept its spacing after removal of the line above it.
 - **Engine v2 ad craft (Product 1 & Product 2 verdicts, 14-12-2026).** In Han's 14-12-2026 hand-over runs on `a11-dev` — Product 1 (The Ordinary Niacinamide 10% + Zinc 1%, 6 drafts: 2 approved as salvageable, 4 rejected) and Product 2 (Twinings English Breakfast 80 tea bags, 6 drafts: 0 approved, 6 rejected with `ai_look` / `words`) — hard checks completed without critical defects, but Twinings had `LABEL_PARTLY_READ` and most drafts had `PRODUCT_LOCK_UNMEASURED`; the human gate worked as designed, while ad taste, visual hierarchy, and attention-guiding design and copy still need significant Engine v2 work before paid-quality standards (open rows in `docs/promise-ledger.md` remain open).

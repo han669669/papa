@@ -1302,7 +1302,51 @@ function handler(event) {
 
     // The schedule gets its own IAM login and no Data API secret. Use the existing alarm
     // topic for failed asynchronous invocations after Lambda has exhausted its retries.
-    const alarmTopic = new sns.Topic(this, "AlarmTopic", { enforceSSL: true });
+    const alarmTopic = new sns.Topic(this, "AlarmTopic", { enforceSSL: true, masterKey: dataKey });
+    // CloudWatch alarms and SNS email delivery both need KMS permissions to publish to an encrypted topic.
+    // Use ArnLike on the stack-prefixed topic/alarm names to scope each service without creating a
+    // DataKey <-> AlarmTopic circular dependency or replacing the live AlarmTopic resource.
+    dataKey.addToResourcePolicy(
+      new iam.PolicyStatement({
+        actions: ["kms:Decrypt", "kms:GenerateDataKey*"],
+        principals: [new iam.ServicePrincipal("cloudwatch.amazonaws.com")],
+        resources: ["*"],
+        conditions: {
+          StringEquals: { "aws:SourceAccount": this.account },
+          ArnLike: {
+            "aws:SourceArn": `arn:${this.partition}:cloudwatch:${this.region}:${this.account}:alarm:${this.stackName}-*`,
+          },
+        },
+      }),
+    );
+    dataKey.addToResourcePolicy(
+      new iam.PolicyStatement({
+        actions: ["kms:Decrypt", "kms:GenerateDataKey*"],
+        principals: [new iam.ServicePrincipal("sns.amazonaws.com")],
+        resources: ["*"],
+        conditions: {
+          StringEquals: { "aws:SourceAccount": this.account },
+          ArnLike: {
+            "aws:SourceArn": `arn:${this.partition}:sns:${this.region}:${this.account}:${this.stackName}-AlarmTopic*`,
+          },
+        },
+      }),
+    );
+    // DataKey also protects customer BYOK keys and media, so DLQ Lambdas may use it only via SNS for AlarmTopic.
+    const grantAlarmTopicKms = (fn: lambda.IFunction) => {
+      fn.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ["kms:Decrypt", "kms:GenerateDataKey*"],
+          resources: [dataKey.keyArn],
+          conditions: {
+            StringEquals: {
+              "kms:ViaService": `sns.${this.region}.amazonaws.com`,
+              "kms:EncryptionContext:aws:sns:topicArn": alarmTopic.topicArn,
+            },
+          },
+        }),
+      );
+    };
     const activityRetentionFunction = new lambdaNode.NodejsFunction(this, "ActivityRetentionFunction", {
       entry: path.join(REPO_ROOT, "services/api/src/activity-retention.ts"),
       depsLockFilePath: path.join(REPO_ROOT, "package-lock.json"),
@@ -1327,6 +1371,7 @@ function handler(event) {
         banner: "import { createRequire } from 'module'; const require = createRequire(import.meta.url);",
       },
     });
+    grantAlarmTopicKms(activityRetentionFunction);
     grantDbConnect(activityRetentionFunction, "papa_audit_prune");
     prodDb?.connections.allowDefaultPortFrom(activityRetentionFunction);
     new events.Rule(this, "ActivityRetentionSchedule", {
@@ -1369,6 +1414,7 @@ function handler(event) {
       deadLetterTopic: alarmTopic,
       environment: { ...storeEnvironment },
     });
+    grantAlarmTopicKms(planCheckFunction);
     grantDataApi(planCheckFunction);
     if (stripeSecretNames[0]) {
       planCheckFunction.addEnvironment("STRIPE_SECRET_KEY_NAME", stripeSecretNames[0]);
