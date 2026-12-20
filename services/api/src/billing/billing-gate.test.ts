@@ -1,6 +1,12 @@
 import { GetParameterCommand, PutParameterCommand } from "@aws-sdk/client-ssm";
 import { describe, expect, it, vi } from "vitest";
+import { readdirSync, readFileSync } from "node:fs";
+import { PGlite } from "@electric-sql/pglite";
+import { drizzle } from "drizzle-orm/pglite";
+import type { PapaDb } from "../db/rls.js";
 import { withStore } from "../db/test-store.js";
+import { createTestEnvelopeVault } from "../security/kms-vault.js";
+import { PgPapaStore } from "../store/repository.js";
 import type { PlanMailClaim } from "../store/repository.js";
 import {
   BILLING_GATE_MAX_STALE_MS,
@@ -625,6 +631,87 @@ describe("PgPapaStore batched active-org gate summaries under Postgres RLS", () 
       const claim = await store.claimPlanMail(dueAfterRestore[0]!.orgId, dueAfterRestore[0]!.id);
       expect(claim).not.toBeNull();
     });
+  });
+
+  it("0049 RLS Aurora parity: NOSUPERUSER NOBYPASSRLS migration owner still allows PlanMail sends for active orgs while hiding closed orgs and keeping organisations private", async () => {
+    const pg = new PGlite();
+    try {
+      const dbDir = new URL("../db/", import.meta.url);
+      const read = (file: string) => readFileSync(new URL(file, dbDir), "utf8");
+      await pg.exec("CREATE ROLE papa_app NOSUPERUSER NOBYPASSRLS");
+      await pg.exec("CREATE ROLE rds_iam");
+      await pg.exec("CREATE ROLE papa_migrator CREATEROLE NOSUPERUSER NOBYPASSRLS");
+      await pg.exec("GRANT CREATE, USAGE ON SCHEMA public TO papa_migrator");
+      await pg.exec("GRANT rds_iam TO papa_migrator WITH ADMIN OPTION");
+      await pg.exec("GRANT papa_app TO papa_migrator WITH ADMIN OPTION");
+      // Run schema + migrations strictly as the non-superuser, non-bypassrls migration owner (matching Aurora RDS).
+      await pg.exec("SET ROLE papa_migrator");
+      await pg.exec(read("rls-init.sql"));
+      for (const file of readdirSync(new URL("migrations/", dbDir)).sort()) {
+        if (file.endsWith(".sql")) await pg.exec(read("migrations/" + file));
+      }
+      // Verify is_active_open_org is owned by a NOSUPERUSER NOBYPASSRLS role.
+      const ownerRes = await pg.query<{ rolname: string; rolsuper: boolean; rolbypassrls: boolean }>(
+        `SELECT r.rolname, r.rolsuper, r.rolbypassrls
+         FROM pg_proc p
+         JOIN pg_roles r ON r.oid = p.proowner
+         WHERE p.proname = 'is_active_open_org'`,
+      );
+      expect(ownerRes.rows).toEqual([{ rolname: "papa_migrator", rolsuper: false, rolbypassrls: false }]);
+
+      // Switch to runtime app role (NOSUPERUSER NOBYPASSRLS).
+      await pg.exec("RESET ROLE");
+      await pg.exec("SET ROLE papa_app");
+      const store = new PgPapaStore(drizzle(pg) as unknown as PapaDb, createTestEnvelopeVault());
+
+      const activeOrg = await store.createOrg("sub-aurora-act", "act@aurora.test", { name: "Aurora Active", slug: "aurora-active" });
+      const closedOrg = await store.createOrg("sub-aurora-cls", "cls@aurora.test", { name: "Aurora Closed", slug: "aurora-closed" });
+      const periodEnd = new Date(BASE_NOW + 30 * DAY_MS).toISOString();
+      for (const [org, tag] of [[activeOrg, "act"], [closedOrg, "cls"]] as const) {
+        await store.updateOrgBilling(
+          org.id,
+          { id: `evt_aurora_${tag}`, type: "customer.subscription.updated" },
+          async () => ({
+            stripeCustomerId: `cus_au_${tag}`,
+            stripeSubscriptionId: `sub_au_${tag}`,
+            plan: "team",
+            status: "past_due",
+            extraBrands: 0,
+            trialEnd: null,
+            currentPeriodEnd: periodEnd,
+            cancelAtPeriodEnd: false,
+            cancelAt: null,
+            pending: null,
+          }),
+          () => [{ kind: "payment_failed", key: `payment_failed:sub_au_${tag}:${periodEnd}`, facts: { plan: "team" } }],
+        );
+      }
+
+      // Close closedOrg while both messages are unsent.
+      await store.closeOrg(closedOrg.id, "sub-aurora-cls", closedOrg.slug);
+
+      // Under app.plan_mail = 'on', activeOrg's mail IS visible and claimable; closedOrg's is hidden; organisations stays 0 rows for papa_app.
+      const dueBeforeRestore = await store.listPlanMailsDue();
+      expect(dueBeforeRestore.map((r) => r.orgId)).toEqual([activeOrg.id]);
+      const activeClaim = await store.claimPlanMail(dueBeforeRestore[0]!.orgId, dueBeforeRestore[0]!.id);
+      expect(activeClaim).not.toBeNull();
+      await store.markPlanMailSent(dueBeforeRestore[0]!.orgId, dueBeforeRestore[0]!.id, activeClaim!.token);
+
+      await pg.exec("BEGIN");
+      await pg.exec("SELECT set_config('app.plan_mail', 'on', true)");
+      expect((await pg.query("SELECT id FROM organisations")).rows).toHaveLength(0);
+      expect((await pg.query("SELECT id FROM plan_mail")).rows).toHaveLength(0);
+      await pg.exec("COMMIT");
+
+      // After restoring closedOrg, its unsent mail becomes visible and claimable.
+      await store.restoreOrg(closedOrg.id, "sub-aurora-cls");
+      const dueAfterRestore = await store.listPlanMailsDue();
+      expect(dueAfterRestore.map((r) => r.orgId)).toEqual([closedOrg.id]);
+      const restoredClaim = await store.claimPlanMail(dueAfterRestore[0]!.orgId, dueAfterRestore[0]!.id);
+      expect(restoredClaim).not.toBeNull();
+    } finally {
+      await pg.close();
+    }
   });
 });
 

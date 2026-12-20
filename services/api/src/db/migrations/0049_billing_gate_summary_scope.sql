@@ -2,10 +2,23 @@
 -- Prerequisite: migrations 0002 to 0048 are applied.
 -- Transactional and idempotent. Replaces only the 0048 summary policies and plan_mail_send_read; grants no writes.
 -- Restricts summary reads to transactions setting app.billing_gate_summary = '1', keeps organisations
--- private under app.plan_mail = 'on', and scopes both plan_mail_send_read and plan_mail_gate_read
--- to active, open workspaces (status = 'active' AND closed_at IS NULL).
+-- private to papa_app under app.plan_mail = 'on', and scopes both plan_mail_send_read and
+-- plan_mail_gate_read to active, open workspaces (status = 'active' AND closed_at IS NULL).
 
 BEGIN;
+
+-- FORCE RLS also covers the table owner (Aurora RDS uses a NOSUPERUSER NOBYPASSRLS
+-- migration owner). Allow only the migration owner to read active, open organisations
+-- inside is_active_open_org() under app.plan_mail = 'on', following 0047_orphan_scan.sql,
+-- while keeping organisations private to papa_app.
+DROP POLICY IF EXISTS organisations_owner_plan_mail_read ON organisations;
+CREATE POLICY organisations_owner_plan_mail_read ON organisations
+  FOR SELECT TO CURRENT_USER
+  USING (
+    current_setting('app.plan_mail', true) = 'on'
+    AND status = 'active'
+    AND closed_at IS NULL
+  );
 
 CREATE OR REPLACE FUNCTION is_active_open_org(target_org_id uuid)
 RETURNS boolean
