@@ -7435,6 +7435,7 @@ export class PgPapaStore implements PapaStore {
     return this.db.transaction(async (tx) => {
       await tx.execute(sql`SELECT set_config('app.plan_mail', 'on', true)`);
       await tx.execute(sql`SELECT set_config('app.plan_check', 'on', true)`);
+      await tx.execute(sql`SELECT set_config('app.billing_gate_summary', '1', true)`);
       const [unsentRow] = await tx
         .select({ id: planMail.id })
         .from(planMail)
