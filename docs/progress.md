@@ -12,7 +12,7 @@ Last update: 20-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 ## The road to production, and after
 
-**Today (20-12-2026).** Production runs `a3e90da` on `PapaProdStack`, `app.heypapa.pro` and `auth.heypapa.pro`, and `heypapa.pro` includes PR #250 (`22c26ce`, Grok Bot verified on iOS; Grok web and Cursor still pending). The release also includes the agent handover (PR #246), the Path A `/sign-in` gateway and Papa.-branded Cognito Managed Login (PR #247), and the gateway layout changes (PR #248).
+**Today (20-12-2026).** Production runs `9259cf8` on `PapaProdStack` (PR #252 encrypted SNS `AlarmTopic`, PR #253 `PixelFunction` and `SearchIndexerFunction` KMS least privilege), `app.heypapa.pro`, `auth.heypapa.pro` and `heypapa.pro` (including PR #250 `22c26ce`, Grok Bot verified on iOS; Grok web and Cursor still pending). The release also includes the agent handover (PR #246), the Path A `/sign-in` gateway and Papa.-branded Cognito Managed Login (PR #247), and the gateway layout changes (PR #248).
 
 Public sign-up and paid plans opened on 14-12-2026 (PR #221, `708b5f9`). `PAID_PLANS_OPEN` and `signUpOpen` are true. Pricing sends Solo, Team and Agency users to `/sign-in?mode=signup`. Agency Scale links to `/contact`. The marketing site, workspace app, short MCP connector and custom Cognito sign-in use Papa.'s domain. Production has Cognito WAF, a seven-day media lifecycle and Aurora search at no extra cost. The production MCP check returned `workspace_ping` with `ok: true`.
 
@@ -24,10 +24,7 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 
 ## In work
 
-| Work | On a11-dev | Still to prove or do |
-|---|---|---|
-| SNS alarm-topic KMS encryption (PR #252) | Live and verified on `a11-dev` (`6aceba3`, 20-12-2026): `AlarmTopic` encrypted with `DataKey`, live `ApiErrorAlarm` action succeeded on encrypted SNS, `ActivityRetentionFunction` DLQ IAM simulation allowed via regional SNS and denied direct `DataKey` decryption. | Deploy to `PapaProdStack` on next owner-approved production release. |
-| Worker KMS least privilege (PR #253) | In review, not live: scopes `PixelFunction` `DataKey` access to S3 `MediaBucket` and `SearchIndexerFunction` `DataKey` access to SQS `SearchIndexQueue` via `kms:ViaService` + encryption context. | Merge, let `Deploy a11-dev` update `PapaDevStack`, and verify live E2E. |
+No pull requests in work.
 
 ## Next, in this order
 
@@ -43,9 +40,8 @@ The spend cap and usage ledger remain in the backlog.
 
 ## Known gaps
 
-- **Pre-release image run (`a3e90da`).** Check the release logs for a full image run before deployment. Record the result only if the logs confirm it. Before the next production deployment, run the full image suite and record the result.
+- **Pre-release image run (`a3e90da`).** Historical `a3e90da` release logs remain unconfirmed for a full image run. On 20-12-2026 before deploying `9259cf8` to `PapaProdStack`, `PAPA_E2E_IMAGES=yes npm run test:e2e:live` ran on `a11-dev` (75/76 passed, 15/15 real AgentMail; 1 stochastic refined-draft QA failure before `promote-final`, unrelated to KMS/SNS).
 - **Cognito evidence (20-12-2026).** Row 21 of `docs/promise-ledger.md` is now **Partly** with the 17-12-2026 `a11-dev` 65/65 passes (`62f5540`, `a3e90da`) and `a3e90da` production hosted-page checks. Production `/auth/callback` completion and PKCE token exchange on `app.heypapa.pro` remain unverified.
-- **SNS encryption (20-12-2026).** PR #252 (`6aceba3`) is live and verified on `a11-dev` (`AlarmTopic` encrypted with `DataKey`, no additional KMS key-storage charge; KMS API-request charges apply per published alarm; live `ApiErrorAlarm` action succeeded and `ActivityRetentionFunction` DLQ IAM simulation allowed via regional SNS / denied direct `DataKey` access). Production (`PapaProdStack`) awaits the next owner-approved deploy.
 - **Restored cards (16-12-2026).** The review and download cards show separate B/SKIN and Allies of Skin samples. They do not demonstrate a pixel match. The download card omits the check required for a final. How it works and `/llms.txt` explain that only approved drafts that pass checks become finals.
 - **Skip to content (16-12-2026).** In the revert, the original fixed link keeps the header still. On keyboard focus it is about 12px high and covers the top of the Papa. logo. The label stayed readable and Enter reached the main content in all 45 local HTML layouts. The footer wordmark kept its spacing after removal of the line above it.
 - **Engine v2 ad craft (Product 1 & Product 2 verdicts, 14-12-2026).** In Han's 14-12-2026 hand-over runs on `a11-dev` — Product 1 (The Ordinary Niacinamide 10% + Zinc 1%, 6 drafts: 2 approved as salvageable, 4 rejected) and Product 2 (Twinings English Breakfast 80 tea bags, 6 drafts: 0 approved, 6 rejected with `ai_look` / `words`) — hard checks completed without critical defects, but Twinings had `LABEL_PARTLY_READ` and most drafts had `PRODUCT_LOCK_UNMEASURED`; the human gate worked as designed, while ad taste, visual hierarchy, and attention-guiding design and copy still need significant Engine v2 work before paid-quality standards (open rows in `docs/promise-ledger.md` remain open).
@@ -59,6 +55,8 @@ The spend cap and usage ledger remain in the backlog.
 - **Operations.** The dry run on `a11-dev` found nine stranded workspaces on 16-12-2026. It deleted none. After #4 and migration 0047, `node scripts/orphan-workspaces.mjs` lists active workspaces on `PapaDevStack` where every active member is missing from Cognito. It skips workspaces with no active members. Dev uses the IAM owner function. Production uses the owner secret with the Data API and requires `--stack PapaProdStack` and `PAPA_ALLOW_PROD=yes` even to list. `--apply` checks under lock, commits permanent removal and calls the usual plan, file, search and transactional record cleanup. The daily task retries interrupted removals. Aurora backup restore and a real fault alarm passed on 14-12-2026.
 
 ## Production verification
+
+**20-12-2026, `9259cf8` (PR #252 + PR #253).** Han approved deploying `PapaProdStack` in place (zero resource replacements, zero DB migrations; static sites already live at `22c26ce`). Live checks confirmed all five endpoints (`heypapa.pro`, `/mcp`, `/llms.txt`, `app.heypapa.pro`, `api.heypapa.pro/health`) returned `200 OK`, 21/21 `PapaProdStack` CloudWatch alarms are `OK`, `AlarmTopic` `KmsMasterKeyId` matches `DataKey` (no extra KMS key-storage charge; KMS API-request charges apply per published alarm), a real `ApiErrorAlarm` transition succeeded on encrypted SNS (restored to `OK` immediately), and IAM simulation confirmed `allowed` via scoped service context and `implicitDeny` for direct `DataKey` access on all four hardened roles (`ActivityRetentionFunction`, `PlanCheckFunction`, `PixelFunction`, `SearchIndexerFunction`).
 
 **20-12-2026, Grok Bot on iOS.** Han sent `Add MCP for heypapa.pro` in Grok Bot on mobile. Grok Bot discovered `https://api.heypapa.pro/mcp`, prompted to add Papa. as a custom remote connector with OAuth, and displayed the **Authorize** card. Han tapped Authorize, signed in on `app.heypapa.pro`, and approved Full access. Connected AI showed `Grok Bot / Cursor · Connected · Full access`, and Grok Bot loaded all 41 tools and confirmed `workspace_ping` returned `ok: true`. All 7 AI apps listed on `/mcp` are now live-verified on production (promise ledger row 11 is **Yes**).
 
@@ -101,6 +99,8 @@ The spend cap and usage ledger remain in the backlog.
 - **Media lifecycle.** The AWS CLI confirmed that versioning was enabled. The active lifecycle rule expires noncurrent versions after seven days (`NoncurrentVersionExpiration`) and removes expired delete markers. Promise ledger row 18 is **Yes**.
 
 ## Done and live on a11-dev
+
+**20-12-2026, PRs #250–#253 (`9259cf8`), with images.** `Deploy a11-dev` updated `PapaDevStack` cleanly with zero CloudFormation rollbacks. `PAPA_E2E_IMAGES=yes npm run test:e2e:live` passed 75/76 with 15/15 real AgentMail deliveries: every image render, `PixelFunction` QA check, draft-to-final promotion, ZIP export, MCP, billing, RLS, Cognito and WAF check passed (1 stochastic refined-draft QA failure before `promote-final`: `two finals at once -> 409,409`). Live AWS checks confirmed `AlarmTopic` KMS encryption, encrypted `ApiErrorAlarm` delivery, and scoped `kms:ViaService` IAM simulations (`allowed` scoped, `implicitDeny` direct) on `ActivityRetentionFunction`, `PixelFunction` and `SearchIndexerFunction`.
 
 **17-12-2026, PR #248 (`a3e90da`).** Live E2E passed 65/65 without images, with 15/15 AgentMail deliveries and zero console errors. Both gateway headings lead straight to Sign in and Create. The dark panel shows Claude, ChatGPT, Devin, Grok Bot and Meta Muse under “Connect your AI”. The sample note sits at the foot of the panel.
 
