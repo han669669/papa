@@ -1948,6 +1948,9 @@ function buildApi(config: ApiConfig) {
         : undefined,
     );
     if (!restored) return c.json({ error: "forbidden" }, 403);
+    if (config.markBillingGateDirty) {
+      await config.markBillingGateDirty({ plan: true, mail: true }).catch(() => {});
+    }
     return c.json({ ok: true, restoredOrgId: orgId, ...(plan ? { plan } : {}) });
   });
 

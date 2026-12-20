@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { OrgBillingInput, OrgBillingRecord, PapaStore } from "../store/repository.js";
-import { isPlanCheckGateOpen, markBillingGateDirty, type BillingDirtyVersion, type BillingGate, type PlanCheckGateState } from "./billing-gate.js";
+import { isPlanCheckGateOpen, markBillingGateDirty, type BillingDirtyVersion, type BillingGate, type PlanCheckGateState, type RetryDisputeWindow } from "./billing-gate.js";
 import { planMailsFor } from "./plan-mail.js";
 import { billingFromSubscription, disputeIsOpen, disputeOf, planNext, planReader, type createStripeDisputeLister, type StripeSubscription, type StripeWebhookConfig } from "./stripe.js";
 
@@ -86,10 +86,24 @@ interface PlanCheckPreflight {
   recentSubscriptions: SubscriptionListResult;
 }
 
+interface PlanCheckProgress {
+  committed: boolean;
+  failedDisputeWindow: RetryDisputeWindow | null;
+}
+
+function computeDisputeSliceWindow(start: number): RetryDisputeWindow {
+  const hour = Math.floor(start / 3_600_000);
+  const midnight = Math.floor(start / DAY_MS) * DAY_MS;
+  const slice = (180 * DAY_MS) / 24;
+  const before = midnight - (hour % 24) * slice;
+  return { since: before - slice, before };
+}
+
 function safeEligibleNewSubscription(
-  subscription: StripeSubscription,
+  subscription: StripeSubscription | null | undefined,
   live: boolean,
 ): { ok: true; ours: ReturnType<typeof billingFromSubscription> } | { ok: false } {
+  if (!subscription || typeof subscription !== "object") return { ok: false };
   if (subscription.livemode !== live || ENDED.has(subscription.status)) return { ok: true, ours: null };
   try {
     return { ok: true, ours: billingFromSubscription(subscription) };
@@ -105,30 +119,51 @@ async function checkDisputes(
   listDeadline: number,
   until: number,
   preflightLists?: [DisputeListResult, DisputeListResult],
+  retryDisputeWindow?: RetryDisputeWindow | null,
+  progress?: PlanCheckProgress,
 ) {
   const now = deps.now ?? Date.now;
   const note = deps.note ?? console.log;
   const result = { corrected: 0, failed: 0 };
   const candidates = new Map<string, Map<string, boolean>>();
   // Always check recent openings. Scan a different 1/24 of the prior 180 days each UTC hour,
-  // so a cut in one range cannot stop the next hour from reaching older cases.
+  // and replay any persisted retryDisputeWindow so crossing midnight never drops an unfinished slice.
   const hour = Math.floor(start / 3_600_000);
-  const midnight = Math.floor(start / DAY_MS) * DAY_MS;
-  const slice = 180 * DAY_MS / 24;
-  const before = midnight - (hour % 24) * slice;
+  const sliceWindow = computeDisputeSliceWindow(start);
+  const hasDistinctRetry =
+    retryDisputeWindow !== null &&
+    retryDisputeWindow !== undefined &&
+    (retryDisputeWindow.since !== sliceWindow.since || retryDisputeWindow.before !== sliceWindow.before);
   let stored: PromiseSettledResult<Awaited<ReturnType<PapaStore["listOpenDisputes"]>>>;
-  let lists: DisputeListResult[];
+  let lists: Array<{ list: DisputeListResult; window: RetryDisputeWindow | null }>;
   if (preflightLists) {
-    [stored] = await Promise.allSettled([deps.store.listOpenDisputes(DISPUTE_CHECK_LIMIT + 1)]);
-    lists = preflightLists;
+    const [storedRes, retryRes] = await Promise.allSettled([
+      deps.store.listOpenDisputes(DISPUTE_CHECK_LIMIT + 1),
+      ...(hasDistinctRetry
+        ? [deps.stripe.listDisputesSince(retryDisputeWindow!.since, listDeadline, retryDisputeWindow!.before)]
+        : []),
+    ]);
+    stored = storedRes;
+    lists = [
+      { list: preflightLists[0], window: null },
+      { list: preflightLists[1], window: sliceWindow },
+      ...(hasDistinctRetry && retryRes ? [{ list: retryRes as DisputeListResult, window: retryDisputeWindow! }] : []),
+    ];
   } else {
     const settled = await Promise.allSettled([
       deps.store.listOpenDisputes(DISPUTE_CHECK_LIMIT + 1),
       deps.stripe.listDisputesSince(start - DISPUTE_STALE_MS, listDeadline),
-      deps.stripe.listDisputesSince(before - slice, listDeadline, before),
+      deps.stripe.listDisputesSince(sliceWindow.since, listDeadline, sliceWindow.before),
+      ...(hasDistinctRetry
+        ? [deps.stripe.listDisputesSince(retryDisputeWindow!.since, listDeadline, retryDisputeWindow!.before)]
+        : []),
     ]);
     stored = settled[0];
-    lists = [settled[1], settled[2]];
+    lists = [
+      { list: settled[1] as DisputeListResult, window: null },
+      { list: settled[2] as DisputeListResult, window: sliceWindow },
+      ...(hasDistinctRetry && settled[3] ? [{ list: settled[3] as DisputeListResult, window: retryDisputeWindow! }] : []),
+    ];
   }
   if (stored.status === "fulfilled") {
     for (const { orgId, ids } of stored.value) {
@@ -138,17 +173,24 @@ async function checkDisputes(
     result.failed++;
     note("plan_check_dispute_store_failed");
   }
-  for (const list of lists) {
+  for (const { list, window } of lists) {
     if (list.status === "rejected") {
       result.failed++;
+      if (window && progress && !progress.failedDisputeWindow) progress.failedDisputeWindow = window;
       note("plan_check_dispute_list_failed");
       continue;
     }
     if (list.value.cut) {
       result.failed++;
+      if (window && progress && !progress.failedDisputeWindow) progress.failedDisputeWindow = window;
       note("plan_check_dispute_list_cut");
     }
-    for (const { orgId, id, livemode } of list.value.disputes) {
+    for (const item of list.value.disputes) {
+      if (!item || typeof item !== "object") {
+        result.failed++;
+        continue;
+      }
+      const { orgId, id, livemode } = item;
       if (livemode !== deps.live) continue;
       const cases = candidates.get(orgId) ?? new Map<string, boolean>();
       if (!cases.has(id)) cases.set(id, false);
@@ -165,6 +207,7 @@ async function checkDisputes(
   for (const [index, { orgId, id, recorded }] of cases.entries()) {
     if (index >= DISPUTE_CHECK_LIMIT || now() >= until) {
       result.failed++;
+      if (progress && !progress.failedDisputeWindow) progress.failedDisputeWindow = retryDisputeWindow ?? sliceWindow;
       note("plan_check_dispute_scan_cut");
       break;
     }
@@ -192,6 +235,7 @@ async function checkDisputes(
       });
       if (outcome === "saved") {
         result.corrected++;
+        if (progress) progress.committed = true;
         note(`plan_check_corrected ${orgId} openDisputes`);
       }
     } catch {
@@ -217,6 +261,8 @@ export async function checkPlans(
   deps: PlanCheckDeps,
   preflight?: PlanCheckPreflight,
   subSinceOverrideMs?: number,
+  retryDisputeWindow?: RetryDisputeWindow | null,
+  progress?: PlanCheckProgress,
 ): Promise<{ checked: number; corrected: number; missing: number; failed: number; left: number }> {
   const now = deps.now ?? Date.now;
   const note = deps.note ?? console.log;
@@ -237,7 +283,7 @@ export async function checkPlans(
     const disputeDeadline = baseNow + Math.floor((2 * remainingBudget) / 3);
     const [plans, disputes, recent] = await Promise.allSettled([
       deps.store.listPlansToCheck(new Date(start - PLAN_CHECK_EVERY_MS), new Date(start - PLAN_CHECK_REST_MS), PLAN_CHECK_PAGE),
-      checkDisputes(deps, start, listDeadline, disputeDeadline, preflight?.disputeLists),
+      checkDisputes(deps, start, listDeadline, disputeDeadline, preflight?.disputeLists, retryDisputeWindow, progress),
       preflight
         ? preflight.recentSubscriptions.status === "fulfilled"
           ? Promise.resolve(preflight.recentSubscriptions.value)
@@ -291,6 +337,7 @@ export async function checkPlans(
     );
     if (outcome === "saved") {
       count.corrected += 1;
+      if (progress) progress.committed = true;
       note(`${word} ${orgId} ${differs.join(",")}`);
     }
   };
@@ -322,21 +369,27 @@ export async function checkPlans(
       }
       if (parsed.ours !== null) eligibleSubs.push({ subscription, ours: parsed.ours });
     }
-    let subsChecked = 0;
-    for (const { subscription, ours } of eligibleSubs) {
-      if (now() >= until || done >= PLAN_CHECK_PAGE) break;
-      done += 1;
-      subsChecked += 1;
+    // Prioritize unseen subscriptions not already in `due`, and do not let already-known active
+    // subscriptions consume the 200-plan reconciliation cap so subscription #201 is never starved.
+    const dueSubIds = new Set(due.map((row) => row.subscriptionId));
+    const dueOrgIds = new Set(due.map((row) => row.orgId));
+    const unseenSubs = eligibleSubs.filter(({ subscription, ours }) => !dueSubIds.has(subscription.id) && !dueOrgIds.has(ours.orgId));
+    let subsVisited = 0;
+    let subsReconciled = 0;
+    for (const { subscription, ours } of unseenSubs) {
+      if (now() >= until || subsReconciled >= PLAN_CHECK_PAGE) break;
+      subsVisited += 1;
       try {
         const kept = await deps.store.getOrgBilling(ours.orgId);
         if (kept && !ENDED.has(kept.status)) continue;
+        subsReconciled += 1;
         await checkOne(ours.orgId, subscription.id, false);
       } catch (error) {
         count.failed += 1;
         console.error(`plan_check_failed ${ours.orgId} ${error instanceof Error ? error.name : "unknown"}`);
       }
     }
-    count.left += eligibleSubs.length - subsChecked;
+    count.left += unseenSubs.length - subsVisited;
   } catch (error) {
     count.failed += 1;
     console.error(`plan_check_list_failed ${error instanceof Error ? error.name : "unknown"}`);
@@ -350,7 +403,7 @@ export async function checkPlans(
 
 export interface GatedPlanCheckDeps extends Omit<PlanCheckDeps, "store"> {
   store: PlanCheckDeps["store"] & Pick<PapaStore, "getPlanCheckGateSummary">;
-  gate?: Pick<BillingGate, "readPlanDirty" | "readPlanState" | "writePlanState" | "markMailDirty">;
+  gate?: Pick<BillingGate, "readPlanDirty" | "readPlanState" | "readPlanStateStatus" | "writePlanState" | "markMailDirty">;
   force?: boolean;
 }
 
@@ -375,21 +428,31 @@ export async function runGatedPlanCheck(deps: GatedPlanCheckDeps): Promise<Gated
   const mustRun = !deps.gate || Boolean(deps.only) || Boolean(deps.force) || new Date(start).getUTCHours() === 18;
   let seenDirty: BillingDirtyVersion | null = null;
   let existingState: PlanCheckGateState | null = null;
+  let stateReadFailed = false;
   let preflight: PlanCheckPreflight | undefined;
+  const currentSliceWindow = computeDisputeSliceWindow(start);
 
   if (deps.gate && !deps.only) {
-    [seenDirty, existingState] = await Promise.all([deps.gate.readPlanDirty(), deps.gate.readPlanState()]);
-    if (!mustRun && !isPlanCheckGateOpen(existingState, seenDirty, start)) {
+    const [dirty, stateStatus] = await Promise.all([
+      deps.gate.readPlanDirty(),
+      deps.gate.readPlanStateStatus
+        ? deps.gate.readPlanStateStatus()
+        : deps.gate.readPlanState().then((state) => ({ ok: true as const, state })),
+    ]);
+    seenDirty = dirty;
+    if (stateStatus.ok) {
+      existingState = stateStatus.state;
+    } else {
+      stateReadFailed = true;
+      existingState = null;
+    }
+    if (!mustRun && !stateReadFailed && !isPlanCheckGateOpen(existingState, seenDirty, start)) {
       const budget = deps.budgetMs ?? PLAN_CHECK_BUDGET_MS;
       const listDeadline = start + Math.floor(budget / 2);
-      const hour = Math.floor(start / 3_600_000);
-      const midnight = Math.floor(start / DAY_MS) * DAY_MS;
-      const slice = (180 * DAY_MS) / 24;
-      const before = midnight - (hour % 24) * slice;
       const subSinceMs = start - PLAN_CHECK_NEW_MS;
       const [recentDisputes, sliceDisputes, recentSubs] = await Promise.allSettled([
         deps.stripe.listDisputesSince(start - DISPUTE_STALE_MS, listDeadline),
-        deps.stripe.listDisputesSince(before - slice, listDeadline, before),
+        deps.stripe.listDisputesSince(currentSliceWindow.since, listDeadline, currentSliceWindow.before),
         deps.stripe.listSubscriptionsSince(subSinceMs, listDeadline),
       ]);
       const allClean =
@@ -399,8 +462,8 @@ export async function runGatedPlanCheck(deps: GatedPlanCheckDeps): Promise<Gated
         !sliceDisputes.value.cut &&
         recentSubs.status === "fulfilled" &&
         !recentSubs.value.cut &&
-        !recentDisputes.value.disputes.some((d) => d.livemode === deps.live) &&
-        !sliceDisputes.value.disputes.some((d) => d.livemode === deps.live) &&
+        !recentDisputes.value.disputes.some((d) => !d || typeof d !== "object" || d.livemode === deps.live) &&
+        !sliceDisputes.value.disputes.some((d) => !d || typeof d !== "object" || d.livemode === deps.live) &&
         !recentSubs.value.subscriptions.some((s) => {
           const parsed = safeEligibleNewSubscription(s, deps.live);
           return !parsed.ok || parsed.ours !== null;
@@ -421,39 +484,56 @@ export async function runGatedPlanCheck(deps: GatedPlanCheckDeps): Promise<Gated
     existingState?.retrySince ?? (start - PLAN_CHECK_NEW_MS),
     start - PLAN_CHECK_NEW_MS,
   );
-  const count = await checkPlans(deps, preflight, subSinceMs);
-  if (deps.gate && count.corrected > 0) {
-    await markBillingGateDirty(deps.gate, { plan: false, mail: true });
-  }
-  if (deps.gate && !deps.only && seenDirty !== null) {
-    try {
-      if (count.failed === 0 && count.left === 0) {
-        const sweepNow = now();
-        const summary = await deps.store.getPlanCheckGateSummary(new Date(sweepNow));
-        await deps.gate.writePlanState({
-          v: 1,
-          ackVersion: seenDirty.version,
-          hasOpenDisputes: summary.hasOpenDisputes,
-          nextPlanDueAt: summary.nextPlanDueAt,
-          lastSweepAt: sweepNow,
-          retrySince: null,
-          hasIncomplete: false,
-        });
-      } else {
-        // Persist retrySince so an unchecked 48h subscription or dispute window never ages out.
-        await deps.gate.writePlanState({
-          v: 1,
-          ackVersion: existingState?.ackVersion ?? 0,
-          hasOpenDisputes: existingState?.hasOpenDisputes ?? false,
-          nextPlanDueAt: existingState?.nextPlanDueAt ?? null,
-          lastSweepAt: existingState?.lastSweepAt ?? 0,
-          retrySince: subSinceMs,
-          hasIncomplete: true,
-        });
+  const progress: PlanCheckProgress = { committed: false, failedDisputeWindow: null };
+  let count: GatedPlanCheckResult | undefined;
+  let threw = false;
+  try {
+    count = await checkPlans(deps, preflight, subSinceMs, existingState?.retryDisputeWindow ?? null, progress);
+  } catch (error) {
+    threw = true;
+    throw error;
+  } finally {
+    // Signal mail-dirty whenever ANY dispute or plan write committed, even if a parallel DB query threw.
+    if (deps.gate && (progress.committed || (count !== undefined && count.corrected > 0))) {
+      await markBillingGateDirty(deps.gate, { plan: false, mail: true });
+    }
+    // Never overwrite/clear an existing retry cursor when plan-state could not be read from SSM.
+    if (deps.gate && !deps.only && !stateReadFailed) {
+      try {
+        if (!threw && count && count.failed === 0 && count.left === 0 && seenDirty !== null) {
+          const sweepNow = now();
+          const summary = await deps.store.getPlanCheckGateSummary(new Date(sweepNow));
+          await deps.gate.writePlanState({
+            v: 1,
+            ackVersion: seenDirty.version,
+            hasOpenDisputes: summary.hasOpenDisputes,
+            nextPlanDueAt: summary.nextPlanDueAt,
+            lastSweepAt: sweepNow,
+            retrySince: null,
+            retryDisputeWindow: null,
+            hasIncomplete: false,
+          });
+        } else if (threw || (count && (count.failed > 0 || count.left > 0))) {
+          // Persist retrySince and retryDisputeWindow even if DB reconciliation threw mid-run.
+          const retryDisputeWindow =
+            progress.failedDisputeWindow ??
+            existingState?.retryDisputeWindow ??
+            (threw ? currentSliceWindow : null);
+          await deps.gate.writePlanState({
+            v: 1,
+            ackVersion: existingState?.ackVersion ?? 0,
+            hasOpenDisputes: existingState?.hasOpenDisputes ?? false,
+            nextPlanDueAt: existingState?.nextPlanDueAt ?? null,
+            lastSweepAt: existingState?.lastSweepAt ?? 0,
+            retrySince: subSinceMs,
+            retryDisputeWindow,
+            hasIncomplete: true,
+          });
+        }
+      } catch (error) {
+        console.error(`billing_gate_refresh_failed plan ${error instanceof Error ? error.name : "unknown"}`);
       }
-    } catch (error) {
-      console.error(`billing_gate_refresh_failed plan ${error instanceof Error ? error.name : "unknown"}`);
     }
   }
-  return count;
+  return count!;
 }

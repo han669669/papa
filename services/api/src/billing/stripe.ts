@@ -353,10 +353,15 @@ async function stripePages<T extends { id: string }>(
     });
     // The answer is not logged: an error body can name a customer.
     if (!res.ok) throw new Error(`Stripe answered ${res.status} for the list of ${resource}.`);
-    const body = (await res.json()) as { data: T[]; has_more?: boolean };
-    body.data.forEach(consume);
+    const body = (await res.json()) as { data?: Array<T | null | undefined>; has_more?: boolean };
+    const items = Array.isArray(body.data) ? body.data : [];
+    for (const item of items) {
+      if (!item || typeof item !== "object") continue;
+      consume(item);
+    }
     if (body.has_more === false) return { cut: false };
-    const last = body.data.at(-1)?.id;
+    const lastValid = [...items].reverse().find((item): item is T => Boolean(item && typeof item === "object"));
+    const last = lastValid?.id;
     if (!last || !validId.test(last) || last === query.get("starting_after")) break;
     query.set("starting_after", last);
   }
@@ -425,6 +430,7 @@ export function createStripeDisputeLister(secretKey: SecretReader) {
     });
     if (beforeMs !== undefined) query.set("created[lt]", String(Math.floor(beforeMs / 1000)));
     const { cut } = await stripePages<StripeDispute>(secretKey, "disputes", query, untilMs, (dispute) => {
+      if (!dispute || typeof dispute !== "object") return;
       const match = disputeOf(dispute);
       if (match?.open) disputes.push({ orgId: match.orgId, id: match.id, livemode: dispute.livemode });
     });

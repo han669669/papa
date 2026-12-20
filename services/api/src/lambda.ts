@@ -289,6 +289,7 @@ export const handler: typeof http = async (event, context) => {
       webAppUrl,
       gate: billingGate,
       force,
+      getRemainingTimeInMillis: context?.getRemainingTimeInMillis ? () => context.getRemainingTimeInMillis() : undefined,
     });
     if (result.skipped) {
       console.log(`plan_mails_skipped ${result.skipped}`);

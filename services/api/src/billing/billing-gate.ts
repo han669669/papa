@@ -2,12 +2,20 @@ import { GetParameterCommand, PutParameterCommand, SSMClient } from "@aws-sdk/cl
 
 /** Maximum age of the gate's last full sweep before hourly checks fail open to Aurora. */
 export const BILLING_GATE_MAX_STALE_MS = 23 * 3_600_000;
-/** Total time budget for best-effort SSM dirty writes (including 1 throttling retry) so SSM never stalls HTTP responses. */
-export const BILLING_GATE_DIRTY_TIMEOUT_MS = 1_500;
+/** Total time budget for best-effort SSM dirty writes (3 attempts with 50/150/350ms backoff) so SSM never stalls HTTP responses. */
+export const BILLING_GATE_DIRTY_TIMEOUT_MS = 2_000;
+const DIRTY_RETRY_BACKOFF_MS = [50, 150, 350] as const;
+const DIRTY_MAX_ATTEMPTS = 3;
 
 /** Server-assigned strictly monotonic SSM Parameter.Version for plan-dirty / mail-dirty. */
 export interface BillingDirtyVersion {
   version: number;
+}
+
+/** Unfinished 180-day dispute slice persisted across hourly runs so crossing midnight never drops it. */
+export interface RetryDisputeWindow {
+  since: number;
+  before: number;
 }
 
 /** Single-writer state written ONLY by PlanCheckFunction (/papa/<stage>/billing-gate/plan-state). */
@@ -18,6 +26,7 @@ export interface PlanCheckGateState {
   nextPlanDueAt: number | null;
   lastSweepAt: number;
   retrySince: number | null;
+  retryDisputeWindow: RetryDisputeWindow | null;
   hasIncomplete: boolean;
 }
 
@@ -34,6 +43,8 @@ export interface BillingGate {
   readPlanDirty(): Promise<BillingDirtyVersion | null>;
   readMailDirty(): Promise<BillingDirtyVersion | null>;
   readPlanState(): Promise<PlanCheckGateState | null>;
+  /** Optional extended read distinguishing SSM errors (ok: false) from ParameterNotFound (ok: true, state: null). */
+  readPlanStateStatus?(): Promise<{ ok: true; state: PlanCheckGateState | null } | { ok: false }>;
   writePlanState(state: PlanCheckGateState): Promise<void>;
   readMailState(): Promise<PlanMailGateState | null>;
   writeMailState(state: PlanMailGateState): Promise<void>;
@@ -61,6 +72,16 @@ function isNullableFinite(v: unknown): v is number | null {
   return v === null || (typeof v === "number" && Number.isFinite(v));
 }
 
+function parseRetryDisputeWindow(v: unknown): RetryDisputeWindow | null | undefined {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "object" || Array.isArray(v)) return undefined;
+  const obj = v as Record<string, unknown>;
+  if (typeof obj.since !== "number" || !Number.isFinite(obj.since)) return undefined;
+  if (typeof obj.before !== "number" || !Number.isFinite(obj.before)) return undefined;
+  if (obj.since >= obj.before) return undefined;
+  return { since: obj.since, before: obj.before };
+}
+
 /** Parse and validate PlanCheck gate state JSON. Any invalid field returns null so callers fail open. */
 export function parsePlanCheckGateState(raw: string | undefined | null): PlanCheckGateState | null {
   const obj = parseObject(raw);
@@ -71,6 +92,8 @@ export function parsePlanCheckGateState(raw: string | undefined | null): PlanChe
   if (!isNonNegFinite(obj.lastSweepAt)) return null;
   const retrySince = obj.retrySince === undefined ? null : obj.retrySince;
   if (!isNullableFinite(retrySince)) return null;
+  const retryDisputeWindow = parseRetryDisputeWindow(obj.retryDisputeWindow);
+  if (retryDisputeWindow === undefined) return null;
   const hasIncomplete = obj.hasIncomplete === undefined ? false : obj.hasIncomplete;
   if (typeof hasIncomplete !== "boolean") return null;
   return {
@@ -80,6 +103,7 @@ export function parsePlanCheckGateState(raw: string | undefined | null): PlanChe
     nextPlanDueAt: obj.nextPlanDueAt,
     lastSweepAt: obj.lastSweepAt,
     retrySince,
+    retryDisputeWindow,
     hasIncomplete,
   };
 }
@@ -108,9 +132,9 @@ export function isPlanCheckGateOpen(
   now: number,
 ): boolean {
   if (!state || !dirty) return true;
-  if (state.hasIncomplete || state.retrySince !== null) return true;
+  if (state.hasIncomplete || state.retrySince !== null || state.retryDisputeWindow !== null) return true;
   if (state.lastSweepAt > now || now - state.lastSweepAt >= BILLING_GATE_MAX_STALE_MS) return true;
-  if (dirty.version > state.ackVersion) return true;
+  if (dirty.version !== state.ackVersion) return true;
   if (state.hasOpenDisputes) return true;
   if (state.nextPlanDueAt !== null && now >= state.nextPlanDueAt) return true;
   return false;
@@ -124,7 +148,7 @@ export function isPlanMailGateOpen(
 ): boolean {
   if (!state || !dirty) return true;
   if (state.lastSweepAt > now || now - state.lastSweepAt >= BILLING_GATE_MAX_STALE_MS) return true;
-  if (dirty.version > state.ackVersion) return true;
+  if (dirty.version !== state.ackVersion) return true;
   if (state.planMailPending) return true;
   if (state.nextMailDueAt !== null && now >= state.nextMailDueAt) return true;
   return false;
@@ -140,14 +164,14 @@ export async function markBillingGateDirty(
   if (opts.plan && gate.markPlanDirty) {
     tasks.push(
       gate.markPlanDirty().catch((error: unknown) => {
-        console.warn(`billing_gate_mark_dirty_failed plan ${error instanceof Error ? error.name : "unknown"}`);
+        console.error(JSON.stringify({ event: "billing_gate_mark_dirty_failed", label: "plan", error: error instanceof Error ? error.name : "unknown" }));
       }),
     );
   }
   if (opts.mail && gate.markMailDirty) {
     tasks.push(
       gate.markMailDirty().catch((error: unknown) => {
-        console.warn(`billing_gate_mark_dirty_failed mail ${error instanceof Error ? error.name : "unknown"}`);
+        console.error(JSON.stringify({ event: "billing_gate_mark_dirty_failed", label: "mail", error: error instanceof Error ? error.name : "unknown" }));
       }),
     );
   }
@@ -161,7 +185,16 @@ export interface SsmBillingGateClient {
   ): Promise<{ Parameter?: { Value?: string; Version?: number } }>;
 }
 
-const THROTTLE_ERRORS = new Set(["ThrottlingException", "TooManyUpdates", "RequestLimitExceeded"]);
+const RETRYABLE_SSM_ERRORS = new Set([
+  "ThrottlingException",
+  "TooManyUpdates",
+  "RequestLimitExceeded",
+  "InternalServerError",
+  "ServiceUnavailable",
+  "TimeoutError",
+  "AbortError",
+  "NetworkingError",
+]);
 
 /** Standard SSM Parameter Store implementation using atomic server-assigned Parameter.Version ($0.00/mo). */
 export function createSsmBillingGate(options: {
@@ -169,10 +202,12 @@ export function createSsmBillingGate(options: {
   prefix: string;
   client?: SsmBillingGateClient;
   dirtyTimeoutMs?: number;
+  sleep?: (ms: number) => Promise<void>;
 }): BillingGate {
   const ssm = options.client ?? (new SSMClient({ region: options.region }) as unknown as SsmBillingGateClient);
   const prefix = options.prefix.replace(/\/+$/, "");
   const dirtyTimeoutMs = options.dirtyTimeoutMs ?? BILLING_GATE_DIRTY_TIMEOUT_MS;
+  const sleep = options.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   const planDirtyParam = `${prefix}/plan-dirty`;
   const mailDirtyParam = `${prefix}/mail-dirty`;
   const planStateParam = `${prefix}/plan-state`;
@@ -191,30 +226,34 @@ export function createSsmBillingGate(options: {
     }
   };
 
-  const readState = async <T>(
+  const readStateStatus = async <T>(
     parameterName: string,
     parse: (raw: string | undefined | null) => T | null,
-  ): Promise<T | null> => {
+  ): Promise<{ ok: true; state: T | null } | { ok: false }> => {
     try {
       const res = await ssm.send(new GetParameterCommand({ Name: parameterName }));
-      return parse(res.Parameter?.Value);
+      return { ok: true, state: parse(res.Parameter?.Value) };
     } catch (error) {
       const name = error instanceof Error ? error.name : "unknown";
-      if (name !== "ParameterNotFound") {
-        console.error(`billing_gate_read_failed ${name}`);
+      if (name === "ParameterNotFound") {
+        return { ok: true, state: null };
       }
-      return null;
+      console.error(`billing_gate_read_failed ${name}`);
+      return { ok: false };
     }
   };
 
   const bumpDirtyVersion = async (parameterName: string, label: string): Promise<void> => {
     const deadline = Date.now() + dirtyTimeoutMs;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    let lastError = "unknown";
+    let attempts = 0;
+    for (let attempt = 0; attempt < DIRTY_MAX_ATTEMPTS; attempt++) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
-        console.warn(`billing_gate_mark_dirty_failed ${label} TimeoutError`);
-        return;
+        lastError = "TimeoutError";
+        break;
       }
+      attempts += 1;
       try {
         await ssm.send(
           new PutParameterCommand({
@@ -227,15 +266,16 @@ export function createSsmBillingGate(options: {
         );
         return;
       } catch (error) {
-        const name = error instanceof Error ? error.name : "unknown";
-        if (attempt === 0 && THROTTLE_ERRORS.has(name) && deadline - Date.now() > 100) {
-          await new Promise((r) => setTimeout(r, 75));
+        lastError = error instanceof Error ? error.name : "unknown";
+        const backoff = DIRTY_RETRY_BACKOFF_MS[attempt] ?? 350;
+        if (attempt + 1 < DIRTY_MAX_ATTEMPTS && RETRYABLE_SSM_ERRORS.has(lastError) && deadline - Date.now() > backoff) {
+          await sleep(backoff);
           continue;
         }
-        console.warn(`billing_gate_mark_dirty_failed ${label} ${name}`);
-        return;
+        break;
       }
     }
+    console.error(JSON.stringify({ event: "billing_gate_mark_dirty_failed", label, attempts, error: lastError }));
   };
 
   const writeState = async (parameterName: string, label: string, state: unknown): Promise<void> => {
@@ -256,9 +296,16 @@ export function createSsmBillingGate(options: {
   return {
     readPlanDirty: () => readDirtyVersion(planDirtyParam),
     readMailDirty: () => readDirtyVersion(mailDirtyParam),
-    readPlanState: () => readState(planStateParam, parsePlanCheckGateState),
+    readPlanState: async () => {
+      const res = await readStateStatus(planStateParam, parsePlanCheckGateState);
+      return res.ok ? res.state : null;
+    },
+    readPlanStateStatus: () => readStateStatus(planStateParam, parsePlanCheckGateState),
     writePlanState: (state) => writeState(planStateParam, "plan_state", state),
-    readMailState: () => readState(mailStateParam, parsePlanMailGateState),
+    readMailState: async () => {
+      const res = await readStateStatus(mailStateParam, parsePlanMailGateState);
+      return res.ok ? res.state : null;
+    },
     writeMailState: (state) => writeState(mailStateParam, "mail_state", state),
     markPlanDirty: () => bumpDirtyVersion(planDirtyParam, "plan"),
     markMailDirty: () => bumpDirtyVersion(mailDirtyParam, "mail"),

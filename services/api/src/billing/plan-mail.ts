@@ -35,6 +35,8 @@ export function planMailsFor(before: OrgBillingRecord | null, after: OrgBillingI
 
 const DAY_MS = 86_400_000;
 export const PLAN_DATE_BUDGET_MS = 8_000;
+/** Safety reserve subtracted from Lambda remaining time so PlanMail never times out mid-send. */
+export const PLAN_MAIL_SAFETY_RESERVE_MS = 4_000;
 /** The email before the first charge goes out when the free trial has this long left, or less. */
 export const CHARGE_SOON_MS = 3 * DAY_MS;
 /** A plan with an open payment is on for 7 days. The email goes out from day 5: 2 days before read-only. */
@@ -72,6 +74,7 @@ export async function owePlanDateMailsDetailed(deps: {
   store: Pick<PapaStore, "listPlanDateOrgs" | "owePlanDateMails">;
   now?: () => number;
   budgetMs?: number;
+  getRemainingTimeInMillis?: () => number;
   random?: () => number;
 }): Promise<{ owed: number; failed: number; incomplete: number }> {
   const now = deps.now ?? Date.now;
@@ -79,8 +82,12 @@ export async function owePlanDateMailsDetailed(deps: {
   let failed = 0;
   let visited = 0;
   const orgs = await deps.store.listPlanDateOrgs();
-  // Start the 8s scan budget AFTER listPlanDateOrgs() returns so Aurora cold resume never consumes it.
-  const until = now() + (deps.budgetMs ?? PLAN_DATE_BUDGET_MS);
+  // Start the 8s scan budget AFTER listPlanDateOrgs() returns, capped to remaining Lambda time minus 4s reserve.
+  const rawBudget = deps.budgetMs ?? PLAN_DATE_BUDGET_MS;
+  const remainingCap = deps.getRemainingTimeInMillis
+    ? Math.max(1_000, deps.getRemainingTimeInMillis() - PLAN_MAIL_SAFETY_RESERVE_MS)
+    : rawBudget;
+  const until = now() + Math.min(rawBudget, remainingCap);
   // Each run starts at another workspace, so one that stops by the clock does not leave the same ones out.
   const first = orgs.length ? Math.floor((deps.random ?? Math.random)() * orgs.length) : 0;
   const ordered = [...orgs.slice(first), ...orgs.slice(0, first)];
@@ -159,6 +166,7 @@ export interface GatedPlanMailDeps extends Omit<PlanMailDeps, "store"> {
   store: PlanMailDeps["store"] & Pick<PapaStore, "listPlanDateOrgs" | "owePlanDateMails" | "getPlanMailGateSummary">;
   gate?: Pick<BillingGate, "readMailDirty" | "readMailState" | "writeMailState">;
   dateBudgetMs?: number;
+  getRemainingTimeInMillis?: () => number;
   force?: boolean;
 }
 
@@ -198,12 +206,28 @@ export async function runGatedPlanMail(deps: GatedPlanMailDeps): Promise<GatedPl
     store: deps.store,
     now: deps.now,
     budgetMs: deps.dateBudgetMs,
+    getRemainingTimeInMillis: deps.getRemainingTimeInMillis,
   }).catch((error: unknown) => {
     console.error(`plan_date_mails_failed ${error instanceof Error ? error.name : "unknown"}`);
     return { owed: 0, failed: 1, incomplete: 1 };
   });
-  const { sent, left } = await sendPlanMails(deps);
-  const incomplete = dateResult.incomplete + left;
+  let sent = 0;
+  let left = 0;
+  let sendSkippedForReserve = 0;
+  const remainingBeforeSend = deps.getRemainingTimeInMillis?.();
+  if (remainingBeforeSend !== undefined && remainingBeforeSend <= PLAN_MAIL_SAFETY_RESERVE_MS) {
+    sendSkippedForReserve = 1;
+  } else {
+    const sendCap = remainingBeforeSend !== undefined
+      ? Math.max(1_000, remainingBeforeSend - PLAN_MAIL_SAFETY_RESERVE_MS)
+      : deps.budgetMs;
+    const sendBudgetMs =
+      deps.budgetMs !== undefined && sendCap !== undefined ? Math.min(deps.budgetMs, sendCap) : sendCap;
+    const sendRes = await sendPlanMails(sendBudgetMs !== undefined ? { ...deps, budgetMs: sendBudgetMs } : deps);
+    sent = sendRes.sent;
+    left = sendRes.left;
+  }
+  const incomplete = dateResult.incomplete + left + sendSkippedForReserve;
 
   if (deps.gate && seenDirty !== null) {
     try {
