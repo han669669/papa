@@ -8,7 +8,7 @@ function loadTemplate(stackName) {
 
 const EXPECTED_SCHEDULES = [
   { input: '{"planCheck":true}', expression: "cron(0 * * * ? *)" },
-  { input: '{"planMail":true}', expression: "cron(0 * * * ? *)" },
+  { input: '{"planMail":true}', expression: "cron(1 * * * ? *)" },
   { input: '{"prune":true}', expression: "cron(1 18 * * ? *)" },
   { input: '{"removeClosedOrgs":true}', expression: "cron(1 18 * * ? *)" },
   { input: '{"trialMail":true}', expression: "cron(1 18 * * ? *)" },

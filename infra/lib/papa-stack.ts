@@ -1430,6 +1430,7 @@ function handler(event) {
     // window on production instead of waking separately for each rule. Disable background rules on dev
     // where live E2E invokes the functions directly.
     const hourlySchedule = events.Schedule.cron({ minute: "0" });
+    const hourlyWarmSchedule = events.Schedule.cron({ minute: "1" });
     const dailySchedule = events.Schedule.cron({ minute: "1", hour: "18" });
     new events.Rule(this, "ActivityRetentionSchedule", {
       enabled: isProd,
@@ -1451,9 +1452,10 @@ function handler(event) {
       });
       // Once an hour: the emails about a plan (trial started, payment failed, plan changed, a dispute opened)
       // that the mail service refused when Stripe's message came. Each is tried for 3 days.
+      // Run 1 minute after PlanCheckSchedule (:00) so Aurora is already warm and reminders do not time out on cold resume.
       new events.Rule(this, "PlanMailSchedule", {
         enabled: isProd,
-        schedule: hourlySchedule,
+        schedule: hourlyWarmSchedule,
         targets: [new eventTargets.LambdaFunction(apiFunction, { event: events.RuleTargetInput.fromObject({ planMail: true }) })],
       });
     }

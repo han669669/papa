@@ -10,7 +10,7 @@ A merge to `main` deploys a11-dev. The workflow `.github/workflows/deploy.yml` s
 
 The role cannot read customer media and cannot deploy production.
 
-To keep idle AWS spend low on `a11-dev`, `PapaDevStack` disables all 7 background EventBridge schedules (live E2E invokes the functions directly), omits the Cognito WAF WebACL and CloudWatch alarms, and closes public self-signup so bots cannot abuse the shared SES identity. `PapaProdStack` keeps all 7 schedules enabled (aligned at `cron(0 * * * ? *)` for hourly billing/mail and `cron(1 18 * * ? *)` for daily maintenance so Aurora shares one warm wake), keeps the WAF WebACL and all 21 CloudWatch alarms active, and keeps public self-signup open.
+To keep idle AWS spend low on `a11-dev`, `PapaDevStack` disables all 7 background EventBridge schedules (live E2E invokes the functions directly), omits the Cognito WAF WebACL and CloudWatch alarms, and closes public self-signup so bots cannot abuse the shared SES identity. `PapaProdStack` keeps all 7 schedules enabled (aligned at `cron(0 * * * ? *)` for `PlanCheck`, `cron(1 * * * ? *)` for `PlanMail`, and `cron(1 18 * * ? *)` for daily maintenance so Aurora shares one warm wake), keeps the WAF WebACL and all 21 CloudWatch alarms active, and keeps public self-signup open.
 
 One repository variable is necessary (Settings, Secrets and variables, Actions, Variables):
 
@@ -91,7 +91,7 @@ Papa. supports free or custom-brand-cap workspaces (the owner's own workspaces, 
 
 ## Alarms, budget and backups
 
-- `PapaDevStack` and `PapaProdStack` hold the alarms: API server errors, function errors and throttles, dead-letter queues, and image jobs that failed, were stopped or passed their 5-minute limit. Each alarm emails the address in the Parameter Store value `/papa/alarm-email`, which CloudFormation reads at deploy time.
+- `PapaProdStack` holds the 21 CloudWatch alarms: API server errors, function errors and throttles, dead-letter queues, and image jobs that failed, were stopped or passed their 5-minute limit (`PapaDevStack` omits the alarms to save fixed monthly fees while keeping `AlarmTopic`). Each alarm emails the address in the Parameter Store value `/papa/alarm-email`, which CloudFormation reads at deploy time.
 - `PapaGithubDeployStack` holds the monthly cost budget. It emails at 80% and 100% of the amount, and when the forecast passes 100%. It also holds `/papa/alarm-email`. Deploy it by hand, before the stage stacks. The first deploy needs `--parameters AlarmEmailAddress=<address>`; a later deploy keeps the stored address. The address is never in the repository or in a GitHub log.
 - The database keeps automatic backups with point-in-time restore: 1 day on a11-dev, 35 days on production. The 1-day limit on a11-dev came from the Free account plan. The paid plan allows more; a change needs the owner's yes.
 - The AWS account is on a paid plan since 04-12-2026. AWS credits pay the bill first. When the credits are used up, AWS charges the card. The account no longer closes when the credits end.

@@ -1214,7 +1214,7 @@ try {
         const rule = aws("events", "describe-rule", "--name", name);
         const input = aws("events", "list-targets-by-rule", "--rule", name).Targets?.find((target) => target.Arn === fnArn)?.Input;
         const expectedState = STACK === "PapaDevStack" ? "DISABLED" : "ENABLED";
-        return rule.State === expectedState && rule.ScheduleExpression === "cron(0 * * * ? *)" && Boolean(input) && JSON.parse(input).planMail === true;
+        return rule.State === expectedState && rule.ScheduleExpression === "cron(1 * * * ? *)" && Boolean(input) && JSON.parse(input).planMail === true;
       });
       expect(asks.length === 1, `${asks.length} hourly rule(s) ask the function for the emails about a plan`);
       const out = path.join(tmpdir(), `papa-e2e-plan-mail-${process.pid}.json`);
@@ -3022,7 +3022,12 @@ try {
     const signIn = await page("/login", { accept: "text/html" });
     expect(signIn.status === 200 && !signIn.headers.get("x-amzn-waf-action"), `the sign-in page -> ${signIn.status} ${signIn.headers.get("x-amzn-waf-action") ?? ""}`);
     if (STACK === "PapaDevStack") {
-      return { signIn: signIn.status, skipped: "dev WAF and self-signup disabled" };
+      const poolConfig = aws("cognito-idp", "describe-user-pool", "--user-pool-id", POOL);
+      expect(
+        poolConfig.UserPool?.AdminCreateUserConfig?.AllowAdminCreateUserOnly === true,
+        "dev user pool must close self-signup when dev WAF is disabled",
+      );
+      return { signIn: signIn.status, selfSignUpClosed: true, skipped: "dev WAF disabled" };
     }
     // A browser asks for HTML: the firewall answers 405 with its own header and the puzzle page, before the sign-in service sees the request.
     const signUp = await page("/signup", { accept: "text/html" });
@@ -3060,9 +3065,10 @@ try {
         throw err;
       }
     };
-    // Self-signup is closed on dev (WAF is prod-only) and prod is not mutated with synthetic sign-ups.
-    // Still invoke the removal handler directly and confirm the active test account is never deleted.
-    if (STACK === "PapaDevStack" || STACK.includes("Prod")) {
+    // Never run pool-wide unconfirmed deletion against production during E2E.
+    if (STACK.includes("Prod")) return;
+    // Dev closes self-signup (WAF is prod-only), so skip synthetic sign-up and still prove the handler runs safely.
+    if (STACK === "PapaDevStack") {
       run({ removeUnconfirmed: true });
       const before = statusOf(email);
       run({ removeUnconfirmed: true, only: email });
