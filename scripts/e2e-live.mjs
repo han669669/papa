@@ -376,7 +376,7 @@ try {
     await page.getByRole("heading", { name: "Welcome back" }).waitFor();
     await page.getByRole("button", { name: "Sign in", exact: true }).click({ timeout: 45000 });
     const authUrl = await fillHostedUi(page);
-    await page.waitForURL((u) => u.origin === new URL(WEB).origin && !u.pathname.startsWith("/auth/callback"), { timeout: 45000 });
+    await page.waitForURL((u) => u.origin === new URL(WEB).origin && !u.pathname.startsWith("/auth/callback"), { waitUntil: "commit", timeout: 45000 });
     await page.getByRole("button", { name: "Sign out", exact: true }).waitFor({ timeout: 30000 });
     return { pkce: authUrl.searchParams.get("code_challenge_method") ?? "see authorize redirect" };
   });
@@ -693,7 +693,7 @@ try {
       await p.goto(WEB);
       await p.getByRole("button", { name: "Sign in", exact: true }).click();
       await fillHostedUi(p);
-      await p.waitForURL((u) => u.origin === new URL(WEB).origin && !u.pathname.startsWith("/auth/callback"), { timeout: 45000 });
+      await p.waitForURL((u) => u.origin === new URL(WEB).origin && !u.pathname.startsWith("/auth/callback"), { waitUntil: "commit", timeout: 45000 });
       await p.getByText("Live", { exact: true }).first().waitFor({ timeout: 30000 });
       const everyday = await p.evaluate(() => sessionStorage.getItem("papa.auth.access_token"));
       expect(!jwtClaims(everyday).scope.split(" ").includes("aws.cognito.signin.user.admin"), "an everyday token can change the sign-in");
@@ -2809,12 +2809,18 @@ try {
       expect(earlier1?.sourceRound === 0, `the first final does not name its draft and round: ${JSON.stringify(earlier1).slice(0, 200)}`);
       const early = await post(`/creatives/${draftId}/promote-final`);
       expect(early.status === 409, `a final of an image nobody approved -> ${early.status}`);
+      for (let attempt = 0; attempt < 2 && after.qaStatus === "fail"; attempt += 1) {
+        const previousKey = after.mediaKey;
+        after = await renderOnce(draftId, previousKey);
+        expect(after.mediaKey && after.mediaKey !== previousKey, `no new image on refine retry ${attempt + 1}; state ${after.productionState}`);
+      }
+      expect(after.qaStatus !== "fail", `refined draft failed QA: ${JSON.stringify(after.qaDefects ?? null).slice(0, 300)}`);
       const yes = await post(`/creatives/${draftId}/approval`, { approvalState: "approved", reviewedMediaKey: after.mediaKey });
       expect(yes.status === 200, `approve the changed draft -> ${yes.status}`);
       // Two requests at once: one final is made, the other is refused.
       const pair = await Promise.all([post(`/creatives/${draftId}/promote-final`), post(`/creatives/${draftId}/promote-final`)]);
       const next = pair.find((r) => r.status === 201);
-      expect(next && pair.filter((r) => r.status === 409).length === 1, `two finals at once -> ${pair.map((r) => r.status)}`);
+      expect(next && pair.filter((r) => r.status === 409).length === 1, `two finals at once -> ${pair.map((r) => `${r.status}:${r.json?.message ?? r.json?.error ?? ""}`)}`);
       expect(next.json.creative.sourceDraftId === draftId && next.json.creative.sourceRound === 1, `second final -> ${JSON.stringify(next.json).slice(0, 200)}`);
       expect((await post(`/creatives/${draftId}/promote-final`)).status === 409, "one image of a draft got two finals");
       const again = await post(`/creatives/${draftId}/render`);
@@ -2871,7 +2877,7 @@ try {
       expect(!guestPage.url().includes("papa_inv_"), "the invite token stays in the address bar");
       await guestPage.getByRole("button", { name: "Sign in", exact: true }).click();
       await fillHostedUi(guestPage, guest);
-      await guestPage.waitForURL((u) => u.origin === new URL(WEB).origin && !u.pathname.startsWith("/auth/callback"), { timeout: 45000 });
+      await guestPage.waitForURL((u) => u.origin === new URL(WEB).origin && !u.pathname.startsWith("/auth/callback"), { waitUntil: "commit", timeout: 45000 });
       // A phone has no "Live" label: the Sign out button says the person is in.
       await guestPage.getByRole("button", { name: "Sign out", exact: true }).waitFor({ timeout: 30000 });
 
