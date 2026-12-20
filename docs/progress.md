@@ -26,7 +26,7 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 
 | Work | On a11-dev | Still to prove or do |
 |---|---|---|
-| Cognito ledger & sign-in footnote decision (PR A) | Branch `docs/cognito-ledger-and-decisions` in review, not live: moves `docs/promise-ledger.md` row 21 from **Not checked** to **Partly**, records PR #250 (`22c26ce`) live on `heypapa.pro`, and moves the 40% sign-in footnote opacity into Decisions. | Merge and verify production `/auth/callback` + PKCE token exchange to turn row 21 to **Yes**. |
+| Cognito ledger & sign-in footnote decision (PR #251) | Branch `docs/cognito-ledger-and-decisions` in review, not live: moves `docs/promise-ledger.md` row 21 from **Not checked** to **Partly**, records PR #250 (`22c26ce`) live on `heypapa.pro`, and moves the 40% sign-in footnote opacity into Decisions. | Merge and verify production `/auth/callback` + PKCE token exchange to turn row 21 to **Yes**. |
 
 ## Next, in this order
 
