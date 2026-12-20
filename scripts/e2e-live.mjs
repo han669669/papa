@@ -2810,7 +2810,9 @@ try {
       const early = await post(`/creatives/${draftId}/promote-final`);
       expect(early.status === 409, `a final of an image nobody approved -> ${early.status}`);
       for (let attempt = 0; attempt < 2 && after.qaStatus === "fail"; attempt += 1) {
-        after = await renderOnce(draftId);
+        const previousKey = after.mediaKey;
+        after = await renderOnce(draftId, previousKey);
+        expect(after.mediaKey && after.mediaKey !== previousKey, `no new image on refine retry ${attempt + 1}; state ${after.productionState}`);
       }
       expect(after.qaStatus !== "fail", `refined draft failed QA: ${JSON.stringify(after.qaDefects ?? null).slice(0, 300)}`);
       const yes = await post(`/creatives/${draftId}/approval`, { approvalState: "approved", reviewedMediaKey: after.mediaKey });
