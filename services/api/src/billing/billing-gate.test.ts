@@ -506,6 +506,76 @@ describe("PgPapaStore batched active-org gate summaries under Postgres RLS", () 
       expect(afterClose.nextMailDueAt).toBeNull();
     });
   });
+
+  it("0049 RLS scope: app.plan_mail cannot read sent mail history or organisations; app.billing_gate_summary excludes closed orgs; tenant RLS stays isolated", async () => {
+    await withStore(async (store, pg) => {
+      const activeOrg = await store.createOrg("sub-active", "owner@active.test", { name: "Active Co", slug: "active-co" });
+      const closedOrg = await store.createOrg("sub-closed", "owner@closed.test", { name: "Closed Co", slug: "closed-co" });
+      const periodEnd = new Date(BASE_NOW + 30 * DAY_MS).toISOString();
+      for (const [org, id] of [[activeOrg, "act"], [closedOrg, "cls"]] as const) {
+        await store.updateOrgBilling(
+          org.id,
+          { id: `evt_rls_${id}`, type: "customer.subscription.updated" },
+          async () => ({
+            stripeCustomerId: `cus_${id}`,
+            stripeSubscriptionId: `sub_${id}`,
+            plan: "team",
+            status: "past_due",
+            extraBrands: 0,
+            trialEnd: null,
+            currentPeriodEnd: periodEnd,
+            cancelAtPeriodEnd: false,
+            cancelAt: null,
+            pending: null,
+          }),
+          () => [{ kind: "payment_failed", key: `payment_failed:sub_${id}:${periodEnd}`, facts: { plan: "team" } }],
+        );
+      }
+
+      // Mark both payment_failed mails as sent (so they become historical sent reminders)
+      const due = await store.listPlanMailsDue();
+      expect(due).toHaveLength(2);
+      for (const row of due) {
+        const claim = await store.claimPlanMail(row.orgId, row.id);
+        expect(claim).not.toBeNull();
+        await store.markPlanMailSent(row.orgId, row.id, claim!.token);
+      }
+      // Close closedOrg
+      await store.closeOrg(closedOrg.id, "sub-closed", closedOrg.slug);
+
+      // 1. Ordinary tenant reads/writes remain 100% isolated
+      await pg.exec("BEGIN");
+      await pg.query("SELECT set_config('app.org_id', $1, true)", [activeOrg.id]);
+      const tenantOwn = await pg.query<{ org_id: string }>("SELECT org_id FROM plan_mail");
+      expect(tenantOwn.rows.map((r) => r.org_id)).toEqual([activeOrg.id]);
+      const crossUpdate = await pg.query("UPDATE plan_mail SET taken_at = now() WHERE org_id = $1 RETURNING id", [closedOrg.id]);
+      expect(crossUpdate.rows).toHaveLength(0);
+      await pg.exec("COMMIT");
+
+      // 2. With only app.plan_mail enabled, papa_app CANNOT read sent mail history or organisations
+      await pg.exec("BEGIN");
+      await pg.exec("SELECT set_config('app.plan_mail', 'on', true)");
+      const planMailHistory = await pg.query("SELECT id FROM plan_mail");
+      expect(planMailHistory.rows).toHaveLength(0);
+      const planMailOrgs = await pg.query("SELECT id FROM organisations");
+      expect(planMailOrgs.rows).toHaveLength(0);
+      await pg.exec("COMMIT");
+
+      // 3. Under app.billing_gate_summary = '1', ONLY active open workspace history is visible; closed workspace is excluded
+      await pg.exec("BEGIN");
+      await pg.exec("SELECT set_config('app.billing_gate_summary', '1', true)");
+      const summaryMail = await pg.query<{ org_id: string }>("SELECT org_id FROM plan_mail");
+      expect(summaryMail.rows.map((r) => r.org_id)).toEqual([activeOrg.id]);
+      const summaryOrgs = await pg.query<{ id: string }>("SELECT id FROM organisations");
+      expect(summaryOrgs.rows.map((r) => r.id)).toEqual([activeOrg.id]);
+      await pg.exec("COMMIT");
+
+      // 4. Summary transaction summarizes active open workspace accurately while excluding closed workspace
+      const summary = await store.getPlanMailGateSummary(new Date(Date.now() + 2 * DAY_MS));
+      expect(summary.planMailPending).toBe(false);
+      expect(summary.nextMailDueAt).not.toBeNull();
+    });
+  });
 });
 
 describe("final distributed-systems edge cases (Checker 4 P1 + 4 P2)", () => {
