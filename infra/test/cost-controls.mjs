@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 function loadTemplate(stackName) {
@@ -56,4 +60,43 @@ test("PapaDevStack disables all 7 aligned schedules, omits WAF and alarms, and c
   const userPools = Object.values(Resources).filter((r) => r.Type === "AWS::Cognito::UserPool");
   assert.equal(userPools.length, 1);
   assert.equal(userPools[0].Properties.AdminCreateUserConfig?.AllowAdminCreateUserOnly, true);
+});
+
+test("enableOpenSearch=true synthesises SearchOutboxReconcileSchedule ENABLED on prod and DISABLED on dev", () => {
+  const infraDir = fileURLToPath(new URL("..", import.meta.url));
+  const outDir = mkdtempSync(join(tmpdir(), "papa-cdk-os-"));
+  try {
+    execFileSync(
+      "npx",
+      [
+        "cdk",
+        "synth",
+        "--quiet",
+        "--output",
+        outDir,
+        "--bundling-stacks",
+        "none",
+        "-c",
+        "enableOpenSearch=true",
+        "PapaDevStack",
+        "PapaProdStack",
+      ],
+      { cwd: infraDir, stdio: "pipe" },
+    );
+
+    for (const [stackName, expectedState] of [
+      ["PapaProdStack", "ENABLED"],
+      ["PapaDevStack", "DISABLED"],
+    ]) {
+      const { Resources } = JSON.parse(readFileSync(join(outDir, `${stackName}.template.json`), "utf8"));
+      const reconcileRules = Object.entries(Resources).filter(
+        ([id, r]) => r.Type === "AWS::Events::Rule" && id.startsWith("SearchOutboxReconcileSchedule"),
+      );
+      assert.equal(reconcileRules.length, 1, `${stackName}: expected SearchOutboxReconcileSchedule when enableOpenSearch=true`);
+      assert.equal(reconcileRules[0][1].Properties.State, expectedState, `${stackName}: unexpected SearchOutboxReconcileSchedule state`);
+      assert.equal(reconcileRules[0][1].Properties.ScheduleExpression, "cron(0 * * * ? *)");
+    }
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
+  }
 });

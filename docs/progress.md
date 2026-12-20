@@ -26,7 +26,7 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 
 | Work | On a11-dev | Still to prove or do |
 |---|---|---|
-| AWS cost-cut Phase 1 (PR #255) | In review, not live: gates dead `SearchOutboxReconcileSchedule` behind `enableOpenSearch`, aligns prod schedules on `cron(0 * * * ? *)` (`PlanCheck`), `cron(1 * * * ? *)` (`PlanMail`) and `cron(1 18 * * ? *)` (5 daily rules), disables dev background schedules/WAF/alarms and closes dev self-signup. | Merge, let `Deploy a11-dev` update `PapaDevStack`, run `npm run test:e2e:live`, then deploy `PapaProdStack` with owner approval and proceed to Phase 2 zero-wake `PlanCheck` gate. |
+| AWS cost-cut Phase 1 (PR #255) | In review, not live: gates dead `SearchOutboxReconcileSchedule` behind `enableOpenSearch`, aligns prod schedules on `cron(0 * * * ? *)` (`PlanCheck`), `cron(1 * * * ? *)` (`PlanMail`) and `cron(1 18 * * ? *)` (5 daily rules), disables dev background schedules/WAF/alarms and closes dev self-signup. | Merge, let `Deploy a11-dev` update `PapaDevStack`, run `npm run test:e2e:live` (and pre-release `PAPA_E2E_IMAGES=yes npm run test:e2e:live` before production), deploy `PapaProdStack` with owner approval, verify post-deploy production health/alarms, then proceed to Phase 2 zero-wake `PlanCheck` gate. |
 
 ## Next, in this order
 

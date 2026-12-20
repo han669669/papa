@@ -25,7 +25,11 @@ for (const stage of ["Dev", "Prod"]) {
     assert.equal(scheduled.Environment.Variables.STRIPE_WEBHOOK_SECRET_NAME, undefined);
   });
 
-  test(`${stage} stale disputes reach the existing hourly plan alarm and SNS topic`, () => {
+  test(
+    stage === "Prod"
+      ? "Prod stale disputes reach the existing hourly plan alarm and SNS topic"
+      : "Dev records the stale dispute metric filter and omits plan alarms",
+    () => {
     const template = new URL(`../cdk.out/Papa${stage}Stack.template.json`, import.meta.url);
     const { Resources } = JSON.parse(readFileSync(template, "utf8"));
     const resources = Object.values(Resources);
