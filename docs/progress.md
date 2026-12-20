@@ -12,7 +12,7 @@ Last update: 20-12-2026. Read `AGENTS.md` first. Any agent can take open work. F
 
 ## The road to production, and after
 
-**Today (17-12-2026).** Production runs `a3e90da` on `PapaProdStack`, `app.heypapa.pro`, `heypapa.pro` and `auth.heypapa.pro`. The release includes the agent handover (PR #246), the Path A `/sign-in` gateway and Papa.-branded Cognito Managed Login (PR #247), and the gateway layout changes (PR #248).
+**Today (20-12-2026).** Production runs `a3e90da` on `PapaProdStack`, `app.heypapa.pro`, `heypapa.pro` and `auth.heypapa.pro`. The release includes the agent handover (PR #246), the Path A `/sign-in` gateway and Papa.-branded Cognito Managed Login (PR #247), and the gateway layout changes (PR #248).
 
 Public sign-up and paid plans opened on 14-12-2026 (PR #221, `708b5f9`). `PAID_PLANS_OPEN` and `signUpOpen` are true. Pricing sends Solo, Team and Agency users to `/sign-in?mode=signup`. Agency Scale links to `/contact`. The marketing site, workspace app, short MCP connector and custom Cognito sign-in use Papa.'s domain. Production has Cognito WAF, a seven-day media lifecycle and Aurora search at no extra cost. The production MCP check returned `workspace_ping` with `ok: true`.
 

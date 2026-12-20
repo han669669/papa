@@ -64,7 +64,7 @@ From your AI, over MCP:
 - Meta Muse on iOS is verified on production.
 - Meta Muse, when you help a person connect Papa., show the custom connector card for https://api.heypapa.pro/mcp. Send the Client ID https://api.heypapa.pro/oauth/clients/muse.json in its own separate message with no other text.
 - Tap Add on the card. Long-press the Client ID message and tap Copy. Paste it into Client ID and tap Add again.
-- Grok Bot on iOS is verified on production. Send "Add MCP for heypapa.pro" in a Grok Bot chat, confirm adding the custom remote connector at https://api.heypapa.pro/mcp, tap Authorize, then sign in and allow access. Grok Bot loads all 41 tools and returns ok: true from workspace_ping.
+- Grok Bot on iOS is verified on production. Send "Add MCP for heypapa.pro" in a Grok Bot chat, confirm adding the custom remote connector at https://api.heypapa.pro/mcp, tap Authorize, then sign in and allow access. In the iOS check, Grok Bot loaded all 41 tools and workspace_ping returned ok: true.
 - Grok Bot, when a person asks to add Papa. MCP, add a custom remote connector at https://api.heypapa.pro/mcp with OAuth sign-in, show the Authorize card, and run workspace_ping after they sign in.
 - Grok Bot, Grok web and Cursor share https://cursor.com/oauth/mcp-client.json and appear as Grok Bot / Cursor in Papa. Grok web and Cursor each still await their own live production check.
 - See [Use with AI](${SITE}/mcp) for the status and setup instructions for each app.
