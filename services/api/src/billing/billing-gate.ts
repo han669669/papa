@@ -45,11 +45,11 @@ export interface BillingGate {
   readPlanState(): Promise<PlanCheckGateState | null>;
   /** Optional extended read distinguishing SSM errors (ok: false) from ParameterNotFound (ok: true, state: null). */
   readPlanStateStatus?(): Promise<{ ok: true; state: PlanCheckGateState | null } | { ok: false }>;
-  writePlanState(state: PlanCheckGateState): Promise<void>;
+  writePlanState(state: PlanCheckGateState, opts?: { throwOnError?: boolean }): Promise<void>;
   readMailState(): Promise<PlanMailGateState | null>;
-  writeMailState(state: PlanMailGateState): Promise<void>;
-  markPlanDirty(): Promise<void>;
-  markMailDirty(): Promise<void>;
+  writeMailState(state: PlanMailGateState, opts?: { throwOnError?: boolean }): Promise<void>;
+  markPlanDirty(opts?: { throwOnError?: boolean }): Promise<void>;
+  markMailDirty(opts?: { throwOnError?: boolean }): Promise<void>;
 }
 
 function parseObject(raw: string | undefined | null): Record<string, unknown> | null {
@@ -203,6 +203,8 @@ export function createSsmBillingGate(options: {
   client?: SsmBillingGateClient;
   dirtyTimeoutMs?: number;
   sleep?: (ms: number) => Promise<void>;
+  /** Durable fallback invoked when all 3 dirty-write attempts fail (e.g. async Lambda self-invoke). */
+  onDirtyExhausted?: (opts: { plan: boolean; mail: boolean }) => Promise<void>;
 }): BillingGate {
   const ssm = options.client ?? (new SSMClient({ region: options.region }) as unknown as SsmBillingGateClient);
   const prefix = options.prefix.replace(/\/+$/, "");
@@ -243,14 +245,20 @@ export function createSsmBillingGate(options: {
     }
   };
 
-  const bumpDirtyVersion = async (parameterName: string, label: string): Promise<void> => {
+  const bumpDirtyVersion = async (
+    parameterName: string,
+    label: "plan" | "mail",
+    opts?: { throwOnError?: boolean },
+  ): Promise<void> => {
     const deadline = Date.now() + dirtyTimeoutMs;
-    let lastError = "unknown";
+    let lastErrorName = "unknown";
+    let lastThrown: unknown = new Error("billing_gate_mark_dirty_timeout");
     let attempts = 0;
     for (let attempt = 0; attempt < DIRTY_MAX_ATTEMPTS; attempt++) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
-        lastError = "TimeoutError";
+        lastErrorName = "TimeoutError";
+        lastThrown = new Error("billing_gate_mark_dirty_timeout");
         break;
       }
       attempts += 1;
@@ -266,19 +274,33 @@ export function createSsmBillingGate(options: {
         );
         return;
       } catch (error) {
-        lastError = error instanceof Error ? error.name : "unknown";
+        lastThrown = error;
+        lastErrorName = error instanceof Error ? error.name : "unknown";
         const backoff = DIRTY_RETRY_BACKOFF_MS[attempt] ?? 350;
-        if (attempt + 1 < DIRTY_MAX_ATTEMPTS && RETRYABLE_SSM_ERRORS.has(lastError) && deadline - Date.now() > backoff) {
+        if (attempt + 1 < DIRTY_MAX_ATTEMPTS && RETRYABLE_SSM_ERRORS.has(lastErrorName) && deadline - Date.now() > backoff) {
           await sleep(backoff);
           continue;
         }
         break;
       }
     }
-    console.error(JSON.stringify({ event: "billing_gate_mark_dirty_failed", label, attempts, error: lastError }));
+    console.error(JSON.stringify({ event: "billing_gate_mark_dirty_failed", label, attempts, error: lastErrorName }));
+    if (opts?.throwOnError) {
+      throw lastThrown instanceof Error ? lastThrown : new Error(`billing_gate_mark_dirty_failed:${label}`);
+    }
+    if (options.onDirtyExhausted) {
+      await options.onDirtyExhausted({ plan: label === "plan", mail: label === "mail" }).catch((err: unknown) => {
+        console.error(JSON.stringify({ event: "billing_gate_dirty_fallback_failed", label, error: err instanceof Error ? err.name : "unknown" }));
+      });
+    }
   };
 
-  const writeState = async (parameterName: string, label: string, state: unknown): Promise<void> => {
+  const writeState = async (
+    parameterName: string,
+    label: string,
+    state: unknown,
+    opts?: { throwOnError?: boolean },
+  ): Promise<void> => {
     try {
       await ssm.send(
         new PutParameterCommand({
@@ -290,6 +312,7 @@ export function createSsmBillingGate(options: {
       );
     } catch (error) {
       console.error(`billing_gate_write_failed ${label} ${error instanceof Error ? error.name : "unknown"}`);
+      if (opts?.throwOnError) throw error;
     }
   };
 
@@ -301,13 +324,13 @@ export function createSsmBillingGate(options: {
       return res.ok ? res.state : null;
     },
     readPlanStateStatus: () => readStateStatus(planStateParam, parsePlanCheckGateState),
-    writePlanState: (state) => writeState(planStateParam, "plan_state", state),
+    writePlanState: (state, opts) => writeState(planStateParam, "plan_state", state, opts),
     readMailState: async () => {
       const res = await readStateStatus(mailStateParam, parsePlanMailGateState);
       return res.ok ? res.state : null;
     },
-    writeMailState: (state) => writeState(mailStateParam, "mail_state", state),
-    markPlanDirty: () => bumpDirtyVersion(planDirtyParam, "plan"),
-    markMailDirty: () => bumpDirtyVersion(mailDirtyParam, "mail"),
+    writeMailState: (state, opts) => writeState(mailStateParam, "mail_state", state, opts),
+    markPlanDirty: (opts) => bumpDirtyVersion(planDirtyParam, "plan", opts),
+    markMailDirty: (opts) => bumpDirtyVersion(mailDirtyParam, "mail", opts),
   };
 }

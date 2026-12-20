@@ -286,7 +286,7 @@ export interface PlanMail {
 }
 
 /** Sends it. It resolves to false when the mail was not handed to the mail service. */
-export type PlanMailer = (mail: PlanMail) => Promise<boolean>;
+export type PlanMailer = (mail: PlanMail, options?: { timeoutMs?: number }) => Promise<boolean>;
 
 const PLAN_NAME = { solo: "Solo", team: "Team", agency: "Agency" } as const;
 const PLAN_USD = { solo: 49, team: 129, agency: 299 } as const;
@@ -372,7 +372,7 @@ export function renderPlanMail(mail: PlanMail): { subject: string; text: string;
 
 export function createSesPlanMailer(options: { region: string; fromAddress: string; configurationSet: string }): PlanMailer {
   const send = createSesSender(options);
-  return async (mail) => send(mail.to, renderPlanMail(mail), "plan_mail_failed");
+  return async (mail, sendOptions) => send(mail.to, renderPlanMail(mail), "plan_mail_failed", sendOptions?.timeoutMs);
 }
 
 export function createSesMfaMailer(options: { region: string; fromAddress: string; configurationSet: string }): MfaMailer {
@@ -419,7 +419,9 @@ function createSesSender(options: { region: string; fromAddress: string; configu
     to: string,
     { subject, text, html, replyTo }: { subject: string; text: string; html?: string; replyTo?: string },
     faultName?: string,
+    timeoutMs?: number,
   ) => {
+    const boundedTimeout = Math.max(500, Math.min(8000, timeoutMs ?? 8000));
     try {
       await client.send(
         new SendEmailCommand({
@@ -437,7 +439,7 @@ function createSesSender(options: { region: string; fromAddress: string; configu
             },
           },
         }),
-        { abortSignal: AbortSignal.timeout(8000) },
+        { abortSignal: AbortSignal.timeout(boundedTimeout) },
       );
       return true;
     } catch (err) {

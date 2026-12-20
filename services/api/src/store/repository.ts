@@ -1536,6 +1536,7 @@ export interface PapaStore {
    * again: Stripe never changes it.
    */
   listPlansToCheck(checkedBefore: Date, writtenBefore: Date, limit: number): Promise<Array<{ orgId: string; subscriptionId: string }>>;
+  listKnownSubscriptionIds(subscriptionIds: string[]): Promise<Set<string>>;
   /** Keeps now as the last moment the plan was compared with Stripe. */
   markPlanChecked(orgId: string): Promise<void>;
   /** Zero-PII aggregate summary used to refresh the SSM billing gate after a sweep. */
@@ -3743,6 +3744,18 @@ export class MemoryPapaStore implements PapaStore {
       .sort((a, b) => (this.planChecked.get(a.orgId) ?? 0) - (this.planChecked.get(b.orgId) ?? 0))
       .slice(0, limit)
       .map((b) => ({ orgId: b.orgId, subscriptionId: b.stripeSubscriptionId }));
+  }
+
+  async listKnownSubscriptionIds(subscriptionIds: string[]): Promise<Set<string>> {
+    if (subscriptionIds.length === 0) return new Set();
+    const wanted = new Set(subscriptionIds);
+    const known = new Set<string>();
+    for (const b of this.billing.values()) {
+      if (wanted.has(b.stripeSubscriptionId) && b.status !== "canceled" && b.status !== "incomplete_expired") {
+        known.add(b.stripeSubscriptionId);
+      }
+    }
+    return known;
   }
 
   async markPlanChecked(orgId: string): Promise<void> {
@@ -7364,6 +7377,23 @@ export class PgPapaStore implements PapaStore {
         )
         .orderBy(sql`${checked} ASC NULLS FIRST`, asc(orgBilling.orgId))
         .limit(limit);
+    });
+  }
+
+  async listKnownSubscriptionIds(subscriptionIds: string[]): Promise<Set<string>> {
+    if (subscriptionIds.length === 0) return new Set();
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT set_config('app.plan_check', 'on', true)`);
+      const rows = await tx
+        .select({ subscriptionId: orgBilling.stripeSubscriptionId })
+        .from(orgBilling)
+        .where(
+          and(
+            inArray(orgBilling.stripeSubscriptionId, subscriptionIds),
+            sql`${orgBilling.status} NOT IN ('canceled', 'incomplete_expired')`,
+          ),
+        );
+      return new Set(rows.map((r) => r.subscriptionId));
     });
   }
 

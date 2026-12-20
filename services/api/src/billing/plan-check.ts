@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { OrgBillingInput, OrgBillingRecord, PapaStore } from "../store/repository.js";
-import { isPlanCheckGateOpen, markBillingGateDirty, type BillingDirtyVersion, type BillingGate, type PlanCheckGateState, type RetryDisputeWindow } from "./billing-gate.js";
+import { isPlanCheckGateOpen, type BillingDirtyVersion, type BillingGate, type PlanCheckGateState, type RetryDisputeWindow } from "./billing-gate.js";
 import { planMailsFor } from "./plan-mail.js";
 import { billingFromSubscription, disputeIsOpen, disputeOf, planNext, planReader, type createStripeDisputeLister, type StripeSubscription, type StripeWebhookConfig } from "./stripe.js";
 
@@ -11,6 +11,8 @@ export const PLAN_CHECK_EVERY_MS = DAY_MS;
 export const PLAN_CHECK_REST_MS = 3_600_000;
 /** Subscriptions that started at Stripe in this time are looked at, for a workspace whose first message never came. */
 export const PLAN_CHECK_NEW_MS = 2 * DAY_MS;
+/** Default preflight/gated subscription lookback includes a 2h safety margin so transient retries never lose a 48h boundary item. */
+export const PLAN_CHECK_PREFLIGHT_NEW_MS = PLAN_CHECK_NEW_MS + 2 * 3_600_000;
 /** Allow a Stripe preflight, 25s Aurora cold resume, plus reconciliation. The scheduled Lambda has a 90s timeout. */
 export const PLAN_CHECK_BUDGET_MS = 70_000;
 /** Maximum workspaces across the due and recently created subscription passes together. */
@@ -23,7 +25,7 @@ const DISPUTE_CLOSED = new Set(["won", "lost", "prevented", "warning_closed"]);
 const DISPUTE_STALE_MS = 3 * DAY_MS;
 
 export interface PlanCheckDeps {
-  store: Pick<PapaStore, "listPlansToCheck" | "markPlanChecked" | "updateOrgBilling" | "getOrgBilling" | "claimTrialCard" | "listOpenDisputes" | "setOrgDispute">;
+  store: Pick<PapaStore, "listPlansToCheck" | "markPlanChecked" | "updateOrgBilling" | "getOrgBilling" | "claimTrialCard" | "listOpenDisputes" | "setOrgDispute"> & Partial<Pick<PapaStore, "listKnownSubscriptionIds">>;
   stripe: Pick<StripeWebhookConfig, "fetchSubscription" | "endTrial" | "fetchDispute"> & {
     listDisputesSince: ReturnType<typeof createStripeDisputeLister>;
     /** The subscriptions that started at Stripe since a moment, of every state. It stops at `untilMs`; `cut` says it stopped before the end. */
@@ -241,6 +243,7 @@ async function checkDisputes(
     } catch {
       // Do not release the last hold when an apparent new dispute could not be checked.
       if (!recorded) uncertain.add(orgId);
+      if (progress && !progress.failedDisputeWindow) progress.failedDisputeWindow = retryDisputeWindow ?? sliceWindow;
       result.failed++;
       note(held ? `plan_check_stale_dispute ${orgId} unverified` : `plan_check_dispute_failed ${orgId}`);
     }
@@ -369,19 +372,28 @@ export async function checkPlans(
       }
       if (parsed.ours !== null) eligibleSubs.push({ subscription, ours: parsed.ours });
     }
-    // Prioritize unseen subscriptions not already in `due`, and do not let already-known active
-    // subscriptions consume the 200-plan reconciliation cap so subscription #201 is never starved.
+    // Deduplicate ONLY by subscription.id (never orgId, so a due cancelled sub never hides its replacement).
+    // Batch-lookup known active subscription IDs in ONE SQL query so unseen subscriptions run FIRST
+    // and 200 known active subscriptions can never starve subscription #201 on time or count.
     const dueSubIds = new Set(due.map((row) => row.subscriptionId));
-    const dueOrgIds = new Set(due.map((row) => row.orgId));
-    const unseenSubs = eligibleSubs.filter(({ subscription, ours }) => !dueSubIds.has(subscription.id) && !dueOrgIds.has(ours.orgId));
+    const candidateSubs = eligibleSubs.filter(({ subscription }) => !dueSubIds.has(subscription.id));
+    const knownSubIds =
+      deps.store.listKnownSubscriptionIds && candidateSubs.length > 0
+        ? await deps.store.listKnownSubscriptionIds(candidateSubs.map(({ subscription }) => subscription.id))
+        : null;
+    const unseenSubs = knownSubIds
+      ? candidateSubs.filter(({ subscription }) => !knownSubIds.has(subscription.id))
+      : candidateSubs;
     let subsVisited = 0;
     let subsReconciled = 0;
     for (const { subscription, ours } of unseenSubs) {
       if (now() >= until || subsReconciled >= PLAN_CHECK_PAGE) break;
       subsVisited += 1;
       try {
-        const kept = await deps.store.getOrgBilling(ours.orgId);
-        if (kept && !ENDED.has(kept.status)) continue;
+        if (!knownSubIds) {
+          const kept = await deps.store.getOrgBilling(ours.orgId);
+          if (kept && kept.stripeSubscriptionId === subscription.id && !ENDED.has(kept.status)) continue;
+        }
         subsReconciled += 1;
         await checkOne(ours.orgId, subscription.id, false);
       } catch (error) {
@@ -449,7 +461,7 @@ export async function runGatedPlanCheck(deps: GatedPlanCheckDeps): Promise<Gated
     if (!mustRun && !stateReadFailed && !isPlanCheckGateOpen(existingState, seenDirty, start)) {
       const budget = deps.budgetMs ?? PLAN_CHECK_BUDGET_MS;
       const listDeadline = start + Math.floor(budget / 2);
-      const subSinceMs = start - PLAN_CHECK_NEW_MS;
+      const subSinceMs = start - PLAN_CHECK_PREFLIGHT_NEW_MS;
       const [recentDisputes, sliceDisputes, recentSubs] = await Promise.allSettled([
         deps.stripe.listDisputesSince(start - DISPUTE_STALE_MS, listDeadline),
         deps.stripe.listDisputesSince(currentSliceWindow.since, listDeadline, currentSliceWindow.before),
@@ -481,12 +493,13 @@ export async function runGatedPlanCheck(deps: GatedPlanCheckDeps): Promise<Gated
   }
 
   const subSinceMs = Math.min(
-    existingState?.retrySince ?? (start - PLAN_CHECK_NEW_MS),
-    start - PLAN_CHECK_NEW_MS,
+    existingState?.retrySince ?? (start - PLAN_CHECK_PREFLIGHT_NEW_MS),
+    start - PLAN_CHECK_PREFLIGHT_NEW_MS,
   );
   const progress: PlanCheckProgress = { committed: false, failedDisputeWindow: null };
   let count: GatedPlanCheckResult | undefined;
   let threw = false;
+  let postRunError: unknown = null;
   try {
     count = await checkPlans(deps, preflight, subSinceMs, existingState?.retryDisputeWindow ?? null, progress);
   } catch (error) {
@@ -494,13 +507,24 @@ export async function runGatedPlanCheck(deps: GatedPlanCheckDeps): Promise<Gated
     throw error;
   } finally {
     // Signal mail-dirty whenever ANY dispute or plan write committed, even if a parallel DB query threw.
+    // Rethrow if mail-dirty fails after retries so Lambda async retry re-signals it.
     if (deps.gate && (progress.committed || (count !== undefined && count.corrected > 0))) {
-      await markBillingGateDirty(deps.gate, { plan: false, mail: true });
-    }
-    // Never overwrite/clear an existing retry cursor when plan-state could not be read from SSM.
-    if (deps.gate && !deps.only && !stateReadFailed) {
       try {
-        if (!threw && count && count.failed === 0 && count.left === 0 && seenDirty !== null) {
+        await deps.gate.markMailDirty({ throwOnError: true });
+      } catch (error) {
+        if (!threw) postRunError = error;
+      }
+    }
+    const hadIncomplete = threw || (count !== undefined && (count.failed > 0 || count.left > 0));
+    if (deps.gate && !deps.only) {
+      if (stateReadFailed) {
+        // Never overwrite/clear an existing retry cursor when plan-state could not be read from SSM;
+        // if work was incomplete, rethrow so Lambda async retry runs again and PlanCheckErrorAlarm fires.
+        if (hadIncomplete && !threw && !postRunError) {
+          postRunError = new Error("billing_gate_plan_state_unreadable_after_incomplete");
+        }
+      } else if (!threw && count && count.failed === 0 && count.left === 0 && seenDirty !== null) {
+        try {
           const sweepNow = now();
           const summary = await deps.store.getPlanCheckGateSummary(new Date(sweepNow));
           await deps.gate.writePlanState({
@@ -513,27 +537,36 @@ export async function runGatedPlanCheck(deps: GatedPlanCheckDeps): Promise<Gated
             retryDisputeWindow: null,
             hasIncomplete: false,
           });
-        } else if (threw || (count && (count.failed > 0 || count.left > 0))) {
-          // Persist retrySince and retryDisputeWindow even if DB reconciliation threw mid-run.
-          const retryDisputeWindow =
-            progress.failedDisputeWindow ??
-            existingState?.retryDisputeWindow ??
-            (threw ? currentSliceWindow : null);
-          await deps.gate.writePlanState({
-            v: 1,
-            ackVersion: existingState?.ackVersion ?? 0,
-            hasOpenDisputes: existingState?.hasOpenDisputes ?? false,
-            nextPlanDueAt: existingState?.nextPlanDueAt ?? null,
-            lastSweepAt: existingState?.lastSweepAt ?? 0,
-            retrySince: subSinceMs,
-            retryDisputeWindow,
-            hasIncomplete: true,
-          });
+        } catch (error) {
+          console.error(`billing_gate_refresh_failed plan ${error instanceof Error ? error.name : "unknown"}`);
         }
-      } catch (error) {
-        console.error(`billing_gate_refresh_failed plan ${error instanceof Error ? error.name : "unknown"}`);
+      } else if (hadIncomplete) {
+        // Persist retrySince and retryDisputeWindow; rethrow if SSM write fails so Lambda async retry + alarm fire.
+        const retryDisputeWindow =
+          progress.failedDisputeWindow ??
+          existingState?.retryDisputeWindow ??
+          (threw ? currentSliceWindow : null);
+        try {
+          await deps.gate.writePlanState(
+            {
+              v: 1,
+              ackVersion: existingState?.ackVersion ?? 0,
+              hasOpenDisputes: existingState?.hasOpenDisputes ?? false,
+              nextPlanDueAt: existingState?.nextPlanDueAt ?? null,
+              lastSweepAt: existingState?.lastSweepAt ?? 0,
+              retrySince: subSinceMs,
+              retryDisputeWindow,
+              hasIncomplete: true,
+            },
+            { throwOnError: true },
+          );
+        } catch (error) {
+          console.error(`billing_gate_refresh_failed plan ${error instanceof Error ? error.name : "unknown"}`);
+          if (!threw && !postRunError) postRunError = error;
+        }
       }
     }
   }
+  if (postRunError) throw postRunError;
   return count!;
 }

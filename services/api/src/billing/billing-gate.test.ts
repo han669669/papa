@@ -16,8 +16,8 @@ import {
   type PlanMailGateState,
   type SsmBillingGateClient,
 } from "./billing-gate.js";
-import { PLAN_CHECK_NEW_MS, runGatedPlanCheck, type GatedPlanCheckDeps } from "./plan-check.js";
-import { runGatedPlanMail, type GatedPlanMailDeps } from "./plan-mail.js";
+import { PLAN_CHECK_PREFLIGHT_NEW_MS, runGatedPlanCheck, type GatedPlanCheckDeps } from "./plan-check.js";
+import { runGatedPlanMail, sendPlanMails, type GatedPlanMailDeps } from "./plan-mail.js";
 import { LOOKUP_KEY as PLAN_LOOKUP_KEY } from "./checkout.js";
 import type { StripeSubscription } from "./stripe.js";
 
@@ -305,7 +305,7 @@ describe("runGatedPlanCheck", () => {
     const r1 = await runGatedPlanCheck(deps1);
     expect(r1.failed).toBeGreaterThan(0);
     expect(getPlanState()?.hasIncomplete).toBe(true);
-    expect(getPlanState()?.retrySince).toBe(BASE_NOW - PLAN_CHECK_NEW_MS);
+    expect(getPlanState()?.retrySince).toBe(BASE_NOW - PLAN_CHECK_PREFLIGHT_NEW_MS);
     expect(getPlanState()?.ackVersion).toBe(4); // NOT advanced!
 
     // Next hour: gate stays open via retrySince/hasIncomplete and scans from the earlier retrySince timestamp!
@@ -313,7 +313,7 @@ describe("runGatedPlanCheck", () => {
     const deps2 = makePlanCheckDeps({ gate, now: () => nextHour });
     const r2 = await runGatedPlanCheck(deps2);
     expect(r2.failed).toBe(0);
-    expect(deps2.stripe.listSubscriptionsSince).toHaveBeenCalledWith(BASE_NOW - PLAN_CHECK_NEW_MS, expect.any(Number));
+    expect(deps2.stripe.listSubscriptionsSince).toHaveBeenCalledWith(BASE_NOW - PLAN_CHECK_PREFLIGHT_NEW_MS, expect.any(Number));
     expect(getPlanState()?.hasIncomplete).toBe(false);
     expect(getPlanState()?.retrySince).toBeNull();
     expect(getPlanState()?.ackVersion).toBe(5);
@@ -593,7 +593,7 @@ describe("final distributed-systems edge cases (Checker 4 P1 + 4 P2)", () => {
     });
     await expect(runGatedPlanCheck(deps)).rejects.toThrow("aurora_connection_lost");
     expect(mem.getPlanState()?.hasIncomplete).toBe(true);
-    expect(mem.getPlanState()?.retrySince).toBe(BASE_NOW - PLAN_CHECK_NEW_MS);
+    expect(mem.getPlanState()?.retrySince).toBe(BASE_NOW - PLAN_CHECK_PREFLIGHT_NEW_MS);
     expect(mem.getPlanState()?.retryDisputeWindow).not.toBeNull();
     expect(mem.gate.markMailDirty).toHaveBeenCalledTimes(1);
 
@@ -636,7 +636,7 @@ describe("final distributed-systems edge cases (Checker 4 P1 + 4 P2)", () => {
       gate: mem.gate,
       store: {
         ...makePlanCheckDeps().store,
-        getOrgBilling: vi.fn(async (orgId) => (orgId === missingOrgId ? null : ({ status: "active" } as never))),
+        getOrgBilling: vi.fn(async (orgId) => (orgId === missingOrgId ? null : ({ status: "active", stripeSubscriptionId: `sub_known_${orgId.slice(-4)}` } as never))),
         updateOrgBilling,
       },
       stripe: {
@@ -682,18 +682,227 @@ describe("final distributed-systems edge cases (Checker 4 P1 + 4 P2)", () => {
     expect(res.failed).toBeGreaterThanOrEqual(2);
   });
 
-  it("P2 #6: PlanMail skips sending cleanly when Lambda remaining time is inside the 4s safety reserve", async () => {
+  it("P2 #6: PlanMail skips sending cleanly when Lambda remaining time is below 5s reserve", async () => {
     const mem = makeInMemoryGate({ mailDirty: { version: 6 }, mailState: cleanMailState({ ackVersion: 5 }) });
     const send = vi.fn(async () => true);
     const deps = makePlanMailDeps({
       gate: mem.gate,
       send,
-      getRemainingTimeInMillis: () => 3_500,
+      getRemainingTimeInMillis: () => 4_500,
     });
     const res = await runGatedPlanMail(deps);
     expect(send).not.toHaveBeenCalled();
     expect(res.sent).toBe(0);
     expect(mem.getMailState()?.planMailPending).toBe(true);
     expect(mem.getMailState()?.ackVersion).toBe(5);
+  });
+
+  it("P1 #1: due cancelled subscription does NOT exclude its newer active replacement subscription for the same org", async () => {
+    const orgId = "55555555-5555-4555-8555-555555555555";
+    const replacementSub: StripeSubscription = {
+      id: "sub_replacement_active",
+      status: "active",
+      livemode: true,
+      cancel_at_period_end: false,
+      trial_end: null,
+      customer: "cus_rep",
+      metadata: { papa_org_id: orgId },
+      items: { data: [{ current_period_end: Math.floor((BASE_NOW + 30 * DAY_MS) / 1000), price: { lookup_key: PLAN_LOOKUP_KEY.solo } }] },
+    };
+    const mem = makeInMemoryGate({ planDirty: { version: 6 }, planState: cleanPlanState({ ackVersion: 5 }) });
+    const fetchedIds: string[] = [];
+    const deps = makePlanCheckDeps({
+      gate: mem.gate,
+      store: {
+        ...makePlanCheckDeps().store,
+        listPlansToCheck: vi.fn(async () => [{ orgId, subscriptionId: "sub_old_canceled" }]),
+        listKnownSubscriptionIds: vi.fn(async () => new Set<string>()),
+        updateOrgBilling: vi.fn(async () => "saved" as const),
+      },
+      stripe: {
+        ...makePlanCheckDeps().stripe,
+        listSubscriptionsSince: vi.fn(async () => ({ subscriptions: [replacementSub], cut: false })),
+        fetchSubscription: vi.fn(async (id) => {
+          fetchedIds.push(id);
+          return id === replacementSub.id ? replacementSub : null;
+        }),
+      },
+    });
+    await runGatedPlanCheck(deps);
+    expect(fetchedIds).toContain("sub_old_canceled");
+    expect(fetchedIds).toContain("sub_replacement_active");
+  });
+
+  it("P1 #2: direct dispute read failure persists retryDisputeWindow so the slice replays after midnight", async () => {
+    const mem = makeInMemoryGate({ planDirty: { version: 6 }, planState: cleanPlanState({ ackVersion: 5 }) });
+    const orgId = "66666666-6666-4666-8666-666666666666";
+    const deps = makePlanCheckDeps({
+      gate: mem.gate,
+      store: {
+        ...makePlanCheckDeps().store,
+        setOrgDispute: vi.fn(async (_o, _e, fn) => {
+          await fn({ stripeCustomerId: "cus_d", openDisputes: [] } as never);
+          return "kept_as_is" as const;
+        }),
+      },
+      stripe: {
+        ...makePlanCheckDeps().stripe,
+        listDisputesSince: vi.fn(async (_since, _until, before) => ({
+          disputes: before !== undefined ? [{ orgId, id: "dp_direct_fail", livemode: true }] : [],
+          cut: false,
+        })),
+        fetchDispute: vi.fn(async () => { throw new Error("stripe_timeout"); }),
+      },
+    });
+    const res = await runGatedPlanCheck(deps);
+    expect(res.failed).toBe(1);
+    expect(mem.getPlanState()?.retryDisputeWindow).not.toBeNull();
+  });
+
+  it("P1 #3: batch listKnownSubscriptionIds filters 205 known active subs in ONE query without per-sub getOrgBilling calls", async () => {
+    const missingOrgId = "77777777-7777-4777-8777-777777777777";
+    const makeSub = (id: string, orgId: string): StripeSubscription => ({
+      id,
+      status: "active",
+      livemode: true,
+      cancel_at_period_end: false,
+      trial_end: null,
+      customer: `cus_${id}`,
+      metadata: { papa_org_id: orgId },
+      items: { data: [{ current_period_end: Math.floor((BASE_NOW + 30 * DAY_MS) / 1000), price: { lookup_key: PLAN_LOOKUP_KEY.solo } }] },
+    });
+    const knownIds = new Set<string>();
+    const subs: StripeSubscription[] = [];
+    for (let i = 0; i < 205; i++) {
+      const id = `sub_batch_${i}`;
+      knownIds.add(id);
+      subs.push(makeSub(id, `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`));
+    }
+    const unseen = makeSub("sub_unseen_206", missingOrgId);
+    subs.push(unseen);
+
+    const getOrgBilling = vi.fn(async () => null);
+    const listKnownSubscriptionIds = vi.fn(async () => knownIds);
+    const mem = makeInMemoryGate({ planDirty: { version: 6 }, planState: cleanPlanState({ ackVersion: 5 }) });
+    const deps = makePlanCheckDeps({
+      gate: mem.gate,
+      store: {
+        ...makePlanCheckDeps().store,
+        getOrgBilling,
+        listKnownSubscriptionIds,
+        updateOrgBilling: vi.fn(async () => "saved" as const),
+      },
+      stripe: {
+        ...makePlanCheckDeps().stripe,
+        listSubscriptionsSince: vi.fn(async () => ({ subscriptions: subs, cut: false })),
+        fetchSubscription: vi.fn(async () => unseen),
+      },
+    });
+    const res = await runGatedPlanCheck(deps);
+    expect(listKnownSubscriptionIds).toHaveBeenCalledTimes(1);
+    expect(getOrgBilling).not.toHaveBeenCalled();
+    expect(res.corrected).toBe(1);
+    expect(res.left).toBe(0);
+  });
+
+  it("P1 #4 + #5: rethrows when retry-cursor write or PlanCheck mail-dirty fails, and invokes onDirtyExhausted in ApiFunction mode", async () => {
+    // (a) Failed retry-cursor write rethrows so Lambda async retry + alarm fire
+    const writeErrGate: GatedPlanCheckDeps["gate"] = {
+      readPlanDirty: vi.fn(async () => ({ version: 6 })),
+      readPlanState: vi.fn(async () => cleanPlanState({ ackVersion: 5 })),
+      writePlanState: vi.fn(async () => { throw new Error("ssm_down"); }),
+      markMailDirty: vi.fn(async () => {}),
+    };
+    const failingDeps = makePlanCheckDeps({
+      gate: writeErrGate,
+      stripe: {
+        ...makePlanCheckDeps().stripe,
+        listDisputesSince: vi.fn(async () => { throw new Error("stripe_err"); }),
+      },
+    });
+    await expect(runGatedPlanCheck(failingDeps)).rejects.toThrow("ssm_down");
+
+    // (b) Failed mail-dirty after PlanCheck correction rethrows
+    const mailErrGate: GatedPlanCheckDeps["gate"] = {
+      readPlanDirty: vi.fn(async () => ({ version: 6 })),
+      readPlanState: vi.fn(async () => cleanPlanState({ ackVersion: 5 })),
+      writePlanState: vi.fn(async () => {}),
+      markMailDirty: vi.fn(async () => { throw new Error("ssm_mail_dirty_throttled"); }),
+    };
+    const orgId = "88888888-8888-4888-8888-888888888888";
+    const sub: StripeSubscription = {
+      id: "sub_mail_dirty_rethrow",
+      status: "active",
+      livemode: true,
+      cancel_at_period_end: false,
+      trial_end: null,
+      customer: "cus_m",
+      metadata: { papa_org_id: orgId },
+      items: { data: [{ current_period_end: Math.floor((BASE_NOW + 30 * DAY_MS) / 1000), price: { lookup_key: PLAN_LOOKUP_KEY.solo } }] },
+    };
+    const correctedDeps = makePlanCheckDeps({
+      gate: mailErrGate,
+      store: { ...makePlanCheckDeps().store, updateOrgBilling: vi.fn(async () => "saved" as const) },
+      stripe: {
+        ...makePlanCheckDeps().stripe,
+        listSubscriptionsSince: vi.fn(async () => ({ subscriptions: [sub], cut: false })),
+        fetchSubscription: vi.fn(async () => sub),
+      },
+    });
+    await expect(runGatedPlanCheck(correctedDeps)).rejects.toThrow("ssm_mail_dirty_throttled");
+
+    // (c) createSsmBillingGate invokes onDirtyExhausted in best-effort mode and rethrows when throwOnError=true
+    const onDirtyExhausted = vi.fn(async () => {});
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failingClient: SsmBillingGateClient = {
+      send: vi.fn(async () => {
+        const err = new Error("throttled");
+        err.name = "ThrottlingException";
+        throw err;
+      }),
+    };
+    const ssmGate = createSsmBillingGate({
+      region: "ap-southeast-2",
+      prefix: "/papa/prod/billing-gate",
+      client: failingClient,
+      sleep: async () => {},
+      onDirtyExhausted,
+    });
+    await ssmGate.markPlanDirty();
+    expect(onDirtyExhausted).toHaveBeenCalledWith({ plan: true, mail: false });
+    await expect(ssmGate.markMailDirty({ throwOnError: true })).rejects.toThrow("throttled");
+    errSpy.mockRestore();
+  });
+
+  it("P2 #6 + cubic P1: sendPlanMails bounds per-send SES timeout to remainingMs - 4s and stops below 5s", async () => {
+    const remainingValues = [7_500, 7_500, 4_500];
+    let idx = 0;
+    const seenTimeouts: Array<number | undefined> = [];
+    const store = {
+      listPlanMailsDue: vi.fn(async () => [
+        { orgId: "org-1", id: "mail-1" },
+        { orgId: "org-2", id: "mail-2" },
+      ]),
+      claimPlanMail: vi.fn(async (_orgId: string, id: string): Promise<PlanMailClaim | null> => ({
+        token: `tok-${id}`,
+        to: "owner@example.com",
+        workspaceName: "Demo",
+        kind: "payment_failed",
+        facts: { plan: "solo" },
+      })),
+      releasePlanMail: vi.fn(async () => {}),
+      markPlanMailSent: vi.fn(async () => {}),
+    };
+    const res = await sendPlanMails({
+      store,
+      webAppUrl: "https://app.heypapa.pro",
+      getRemainingTimeInMillis: () => remainingValues[Math.min(idx++, remainingValues.length - 1)]!,
+      send: vi.fn(async (_mail, opts) => {
+        seenTimeouts.push(opts?.timeoutMs);
+        return true;
+      }),
+    });
+    expect(res).toEqual({ sent: 1, left: 1 });
+    expect(seenTimeouts).toEqual([3_500]);
   });
 });

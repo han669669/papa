@@ -56,7 +56,6 @@ function stripeSecret(secretName: string): SecretReader {
 }
 const stripeWebhookSecretName = process.env.STRIPE_WEBHOOK_SECRET_NAME;
 const billingGatePrefix = process.env.BILLING_GATE_PREFIX;
-const billingGate = billingGatePrefix ? createSsmBillingGate({ region, prefix: billingGatePrefix }) : undefined;
 
 const sfn = renderStateMachineArn ? new SFNClient({ region }) : undefined;
 const sqs = renderQueueUrl || searchIndexQueueUrl ? new SQSClient({ region }) : undefined;
@@ -85,6 +84,25 @@ const reviewMailer =
     ? createSesReviewMailer({ region, fromAddress: mailFromAddress, configurationSet: mailConfigurationSet })
     : undefined;
 const functionName = process.env.AWS_LAMBDA_FUNCTION_NAME;
+const billingGateFallbackClient = billingGatePrefix && functionName ? new LambdaClient({ region }) : undefined;
+const billingGate = billingGatePrefix
+  ? createSsmBillingGate({
+      region,
+      prefix: billingGatePrefix,
+      onDirtyExhausted:
+        billingGateFallbackClient && functionName
+          ? async (opts) => {
+              await billingGateFallbackClient.send(
+                new InvokeCommand({
+                  FunctionName: functionName,
+                  InvocationType: "Event",
+                  Payload: new TextEncoder().encode(JSON.stringify({ markBillingGateDirty: opts })),
+                }),
+              );
+            }
+          : undefined,
+    })
+  : undefined;
 
 const config: Parameters<typeof createApiApp>[0] = {
   enqueueReviewMail: reviewMailer && functionName ? createReviewQueue(region, functionName) : undefined,
@@ -275,6 +293,21 @@ export const handler: typeof http = async (event, context) => {
       await sendReviewMail(review, store, reviewMailer, webAppUrl, () => context?.getRemainingTimeInMillis() ?? 0);
     } else {
       reviewMailFailure("unconfigured");
+    }
+    return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
+  }
+  if (
+    event &&
+    typeof event === "object" &&
+    "markBillingGateDirty" in event &&
+    !("requestContext" in event) &&
+    (event as { markBillingGateDirty?: unknown }).markBillingGateDirty &&
+    typeof (event as { markBillingGateDirty?: unknown }).markBillingGateDirty === "object"
+  ) {
+    const flags = (event as { markBillingGateDirty: { plan?: boolean; mail?: boolean } }).markBillingGateDirty;
+    if (billingGate) {
+      if (flags.plan) await billingGate.markPlanDirty({ throwOnError: true });
+      if (flags.mail) await billingGate.markMailDirty({ throwOnError: true });
     }
     return { statusCode: 200, body: "" } as Awaited<ReturnType<typeof http>>;
   }

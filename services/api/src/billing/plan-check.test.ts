@@ -488,9 +488,10 @@ describe("the check of each plan against Stripe", () => {
   it("looks at 200 workspaces a run at most, of both parts together", async () => {
     const t = await setup();
     for (let i = 0; i < 205; i += 1) t.stripe.set(`sub_${i}`, subscription(`00000000-0000-4000-8000-${String(i).padStart(12, "0")}`, { id: `sub_${i}` }));
-    const seen = vi.spyOn(t.store, "getOrgBilling");
-    await t.check();
+    const seen = vi.spyOn(t.store, "updateOrgBilling");
+    const res = await t.check();
     expect(seen).toHaveBeenCalledTimes(200);
+    expect(res.left).toBe(5);
   });
 
   it("checks a cancelled plan once, and not again", async () => {

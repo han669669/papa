@@ -37,6 +37,8 @@ const DAY_MS = 86_400_000;
 export const PLAN_DATE_BUDGET_MS = 8_000;
 /** Safety reserve subtracted from Lambda remaining time so PlanMail never times out mid-send. */
 export const PLAN_MAIL_SAFETY_RESERVE_MS = 4_000;
+/** Stop starting new SES sends once remaining Lambda time drops below 5s so Postgres always has room to record delivery. */
+export const PLAN_MAIL_MIN_SEND_REMAINING_MS = 5_000;
 /** The email before the first charge goes out when the free trial has this long left, or less. */
 export const CHARGE_SOON_MS = 3 * DAY_MS;
 /** A plan with an open payment is on for 7 days. The email goes out from day 5: 2 days before read-only. */
@@ -118,6 +120,7 @@ export interface PlanMailDeps {
   /** The clock, for tests. */
   now?: () => number;
   budgetMs?: number;
+  getRemainingTimeInMillis?: () => number;
 }
 
 /** The hourly schedule sends this event to the API function. A web request cannot have this shape. */
@@ -142,12 +145,21 @@ export async function sendPlanMails(deps: PlanMailDeps): Promise<{ sent: number;
   let refused = 0;
   for (const [at, { orgId, id }] of due.entries()) {
     if (now() >= until) return { sent, left: refused + due.length - at };
+    if (deps.getRemainingTimeInMillis && deps.getRemainingTimeInMillis() < PLAN_MAIL_MIN_SEND_REMAINING_MS) {
+      return { sent, left: refused + due.length - at };
+    }
     const claim = await deps.store.claimPlanMail(orgId, id);
     if (!claim) continue;
     const { token, ...mail } = claim;
+    const sendTimeoutMs = deps.getRemainingTimeInMillis
+      ? Math.max(500, Math.min(8_000, deps.getRemainingTimeInMillis() - PLAN_MAIL_SAFETY_RESERVE_MS))
+      : undefined;
     let ok = false;
     try {
-      ok = await deps.send({ ...mail, link: deps.webAppUrl });
+      ok = await deps.send(
+        { ...mail, link: deps.webAppUrl },
+        sendTimeoutMs !== undefined ? { timeoutMs: sendTimeoutMs } : undefined,
+      );
     } finally {
       // Also when the send threw. One more try if the first could not write. If both fail, the hold ends by itself.
       if (!ok) await deps.store.releasePlanMail(orgId, id, token).catch(() => deps.store.releasePlanMail(orgId, id, token));
@@ -215,7 +227,7 @@ export async function runGatedPlanMail(deps: GatedPlanMailDeps): Promise<GatedPl
   let left = 0;
   let sendSkippedForReserve = 0;
   const remainingBeforeSend = deps.getRemainingTimeInMillis?.();
-  if (remainingBeforeSend !== undefined && remainingBeforeSend <= PLAN_MAIL_SAFETY_RESERVE_MS) {
+  if (remainingBeforeSend !== undefined && remainingBeforeSend < PLAN_MAIL_MIN_SEND_REMAINING_MS) {
     sendSkippedForReserve = 1;
   } else {
     const sendCap = remainingBeforeSend !== undefined
