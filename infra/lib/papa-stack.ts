@@ -1304,15 +1304,32 @@ function handler(event) {
     // topic for failed asynchronous invocations after Lambda has exhausted its retries.
     const alarmTopic = new sns.Topic(this, "AlarmTopic", { enforceSSL: true, masterKey: dataKey });
     // CloudWatch alarms and SNS email delivery both need KMS permissions to publish to an encrypted topic.
+    // Use ArnLike on the stack-prefixed topic/alarm names to scope each service without creating a
+    // DataKey <-> AlarmTopic circular dependency or replacing the live AlarmTopic resource.
     dataKey.addToResourcePolicy(
       new iam.PolicyStatement({
         actions: ["kms:Decrypt", "kms:GenerateDataKey*"],
-        principals: [
-          new iam.ServicePrincipal("cloudwatch.amazonaws.com"),
-          new iam.ServicePrincipal("sns.amazonaws.com"),
-        ],
+        principals: [new iam.ServicePrincipal("cloudwatch.amazonaws.com")],
         resources: ["*"],
-        conditions: { StringEquals: { "aws:SourceAccount": this.account } },
+        conditions: {
+          StringEquals: { "aws:SourceAccount": this.account },
+          ArnLike: {
+            "aws:SourceArn": `arn:${this.partition}:cloudwatch:${this.region}:${this.account}:alarm:${this.stackName}-*`,
+          },
+        },
+      }),
+    );
+    dataKey.addToResourcePolicy(
+      new iam.PolicyStatement({
+        actions: ["kms:Decrypt", "kms:GenerateDataKey*"],
+        principals: [new iam.ServicePrincipal("sns.amazonaws.com")],
+        resources: ["*"],
+        conditions: {
+          StringEquals: { "aws:SourceAccount": this.account },
+          ArnLike: {
+            "aws:SourceArn": `arn:${this.partition}:sns:${this.region}:${this.account}:${this.stackName}-AlarmTopic*`,
+          },
+        },
       }),
     );
     // DataKey also protects customer BYOK keys and media, so DLQ Lambdas may use it only via SNS for AlarmTopic.

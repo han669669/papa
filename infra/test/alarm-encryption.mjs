@@ -5,8 +5,10 @@ import { test } from "node:test";
 const asArray = (value) => (Array.isArray(value) ? value : value ? [value] : []);
 
 for (const stage of ["Dev", "Prod"]) {
-  test(`${stage} AlarmTopic uses DataKey KMS encryption with scoped CloudWatch and SNS key policy`, () => {
-    const template = new URL(`../cdk.out/Papa${stage}Stack.template.json`, import.meta.url);
+  const stackName = `Papa${stage}Stack`;
+
+  test(`${stage} AlarmTopic uses DataKey KMS encryption with split scoped CloudWatch and SNS key policies`, () => {
+    const template = new URL(`../cdk.out/${stackName}.template.json`, import.meta.url);
     const { Resources } = JSON.parse(readFileSync(template, "utf8"));
 
     const keyEntry = Object.entries(Resources).find(
@@ -50,25 +52,68 @@ for (const stage of ["Dev", "Prod"]) {
       `${stage}: AlarmTopic must allow CloudWatch publish scoped to topicId and SourceAccount`,
     );
 
-    // Confirm DataKey allows only CloudWatch and SNS as service principals for this account.
+    // Confirm DataKey has exactly two split service statements: cloudwatch.amazonaws.com and sns.amazonaws.com.
     const keyStatements = dataKey.Properties.KeyPolicy.Statement;
     const serviceStatements = keyStatements.filter((s) => s.Principal?.Service !== undefined);
-    assert.equal(serviceStatements.length, 1, `${stage}: expected exactly one DataKey service policy statement`);
-    const [serviceStatement] = serviceStatements;
-    assert.equal(serviceStatement.Effect, "Allow");
-    assert.deepEqual(asArray(serviceStatement.Principal.Service).sort(), [
-      "cloudwatch.amazonaws.com",
-      "sns.amazonaws.com",
-    ]);
-    assert.deepEqual(asArray(serviceStatement.Action).sort(), ["kms:Decrypt", "kms:GenerateDataKey*"]);
-    assert.deepEqual(serviceStatement.Condition, {
+    assert.equal(serviceStatements.length, 2, `${stage}: expected exactly two DataKey service policy statements`);
+
+    const cwStatement = serviceStatements.find(
+      (s) => asArray(s.Principal.Service).length === 1 && asArray(s.Principal.Service)[0] === "cloudwatch.amazonaws.com",
+    );
+    assert.ok(cwStatement, `${stage}: missing dedicated cloudwatch.amazonaws.com DataKey statement`);
+    assert.equal(cwStatement.Effect, "Allow");
+    assert.deepEqual(asArray(cwStatement.Action).sort(), ["kms:Decrypt", "kms:GenerateDataKey*"]);
+    assert.deepEqual(cwStatement.Condition, {
       StringEquals: { "aws:SourceAccount": { Ref: "AWS::AccountId" } },
+      ArnLike: {
+        "aws:SourceArn": {
+          "Fn::Join": [
+            "",
+            [
+              "arn:",
+              { Ref: "AWS::Partition" },
+              ":cloudwatch:ap-southeast-2:",
+              { Ref: "AWS::AccountId" },
+              `:alarm:${stackName}-*`,
+            ],
+          ],
+        },
+      },
     });
 
-    // Confirm every CloudWatch alarm routes its AlarmActions to AlarmTopic.
+    const snsStatement = serviceStatements.find(
+      (s) => asArray(s.Principal.Service).length === 1 && asArray(s.Principal.Service)[0] === "sns.amazonaws.com",
+    );
+    assert.ok(snsStatement, `${stage}: missing dedicated sns.amazonaws.com DataKey statement`);
+    assert.equal(snsStatement.Effect, "Allow");
+    assert.deepEqual(asArray(snsStatement.Action).sort(), ["kms:Decrypt", "kms:GenerateDataKey*"]);
+    assert.deepEqual(snsStatement.Condition, {
+      StringEquals: { "aws:SourceAccount": { Ref: "AWS::AccountId" } },
+      ArnLike: {
+        "aws:SourceArn": {
+          "Fn::Join": [
+            "",
+            [
+              "arn:",
+              { Ref: "AWS::Partition" },
+              ":sns:ap-southeast-2:",
+              { Ref: "AWS::AccountId" },
+              `:${stackName}-AlarmTopic*`,
+            ],
+          ],
+        },
+      },
+    });
+
+    // Confirm every CloudWatch alarm uses default stack-prefixed naming and routes AlarmActions to AlarmTopic.
     const alarms = Object.entries(Resources).filter(([, r]) => r.Type === "AWS::CloudWatch::Alarm");
     assert.ok(alarms.length > 0, `${stage}: expected CloudWatch alarms`);
     for (const [alarmId, alarm] of alarms) {
+      assert.equal(
+        alarm.Properties.AlarmName,
+        undefined,
+        `${stage}: alarm ${alarmId} has custom AlarmName that may not match ${stackName}-* SourceArn condition`,
+      );
       const actions = asArray(alarm.Properties.AlarmActions);
       assert.ok(
         actions.length > 0 && actions.every((action) => action?.Ref === topicId),
@@ -77,8 +122,8 @@ for (const stage of ["Dev", "Prod"]) {
     }
   });
 
-  test(`${stage} Lambdas with AlarmTopic as dead-letter topic have SNS-scoped KMS permissions on DataKey`, () => {
-    const template = new URL(`../cdk.out/Papa${stage}Stack.template.json`, import.meta.url);
+  test(`${stage} Lambdas with AlarmTopic as dead-letter topic have exact SNS and SNS-scoped KMS permissions`, () => {
+    const template = new URL(`../cdk.out/${stackName}.template.json`, import.meta.url);
     const { Resources } = JSON.parse(readFileSync(template, "utf8"));
 
     const [dataKeyId] = Object.entries(Resources).find(
@@ -107,24 +152,21 @@ for (const stage of ["Dev", "Prod"]) {
         .filter((r) => r.Type === "AWS::IAM::Policy" && r.Properties.Roles?.some((ref) => ref.Ref === roleId))
         .flatMap((r) => r.Properties.PolicyDocument.Statement);
 
-      const snsPublish = statements.find(
-        (s) =>
-          s.Effect === "Allow" &&
-          asArray(s.Action).includes("sns:Publish") &&
-          asArray(s.Resource).some((res) => res?.Ref === topicId),
+      const snsStatements = statements.filter(
+        (s) => s.Effect === "Allow" && asArray(s.Action).some((action) => action.startsWith("sns:")),
       );
-      assert.ok(snsPublish, `${stage}: ${fnId} role missing sns:Publish on AlarmTopic`);
+      assert.equal(snsStatements.length, 1, `${stage}: ${fnId} should have exactly one SNS statement`);
+      const [snsPublish] = snsStatements;
+      assert.deepEqual(asArray(snsPublish.Action), ["sns:Publish"]);
+      assert.deepEqual(asArray(snsPublish.Resource), [{ Ref: topicId }]);
 
       const kmsStatements = statements.filter(
-        (s) =>
-          s.Effect === "Allow" &&
-          asArray(s.Resource).some(
-            (res) => res?.["Fn::GetAtt"]?.[0] === dataKeyId && res?.["Fn::GetAtt"]?.[1] === "Arn",
-          ),
+        (s) => s.Effect === "Allow" && asArray(s.Action).some((action) => action.startsWith("kms:")),
       );
-      assert.equal(kmsStatements.length, 1, `${stage}: ${fnId} should have exactly one DataKey KMS statement`);
+      assert.equal(kmsStatements.length, 1, `${stage}: ${fnId} should have exactly one KMS statement`);
       const [kmsAllow] = kmsStatements;
       assert.deepEqual(asArray(kmsAllow.Action).sort(), ["kms:Decrypt", "kms:GenerateDataKey*"]);
+      assert.deepEqual(asArray(kmsAllow.Resource), [{ "Fn::GetAtt": [dataKeyId, "Arn"] }]);
       assert.deepEqual(kmsAllow.Condition, {
         StringEquals: {
           "kms:ViaService": "sns.ap-southeast-2.amazonaws.com",
