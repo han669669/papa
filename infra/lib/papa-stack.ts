@@ -1315,6 +1315,21 @@ function handler(event) {
         conditions: { StringEquals: { "aws:SourceAccount": this.account } },
       }),
     );
+    // DataKey also protects customer BYOK keys and media, so DLQ Lambdas may use it only via SNS for AlarmTopic.
+    const grantAlarmTopicKms = (fn: lambda.IFunction) => {
+      fn.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ["kms:Decrypt", "kms:GenerateDataKey*"],
+          resources: [dataKey.keyArn],
+          conditions: {
+            StringEquals: {
+              "kms:ViaService": `sns.${this.region}.amazonaws.com`,
+              "kms:EncryptionContext:aws:sns:topicArn": alarmTopic.topicArn,
+            },
+          },
+        }),
+      );
+    };
     const activityRetentionFunction = new lambdaNode.NodejsFunction(this, "ActivityRetentionFunction", {
       entry: path.join(REPO_ROOT, "services/api/src/activity-retention.ts"),
       depsLockFilePath: path.join(REPO_ROOT, "package-lock.json"),
@@ -1339,7 +1354,7 @@ function handler(event) {
         banner: "import { createRequire } from 'module'; const require = createRequire(import.meta.url);",
       },
     });
-    dataKey.grant(activityRetentionFunction, "kms:Decrypt", "kms:GenerateDataKey*");
+    grantAlarmTopicKms(activityRetentionFunction);
     grantDbConnect(activityRetentionFunction, "papa_audit_prune");
     prodDb?.connections.allowDefaultPortFrom(activityRetentionFunction);
     new events.Rule(this, "ActivityRetentionSchedule", {
@@ -1382,7 +1397,7 @@ function handler(event) {
       deadLetterTopic: alarmTopic,
       environment: { ...storeEnvironment },
     });
-    dataKey.grant(planCheckFunction, "kms:Decrypt", "kms:GenerateDataKey*");
+    grantAlarmTopicKms(planCheckFunction);
     grantDataApi(planCheckFunction);
     if (stripeSecretNames[0]) {
       planCheckFunction.addEnvironment("STRIPE_SECRET_KEY_NAME", stripeSecretNames[0]);
