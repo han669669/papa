@@ -83,6 +83,7 @@ import { AccountSettings, returningToAccount } from "@/components/AccountSetting
 import { ChangeKindPicker, changeKindLabel, changePoints } from "@/components/ChangeKinds";
 import { RejectKindPicker, rejectKindLabel } from "@/components/RejectKinds";
 import { Logo } from "@/components/Logo";
+import { DemoWorkspace } from "@/demo/DemoWorkspace";
 import {
   clearStoredAccessToken,
   rememberUpgrade,
@@ -3194,6 +3195,17 @@ export function App() {
   );
 
   if (firstLoad) return <main className="p-6" role="status">Loading workspace…</main>;
+
+  if (!accessToken && !window.location.pathname.startsWith("/auth/callback")) {
+    return (
+      <DemoWorkspace
+        marketingSiteUrl={SITE_URL}
+        authStatusNote={authStatusNote}
+        onDismissAuthStatusNote={() => setAuthStatusNote(null)}
+        onSignIn={liveConfig ? () => void startCognitoPkceLogin(liveConfig) : undefined}
+      />
+    );
+  }
 
   if (liveConfig && accessToken && activeOrgId && yourRole === "client_reviewer") {
     return (
