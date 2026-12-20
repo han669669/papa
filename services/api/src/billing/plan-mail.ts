@@ -150,6 +150,10 @@ export async function sendPlanMails(deps: PlanMailDeps): Promise<{ sent: number;
     }
     const claim = await deps.store.claimPlanMail(orgId, id);
     if (!claim) continue;
+    if (deps.getRemainingTimeInMillis && deps.getRemainingTimeInMillis() < PLAN_MAIL_MIN_SEND_REMAINING_MS) {
+      await deps.store.releasePlanMail(orgId, id, claim.token).catch(() => deps.store.releasePlanMail(orgId, id, claim.token));
+      return { sent, left: refused + due.length - at };
+    }
     const { token, ...mail } = claim;
     const sendTimeoutMs = deps.getRemainingTimeInMillis
       ? Math.max(500, Math.min(8_000, deps.getRemainingTimeInMillis() - PLAN_MAIL_SAFETY_RESERVE_MS))

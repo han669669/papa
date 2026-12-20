@@ -13,6 +13,8 @@ export const PLAN_CHECK_REST_MS = 3_600_000;
 export const PLAN_CHECK_NEW_MS = 2 * DAY_MS;
 /** Default preflight/gated subscription lookback includes a 2h safety margin so transient retries never lose a 48h boundary item. */
 export const PLAN_CHECK_PREFLIGHT_NEW_MS = PLAN_CHECK_NEW_MS + 2 * 3_600_000;
+/** Safety cap for sweep-anchored lookbacks after multi-hour DB + SSM outages. */
+export const PLAN_CHECK_MAX_LOOKBACK_MS = 7 * DAY_MS;
 /** Allow a Stripe preflight, 25s Aurora cold resume, plus reconciliation. The scheduled Lambda has a 90s timeout. */
 export const PLAN_CHECK_BUDGET_MS = 70_000;
 /** Maximum workspaces across the due and recently created subscription passes together. */
@@ -90,7 +92,23 @@ interface PlanCheckPreflight {
 
 interface PlanCheckProgress {
   committed: boolean;
-  failedDisputeWindow: RetryDisputeWindow | null;
+  failedDisputeWindows: RetryDisputeWindow[];
+}
+
+function mergeDisputeWindows(...lists: Array<ReadonlyArray<RetryDisputeWindow> | undefined>): RetryDisputeWindow[] {
+  const seen = new Set<string>();
+  const out: RetryDisputeWindow[] = [];
+  for (const list of lists) {
+    if (!list) continue;
+    for (const w of list) {
+      const key = `${w.since}:${w.before}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push({ since: w.since, before: w.before });
+      }
+    }
+  }
+  return out.slice(0, 24);
 }
 
 function computeDisputeSliceWindow(start: number): RetryDisputeWindow {
@@ -121,50 +139,50 @@ async function checkDisputes(
   listDeadline: number,
   until: number,
   preflightLists?: [DisputeListResult, DisputeListResult],
-  retryDisputeWindow?: RetryDisputeWindow | null,
+  retryDisputeWindows?: ReadonlyArray<RetryDisputeWindow>,
   progress?: PlanCheckProgress,
 ) {
   const now = deps.now ?? Date.now;
   const note = deps.note ?? console.log;
   const result = { corrected: 0, failed: 0 };
   const candidates = new Map<string, Map<string, boolean>>();
+  const candidateWindows = new Map<string, RetryDisputeWindow>();
+  const recordFailedWindow = (w: RetryDisputeWindow) => {
+    if (!progress) return;
+    progress.failedDisputeWindows = mergeDisputeWindows(progress.failedDisputeWindows, [w]);
+  };
   // Always check recent openings. Scan a different 1/24 of the prior 180 days each UTC hour,
-  // and replay any persisted retryDisputeWindow so crossing midnight never drops an unfinished slice.
+  // and replay ALL persisted retryDisputeWindows so consecutive failures across midnight never drop a slice.
   const hour = Math.floor(start / 3_600_000);
   const sliceWindow = computeDisputeSliceWindow(start);
-  const hasDistinctRetry =
-    retryDisputeWindow !== null &&
-    retryDisputeWindow !== undefined &&
-    (retryDisputeWindow.since !== sliceWindow.since || retryDisputeWindow.before !== sliceWindow.before);
+  const distinctRetries = (retryDisputeWindows ?? []).filter(
+    (w) => w.since !== sliceWindow.since || w.before !== sliceWindow.before,
+  );
   let stored: PromiseSettledResult<Awaited<ReturnType<PapaStore["listOpenDisputes"]>>>;
   let lists: Array<{ list: DisputeListResult; window: RetryDisputeWindow | null }>;
   if (preflightLists) {
-    const [storedRes, retryRes] = await Promise.allSettled([
+    const [storedRes, ...retryResults] = await Promise.allSettled([
       deps.store.listOpenDisputes(DISPUTE_CHECK_LIMIT + 1),
-      ...(hasDistinctRetry
-        ? [deps.stripe.listDisputesSince(retryDisputeWindow!.since, listDeadline, retryDisputeWindow!.before)]
-        : []),
+      ...distinctRetries.map((w) => deps.stripe.listDisputesSince(w.since, listDeadline, w.before)),
     ]);
     stored = storedRes;
     lists = [
       { list: preflightLists[0], window: null },
       { list: preflightLists[1], window: sliceWindow },
-      ...(hasDistinctRetry && retryRes ? [{ list: retryRes as DisputeListResult, window: retryDisputeWindow! }] : []),
+      ...distinctRetries.map((w, i) => ({ list: retryResults[i] as DisputeListResult, window: w })),
     ];
   } else {
     const settled = await Promise.allSettled([
       deps.store.listOpenDisputes(DISPUTE_CHECK_LIMIT + 1),
       deps.stripe.listDisputesSince(start - DISPUTE_STALE_MS, listDeadline),
       deps.stripe.listDisputesSince(sliceWindow.since, listDeadline, sliceWindow.before),
-      ...(hasDistinctRetry
-        ? [deps.stripe.listDisputesSince(retryDisputeWindow!.since, listDeadline, retryDisputeWindow!.before)]
-        : []),
+      ...distinctRetries.map((w) => deps.stripe.listDisputesSince(w.since, listDeadline, w.before)),
     ]);
     stored = settled[0];
     lists = [
       { list: settled[1] as DisputeListResult, window: null },
       { list: settled[2] as DisputeListResult, window: sliceWindow },
-      ...(hasDistinctRetry && settled[3] ? [{ list: settled[3] as DisputeListResult, window: retryDisputeWindow! }] : []),
+      ...distinctRetries.map((w, i) => ({ list: settled[3 + i] as DisputeListResult, window: w })),
     ];
   }
   if (stored.status === "fulfilled") {
@@ -178,13 +196,13 @@ async function checkDisputes(
   for (const { list, window } of lists) {
     if (list.status === "rejected") {
       result.failed++;
-      if (window && progress && !progress.failedDisputeWindow) progress.failedDisputeWindow = window;
+      if (window) recordFailedWindow(window);
       note("plan_check_dispute_list_failed");
       continue;
     }
     if (list.value.cut) {
       result.failed++;
-      if (window && progress && !progress.failedDisputeWindow) progress.failedDisputeWindow = window;
+      if (window) recordFailedWindow(window);
       note("plan_check_dispute_list_cut");
     }
     for (const item of list.value.disputes) {
@@ -197,6 +215,7 @@ async function checkDisputes(
       const cases = candidates.get(orgId) ?? new Map<string, boolean>();
       if (!cases.has(id)) cases.set(id, false);
       candidates.set(orgId, cases);
+      if (window) candidateWindows.set(`${orgId}:${id}`, window);
     }
   }
 
@@ -209,7 +228,12 @@ async function checkDisputes(
   for (const [index, { orgId, id, recorded }] of cases.entries()) {
     if (index >= DISPUTE_CHECK_LIMIT || now() >= until) {
       result.failed++;
-      if (progress && !progress.failedDisputeWindow) progress.failedDisputeWindow = retryDisputeWindow ?? sliceWindow;
+      for (let rest = index; rest < cases.length; rest++) {
+        const rem = cases[rest]!;
+        const src = candidateWindows.get(`${rem.orgId}:${rem.id}`);
+        if (src) recordFailedWindow(src);
+      }
+      recordFailedWindow(sliceWindow);
       note("plan_check_dispute_scan_cut");
       break;
     }
@@ -243,7 +267,8 @@ async function checkDisputes(
     } catch {
       // Do not release the last hold when an apparent new dispute could not be checked.
       if (!recorded) uncertain.add(orgId);
-      if (progress && !progress.failedDisputeWindow) progress.failedDisputeWindow = retryDisputeWindow ?? sliceWindow;
+      const src = candidateWindows.get(`${orgId}:${id}`) ?? sliceWindow;
+      recordFailedWindow(src);
       result.failed++;
       note(held ? `plan_check_stale_dispute ${orgId} unverified` : `plan_check_dispute_failed ${orgId}`);
     }
@@ -264,7 +289,7 @@ export async function checkPlans(
   deps: PlanCheckDeps,
   preflight?: PlanCheckPreflight,
   subSinceOverrideMs?: number,
-  retryDisputeWindow?: RetryDisputeWindow | null,
+  retryDisputeWindows?: ReadonlyArray<RetryDisputeWindow>,
   progress?: PlanCheckProgress,
 ): Promise<{ checked: number; corrected: number; missing: number; failed: number; left: number }> {
   const now = deps.now ?? Date.now;
@@ -286,7 +311,7 @@ export async function checkPlans(
     const disputeDeadline = baseNow + Math.floor((2 * remainingBudget) / 3);
     const [plans, disputes, recent] = await Promise.allSettled([
       deps.store.listPlansToCheck(new Date(start - PLAN_CHECK_EVERY_MS), new Date(start - PLAN_CHECK_REST_MS), PLAN_CHECK_PAGE),
-      checkDisputes(deps, start, listDeadline, disputeDeadline, preflight?.disputeLists, retryDisputeWindow, progress),
+      checkDisputes(deps, start, listDeadline, disputeDeadline, preflight?.disputeLists, retryDisputeWindows, progress),
       preflight
         ? preflight.recentSubscriptions.status === "fulfilled"
           ? Promise.resolve(preflight.recentSubscriptions.value)
@@ -345,22 +370,8 @@ export async function checkPlans(
     }
   };
 
-  let done = 0;
-  for (const { orgId, subscriptionId } of due) {
-    if (now() >= until) break;
-    done += 1;
-    try {
-      await checkOne(orgId, subscriptionId, true);
-      await deps.store.markPlanChecked(orgId);
-      count.checked += 1;
-    } catch (error) {
-      count.failed += 1;
-      console.error(`plan_check_failed ${orgId} ${error instanceof Error ? error.name : "unknown"}`);
-    }
-  }
-  count.left = due.length - done;
-
-  // A workspace whose first message never came has no row to check: Stripe names it.
+  // Run unseen recent subscriptions BEFORE the 200-plan due backlog so slow due plans never starve new subs.
+  let subsReconciled = 0;
   try {
     const eligibleSubs: Array<{ subscription: StripeSubscription; ours: NonNullable<ReturnType<typeof billingFromSubscription>> }> = [];
     for (const subscription of subscriptions) {
@@ -385,7 +396,6 @@ export async function checkPlans(
       ? candidateSubs.filter(({ subscription }) => !knownSubIds.has(subscription.id))
       : candidateSubs;
     let subsVisited = 0;
-    let subsReconciled = 0;
     for (const { subscription, ours } of unseenSubs) {
       if (now() >= until || subsReconciled >= PLAN_CHECK_PAGE) break;
       subsVisited += 1;
@@ -406,6 +416,21 @@ export async function checkPlans(
     count.failed += 1;
     console.error(`plan_check_list_failed ${error instanceof Error ? error.name : "unknown"}`);
   }
+
+  let done = 0;
+  for (const { orgId, subscriptionId } of due) {
+    if (now() >= until || subsReconciled + done >= PLAN_CHECK_PAGE) break;
+    done += 1;
+    try {
+      await checkOne(orgId, subscriptionId, true);
+      await deps.store.markPlanChecked(orgId);
+      count.checked += 1;
+    } catch (error) {
+      count.failed += 1;
+      console.error(`plan_check_failed ${orgId} ${error instanceof Error ? error.name : "unknown"}`);
+    }
+  }
+  count.left += due.length - done;
   // A full page of due plans means more rows may still wait in Postgres; do not claim left === 0.
   if (!deps.only && due.length >= PLAN_CHECK_PAGE && count.left === 0) {
     count.left = 1;
@@ -492,26 +517,33 @@ export async function runGatedPlanCheck(deps: GatedPlanCheckDeps): Promise<Gated
     }
   }
 
-  const subSinceMs = Math.min(
-    existingState?.retrySince ?? (start - PLAN_CHECK_PREFLIGHT_NEW_MS),
-    start - PLAN_CHECK_PREFLIGHT_NEW_MS,
+  const baseSince = start - PLAN_CHECK_PREFLIGHT_NEW_MS;
+  const sweepAnchoredSince =
+    existingState?.lastSweepAt && existingState.lastSweepAt > 0
+      ? existingState.lastSweepAt - PLAN_CHECK_NEW_MS
+      : baseSince;
+  const subSinceMs = Math.max(
+    start - PLAN_CHECK_MAX_LOOKBACK_MS,
+    Math.min(existingState?.retrySince ?? baseSince, sweepAnchoredSince, baseSince),
   );
-  const progress: PlanCheckProgress = { committed: false, failedDisputeWindow: null };
+  const progress: PlanCheckProgress = { committed: false, failedDisputeWindows: [] };
   let count: GatedPlanCheckResult | undefined;
   let threw = false;
   let postRunError: unknown = null;
   try {
-    count = await checkPlans(deps, preflight, subSinceMs, existingState?.retryDisputeWindow ?? null, progress);
+    count = await checkPlans(deps, preflight, subSinceMs, existingState?.retryDisputeWindows ?? [], progress);
   } catch (error) {
     threw = true;
     throw error;
   } finally {
-    // Signal mail-dirty whenever ANY dispute or plan write committed, even if a parallel DB query threw.
-    // Rethrow if mail-dirty fails after retries so Lambda async retry re-signals it.
-    if (deps.gate && (progress.committed || (count !== undefined && count.corrected > 0))) {
+    // Signal mail-dirty BEFORE writing clean plan-state whenever ANY write committed OR a prior mailSignalPending exists.
+    const needsMailSignal = Boolean(existingState?.mailSignalPending) || progress.committed || (count !== undefined && count.corrected > 0);
+    let mailSignalPending = false;
+    if (deps.gate && needsMailSignal) {
       try {
         await deps.gate.markMailDirty({ throwOnError: true });
       } catch (error) {
+        mailSignalPending = true;
         if (!threw) postRunError = error;
       }
     }
@@ -523,7 +555,7 @@ export async function runGatedPlanCheck(deps: GatedPlanCheckDeps): Promise<Gated
         if (hadIncomplete && !threw && !postRunError) {
           postRunError = new Error("billing_gate_plan_state_unreadable_after_incomplete");
         }
-      } else if (!threw && count && count.failed === 0 && count.left === 0 && seenDirty !== null) {
+      } else if (!threw && count && count.failed === 0 && count.left === 0 && seenDirty !== null && !mailSignalPending) {
         try {
           const sweepNow = now();
           const summary = await deps.store.getPlanCheckGateSummary(new Date(sweepNow));
@@ -534,18 +566,18 @@ export async function runGatedPlanCheck(deps: GatedPlanCheckDeps): Promise<Gated
             nextPlanDueAt: summary.nextPlanDueAt,
             lastSweepAt: sweepNow,
             retrySince: null,
-            retryDisputeWindow: null,
+            retryDisputeWindows: [],
+            mailSignalPending: false,
             hasIncomplete: false,
           });
         } catch (error) {
           console.error(`billing_gate_refresh_failed plan ${error instanceof Error ? error.name : "unknown"}`);
         }
-      } else if (hadIncomplete) {
-        // Persist retrySince and retryDisputeWindow; rethrow if SSM write fails so Lambda async retry + alarm fire.
-        const retryDisputeWindow =
-          progress.failedDisputeWindow ??
-          existingState?.retryDisputeWindow ??
-          (threw ? currentSliceWindow : null);
+      } else if (hadIncomplete || mailSignalPending) {
+        // Persist retrySince, ALL unfinished retryDisputeWindows, and mailSignalPending; rethrow if SSM write fails.
+        const retryDisputeWindows = threw
+          ? mergeDisputeWindows(existingState?.retryDisputeWindows, progress.failedDisputeWindows, [currentSliceWindow])
+          : mergeDisputeWindows(progress.failedDisputeWindows);
         try {
           await deps.gate.writePlanState(
             {
@@ -554,9 +586,10 @@ export async function runGatedPlanCheck(deps: GatedPlanCheckDeps): Promise<Gated
               hasOpenDisputes: existingState?.hasOpenDisputes ?? false,
               nextPlanDueAt: existingState?.nextPlanDueAt ?? null,
               lastSweepAt: existingState?.lastSweepAt ?? 0,
-              retrySince: subSinceMs,
-              retryDisputeWindow,
-              hasIncomplete: true,
+              retrySince: hadIncomplete ? subSinceMs : (existingState?.retrySince ?? null),
+              retryDisputeWindows,
+              mailSignalPending,
+              hasIncomplete: hadIncomplete,
             },
             { throwOnError: true },
           );

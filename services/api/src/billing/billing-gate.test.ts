@@ -16,7 +16,7 @@ import {
   type PlanMailGateState,
   type SsmBillingGateClient,
 } from "./billing-gate.js";
-import { PLAN_CHECK_PREFLIGHT_NEW_MS, runGatedPlanCheck, type GatedPlanCheckDeps } from "./plan-check.js";
+import { PLAN_CHECK_MAX_LOOKBACK_MS, PLAN_CHECK_NEW_MS, PLAN_CHECK_PREFLIGHT_NEW_MS, runGatedPlanCheck, type GatedPlanCheckDeps } from "./plan-check.js";
 import { runGatedPlanMail, sendPlanMails, type GatedPlanMailDeps } from "./plan-mail.js";
 import { LOOKUP_KEY as PLAN_LOOKUP_KEY } from "./checkout.js";
 import type { StripeSubscription } from "./stripe.js";
@@ -34,7 +34,8 @@ function cleanPlanState(overrides: Partial<PlanCheckGateState> = {}): PlanCheckG
     nextPlanDueAt: BASE_NOW + 6 * HOUR_MS,
     lastSweepAt: BASE_NOW - HOUR_MS,
     retrySince: null,
-    retryDisputeWindow: null,
+    retryDisputeWindows: [],
+    mailSignalPending: false,
     hasIncomplete: false,
     ...overrides,
   };
@@ -561,8 +562,8 @@ describe("final distributed-systems edge cases (Checker 4 P1 + 4 P2)", () => {
     });
     const first = await runGatedPlanCheck(deps);
     expect(first.failed).toBeGreaterThan(0);
-    const savedWindow = mem.getPlanState()?.retryDisputeWindow;
-    expect(savedWindow).not.toBeNull();
+    const savedWindow = mem.getPlanState()?.retryDisputeWindows[0];
+    expect(savedWindow).toBeDefined();
     expect(isPlanCheckGateOpen(mem.getPlanState(), mem.getPlanDirty(), postMidnight)).toBe(true);
 
     // Next run after midnight replays the exact savedWindow and clears it on success
@@ -572,7 +573,7 @@ describe("final distributed-systems edge cases (Checker 4 P1 + 4 P2)", () => {
     const second = await runGatedPlanCheck(deps);
     expect(second.failed).toBe(0);
     expect(seenWindows.some((w) => w.since === savedWindow!.since && w.before === savedWindow!.before)).toBe(true);
-    expect(mem.getPlanState()?.retryDisputeWindow).toBeNull();
+    expect(mem.getPlanState()?.retryDisputeWindows).toEqual([]);
   });
 
   it("P1 #2 + #4: persists incomplete state and signals mail-dirty in finally when a DB query throws mid-run, and never clears retry cursor on SSM state read failure", async () => {
@@ -594,7 +595,7 @@ describe("final distributed-systems edge cases (Checker 4 P1 + 4 P2)", () => {
     await expect(runGatedPlanCheck(deps)).rejects.toThrow("aurora_connection_lost");
     expect(mem.getPlanState()?.hasIncomplete).toBe(true);
     expect(mem.getPlanState()?.retrySince).toBe(BASE_NOW - PLAN_CHECK_PREFLIGHT_NEW_MS);
-    expect(mem.getPlanState()?.retryDisputeWindow).not.toBeNull();
+    expect(mem.getPlanState()?.retryDisputeWindows.length).toBeGreaterThan(0);
     expect(mem.gate.markMailDirty).toHaveBeenCalledTimes(1);
 
     // When readPlanStateStatus returns { ok: false }, writePlanState must NOT be called to clobber an existing retry cursor
@@ -756,7 +757,7 @@ describe("final distributed-systems edge cases (Checker 4 P1 + 4 P2)", () => {
     });
     const res = await runGatedPlanCheck(deps);
     expect(res.failed).toBe(1);
-    expect(mem.getPlanState()?.retryDisputeWindow).not.toBeNull();
+    expect(mem.getPlanState()?.retryDisputeWindows.length).toBeGreaterThan(0);
   });
 
   it("P1 #3: batch listKnownSubscriptionIds filters 205 known active subs in ONE query without per-sub getOrgBilling calls", async () => {
@@ -875,7 +876,7 @@ describe("final distributed-systems edge cases (Checker 4 P1 + 4 P2)", () => {
   });
 
   it("P2 #6 + cubic P1: sendPlanMails bounds per-send SES timeout to remainingMs - 4s and stops below 5s", async () => {
-    const remainingValues = [7_500, 7_500, 4_500];
+    const remainingValues = [7_500, 7_500, 7_500, 4_500];
     let idx = 0;
     const seenTimeouts: Array<number | undefined> = [];
     const store = {
@@ -904,5 +905,197 @@ describe("final distributed-systems edge cases (Checker 4 P1 + 4 P2)", () => {
     });
     expect(res).toEqual({ sent: 1, left: 1 });
     expect(seenTimeouts).toEqual([3_500]);
+  });
+
+  it("P1 #1 (multi-slice): consecutive dispute slice failures at 22:00 and 23:00 UTC retain BOTH windows across midnight", async () => {
+    const h22 = Date.parse("2026-12-20T22:00:00.000Z");
+    const h23 = Date.parse("2026-12-20T23:00:00.000Z");
+    const h00 = Date.parse("2026-12-21T00:00:00.000Z");
+    const mem = makeInMemoryGate({ planDirty: { version: 2 }, planState: cleanPlanState({ ackVersion: 1, lastSweepAt: h22 - HOUR_MS }) });
+    let failSlices = true;
+    const seenAtMidnight: Array<{ since: number; before?: number }> = [];
+    let currentNow = h22;
+    const deps = makePlanCheckDeps({
+      gate: mem.gate,
+      now: () => currentNow,
+      stripe: {
+        ...makePlanCheckDeps().stripe,
+        listDisputesSince: vi.fn(async (since: number, _deadline: number, before?: number) => {
+          if (currentNow === h00) seenAtMidnight.push({ since, before });
+          if (failSlices && before !== undefined) throw new Error("stripe_slice_down");
+          return { disputes: [], cut: false };
+        }),
+      },
+    });
+    await runGatedPlanCheck(deps);
+    const after22 = mem.getPlanState()!.retryDisputeWindows;
+    expect(after22).toHaveLength(1);
+
+    currentNow = h23;
+    await runGatedPlanCheck(deps);
+    const after23 = mem.getPlanState()!.retryDisputeWindows;
+    expect(after23).toHaveLength(2);
+
+    failSlices = false;
+    currentNow = h00;
+    const res = await runGatedPlanCheck(deps);
+    expect(res.failed).toBe(0);
+    expect(mem.getPlanState()!.retryDisputeWindows).toEqual([]);
+    for (const w of after23) {
+      expect(seenAtMidnight.some((s) => s.since === w.since && s.before === w.before)).toBe(true);
+    }
+  });
+
+  it("P1 #2 (mailSignalPending): calls markMailDirty BEFORE clean plan-state and persists mailSignalPending on failure for next-run retry", async () => {
+    const callOrder: string[] = [];
+    let failMailDirty = true;
+    const mem = makeInMemoryGate({ planDirty: { version: 3 }, planState: cleanPlanState({ ackVersion: 2 }) });
+    const wrappedGate: BillingGate = {
+      ...mem.gate,
+      markMailDirty: vi.fn(async (opts) => {
+        callOrder.push("markMailDirty");
+        if (failMailDirty) throw new Error("mail_dirty_ssm_err");
+        return mem.gate.markMailDirty(opts);
+      }),
+      writePlanState: vi.fn(async (state, opts) => {
+        callOrder.push(`writePlanState:mailPending=${Boolean(state.mailSignalPending)}`);
+        return mem.gate.writePlanState(state, opts);
+      }),
+    };
+    const orgId = "99999999-9999-4999-8999-999999999999";
+    const sub: StripeSubscription = {
+      id: "sub_mail_order",
+      status: "active",
+      livemode: true,
+      cancel_at_period_end: false,
+      trial_end: null,
+      customer: "cus_mo",
+      metadata: { papa_org_id: orgId },
+      items: { data: [{ current_period_end: Math.floor((BASE_NOW + 30 * DAY_MS) / 1000), price: { lookup_key: PLAN_LOOKUP_KEY.solo } }] },
+    };
+    const deps = makePlanCheckDeps({
+      gate: wrappedGate,
+      store: { ...makePlanCheckDeps().store, updateOrgBilling: vi.fn(async () => "saved" as const) },
+      stripe: {
+        ...makePlanCheckDeps().stripe,
+        listSubscriptionsSince: vi.fn(async () => ({ subscriptions: [sub], cut: false })),
+        fetchSubscription: vi.fn(async () => sub),
+      },
+    });
+    await expect(runGatedPlanCheck(deps)).rejects.toThrow("mail_dirty_ssm_err");
+    expect(mem.getPlanState()?.mailSignalPending).toBe(true);
+    expect(isPlanCheckGateOpen(mem.getPlanState(), mem.getPlanDirty(), BASE_NOW + 1000)).toBe(true);
+
+    // Next run has 0 fresh corrections, yet MUST retry markMailDirty BEFORE writing clean plan-state
+    failMailDirty = false;
+    callOrder.length = 0;
+    deps.stripe.listSubscriptionsSince = vi.fn(async () => ({ subscriptions: [], cut: false }));
+    const retry = await runGatedPlanCheck(deps);
+    expect(retry.corrected).toBe(0);
+    expect(callOrder).toEqual(["markMailDirty", "writePlanState:mailPending=false"]);
+    expect(mem.getPlanState()?.mailSignalPending).toBe(false);
+  });
+
+  it("P1 #3 (unseen-first): unseen recent subscription runs BEFORE 200 slow due plans so backlog cannot starve it", async () => {
+    const mem = makeInMemoryGate({ planDirty: { version: 2 }, planState: cleanPlanState({ ackVersion: 1 }) });
+    const unseenOrg = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const dueRows = Array.from({ length: 200 }, (_, i) => ({
+      orgId: `bbbbbbbb-bbbb-4bbb-8bbb-${String(i).padStart(12, "0")}`,
+      subscriptionId: `sub_due_${i}`,
+    }));
+    const unseenSub: StripeSubscription = {
+      id: "sub_unseen_first",
+      status: "active",
+      livemode: true,
+      cancel_at_period_end: false,
+      trial_end: null,
+      customer: "cus_uf",
+      metadata: { papa_org_id: unseenOrg },
+      items: { data: [{ current_period_end: Math.floor((BASE_NOW + 30 * DAY_MS) / 1000), price: { lookup_key: PLAN_LOOKUP_KEY.solo } }] },
+    };
+    const reconciledOrder: string[] = [];
+    let clock = BASE_NOW;
+    const deps = makePlanCheckDeps({
+      gate: mem.gate,
+      budgetMs: 5_000,
+      now: () => clock,
+      store: {
+        ...makePlanCheckDeps().store,
+        listPlansToCheck: vi.fn(async () => dueRows),
+        listKnownSubscriptionIds: vi.fn(async () => new Set<string>()),
+        updateOrgBilling: vi.fn(async (orgId: string) => {
+          reconciledOrder.push(orgId);
+          clock += 4_000; // simulate slow due/check step exhausting budget after first few
+          return "saved" as const;
+        }),
+      },
+      stripe: {
+        ...makePlanCheckDeps().stripe,
+        listSubscriptionsSince: vi.fn(async () => ({ subscriptions: [unseenSub], cut: false })),
+        fetchSubscription: vi.fn(async (id: string) => ({ ...unseenSub, id, metadata: { papa_org_id: id === unseenSub.id ? unseenOrg : dueRows[0]!.orgId } })),
+      },
+    });
+    const res = await runGatedPlanCheck(deps);
+    expect(reconciledOrder[0]).toBe(unseenOrg);
+    expect(res.left).toBeGreaterThan(0);
+  });
+
+  it("P1 #4 (lastSweepAt anchor): anchors lookback to lastSweepAt - PLAN_CHECK_NEW_MS (capped at 7 days) after multi-hour outage", async () => {
+    const outageNow = BASE_NOW + 10 * HOUR_MS;
+    const mem = makeInMemoryGate({
+      planDirty: { version: 2 },
+      planState: cleanPlanState({ ackVersion: 1, lastSweepAt: BASE_NOW }),
+    });
+    const seenSince: number[] = [];
+    const deps = makePlanCheckDeps({
+      gate: mem.gate,
+      now: () => outageNow,
+      stripe: {
+        ...makePlanCheckDeps().stripe,
+        listSubscriptionsSince: vi.fn(async (since: number) => {
+          seenSince.push(since);
+          return { subscriptions: [], cut: false };
+        }),
+      },
+    });
+    await runGatedPlanCheck(deps);
+    expect(seenSince[0]).toBe(BASE_NOW - PLAN_CHECK_NEW_MS);
+
+    // Also verify 7-day safety cap when lastSweepAt is very old
+    const oldMem = makeInMemoryGate({
+      planDirty: { version: 2 },
+      planState: cleanPlanState({ ackVersion: 1, lastSweepAt: outageNow - 20 * DAY_MS }),
+    });
+    seenSince.length = 0;
+    await runGatedPlanCheck({ ...deps, gate: oldMem.gate });
+    expect(seenSince[0]).toBe(outageNow - PLAN_CHECK_MAX_LOOKBACK_MS);
+  });
+
+  it("P2 #6 (post-claim check): sendPlanMails releases claim and skips SES send if remaining time drops below 5s after claim", async () => {
+    const remainingValues = [6_000, 4_200]; // >= 5s before claim, < 5s right after claim
+    let idx = 0;
+    const send = vi.fn(async () => true);
+    const releasePlanMail = vi.fn(async () => {});
+    const store = {
+      listPlanMailsDue: vi.fn(async () => [{ orgId: "org-1", id: "mail-1" }]),
+      claimPlanMail: vi.fn(async (): Promise<PlanMailClaim | null> => ({
+        token: "tok-1",
+        to: "owner@example.com",
+        workspaceName: "Demo",
+        kind: "payment_failed",
+        facts: { plan: "solo" },
+      })),
+      releasePlanMail,
+      markPlanMailSent: vi.fn(async () => {}),
+    };
+    const res = await sendPlanMails({
+      store,
+      webAppUrl: "https://app.heypapa.pro",
+      getRemainingTimeInMillis: () => remainingValues[Math.min(idx++, remainingValues.length - 1)]!,
+      send,
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(releasePlanMail).toHaveBeenCalledWith("org-1", "mail-1", "tok-1");
+    expect(res).toEqual({ sent: 0, left: 1 });
   });
 });

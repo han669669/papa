@@ -26,7 +26,8 @@ export interface PlanCheckGateState {
   nextPlanDueAt: number | null;
   lastSweepAt: number;
   retrySince: number | null;
-  retryDisputeWindow: RetryDisputeWindow | null;
+  retryDisputeWindows: RetryDisputeWindow[];
+  mailSignalPending?: boolean;
   hasIncomplete: boolean;
 }
 
@@ -82,6 +83,27 @@ function parseRetryDisputeWindow(v: unknown): RetryDisputeWindow | null | undefi
   return { since: obj.since, before: obj.before };
 }
 
+function parseRetryDisputeWindows(v: unknown, legacySingle: unknown): RetryDisputeWindow[] | undefined {
+  if (v === undefined) {
+    const single = parseRetryDisputeWindow(legacySingle);
+    if (single === undefined) return undefined;
+    return single ? [single] : [];
+  }
+  if (!Array.isArray(v)) return undefined;
+  const out: RetryDisputeWindow[] = [];
+  const seen = new Set<string>();
+  for (const item of v) {
+    const parsed = parseRetryDisputeWindow(item);
+    if (!parsed) return undefined;
+    const key = `${parsed.since}:${parsed.before}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(parsed);
+    }
+  }
+  return out.slice(0, 24);
+}
+
 /** Parse and validate PlanCheck gate state JSON. Any invalid field returns null so callers fail open. */
 export function parsePlanCheckGateState(raw: string | undefined | null): PlanCheckGateState | null {
   const obj = parseObject(raw);
@@ -92,8 +114,10 @@ export function parsePlanCheckGateState(raw: string | undefined | null): PlanChe
   if (!isNonNegFinite(obj.lastSweepAt)) return null;
   const retrySince = obj.retrySince === undefined ? null : obj.retrySince;
   if (!isNullableFinite(retrySince)) return null;
-  const retryDisputeWindow = parseRetryDisputeWindow(obj.retryDisputeWindow);
-  if (retryDisputeWindow === undefined) return null;
+  const retryDisputeWindows = parseRetryDisputeWindows(obj.retryDisputeWindows, obj.retryDisputeWindow);
+  if (retryDisputeWindows === undefined) return null;
+  const mailSignalPending = obj.mailSignalPending === undefined ? false : obj.mailSignalPending;
+  if (typeof mailSignalPending !== "boolean") return null;
   const hasIncomplete = obj.hasIncomplete === undefined ? false : obj.hasIncomplete;
   if (typeof hasIncomplete !== "boolean") return null;
   return {
@@ -103,7 +127,8 @@ export function parsePlanCheckGateState(raw: string | undefined | null): PlanChe
     nextPlanDueAt: obj.nextPlanDueAt,
     lastSweepAt: obj.lastSweepAt,
     retrySince,
-    retryDisputeWindow,
+    retryDisputeWindows,
+    mailSignalPending,
     hasIncomplete,
   };
 }
@@ -132,7 +157,7 @@ export function isPlanCheckGateOpen(
   now: number,
 ): boolean {
   if (!state || !dirty) return true;
-  if (state.hasIncomplete || state.retrySince !== null || state.retryDisputeWindow !== null) return true;
+  if (state.hasIncomplete || state.retrySince !== null || state.retryDisputeWindows.length > 0 || state.mailSignalPending) return true;
   if (state.lastSweepAt > now || now - state.lastSweepAt >= BILLING_GATE_MAX_STALE_MS) return true;
   if (dirty.version !== state.ackVersion) return true;
   if (state.hasOpenDisputes) return true;
