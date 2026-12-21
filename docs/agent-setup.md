@@ -17,7 +17,7 @@ Match the deployed commit to the progress record. Check the live test result sep
 
 ## Local tools
 
-Use Git, Node.js 22 or later with npm, GitHub CLI (`gh`) and AWS CLI v2. Use Node 22.18 or later for the orphan workspace script. Run these commands in a fresh checkout.
+Use Git, Node.js 22 or later with npm, GitHub CLI (`gh`), AWS CLI v2, and Docker (required when deploying `PixelFunction`'s container image with AWS CDK). Use Node 22.18 or later for the orphan workspace script. Run these commands in a fresh checkout.
 
 ```sh
 npm ci
@@ -38,10 +38,19 @@ PYTHONPATH=services/pixels python3 -m unittest discover -s services/pixels/tests
 
 ## Accounts and access
 
-- **GitHub.** Use `gh auth login` and check the active login with `gh api user --jq .login`. Open PRs as the owner, `han669669`. Bot PRs miss the free cubic.dev review. If review does not start, comment `@cubic-dev-ai review this pull request`.
-- **AWS.** Use the a11 Startup project in Sydney (`ap-southeast-2`). The agent runs the CLI. Han does not use the console. Use `aws login --remote` or `aws sso login` for a configured SSO profile. Before each live test or deploy, check `aws sts get-caller-identity` privately. Keep the output out of logs and chat. Follow [the deployment guide](deploy.md) and the approval rules in AGENTS.md.
+- **GitHub & code review.** Use `gh auth login` and check the active login with `gh api user --jq .login`. Open PRs as the owner, `han669669`. While cubic.dev is paused until 01-01-2027, open new PRs as **Draft**, finish local checks and independent review first, then mark ready / comment `@luxor-reviewer` once on the final commit so Luxor only reviews the final candidate. Once cubic resumes, bot PRs still miss cubic review; comment `@cubic-dev-ai review this pull request` if cubic does not start automatically.
+- **AWS.** Use the a11 Startup project in Sydney (`ap-southeast-2`). The agent runs the CLI. Han does not use the console. Use `aws login --remote` or `aws sso login` for a configured SSO profile. Before each live test or deploy, check `aws sts get-caller-identity` privately. Keep the output out of logs and chat. Both `papa-dev-db` and `papa-prod-db` use Aurora Serverless v2 with `MinCapacity: 0` (5-minute auto-pause): a first request after idle can return `DatabaseResumingException` or a transient `503` while the cluster wakes (~15–20s); wait and retry rather than treating it as a regression. Follow [the deployment guide](deploy.md) and the approval rules in AGENTS.md.
 - **Mail.** Amazon SES sends from han@heypapa.pro. Only Han reads the Purelymail inbox. For test invitations use `success+<label>@simulator.amazonses.com`. Never invent an address. The dev suites use AgentMail for tests that need real delivery.
 - **Stripe.** Han manages live Stripe. The billing test reads `STRIPE_PAPA_SANDBOX_SECRET_KEY` from AWS Secrets Manager. The live dev suite also needs access to `STRIPE_PAPA_SANDBOX_WEBHOOK_SECRET`.
+
+### Where secrets live (never commit values)
+
+| Store | What lives there | Used by |
+| --- | --- | --- |
+| **AWS Secrets Manager (`ap-southeast-2`)** | Database admin & app credentials, Stripe sandbox/live keys & webhook secrets | Runtime Lambdas, `prod-db-init.mjs`, `e2e-billing.mjs` |
+| **AWS SSM Parameter Store** | `/papa/alarm-email`, `/papa/*/billing-gate/*` | CloudWatch alarms, `PlanCheck` & `PlanMail` zero-wake gate |
+| **GitHub Actions (OIDC + Variables)** | `PAPA_DEV_DEPLOY_ROLE_ARN` | Automatic `Deploy a11-dev` workflow on `main` |
+| **Agent harness / local secret store** | GitHub token (`han669669`), `PAPA_E2E_FAL_KEY`, `PAPA_AGENTMAIL_API_KEY`, optional `PAPA_E2E_PARALLEL_KEY` | Opening/merging PRs, `npm run test:e2e:live`, `npm run test:e2e:billing` |
 
 ## Environment
 

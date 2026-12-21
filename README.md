@@ -2,6 +2,15 @@
 
 Self-serve creative-production workspace for on-brand static 4:5 paid-social ads — built for agencies, in-house teams, and owner-authorised AI agents via remote MCP.
 
+## New AI agent? Start here
+
+Any AI coding agent (Claude Code, Codex, Cursor, Devin, GitHub Copilot, OpenCode, or another harness) can pick up Papa. from the repository alone:
+
+1. Read [AGENTS.md](AGENTS.md) for the hard security, workflow, copy, and approval rules.
+2. Read [docs/progress.md](docs/progress.md) for what is live on `a11-dev` and production, what is in work, and what is next.
+3. Follow [docs/agent-setup.md](docs/agent-setup.md) to verify tools, GitHub/AWS sign-in, and test environment variables.
+4. Run `npm run preflight` from the repository root, then check `git status -sb`, `git log --oneline -20`, and open pull requests before changing anything.
+
 ## Architecture
 
 - **Marketing site (`apps/marketing`):** Astro static site (`heypapa.pro`) with a pre-seeded synthetic interactive demo.

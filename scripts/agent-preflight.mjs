@@ -46,9 +46,11 @@ function gitSummary(status, env) {
 }
 
 export async function preflight(command = run, env = process.env) {
-  const [git, python, gh, github, aws, identity] = await Promise.all([
+  const [git, python, tesseract, docker, gh, github, aws, identity] = await Promise.all([
     command("git", ["--no-optional-locks", "status", "--porcelain=v2", "--branch"]),
     command("python3", ["--version"]),
+    command("tesseract", ["--version"]),
+    command("docker", ["info", "--format", "{{.ServerVersion}}"]),
     command("gh", ["--version"]),
     command("gh", ["auth", "status", "--hostname", "github.com"]),
     command("aws", ["--version"]),
@@ -67,6 +69,10 @@ export async function preflight(command = run, env = process.env) {
   check("Git", git !== null, git === null ? "missing or outside a working tree" : gitSummary(git, env), true);
   const version = python?.match(/^Python (3\.\d{1,3}\.\d{1,3})\b/)?.[1];
   check("Python (3.13 for pixels)", version?.startsWith("3.13."), version ?? "missing");
+  const tessVersion = tesseract?.match(/^tesseract (\d{1,3}\.\d{1,3}\.\d{1,3})\b/)?.[1];
+  check("Tesseract (pixels OCR)", Boolean(tessVersion), tessVersion ?? "missing (needed for local pixel tests)");
+  const dockerVersion = docker?.trim().match(/^(\d{1,3}\.\d{1,3}\.\d{1,3})\b/)?.[1];
+  check("Docker (CDK pixels)", Boolean(dockerVersion), dockerVersion ?? "not running (needed for CDK deploy)");
   check("GitHub CLI", gh !== null, gh === null ? "missing" : "installed");
   check("GitHub", github !== null, github === null ? "not signed in" : "signed in");
   const awsVersion = aws?.match(/^aws-cli\/(\d{1,3}\.\d{1,3}\.\d{1,3})\b/)?.[1];
