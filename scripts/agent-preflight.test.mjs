@@ -7,6 +7,8 @@ it("shows only presence and sign-in status for private inputs and CLI output", a
   const command = async (name, args) => {
     if (name === "git") return `# branch.head docs/handover\n? ${secret}\n`;
     if (name === "python3") return `Python 3.13.1 ${secret}`;
+    if (name === "tesseract") return `tesseract 5.5.1 ${secret}`;
+    if (name === "docker") return `27.3.1 ${secret}`;
     if (name === "aws" && args[0] === "--version") return `aws-cli/2.20.0 ${secret}`;
     return `arn:aws:iam::${account}:user/${secret}`;
   };
@@ -18,6 +20,8 @@ it("shows only presence and sign-in status for private inputs and CLI output", a
   });
   expect(exitCode).toBe(0);
   expect(output).toContain("docs/handover (dirty)");
+  expect(output).toMatch(/PASS +Tesseract \(pixels OCR\) +5\.5\.1/);
+  expect(output).toMatch(/PASS +Docker \(CDK pixels\) +27\.3\.1/);
   expect(output).toMatch(/PASS +PAPA_E2E_FAL_KEY +set/);
   expect(output).toMatch(/PASS +AWS +signed in/);
   expect(output).not.toContain(secret);
