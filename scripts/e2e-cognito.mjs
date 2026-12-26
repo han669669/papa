@@ -10,9 +10,23 @@ export function hostedUsername(page) {
   return field(page, 'input[name="username"], input[autocomplete~="username"], input[type="email"]');
 }
 
+/**
+ * Managed login draws its form before its own script takes it over. A submit in that gap is a plain form post, which
+ * the page then cancels (net::ERR_ABORTED). The script fills cognitoAsfData once it runs.
+ */
+async function pageScriptReady(page) {
+  await page.waitForLoadState("load", { timeout });
+  await page.waitForFunction(() => {
+    const data = Array.from(document.querySelectorAll('input[name="cognitoAsfData"]'));
+    return !data.length || data.some((input) => input.value !== "");
+  }, undefined, { timeout });
+}
+
 export async function fillCognitoForm(page, account, nextCode) {
   const submit = field(page, 'button[type="submit"], input[type="submit"], form button:not([type])');
   const password = field(page, 'input[name="password"], input[autocomplete~="current-password"], input[type="password"]');
+  await hostedUsername(page).waitFor({ timeout });
+  await pageScriptReady(page);
   await hostedUsername(page).fill(account.email, { timeout });
 
   // Managed login can ask for the email first. A single-page form can also

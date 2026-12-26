@@ -40,3 +40,22 @@ it("waits for delayed Cognito fields on one screen and for the separate password
     await browser.close();
   }
 }, 15_000);
+
+it("does not send the form until the sign-in page has started its own script", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    // Managed login draws the form first. Its script takes the form over later and then fills cognitoAsfData.
+    await page.setContent(`
+      <input name="username"><input type="password" name="password">
+      <input type="hidden" name="cognitoAsfData">
+      <button type="submit" onclick="this.textContent = document.querySelector('[name=cognitoAsfData]').value || 'early'">Sign in</button>
+      <script>
+        setTimeout(() => { document.querySelector('[name=cognitoAsfData]').value = 'ready'; }, 600);
+      </script>`);
+    await fillCognitoForm(page, { email: "owner@example.test", password: "fixture" });
+    expect(await page.locator("button").innerText()).toBe("ready");
+  } finally {
+    await browser.close();
+  }
+}, 15_000);
