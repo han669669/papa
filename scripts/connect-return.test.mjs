@@ -38,8 +38,11 @@ describe.each(engines)("in %s", (engine) => {
   beforeAll(async () => { browser = await playwright[engine].launch(); }, 30_000);
   afterAll(() => browser?.close());
 
-  /** Signs in from the approval screen and stops while the sign-in service still holds its answer. */
-  const returnFromSignIn = async () => {
+  /**
+   * Signs in from the approval screen and stops while the sign-in service still holds its answer.
+   * `api` answers a request to the API first: a status and a body, a promise that never ends, or nothing.
+   */
+  const returnFromSignIn = async (api = () => undefined) => {
     const context = await browser.newContext();
     const page = await context.newPage();
     let answer;
@@ -62,6 +65,8 @@ describe.each(engines)("in %s", (engine) => {
         const status = await new Promise((resolve) => { answer = resolve; asked(); });
         return json(status, status === 200 ? { access_token: token } : { error: "invalid_grant" });
       }
+      const own = await api(url.pathname);
+      if (own) return json(...own);
       if (url.pathname === "/oauth/request") return json(200, { clientLink: "https://claude.ai/oauth/claude-code-client-metadata" });
       if (url.pathname === "/v1/orgs") return json(200, { orgs: [{ id: orgId, name: "Test Studio", slug: "test", role: "owner" }], closed: [] });
       if (url.pathname.endsWith("/billing")) return json(402, { error: "plan_required", message: "No plan." });
@@ -97,4 +102,72 @@ describe.each(engines)("in %s", (engine) => {
     await signIn.waitFor({ timeout: 20_000 });
     await context.close();
   }, 40_000);
+
+  const allow = async ({ page, answer }) => {
+    answer(200);
+    await page.getByRole("button", { name: "Allow", exact: true }).click();
+  };
+  const never = () => new Promise(() => {});
+
+  it("keeps the workspace away while the browser goes back to the AI app, and offers a way out when it does not", async () => {
+    let asked = 0;
+    const back = await returnFromSignIn((at) => {
+      if (at !== "/oauth/continue") return undefined;
+      asked += 1;
+      return [204]; // The browser stays where it is.
+    });
+    const { context, page } = back;
+    await allow(back);
+    await page.getByRole("heading", { name: "Going back to Claude" }).waitFor();
+    expect(await page.getByRole("button").count()).toBe(0);
+    expect(await page.getByText("Not finished yet.").count()).toBe(1);
+    await page.getByRole("button", { name: "Try again" }).click({ timeout: 15_000 });
+    await expect.poll(() => asked).toBe(2);
+    await page.getByRole("button", { name: "Open Papa." }).click();
+    await page.getByRole("heading", { name: "Going back to Claude" }).waitFor({ state: "detached" });
+    expect(new URL(page.url()).pathname).not.toBe("/connect");
+    await context.close();
+  }, 40_000);
+
+  it("says that a slow start is normal", async () => {
+    const { context, page, answer } = await returnFromSignIn((at) => (at === "/v1/orgs" ? never() : undefined));
+    answer(200);
+    await page.getByText("This can take up to 30 seconds.").waitFor({ timeout: 10_000 });
+    await context.close();
+  }, 30_000);
+
+  it("asks once more when the first read runs out of time, and does not sign the person out", async () => {
+    let reads = 0;
+    const { context, page, answer } = await returnFromSignIn((at) => {
+      if (at !== "/v1/orgs") return undefined;
+      reads += 1;
+      return reads === 1 ? [500, { message: "Internal Server Error" }] : undefined;
+    });
+    answer(200);
+    await page.getByRole("button", { name: "Allow", exact: true }).waitFor();
+    expect(reads).toBeGreaterThan(1);
+    await context.close();
+  }, 30_000);
+
+  it("lists only the AI apps that are connected", async () => {
+    const app = (id, status) => ({ id, status, clientIdUrl: "https://claude.ai/oauth/claude-code-client-metadata", scopeMode: "read_only" });
+    const lists = {
+      brands: [], products: [], batches: [], creatives: [], shares: [], exports: [], providers: [], events: [], campaigns: [], members: [], invites: [], items: [], changeRequests: [], deleted: [], allBrands: true, remaining: 10,
+      yourRole: "owner", grants: [app("new", "active"), app("old", "revoked")],
+    };
+    const back = await returnFromSignIn((at) => {
+      if (at === "/oauth/continue") return [204];
+      if (at.endsWith("/billing")) return [200, { locked: false, trial: false }];
+      return at.startsWith(`/v1/orgs/${orgId}/`) ? [200, lists] : undefined;
+    });
+    const { context, page } = back;
+    await allow(back);
+    await page.getByRole("heading", { name: "Going back to Claude" }).waitFor();
+    await page.goto(WEB);
+    await page.getByRole("button", { name: "Settings", exact: true }).or(page.getByRole("tab", { name: "Settings" })).first().click();
+    await page.getByRole("button", { name: "Disconnect", exact: true }).first().waitFor();
+    expect(await page.getByRole("button", { name: "Disconnect", exact: true }).count()).toBe(1);
+    expect(await page.getByText("Disconnected", { exact: true }).count()).toBe(0);
+    await context.close();
+  }, 30_000);
 });

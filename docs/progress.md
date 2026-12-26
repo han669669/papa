@@ -1,6 +1,6 @@
 # Progress and scope
 
-Last update: 26-12-2026. Read `AGENTS.md` first. Any agent can take open work. Finish work in flight first. Check `main`, open PRs and the last deploy before starting.
+Last update: 27-12-2026. Read `AGENTS.md` first. Any agent can take open work. Finish work in flight first. Check `main`, open PRs and the last deploy before starting.
 
 **Goal.** Agencies and in-house teams make truthful, on-brand 4:5 ads for paid social. Han uses Papa. first and decides when to launch. Build what the site promises or correct the claim.
 
@@ -27,7 +27,7 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 | Work | On a11-dev | Still to prove or do |
 |---|---|---|
 | Post-cost-cut spend check (`41359dd` → `d3bda71`) | Live on `PapaDevStack` and `PapaProdStack` (PRs #255–#261, migrations `0048` and `0049` applied; all Stripe/billing, SSM gate, RLS, and `PACK_COLOUR_SHIFT` checks verified). | Re-check AWS Cost Explorer on 28-12-2026 (7 days after the 21-12-2026 prod deploy) to confirm daily AWS spend dropped from ~US$6.50/day to ~US$0.50–0.60/day. |
-| Connect Papa. to Claude button on `/mcp` and `/docs` (26-12-2026) | Live on `a11-dev` and production (PRs #267 to #269, `6a2dfb2`). See Production verification. | The screens after Continue, `workspace_ping` through this link and the Owner route are not checked in a real Claude account. Han tests the personal route. In the Claude desktop app the link opened no dialog, so the page keeps the address and the manual steps. |
+| After Allow, slow start and old AI entries (27-12-2026) | In review, not live. After Allow, the approval screen says "Going back to Claude" until the browser leaves, with a way out after 10 seconds. The loading page is a full page and says that a start can take up to 30 seconds. A first read that fails with a server error is asked once more before the person is signed out. Settings lists only connected AI apps. Activity keeps the history. | Han sees the pictures and approves the merge. Then the live test on `a11-dev`. |
 
 ## Next, in this order
 
@@ -43,6 +43,7 @@ The spend cap and usage ledger remain in the backlog.
 
 ## Known gaps
 
+- **Database wakes on production (27-12-2026).** `papa-prod-db` pauses after five idle minutes. The person who wakes it waits. On 27-12-2026 at 00:23 Singapore time the first read took 28.6s, against a 30s limit. From 19-12 to 26-12-2026 a wake took 12 to 31s. From 22-12 to 26-12-2026 16 API calls hit the 30s limit. It woke about 25 to 35 times on most of those days, also at night. Average use was 0.5 to 1.1 capacity units, about US$2.60 to US$5.40 a day at the list price of US$0.20 per unit hour. That is far above the target in the spend check. A likely cause, not proven: `POST /mcp` reads the database for every message, so an AI app that only connects or lists the tools also wakes it. The new loading page only makes the wait clearer. It does not make it shorter. Han decided to keep the AWS setup as it is and asked for no price options (27-12-2026).
 - **Pre-release image run (`a3e90da`).** A full image run with no failure passed on 26-12-2026 (76 of 76), and two finals at once passed there too. Historical `a3e90da` release logs remain unconfirmed for a full image run. On 20-12-2026 before deploying `9259cf8` to `PapaProdStack`, `PAPA_E2E_IMAGES=yes npm run test:e2e:live` ran on `a11-dev` (75/76 passed, 15/15 real AgentMail; 1 failure in the `refine` step's concurrent `promote-final` check: `two finals at once -> 409,409`, cause not yet re-run or traced).
 - **Cognito evidence (20-12-2026).** Row 21 of `docs/promise-ledger.md` is now **Partly** with the 17-12-2026 `a11-dev` 65/65 passes (`62f5540`, `a3e90da`) and `a3e90da` production hosted-page checks. Production `/auth/callback` completion and PKCE token exchange on `app.heypapa.pro` remain unverified.
 - **Restored cards (16-12-2026).** The review and download cards show separate B/SKIN and Allies of Skin samples. They do not demonstrate a pixel match. The download card omits the check required for a final. How it works and `/llms.txt` explain that only approved drafts that pass checks become finals.
@@ -59,6 +60,8 @@ The spend cap and usage ledger remain in the backlog.
 - **Operations.** The dry run on `a11-dev` found nine stranded workspaces on 16-12-2026. It deleted none. After #4 and migration 0047, `node scripts/orphan-workspaces.mjs` lists active workspaces on `PapaDevStack` where every active member is missing from Cognito. It skips workspaces with no active members. Dev uses the IAM owner function. Production uses the owner secret with the Data API and requires `--stack PapaProdStack` and `PAPA_ALLOW_PROD=yes` even to list. `--apply` checks under lock, commits permanent removal and calls the usual plan, file, search and transactional record cleanup. The daily task retries interrupted removals. Aurora backup restore and a real fault alarm passed on 14-12-2026.
 
 ## Production verification
+
+**27-12-2026, Claude button in a real account.** Han connected twice on production with a personal Claude Pro account, at about 00:24 and 00:28 Singapore time. Papa. had been removed from Claude first (Han). In the first test the old access was still in Papa. Settings. In the second Han had disconnected it. Agents checked sampled stills of both recordings, not every frame. The box opened, Continue led to Confirm and add, then Connect, Sign in, Allow and "Connected to Papa." `workspace_ping` worked both times. No second "Sign in" showed in the stills. Claude lists only `workspaces_list` as read-only. Han confirmed that the other tools ask for approval on purpose. The Owner link and Owner steps for Claude Team and Enterprise are still not checked.
 
 **26-12-2026, `6a2dfb2` (PRs #263 to #270).** Han approved the release of the two websites only. They were published from 22:31 to 22:32 Singapore time. No stack deploy, migration, Cognito, Stripe or settings change was made.
 
@@ -404,7 +407,7 @@ Each link below starts with `org_id` on both sides after 0042. The parent column
 
 ### UI kit and site
 
-- Show "Loading your workspace" on signed-in reload. With no ads, including after deleting all, guide setup in order. Add fal.ai key, brand, then drafts. Members skip keys. Hide steps on failed brand or ad reads and skip unreadable keys. Hide New brief for Owners and Admins with a known missing key. Brand setup covers product, photo and fact.
+- Show "Loading your workspace" on signed-in reload, and after five seconds that it can take up to 30. With no ads, including after deleting all, guide setup in order. Add fal.ai key, brand, then drafts. Members skip keys. Hide steps on failed brand or ad reads and skip unreadable keys. Hide New brief for Owners and Admins with a known missing key. Brand setup covers product, photo and fact.
 - Use Fluid `Dropdown` (`Select`), `Checkbox`, `RadioGroup` and `Textarea`. Inset the arrow, fit current choices and truncate longer ones. Use `Button` over a hidden file picker with the name alongside. Keep plain tabs, tiles and links. Phone bar has logo, brand and account above tabs. No light edge on ad popup. Footer link "2FA Reset". Measure with touch enabled (44px buttons versus 36px with a mouse).
 - `/sign-in` goes to sign-in or the workspace. Demo stays separate. The app logo opens Studio when signed in and home otherwise. Preserve modifier clicks. Parent cookie `papa_signed_in=1` is a display hint only. Clear at sign-out. Privacy names the cookie. A stale hint can hide Get started for under an hour.
 - Signed in, show only Open workspace in the site header. Update phone menu, footer and both home calls too. Leave demo and pricing actions alone. Below 640px use a named 44px round profile mark, white on dark and ink on light.
