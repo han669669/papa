@@ -147,7 +147,9 @@ it("Checkout pays through Stripe's embedded form, with the Card row and Subscrib
               '<input autocomplete="cc-number"><input autocomplete="cc-exp"><input autocomplete="cc-csc">';
           };
           document.querySelector('[data-testid="payment-form-submit-button"]').onclick = () => {
-            if (document.querySelector('[autocomplete="cc-csc"]')?.value &&
+            if (document.querySelector('[autocomplete="cc-number"]')?.value &&
+              document.querySelector('[autocomplete="cc-exp"]')?.value &&
+              document.querySelector('[autocomplete="cc-csc"]')?.value &&
               !document.querySelector('[name="linkOptIn"]').checked) parent.postMessage(clicks, "*");
           };
         </script>`);
