@@ -8,5 +8,6 @@ const claudeLink = (path: string) =>
   `https://claude.ai/${path}?${new URLSearchParams({ modal: "add-custom-connector", connectorName: "Papa.", connectorUrl: CONNECTOR_URL })}`;
 
 export const CLAUDE_CONNECT_URL = claudeLink("customize/connectors");
-// On a Claude Team or Enterprise plan only an Owner can add a connector, on this page, for everyone.
+// On a Claude Team or Enterprise plan an Owner adds the connector for everyone, on this page. The same section
+// of Claude's documentation gives this address and says it takes the same parameters.
 export const CLAUDE_OWNER_CONNECT_URL = claudeLink("admin-settings/connectors");

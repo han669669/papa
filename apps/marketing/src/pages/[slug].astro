@@ -1,4 +1,5 @@
 ---
+import type { ComponentProps } from "astro/types";
 import { CLAUDE_CONNECT_URL } from "../data/connector";
 import { PAID_PLANS_OPEN } from "../data/launch";
 import ContentPage from "../layouts/ContentPage.astro";
@@ -12,7 +13,7 @@ interface PageDef {
   description: string;
   ctaLabel?: string;
   ctaHref?: string;
-  sections: Array<{ heading: string; body: string[]; links?: { label: string; href: string; newTab?: boolean }[] }>;
+  sections: ComponentProps<typeof ContentPage>["sections"];
 }
 
 export function getStaticPaths() {
