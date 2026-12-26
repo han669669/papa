@@ -114,16 +114,30 @@ export function references(site, key, text) {
     for (const [, , value] of text.matchAll(/\s(?:href|src|poster)=(["'])(.*?)\1/g)) add(value);
     for (const [, , value] of text.matchAll(/\ssrcset=(["'])(.*?)\1/g)) for (const part of value.split(",")) add(part.trim().split(/\s+/)[0]);
   }
+  // The picture for shared links is given with the full address of the site.
+  if (kind === "html") for (const [, value] of text.matchAll(/<meta[^>]*\scontent=["']https:\/\/[^/"']+(\/[^"']+\.(?:png|jpg|webp))["']/g)) add(value);
   if (kind === "html" || kind === "css") for (const [, , value] of text.matchAll(/url\((["']?)([^"')]+)\1\)/g)) add(value);
   if (kind === "js" || kind === "html") {
     for (const [, value] of text.matchAll(/["'`(]\/?((?:assets|_astro)\/[\w.-]+\.(?:js|css|webp|png|svg|jpg|woff2))["'`)]/g)) found.add(value);
+    for (const [, value] of text.matchAll(/["'`(,\s](\/[\w./@+-]+\.(?:js|css|webp|png|svg|jpg|ico|woff2))(?=["'`),\s])/g)) add(value);
   }
   if (key === "sitemap.xml") for (const [, value] of text.matchAll(/<loc>([^<]+)<\/loc>/g)) add(new URL(value).pathname);
   return [...found];
 }
 
-/** What is wrong with a set of files as a website: missing main pages, or a file in use that names one that is not there. */
-function siteFaults(site, keys, read) {
+/** True when a script can build this address from parts, for example `/samples/${name}-800.webp` with "serum" in the same site. */
+function builtByScript(key, scripts) {
+  const folder = path.posix.dirname(key);
+  if (folder === "." || !["${", '"', "'", "`"].some((next) => scripts.includes(`${folder}/${next}`))) return false;
+  const words = path.posix.basename(key, path.posix.extname(key)).split(/(?=[-_.])/);
+  return words.some((_, i) => {
+    const name = words.slice(0, i + 1).join("");
+    return [`"${name}"`, `'${name}'`, `\`${name}\``].some((text) => scripts.includes(text)) || new RegExp(`[{,]\\s*${name.replace(/[.+]/g, "\\$&")}\\s*:`).test(scripts);
+  });
+}
+
+/** What is wrong with a set of files as a website: missing main pages, or a file in use that names one that is not there (or one in "gone"). */
+function siteFaults(site, keys, read, gone = []) {
   const faults = SITES[site].required.filter((key) => !keys.has(key)).map((key) => `${key} is missing`);
   // Older versioned files stay in storage. They count only when something in use still names them.
   const inUse = new Set([...keys].filter((key) => !isVersioned(key)));
@@ -134,6 +148,8 @@ function siteFaults(site, keys, read) {
       else faults.push(`${key} needs ${target}, which is not there`);
     }
   }
+  const scripts = gone.length ? [...inUse].filter((key) => ["html", "js"].includes(extension(key))).map((key) => read(key).toString("utf8")).join("\n") : "";
+  for (const key of gone) if (builtByScript(key, scripts)) faults.push(`a script can build the address of ${key}`);
   return faults;
 }
 
@@ -508,12 +524,15 @@ export async function run(argv, given = {}) {
           if (options.retired === "skip" && listed.has(key)) continue;
           wanted.set(key, { ...file, bytes: readFileSync(fileOf(path.join(store, options.release), file.sha256)) });
         }
+        // The owner chose this with --retired skip. After a takedown a missing picture is better than its return.
+        const missing = options.retired === "skip" ? siteFaults(site, new Set(wanted.keys()), (key) => wanted.get(key).bytes, back) : [];
+        if (missing.length) log(`${site}: WARNING: these old files will miss a retired file: ${missing.join("; ")}`);
       }
       if (command === "retire") {
         const remove = [...listed].filter((key) => live.has(key));
         const read = (key) => readFileSync(fileOf(folder, live.get(key).sha256));
         const known = new Set(siteFaults(site, new Set(live.keys()), read));
-        const faults = siteFaults(site, new Set([...live.keys()].filter((key) => !listed.has(key))), read).filter((fault) => !known.has(fault));
+        const faults = siteFaults(site, new Set([...live.keys()].filter((key) => !listed.has(key))), read, remove).filter((fault) => !known.has(fault));
         if (faults.length) throw new Error(`${site}: live files still use a file on the list: ${faults.slice(0, 10).join("; ")}. Publish the site without these links first.`);
         return { site, live, wanted, remove, assets: [], entryTurns: [] };
       }

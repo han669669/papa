@@ -310,6 +310,52 @@ describe("pages that are removed or renamed", () => {
     expect(lockState("marketing").state).toBe("free");
   });
 
+  it.each([
+    ["a full address", 'x="/samples/serum-800.webp"'],
+    ["a list of sizes", 'x="/samples/other-480.webp 480w, /samples/serum-800.webp 800w"'],
+    ["an address built from a name", 'n="serum";x=`/samples/${n}-800.webp`'],
+    ["an address joined from parts", 'n={serum:1};x="/samples/"+k+"-800.webp"'],
+  ])("does not remove a picture that a live script names with %s", async (_, script) => {
+    const files = { ...web("AAAAAAA1"), "samples/serum-800.webp": "serum", "samples/other-480.webp": "other" };
+    build("web", { ...files, "assets/index-AAAAAAA1.js": `${files["assets/index-AAAAAAA1.js"]};${script}` });
+    await deploy();
+    retire({ web: ["samples/serum-800.webp"] });
+    await expect(release(["retire", "PapaDevStack", "--apply"])).rejects.toThrow("samples/serum-800.webp");
+    expect(keysOf(dir, bucket("web"))).toContain("samples/serum-800.webp");
+  });
+
+  it("removes a picture that no name in the live scripts leads to, though they build other addresses", async () => {
+    const files = { ...web("AAAAAAA1"), "samples/serum-800.webp": "serum", "samples/matcha-800.webp": "matcha" };
+    build("web", { ...files, "assets/index-AAAAAAA1.js": `${files["assets/index-AAAAAAA1.js"]};n="matcha";x=\`/samples/\${n}-800.webp\`` });
+    await deploy();
+    retire({ web: ["samples/serum-800.webp"] });
+    await release(["retire", "PapaDevStack", "--apply"]);
+    expect(keysOf(dir, bucket("web"))).not.toContain("samples/serum-800.webp");
+  });
+
+  it("does not remove the picture for shared links", async () => {
+    build("marketing", { ...marketing("AAAAAAA1"), "og.png": "og", "about/index.html": '<meta property="og:image" content="https://site.example.com/og.png">' });
+    await deploy();
+    retire({ marketing: ["og.png"] });
+    await expect(release(["retire", "PapaDevStack", "--apply"])).rejects.toThrow("about/index.html needs og.png");
+  });
+
+  it("says before and after a rollback which old pages miss a retired file", async () => {
+    await deploy();
+    const files = marketing("AAAAAAA1");
+    delete files["samples/ad.webp"];
+    build("marketing", { ...files, "about/index.html": "<h1>About</h1>" });
+    retire({ marketing: ["samples/ad.webp"] });
+    const { releaseId } = await deploy();
+    await release(["retire", "PapaDevStack", "--apply"]);
+    for (const more of [[], ["--apply"]]) {
+      logs = [];
+      await release(["rollback", "PapaDevStack", "--release", releaseId, "--site", "marketing", "--retired", "skip", ...more]);
+      expect(logs.join("\n")).toContain("about/index.html needs samples/ad.webp");
+    }
+    expect(keysOf(dir, bucket("marketing"))).not.toContain("samples/ad.webp");
+  });
+
   it("removes a file even when the live site already has another broken link", async () => {
     await deploy();
     putObject(dir, bucket("marketing"), "old/index.html", Buffer.from('<img src="/samples/gone.webp">'), { ContentType: "text/html" });

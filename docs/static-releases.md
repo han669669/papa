@@ -72,7 +72,7 @@ PAPA_ALLOW_PROD=yes node scripts/static-release.mjs rollback PapaProdStack --rel
 - It saves the present state first, so a rollback can itself be undone.
 - It restores contents and headers, assets first, then clears the cache and checks the public site against the manifest.
 - Pages that are newer than the copy stay public. The tool lists them.
-- If the copy holds files that were retired later, the tool stops. Choose `--retired skip` (for example after a takedown) or `--retired restore`.
+- If the copy holds files that were retired later, the tool stops. Choose `--retired skip` (for example after a takedown) or `--retired restore`. With `skip`, an old page can miss a picture. The preview names each one.
 
 **a11-dev.** The workflow's copy lives only as long as the job. To go back, revert the change on `main`.
 
@@ -96,7 +96,7 @@ node scripts/static-release.mjs retire PapaDevStack
 node scripts/static-release.mjs retire PapaDevStack --apply
 ```
 
-`retire` stops if a live page still needs a listed file. It saves a copy first, removes only listed files, clears the cache and checks that the files are gone. A main page cannot be listed. Take a path off the list before you use it again.
+`retire` stops if a live page or script still needs a listed file, or can build its address from a name. It saves a copy first, removes only listed files, clears the cache and checks that the files are gone. A main page cannot be listed. Take a path off the list before you use it again.
 
 ## Storage and cost
 
