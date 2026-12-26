@@ -114,8 +114,8 @@ export function references(site, key, text) {
     for (const [, , value] of text.matchAll(/\s(?:href|src|poster)=(["'])(.*?)\1/g)) add(value);
     for (const [, , value] of text.matchAll(/\ssrcset=(["'])(.*?)\1/g)) for (const part of value.split(",")) add(part.trim().split(/\s+/)[0]);
   }
-  // The picture for shared links is given with the full address of the site.
-  if (kind === "html") for (const [, value] of text.matchAll(/<meta[^>]*\scontent=["']https:\/\/[^/"']+(\/[^"']+\.(?:png|jpg|webp))["']/g)) add(value);
+  // The picture for shared links is given with a full address. The app uses the one of the marketing site.
+  if (kind === "html" && site === "marketing") for (const [, value] of text.matchAll(/<meta[^>]*\scontent=["']https:\/\/[^/"']+(\/[^"']+\.(?:png|jpg|webp))["']/g)) add(value);
   if (kind === "html" || kind === "css") for (const [, , value] of text.matchAll(/url\((["']?)([^"')]+)\1\)/g)) add(value);
   if (kind === "js" || kind === "html") {
     for (const [, value] of text.matchAll(/["'`(]\/?((?:assets|_astro)\/[\w.-]+\.(?:js|css|webp|png|svg|jpg|woff2))["'`)]/g)) found.add(value);

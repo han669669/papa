@@ -18,7 +18,7 @@ let logs;
 
 const sitemap = (...paths) => `<urlset>${paths.map((p) => `<url><loc>https://site.example.com${p}</loc></url>`).join("")}</urlset>`;
 const web = (version) => ({
-  "index.html": `<script src="/assets/index-${version}.js"></script><link href="/assets/index-CSSCSS01.css">`,
+  "index.html": `<script src="/assets/index-${version}.js"></script><link href="/assets/index-CSSCSS01.css"><meta property="og:image" content="https://site.example.com/og.png" />`,
   [`assets/index-${version}.js`]: `fetch("https://api.example.com/v1");"https://auth.example.com";"client-1";"${version}"`,
   "assets/index-CSSCSS01.css": "body{color:red}",
 });
