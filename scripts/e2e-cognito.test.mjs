@@ -59,3 +59,34 @@ it("does not send the form until the sign-in page has started its own script", a
     await browser.close();
   }
 }, 15_000);
+
+it("waits for the page script again on the password and code screens", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    // Each later screen starts with an empty cognitoAsfData field, which the page script fills after the screen shows.
+    await page.setContent(`
+      <input name="username"><input type="hidden" name="cognitoAsfData" value="ready">
+      <button type="submit">Next</button><output></output>
+      <script>
+        const submit = document.querySelector('button');
+        const field = document.querySelector('input[name=username]');
+        const data = document.querySelector('[name=cognitoAsfData]');
+        const sent = [];
+        submit.onclick = () => {
+          sent.push(data.value || 'early');
+          document.querySelector('output').textContent = sent.join();
+          if (field.name === 'code') return;
+          field.name = field.name === 'username' ? 'password' : 'code';
+          field.value = '';
+          data.value = '';
+          submit.textContent = 'Sign in';
+          setTimeout(() => { data.value = 'ready'; }, 600);
+        };
+      </script>`);
+    await fillCognitoForm(page, { email: "owner@example.test", password: "fixture" }, async () => "123456");
+    expect(await page.locator("output").innerText()).toBe("ready,ready,ready");
+  } finally {
+    await browser.close();
+  }
+}, 15_000);

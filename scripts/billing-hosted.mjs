@@ -1,6 +1,7 @@
 /* global localStorage, sessionStorage */
 import { setTimeout as delay } from "node:timers/promises";
 import { errors } from "playwright";
+import { fillCognitoForm } from "./e2e-cognito.mjs";
 
 // Only public Stripe sandbox test numbers go through these hosted forms.
 const visa = "4242424242424242";
@@ -21,12 +22,7 @@ export async function signIn(page, outputs, email, password) {
   await page.goto(new URL("/sign-in", web).href);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await page.waitForURL((url) => url.origin === cognito.origin);
-  const submit = page.locator('button[type="submit"]:visible, input[type="submit"]:visible').first();
-  await page.locator('input[name="username"]:visible').first().fill(email);
-  const pass = page.locator('input[name="password"]:visible').first();
-  if (!(await pass.isVisible())) await submit.click();
-  await pass.fill(password);
-  await submit.click();
+  await fillCognitoForm(page, { email, password });
   await page.waitForURL((url) => url.origin === web.origin && !url.pathname.startsWith("/auth/callback"));
   await page.getByRole("heading", { name: "Start your 30 days free" }).waitFor();
   return page.evaluate(() => sessionStorage.getItem("papa.auth.access_token"));

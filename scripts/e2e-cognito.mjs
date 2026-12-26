@@ -43,11 +43,14 @@ export async function fillCognitoForm(page, account, nextCode) {
     const advance = await next.isVisible() ? next : submit;
     await advance.click({ timeout });
   }
+  await password.waitFor({ timeout });
+  await pageScriptReady(page);
   await password.fill(account.password, { timeout });
   await submit.click({ timeout });
   if (nextCode) {
     const code = field(page, 'input[name="code"], input[autocomplete~="one-time-code"], input[name="totpCode"]');
     await code.waitFor({ timeout });
+    await pageScriptReady(page);
     await code.fill(await nextCode(), { timeout });
     await submit.click({ timeout });
   }
