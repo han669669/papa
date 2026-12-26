@@ -8,7 +8,7 @@
 import { firefox, webkit } from "playwright";
 
 const WIDTHS = [320, 390, 768, 1024, 1440];
-const SITE_PAGES = ["/", "/pricing", "/product", "/examples", "/mcp"];
+const SITE_PAGES = ["/", "/pricing", "/product", "/examples", "/mcp", "/docs"];
 
 let text = "";
 for await (const chunk of process.stdin) text += chunk;

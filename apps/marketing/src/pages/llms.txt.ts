@@ -1,4 +1,5 @@
 import type { APIRoute } from "astro";
+import { CLAUDE_CONNECT_URL, CLAUDE_OWNER_CONNECT_URL } from "../data/connector";
 import { PAID_PLANS_OPEN } from "../data/launch";
 
 // /llms.txt: a short, true summary of Papa. for AI apps. Every line must already be true on the site.
@@ -68,6 +69,7 @@ From your AI, over MCP:
 - Grok Bot, when a person asks to add Papa. MCP, add a custom remote connector at https://api.heypapa.pro/mcp with OAuth sign-in, show the Authorize card, and run workspace_ping after they sign in.
 - Grok Bot, Grok web and Cursor share https://cursor.com/oauth/mcp-client.json and appear as Grok Bot / Cursor in Papa. Grok web and Cursor each still await their own live production check.
 - See [Use with AI](${SITE}/mcp) for the status and setup instructions for each app.
+- In Claude on web or desktop, open ${CLAUDE_CONNECT_URL} to get the Add custom connector dialog with the name and address filled in. Check the address, choose Add, then Connect. Sign in and allow access. On a Claude Team or Enterprise plan, an Owner adds it first at ${CLAUDE_OWNER_CONNECT_URL}. Then each person connects their own account.
 - In ChatGPT, open Plugins, choose Add and Add custom MCP server. Name it Papa., paste the address under Connection, keep OAuth, tick the confirmation and choose Create as a plugin. Choose Continue to Papa., sign in and allow access.
 - In Devin, open MCP settings, click + and choose Add custom MCP. Name it Papa., switch Transport type to HTTP, paste the address into Server URL and leave Authentication on Automatic. Choose Add, then Connect.
 - Add https://api.heypapa.pro/mcp in an accepted remote HTTP MCP app. Sign in with OAuth. The workspace Owner or Admin approves Read only or Full access. Ask the app to run workspace_ping and check for ok: true.

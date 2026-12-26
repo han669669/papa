@@ -1,4 +1,5 @@
 ---
+import { CLAUDE_CONNECT_URL } from "../data/connector";
 import { PAID_PLANS_OPEN } from "../data/launch";
 import ContentPage from "../layouts/ContentPage.astro";
 
@@ -11,7 +12,7 @@ interface PageDef {
   description: string;
   ctaLabel?: string;
   ctaHref?: string;
-  sections: Array<{ heading: string; body: string[] }>;
+  sections: Array<{ heading: string; body: string[]; links?: { label: string; href: string; newTab?: boolean }[] }>;
 }
 
 export function getStaticPaths() {
@@ -102,7 +103,18 @@ export function getStaticPaths() {
           ],
         },
         {
-          heading: "4. Get help",
+          heading: "4. Work from your AI",
+          body: [
+            "Do the same work from Claude, ChatGPT or another AI app. For Claude, tap the button and check that the address is https://api.heypapa.pro/mcp. Choose Add, then Connect. Then sign in to Papa. An Owner or Admin chooses Read only or Full access.",
+            "On a Claude Team or Enterprise plan, an Owner adds Papa. first. Use with AI has the steps for every app.",
+          ],
+          links: [
+            { label: "Connect Papa. to Claude", href: CLAUDE_CONNECT_URL, newTab: true },
+            { label: "Use with AI", href: "/mcp" },
+          ],
+        },
+        {
+          heading: "5. Get help",
           body: [
             "Email han@heypapa.pro. We reply within one Singapore business day for billing or Agency Scale and two for everything else.",
           ],
