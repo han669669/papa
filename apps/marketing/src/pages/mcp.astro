@@ -8,7 +8,7 @@ const apps = [
   {
     name: "Claude",
     status: "Verified on web and desktop",
-    setup: "Claude opens in a new tab with the name and address filled in. Check that the address matches the one above. Choose Add, then Connect.",
+    setup: "Best in a computer browser where you are signed in to Claude. Claude opens a box with the name and address filled in. Check that the address matches the one above. Choose Add, then Connect.",
     connect: { label: "Connect Papa. to Claude", href: CLAUDE_CONNECT_URL },
   },
   {
@@ -102,7 +102,7 @@ const apps = [
         {app.connect && (
           <div class="mt-8 space-y-2 text-[15px] text-[#55574F]">
             <p><strong>Claude Team or Enterprise?</strong> An Owner of your Claude organisation <a href={CLAUDE_OWNER_CONNECT_URL} target="_blank" rel="noopener" class="underline underline-offset-4 hover:text-aqua-deep">adds Papa. for everyone</a>. Then each person opens Connectors in Claude and chooses Connect.</p>
-            <p><strong>Link did not work?</strong> In Claude, open Connectors, choose Add custom connector, name it Papa. and paste the address above.</p>
+            <p><strong>No box?</strong> This can happen on a phone, in the Claude app or just after you sign in. In Claude, open Connectors, choose Add custom connector, name it Papa. and paste the address above. If this address is already in your list, use that connector.</p>
           </div>
         )}
       </section>
