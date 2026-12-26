@@ -1,9 +1,11 @@
 ---
+import ConnectClaude from "../components/ConnectClaude.astro";
 import BaseLayout from "./BaseLayout.astro";
 
 interface Section {
   heading: string;
   body: string[];
+  connectClaude?: boolean;
 }
 
 interface Props {
@@ -39,6 +41,12 @@ const { title, eyebrow, headline, lead, description, sections, ctaLabel, ctaHref
             {section.body.map((paragraph) => (
               <p class="text-[17px] leading-[1.5] text-[#55574F]">{paragraph}</p>
             ))}
+            {section.connectClaude && (
+              <div class="flex flex-wrap items-start gap-3 pt-2">
+                <ConnectClaude button="btn-line" />
+                <a href="/mcp" class="btn btn-line"><span class="centred-label">Use with AI</span></a>
+              </div>
+            )}
           </div>
         </section>
       ))}

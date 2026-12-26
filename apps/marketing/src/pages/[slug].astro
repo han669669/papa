@@ -1,4 +1,5 @@
 ---
+import type { ComponentProps } from "astro/types";
 import { PAID_PLANS_OPEN } from "../data/launch";
 import ContentPage from "../layouts/ContentPage.astro";
 
@@ -11,7 +12,7 @@ interface PageDef {
   description: string;
   ctaLabel?: string;
   ctaHref?: string;
-  sections: Array<{ heading: string; body: string[] }>;
+  sections: ComponentProps<typeof ContentPage>["sections"];
 }
 
 export function getStaticPaths() {
@@ -102,7 +103,15 @@ export function getStaticPaths() {
           ],
         },
         {
-          heading: "4. Get help",
+          heading: "4. Work from your AI",
+          body: [
+            "Do the same work from Claude, ChatGPT or another AI app. For Claude, use the button in a computer browser where you are signed in to Claude. Check that the Server URL is https://api.heypapa.pro/mcp. Claude shows two warnings, because Papa. is not in its directory yet. Choose Continue and follow the steps to connect. Then sign in to Papa. An Owner or Admin chooses Read only or Full access.",
+            "On a Claude Team or Enterprise plan, an Owner adds Papa. first. If Claude opens no box, or for another app, follow the steps in Use with AI.",
+          ],
+          connectClaude: true,
+        },
+        {
+          heading: "5. Get help",
           body: [
             "Email han@heypapa.pro. We reply within one Singapore business day for billing or Agency Scale and two for everything else.",
           ],

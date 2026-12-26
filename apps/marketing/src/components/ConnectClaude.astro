@@ -1,0 +1,8 @@
+---
+// Opens Claude's add-connector box in a new tab. The pages that use it also show the address and the manual steps,
+// because the Claude desktop app can open its Plugins page with no box.
+import { CLAUDE_CONNECT_URL } from "../data/connector";
+const { button = "btn-ink" } = Astro.props;
+---
+
+<a href={CLAUDE_CONNECT_URL} target="_blank" rel="noopener" class:list={["btn", button]}><span class="centred-label">Connect Papa. to Claude</span></a>

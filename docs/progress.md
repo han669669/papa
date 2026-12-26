@@ -27,6 +27,7 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 | Work | On a11-dev | Still to prove or do |
 |---|---|---|
 | Post-cost-cut spend check (`41359dd` → `d3bda71`) | Live on `PapaDevStack` and `PapaProdStack` (PRs #255–#261, migrations `0048` and `0049` applied; all Stripe/billing, SSM gate, RLS, and `PACK_COLOUR_SHIFT` checks verified). | Re-check AWS Cost Explorer on 28-12-2026 (7 days after the 21-12-2026 prod deploy) to confirm daily AWS spend dropped from ~US$6.50/day to ~US$0.50–0.60/day. |
+| Connect Papa. to Claude button on `/mcp` and `/docs` (26-12-2026) | In review, not live. The link opens Claude's own add-connector dialog with the name and address filled in. The OAuth sign-in and the `workspace_ping` step stay the same. Local checks passed in three engines at five widths on both pages. | On 26-12-2026 Han saw the dialog open in a browser with the address filled in. In the Claude desktop app the same link gave the Plugins page and no dialog, so the page keeps the address and gives the manual steps. The screens after Continue are not checked through this link. Then merge, live test and production approval. |
 
 ## Next, in this order
 
@@ -245,7 +246,7 @@ Buying media, publishing to ad accounts, invented claims, generic image generati
 - Dev requires `PAPA_E2E_FAL_KEY` even for free uploads, briefs and MCP writes, plus `PAPA_AGENTMAIL_API_KEY` and access to sandbox secrets below. `PAPA_E2E_PARALLEL_KEY` adds a real search without changing the count. Use `PAPA_E2E_SHORT=yes` only deliberately. Report why and which steps ran.
 - Images default off. Use `PAPA_E2E_IMAGES=yes` only for image code, checks or exports and once before every production deploy. It requires the fal key. Report counts, `skipped` and mail results. Check browser responses for expected refusals. Owner sign-ins after MFA setup need `fillHostedUi`.
 - Use AgentMail only for dev tests. Send its key only to `api.agentmail.to`. Set `PAPA_AGENTMAIL_INBOX` for multiple inboxes. Read only expected recipients, senders, fixed code sentences or Papa. links. Check real invite, step-up, recovery, reset and billing mail. Database fallback codes prove less than real delivery.
-- Before visible pushes test 320, 390, 768, 1024 and 1440px in Chromium, WebKit and Firefox. Measure screenshots at 4x. `scripts/e2e-engines.mjs` checks onboarding, Settings, demo, both sign-in gateway modes and five site pages for overflow, images and page errors. `PAPA_E2E_ENGINES=yes` makes missing engines fail. The gateway checks stop before the redirect to hosted Cognito.
+- Before visible pushes test 320, 390, 768, 1024 and 1440px in Chromium, WebKit and Firefox. Measure screenshots at 4x. `scripts/e2e-engines.mjs` checks onboarding, Settings, demo, both sign-in gateway modes and six site pages for overflow, images and page errors. `PAPA_E2E_ENGINES=yes` makes missing engines fail. The gateway checks stop before the redirect to hosted Cognito.
 
 ### Tenant key audit (9a, migration 0042)
 
