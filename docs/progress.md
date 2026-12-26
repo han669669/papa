@@ -27,7 +27,7 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 | Work | On a11-dev | Still to prove or do |
 |---|---|---|
 | Post-cost-cut spend check (`41359dd` → `d3bda71`) | Live on `PapaDevStack` and `PapaProdStack` (PRs #255–#261, migrations `0048` and `0049` applied; all Stripe/billing, SSM gate, RLS, and `PACK_COLOUR_SHIFT` checks verified). | Re-check AWS Cost Explorer on 28-12-2026 (7 days after the 21-12-2026 prod deploy) to confirm daily AWS spend dropped from ~US$6.50/day to ~US$0.50–0.60/day. |
-| Live test sign-in wait (in review, not live). | Test code only. | `fillCognitoForm` waits for the sign-in page's own script. Merge after review. |
+| Live test sign-in wait (PR #263, in review, not live). | Test code only. | `fillCognitoForm` waits for the sign-in page's own script. Merge after review. |
 
 ## Next, in this order
 
