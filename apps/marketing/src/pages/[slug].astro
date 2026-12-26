@@ -1,5 +1,6 @@
 ---
 import type { ComponentProps } from "astro/types";
+import { CONNECTOR_URL } from "../data/connector";
 import { PAID_PLANS_OPEN } from "../data/launch";
 import ContentPage from "../layouts/ContentPage.astro";
 
@@ -105,8 +106,9 @@ export function getStaticPaths() {
         {
           heading: "4. Work from your AI",
           body: [
-            "Do the same work from Claude, ChatGPT or another AI app. For Claude, use the button in a computer browser where you are signed in to Claude. Check that the Server URL is https://api.heypapa.pro/mcp. Claude shows two warnings, because Papa. is not in its directory yet. Choose Continue and follow the steps to connect. Then sign in to Papa. An Owner or Admin chooses Read only or Full access.",
-            "On a Claude Team or Enterprise plan, an Owner adds Papa. first. If Claude opens no box, or for another app, follow the steps in Use with AI.",
+            `For Claude, use the button in a computer browser. Check the address: ${CONNECTOR_URL}`,
+            "Sign in to Papa. An Owner or Admin approves access.",
+            "For other apps, Claude Team or Enterprise, or if no box opens, see Use with AI.",
           ],
           connectClaude: true,
         },
