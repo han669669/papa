@@ -9,7 +9,7 @@ const apps = [
   {
     name: "Claude",
     status: "Verified on web and desktop",
-    setup: "Use a computer browser where you are signed in to Claude. In the box that opens, check that the Server URL matches the address above. Claude shows two warnings, because Papa. is not in its directory yet. Choose Continue and follow the steps to connect.",
+    setup: "Use a computer browser signed in to Claude. Check the address, then choose Continue. Two warnings are normal until Papa. is in Claude's directory.",
     connectClaude: true,
   },
   {
@@ -87,8 +87,8 @@ const apps = [
         <ol class="mt-7 grid gap-6 md:grid-cols-3 md:gap-10">
           <li class="min-w-0">
             <h3 class="text-lg">1. Add Papa.</h3>
-            {app.connectClaude && <div class="mb-4 mt-4"><ConnectClaude /></div>}
             <p class="mt-2 text-[16px] text-[#55574F]">{app.setup}</p>
+            {app.connectClaude && <div class="mt-5"><ConnectClaude /></div>}
             {app.command && <code class="mt-3 block select-all font-mono text-sm [overflow-wrap:anywhere]">{app.command}</code>}
           </li>
           <li>
@@ -101,9 +101,19 @@ const apps = [
           </li>
         </ol>
         {app.connectClaude && (
-          <div class="mt-8 space-y-2 text-[15px] text-[#55574F]">
-            <p><strong>Claude Team or Enterprise?</strong> An Owner of your Claude organisation <a href={CLAUDE_OWNER_CONNECT_URL} target="_blank" rel="noopener" class="underline underline-offset-4 hover:text-aqua-deep">adds Papa. for everyone</a>. Then each person finds Papa. in their Claude connectors and chooses Connect.</p>
-            <p><strong>No box?</strong> The Claude desktop app can open its Plugins page instead. Use the button in a browser. Or, in Claude, open Plugins, choose New or Add, then Add custom connector. Paste the address above and name it Papa. If Papa. is already in your list, use that one.</p>
+          <div class="mt-6 text-[15px] text-[#55574F]">
+            <details>
+              <summary class="min-h-11 cursor-pointer py-2.5 font-medium text-ink">No box opens?</summary>
+              <p class="pb-3">In Claude, open Plugins, choose New or Add, then Add custom connector. Paste the address above and follow the steps.</p>
+            </details>
+            <details>
+              <summary class="min-h-11 cursor-pointer py-2.5 font-medium text-ink">Claude Team or Enterprise?</summary>
+              <ul class="list-disc space-y-2 pb-3 pl-5 marker:text-aqua-deep">
+                <li><strong>Owners</strong> <a href={CLAUDE_OWNER_CONNECT_URL} target="_blank" rel="noopener" class="underline underline-offset-4 hover:text-aqua-deep">add Papa. for everyone</a>.</li>
+                <li><strong>By hand:</strong> Organisation settings, Connectors, Add, Custom, Web. Paste the address above and choose Continue. Choose OAuth and Claude's OAuth client (CIMD), then Add.</li>
+                <li><strong>Members</strong> find Papa. in their Claude connectors and choose Connect.</li>
+              </ul>
+            </details>
           </div>
         )}
       </section>

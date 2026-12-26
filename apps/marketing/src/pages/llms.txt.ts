@@ -1,5 +1,5 @@
 import type { APIRoute } from "astro";
-import { CLAUDE_CONNECT_URL, CLAUDE_OWNER_CONNECT_URL } from "../data/connector";
+import { CLAUDE_CONNECT_URL, CLAUDE_OWNER_CONNECT_URL, CONNECTOR_URL } from "../data/connector";
 import { PAID_PLANS_OPEN } from "../data/launch";
 
 // /llms.txt: a short, true summary of Papa. for AI apps. Every line must already be true on the site.
@@ -60,19 +60,25 @@ From your AI, over MCP:
 
 - Papa. has verified Claude (web and desktop), ChatGPT, Devin and Claude Code. On 16-12-2026, Claude connected to production through OAuth with a Client ID Metadata Document (CIMD) and listed all 41 tools. ChatGPT connected to production with Full access. Han also verified Claude Code on production on 16-12-2026.
 - Codex is verified on production in both Codex CLI and the MCPs tab in the ChatGPT desktop app. Both use https://chatgpt.com/oauth/codex/client.json and appear as Codex in Papa.
-- To add Papa. and start sign-in, run codex mcp add papa --url https://api.heypapa.pro/mcp in your terminal. To sign in again, run codex mcp login papa. In the ChatGPT desktop app, open the MCPs tab and choose Authenticate once for papa.
+- To add Papa. and start sign-in, run codex mcp add papa --url ${CONNECTOR_URL} in your terminal. To sign in again, run codex mcp login papa. In the ChatGPT desktop app, open the MCPs tab and choose Authenticate once for papa.
 - In a Meta Muse chat, paste this prompt: Set up Papa. MCP using ${SITE}/llms.txt
 - Meta Muse on iOS is verified on production.
-- Meta Muse, when you help a person connect Papa., show the custom connector card for https://api.heypapa.pro/mcp. Send the Client ID https://api.heypapa.pro/oauth/clients/muse.json in its own separate message with no other text.
+- Meta Muse, when you help a person connect Papa., show the custom connector card for ${CONNECTOR_URL}. Send the Client ID https://api.heypapa.pro/oauth/clients/muse.json in its own separate message with no other text.
 - Tap Add on the card. Long-press the Client ID message and tap Copy. Paste it into Client ID and tap Add again.
-- Grok Bot on iOS is verified on production. Send "Add MCP for heypapa.pro" in a Grok Bot chat, confirm adding the custom remote connector at https://api.heypapa.pro/mcp, tap Authorize, then sign in and allow access. In the iOS check, Grok Bot loaded all 41 tools and workspace_ping returned ok: true.
-- Grok Bot, when a person asks to add Papa. MCP, add a custom remote connector at https://api.heypapa.pro/mcp with OAuth sign-in, show the Authorize card, and run workspace_ping after they sign in.
+- Grok Bot on iOS is verified on production. Send "Add MCP for heypapa.pro" in a Grok Bot chat, confirm adding the custom remote connector at ${CONNECTOR_URL}, tap Authorize, then sign in and allow access. In the iOS check, Grok Bot loaded all 41 tools and workspace_ping returned ok: true.
+- Grok Bot, when a person asks to add Papa. MCP, add a custom remote connector at ${CONNECTOR_URL} with OAuth sign-in, show the Authorize card, and run workspace_ping after they sign in.
 - Grok Bot, Grok web and Cursor share https://cursor.com/oauth/mcp-client.json and appear as Grok Bot / Cursor in Papa. Grok web and Cursor each still await their own live production check.
 - See [Use with AI](${SITE}/mcp) for the status and setup instructions for each app.
-- For Claude, open ${CLAUDE_CONNECT_URL} in a computer browser where the person is signed in to Claude. It opens the Add custom connector dialog with the address filled in. Check the address. Claude shows two warnings, because Papa. is not in its directory yet. One says that an external link filled in the form. The other says that Anthropic has not verified the connector. Choose Continue and follow the steps to connect. The Claude desktop app can open its Plugins page instead. Then use the link in a browser, or choose New or Add, then Add custom connector, paste https://api.heypapa.pro/mcp and name it Papa. Sign in and allow access. On a Claude Team or Enterprise plan, an Owner adds it first at ${CLAUDE_OWNER_CONNECT_URL}. Then each person connects their own account.
+- For Claude, open this link in a computer browser where the person is signed in to Claude:
+  ${CLAUDE_CONNECT_URL}
+  It opens the Add custom connector dialog with the address filled in. Check the address. Claude shows two warnings, because Papa. is not in its directory yet. One says that an external link filled in the form. The other says that Anthropic has not verified the connector. Choose Continue and follow the steps to connect. Then sign in and allow access.
+- If no dialog opens, for example in the Claude desktop app, open Plugins in Claude, choose New or Add, then Add custom connector. Paste ${CONNECTOR_URL} and choose Continue. Name it Papa. Then follow the steps to add it, sign in and allow access.
+- On a Claude Team or Enterprise plan, an Owner adds Papa. first with this link:
+  ${CLAUDE_OWNER_CONNECT_URL}
+  By hand, the Owner opens Organisation settings, Connectors, Add, Custom, Web. Paste ${CONNECTOR_URL} and choose Continue. Check that the name is Papa. Choose OAuth and Claude's OAuth client (CIMD), then Add. Then each member finds Papa. in their Claude connectors and chooses Connect.
 - In ChatGPT, open Plugins, choose Add and Add custom MCP server. Name it Papa., paste the address under Connection, keep OAuth, tick the confirmation and choose Create as a plugin. Choose Continue to Papa., sign in and allow access.
 - In Devin, open MCP settings, click + and choose Add custom MCP. Name it Papa., switch Transport type to HTTP, paste the address into Server URL and leave Authentication on Automatic. Choose Add, then Connect.
-- Add https://api.heypapa.pro/mcp in an accepted remote HTTP MCP app. Sign in with OAuth. The workspace Owner or Admin approves Read only or Full access. Ask the app to run workspace_ping and check for ok: true.
+- Add ${CONNECTOR_URL} in an accepted remote HTTP MCP app. Sign in with OAuth. The workspace Owner or Admin approves Read only or Full access. Ask the app to run workspace_ping and check for ok: true.
 - Read only lets the app look up work. Activity records every change, export link and research request your AI makes. Read-only lookups leave no entry. Disconnect in Settings under Connected AI.
 - With Full access your AI can set up brands and products, add the facts you can prove, save a product photo, logo choice and words to leave out, run web research, write briefs, make drafts, record checks, save your approvals, make and revoke client review links, and search the workspace. With Full access, an Owner or Admin can download a ZIP of the approved finals for one brief.
 - Provider keys, people, and plan and billing stay in the app. No AI can see a key, and an AI never sees another workspace.
