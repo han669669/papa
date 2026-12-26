@@ -280,6 +280,8 @@ export async function completeCognitoPkceCallback(config: LiveAuthConfig): Promi
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: body.toString(),
+    // With no answer, the person gets Sign in again and does not wait for ever.
+    signal: AbortSignal.timeout(15_000),
   });
   if (!res.ok) return null;
   const payload = (await res.json()) as { access_token?: string };

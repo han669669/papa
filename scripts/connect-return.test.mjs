@@ -91,4 +91,10 @@ describe.each(engines)("in %s", (engine) => {
     await signIn.waitFor();
     await context.close();
   }, 30_000);
+
+  it("offers Sign in again when the sign-in service never answers", async () => {
+    const { context, signIn } = await returnFromSignIn();
+    await signIn.waitFor({ timeout: 20_000 });
+    await context.close();
+  }, 40_000);
 });
