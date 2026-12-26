@@ -3130,6 +3130,7 @@ export function App() {
       <ConnectApp
         config={liveConfig}
         accessToken={accessToken}
+        signingIn={firstLoad && !accessToken}
         orgId={activeOrgId}
         request={connectRequest}
         onSignIn={() => void startCognitoPkceLogin(liveConfig)}
