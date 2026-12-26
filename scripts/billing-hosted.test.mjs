@@ -59,7 +59,8 @@ function paymentForm(mode, phone) {
         card.hidden = false;
         if (card.getAttribute("aria-expanded") === "true") mount();
       }, ${mode === "cold" ? 11_000 : 0});
-      function finish(button) {
+      async function finish(button) {
+        await submitted();
         const result = new URL("${returned}");
         result.searchParams.set("ready", submit.classList.contains("SubmitButton--complete"));
         result.searchParams.set("button", button);
@@ -67,7 +68,8 @@ function paymentForm(mode, phone) {
         result.searchParams.set("link", link.checked);
         result.searchParams.set("terms", document.querySelector("#terms").checked);
         result.searchParams.set("phone", phone.value === "4155550100" ? "fictional" : phone.value ? "other" : "empty");
-        location.href = result.href;
+        // Leave time for a second click to count before the page changes.
+        setTimeout(() => { location.href = result.href; }, 500);
       }
     </script>`;
 }
@@ -80,6 +82,8 @@ it.each([
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
+    let submissions = 0;
+    await page.exposeFunction("submitted", () => { submissions++; });
     // Intercept every request, including the Stripe iframe. No network or account is needed.
     await page.route("**/*", (route) => {
       const url = route.request().url();
@@ -109,6 +113,7 @@ it.each([
       }
     });
     const params = new URL(page.url()).searchParams;
+    expect(submissions).toBe(1);
     expect(params.get("button")).toBe(button);
     if (button === "test-id") expect(params.get("ready")).toBe("true");
     expect(params.get("clicks")).toBe(String(clicks));
@@ -120,50 +125,104 @@ it.each([
   }
 }, 50_000);
 
-it("Checkout pays through Stripe's embedded form, with the Card row and Subscribe inside its frame", async () => {
+const frameUrl = "https://js.stripe.com/elements-inner";
+
+function embeddedForm(link, submit) {
+  const box = `<input id="payment-linkOptInInput" name="linkOptIn" type="checkbox" ${link === "unchecked" ? "" : "checked"}
+    onclick="if (${link === "stuck"} || event.detail > 0) event.preventDefault()">`;
+  return `
+    <div role="button" data-value="card" aria-expanded="false">Card</div><div id="fields"></div>
+    ${link === "absent" ? "" : box}
+    <input id="phoneNumber" type="tel"><div id="pay"></div>
+    <script>
+      let clicks = 0;
+      let accepts = true;
+      const card = document.querySelector('[data-value="card"]');
+      const pay = document.querySelector("#pay");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.testid = "payment-form-submit-button";
+      button.textContent = "Subscribe";
+      if (${submit !== "delayed"}) pay.append(button);
+      card.onclick = () => {
+        clicks++;
+        card.setAttribute("aria-expanded", "true");
+        document.querySelector("#fields").innerHTML =
+          '<input autocomplete="cc-number"><input autocomplete="cc-exp"><input autocomplete="cc-csc">';
+      };
+      // The phone is the last field the test fills, so each change below starts just before the payment.
+      document.querySelector("#phoneNumber").oninput = () => {
+        const later = (ms, change) => setTimeout(change, ms);
+        ({
+          ready() {},
+          delayed() { later(1500, () => pay.append(button)); },
+          redrawn() { button.remove(); later(1500, () => pay.append(button)); },
+          disabled() { button.disabled = true; later(1500, () => { button.disabled = false; }); },
+          // Seen on Stripe's sandbox, 26-12-2026: enabled but deaf for about 0.2s, then disabled until the tax is known.
+          recalculating() {
+            accepts = false;
+            later(400, () => { button.disabled = true; });
+            later(1900, () => { button.disabled = false; accepts = true; });
+          },
+        })["${submit}"]();
+      };
+      button.onclick = async () => {
+        if (!accepts) return;
+        await submitted();
+        const filled = (token) => document.querySelector('[autocomplete="' + token + '"]')?.value;
+        if (filled("cc-number") && filled("cc-exp") && filled("cc-csc") &&
+          !document.querySelector('[name="linkOptIn"]')?.checked) parent.postMessage(clicks, "*");
+      };
+    </script>`;
+}
+
+// Runs checkout() on the embedded layout. No network or account is needed.
+async function embeddedCheckout(link, submit) {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
-    const frame = "https://js.stripe.com/elements-inner";
+    page.setDefaultTimeout(8000);
+    let submissions = 0;
+    await page.exposeFunction("submitted", () => { submissions++; });
     await page.route("**/*", (route) => {
       const url = route.request().url();
       const html = (body) => route.fulfill({ contentType: "text/html", body });
       if (url === web + "/") return html(`
         <button>Start Team</button><input id="email-code"><a href="${hosted}">Continue</a>`);
-      if (url === hosted) return html(`<iframe src="${frame}"></iframe>
-        <script>onmessage = (event) => { location.href = "${returned}&clicks=" + event.data; };</script>`);
-      if (url === frame) return html(`
-        <div role="button" data-value="card" aria-expanded="false">Card</div><div id="fields"></div>
-        <input id="payment-linkOptInInput" name="linkOptIn" type="checkbox" checked
-          onclick="if (event.detail > 0) event.preventDefault()">
-        <button type="button" data-testid="payment-form-submit-button">Subscribe</button>
-        <script>
-          let clicks = 0;
-          const card = document.querySelector('[data-value="card"]');
-          card.onclick = () => {
-            clicks++;
-            card.setAttribute("aria-expanded", "true");
-            document.querySelector("#fields").innerHTML =
-              '<input autocomplete="cc-number"><input autocomplete="cc-exp"><input autocomplete="cc-csc">';
-          };
-          document.querySelector('[data-testid="payment-form-submit-button"]').onclick = () => {
-            if (document.querySelector('[autocomplete="cc-number"]')?.value &&
-              document.querySelector('[autocomplete="cc-exp"]')?.value &&
-              document.querySelector('[autocomplete="cc-csc"]')?.value &&
-              !document.querySelector('[name="linkOptIn"]').checked) parent.postMessage(clicks, "*");
-          };
-        </script>`);
+      // Leave time for a second click to count before the page changes.
+      if (url === hosted) return html(`<iframe src="${frameUrl}"></iframe>
+        <script>onmessage = (event) => setTimeout(() => { location.href = "${returned}&clicks=" + event.data; }, 500);</script>`);
+      if (url === frameUrl) return html(embeddedForm(link, submit));
       if (url.startsWith(returned)) return html(`
         <h1>Your plan is on</h1><button>Open workspace</button>
         <button>Settings</button><button>Change the plan</button>`);
       return route.abort();
     });
     await page.goto(web);
-    await checkout(page, { id: "fixture" }, web, "", async () => "000000", async () => {});
-    expect(new URL(page.url()).searchParams.get("clicks")).toBe("1");
+    const failure = await checkout(page, { id: "fixture" }, web, "", async () => "000000", async () => {})
+      .then(() => undefined, (error) => error);
+    return { failure, submissions, clicks: new URL(page.url()).searchParams.get("clicks") };
   } finally {
     await browser.close();
   }
+}
+
+it.each([
+  { scenario: "pays inside Stripe's frame", link: "checked", submit: "ready" },
+  { scenario: "waits for a late Subscribe", link: "checked", submit: "delayed" },
+  { scenario: "waits while Subscribe is redrawn", link: "checked", submit: "redrawn" },
+  { scenario: "waits while Subscribe is disabled", link: "checked", submit: "disabled" },
+  { scenario: "waits for the tax before it clicks an enabled Subscribe", link: "checked", submit: "recalculating" },
+  { scenario: "leaves an unchecked Link box alone", link: "unchecked", submit: "ready" },
+  { scenario: "pays without a Link box", link: "absent", submit: "ready" },
+])("Embedded Checkout $scenario", async ({ link, submit }) => {
+  expect(await embeddedCheckout(link, submit)).toEqual({ failure: undefined, submissions: 1, clicks: "1" });
+}, 30_000);
+
+it("Embedded Checkout stops before the payment when Link stays checked", async () => {
+  const { failure, submissions } = await embeddedCheckout("stuck", "ready");
+  expect(failure?.message).toBe("Stripe Link stayed checked");
+  expect(submissions).toBe(0);
 }, 30_000);
 
 const portal = "https://billing.stripe.com/p/session";

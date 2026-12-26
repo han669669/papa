@@ -106,6 +106,16 @@ async function cardNumber(page) {
   throw new Error("Stripe field missing");
 }
 
+async function linkCleared(page) {
+  const until = Date.now() + 5000;
+  while (Date.now() < until) {
+    const link = await ifPresent(visibleField(page, linkOptIn));
+    if (link && await ifPresent(link.isChecked({ timeout: 500 })) === false) return;
+    await delay(100);
+  }
+  throw new Error("Stripe Link stayed checked");
+}
+
 async function fillCard(page, number, email) {
   const pan = await cardNumber(page);
   await pan.pressSequentially(number);
@@ -135,25 +145,54 @@ async function fillCard(page, number, email) {
   // Keep the disposable Owner out of Link, even when its checkbox is marked required.
   const link = await optional(linkOptIn);
   // Stripe's embedded box can ignore mouse clicks. The keyboard still changes it.
-  if (link && await link.isChecked()) await link.press("Space");
+  if (link && await link.isChecked()) {
+    await link.press("Space");
+    await linkCleared(page);
+  }
   const terms = await optional(`input[type="checkbox"][required]:not(${linkOptIn})`);
   if (terms) await terms.check();
   const phone = await optional('#phoneNumber, input[name="phoneNumber"], input[name="linkMobilePhone"], input[autocomplete~="tel"]');
   if (phone && await phone.isEditable()) await phone.fill("4155550100"); // Reserved fictional NANP number.
 }
 
+// Stripe can redraw a control between finding it and using it.
+async function ifPresent(step) {
+  try {
+    return await step;
+  } catch (error) {
+    if (error instanceof errors.TimeoutError || /detached/i.test(error.message)) return undefined;
+    throw error;
+  }
+}
+
+// Clicks Subscribe once. Only the search and the checks before the click repeat.
 async function submitPayment(page) {
-  // The embedded form keeps Subscribe inside Stripe's frame. Older Checkout has it on the page itself.
-  const embedded = await visibleField(page, '[data-testid="payment-form-submit-button"]');
-  if (embedded) return embedded.click();
-  const submit = page.getByTestId("hosted-payment-submit-button").filter({ visible: true }).first();
-  const fallback = action(page, /^(Subscribe|Pay|Start subscription)( now| [^a-z].*)?$/i);
-  await submit.or(fallback).first().waitFor();
-  // Stripe can swallow an enabled button's click while it recalculates tax.
-  // Other Checkout versions omit this class, so only wait for it briefly.
-  if (await submit.isVisible()) await appears(submit.and(page.locator(".SubmitButton--complete")), 15_000);
-  if (await submit.isVisible()) await submit.click();
-  else await fallback.click();
+  const started = Date.now();
+  const hosted = page.getByTestId("hosted-payment-submit-button").filter({ visible: true }).first();
+  const named = action(page, /^(Subscribe|Pay|Start subscription)( now| [^a-z].*)?$/i);
+  let recalculated = false;
+  while (Date.now() - started < 60_000) {
+    // The embedded form keeps Subscribe inside Stripe's frame. Older Checkout has it on the page itself.
+    const embedded = await ifPresent(visibleField(page, '[data-testid="payment-form-submit-button"]'));
+    if (embedded) {
+      const enabled = await ifPresent(embedded.isEnabled({ timeout: 500 }));
+      if (enabled === false) recalculated = true;
+      // After an address change Subscribe stays enabled for about 0.2s but ignores clicks. Stripe then
+      // disables it until the tax is known (sandbox, 26-12-2026). No change within 3s means no recalculation.
+      const ready = enabled && (recalculated || Date.now() - started > 3000);
+      if (ready && await ifPresent(embedded.click({ trial: true, timeout: 1000 }).then(() => true))) return embedded.click();
+    } else if (await hosted.isVisible()) {
+      // Here Stripe marks the button when the tax is known.
+      // Other Checkout versions omit this class, so only wait for it briefly.
+      await appears(hosted.and(page.locator(".SubmitButton--complete")), 15_000);
+      return hosted.click();
+    } else if (Date.now() - started > 5000 && await named.isVisible()) {
+      // Match by name only when neither known button appears.
+      return named.click();
+    }
+    await delay(100);
+  }
+  throw new Error("Stripe Subscribe button missing or not ready");
 }
 
 export async function checkout(page, org, web, email, readCode, verifySession) {
