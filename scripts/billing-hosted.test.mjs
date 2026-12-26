@@ -120,6 +120,50 @@ it.each([
   }
 }, 50_000);
 
+it("Checkout pays through Stripe's embedded form, with the Card row and Subscribe inside its frame", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const frame = "https://js.stripe.com/elements-inner";
+    await page.route("**/*", (route) => {
+      const url = route.request().url();
+      const html = (body) => route.fulfill({ contentType: "text/html", body });
+      if (url === web + "/") return html(`
+        <button>Start Team</button><input id="email-code"><a href="${hosted}">Continue</a>`);
+      if (url === hosted) return html(`<iframe src="${frame}"></iframe>
+        <script>onmessage = (event) => { location.href = "${returned}&clicks=" + event.data; };</script>`);
+      if (url === frame) return html(`
+        <div role="button" data-value="card" aria-expanded="false">Card</div><div id="fields"></div>
+        <input id="payment-linkOptInInput" name="linkOptIn" type="checkbox" checked
+          onclick="if (event.detail > 0) event.preventDefault()">
+        <button type="button" data-testid="payment-form-submit-button">Subscribe</button>
+        <script>
+          let clicks = 0;
+          const card = document.querySelector('[data-value="card"]');
+          card.onclick = () => {
+            clicks++;
+            card.setAttribute("aria-expanded", "true");
+            document.querySelector("#fields").innerHTML =
+              '<input autocomplete="cc-number"><input autocomplete="cc-exp"><input autocomplete="cc-csc">';
+          };
+          document.querySelector('[data-testid="payment-form-submit-button"]').onclick = () => {
+            if (document.querySelector('[autocomplete="cc-csc"]')?.value &&
+              !document.querySelector('[name="linkOptIn"]').checked) parent.postMessage(clicks, "*");
+          };
+        </script>`);
+      if (url.startsWith(returned)) return html(`
+        <h1>Your plan is on</h1><button>Open workspace</button>
+        <button>Settings</button><button>Change the plan</button>`);
+      return route.abort();
+    });
+    await page.goto(web);
+    await checkout(page, { id: "fixture" }, web, "", async () => "000000", async () => {});
+    expect(new URL(page.url()).searchParams.get("clicks")).toBe("1");
+  } finally {
+    await browser.close();
+  }
+}, 30_000);
+
 const portal = "https://billing.stripe.com/p/session";
 const wallet = "/subscriptions/fixture/update-payment-method";
 const elementUrl = "https://js.stripe.com/v3/elements-inner-payment-fixture";

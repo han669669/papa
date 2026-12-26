@@ -13,6 +13,7 @@ const cardControlSelector = [
   'button:has(#payment-method-label-card)',
   '[role="button"]:has(#payment-method-label-card)',
   '[role="radio"]:has(#payment-method-label-card)',
+  '[role="button"][data-value="card"]',
   'input[type="radio"][value="card"]',
 ].join(", ");
 
@@ -133,11 +134,26 @@ async function fillCard(page, number, email) {
   if (state) await state.selectOption("CA");
   // Keep the disposable Owner out of Link, even when its checkbox is marked required.
   const link = await optional(linkOptIn);
-  if (link && await link.isChecked()) await link.uncheck();
+  // Stripe's embedded box can ignore mouse clicks. The keyboard still changes it.
+  if (link && await link.isChecked()) await link.press("Space");
   const terms = await optional(`input[type="checkbox"][required]:not(${linkOptIn})`);
   if (terms) await terms.check();
   const phone = await optional('#phoneNumber, input[name="phoneNumber"], input[name="linkMobilePhone"], input[autocomplete~="tel"]');
   if (phone && await phone.isEditable()) await phone.fill("4155550100"); // Reserved fictional NANP number.
+}
+
+async function submitPayment(page) {
+  // The embedded form keeps Subscribe inside Stripe's frame. Older Checkout has it on the page itself.
+  const embedded = await visibleField(page, '[data-testid="payment-form-submit-button"]');
+  if (embedded) return embedded.click();
+  const submit = page.getByTestId("hosted-payment-submit-button").filter({ visible: true }).first();
+  const fallback = action(page, /^(Subscribe|Pay|Start subscription)( now| [^a-z].*)?$/i);
+  await submit.or(fallback).first().waitFor();
+  // Stripe can swallow an enabled button's click while it recalculates tax.
+  // Other Checkout versions omit this class, so only wait for it briefly.
+  if (await submit.isVisible()) await appears(submit.and(page.locator(".SubmitButton--complete")), 15_000);
+  if (await submit.isVisible()) await submit.click();
+  else await fallback.click();
 }
 
 export async function checkout(page, org, web, email, readCode, verifySession) {
@@ -148,14 +164,7 @@ export async function checkout(page, org, web, email, readCode, verifySession) {
   await page.waitForURL((url) => url.origin === "https://checkout.stripe.com" && url.pathname.includes("/cs_test_"));
   await verifySession(new URL(page.url()).pathname);
   await fillCard(page, visa, email);
-  const submit = page.getByTestId("hosted-payment-submit-button").filter({ visible: true }).first();
-  const fallback = action(page, /^(Subscribe|Pay|Start subscription)( now| [^a-z].*)?$/i);
-  await submit.or(fallback).first().waitFor();
-  // Stripe can swallow an enabled button's click while it recalculates tax.
-  // Other Checkout versions omit this class, so only wait for it briefly.
-  if (await submit.isVisible()) await appears(submit.and(page.locator(".SubmitButton--complete")), 15_000);
-  if (await submit.isVisible()) await submit.click();
-  else await fallback.click();
+  await submitPayment(page);
   await page.waitForURL((url) => url.origin === web && url.pathname === "/billing/return" && url.searchParams.get("workspace") === org.id, { timeout: 90_000 });
   await page.getByRole("heading", { name: "Your plan is on" }).waitFor({ timeout: 125_000 });
   await action(page, /^Open workspace$/).click();

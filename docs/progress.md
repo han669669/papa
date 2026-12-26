@@ -27,7 +27,7 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 | Work | On a11-dev | Still to prove or do |
 |---|---|---|
 | Post-cost-cut spend check (`41359dd` → `d3bda71`) | Live on `PapaDevStack` and `PapaProdStack` (PRs #255–#261, migrations `0048` and `0049` applied; all Stripe/billing, SSM gate, RLS, and `PACK_COLOUR_SHIFT` checks verified). | Re-check AWS Cost Explorer on 28-12-2026 (7 days after the 21-12-2026 prod deploy) to confirm daily AWS spend dropped from ~US$6.50/day to ~US$0.50–0.60/day. |
-| Live test sign-in wait (PR #263, in review, not live). | Test code only. | `fillCognitoForm` waits for the sign-in page's own script on each screen. The billing test signs in through it too. |
+| Billing test on Stripe's embedded card form (in review, not live). | Test code only. The full billing test passed 8/8 on `a11-dev` on 26-12-2026, without images. | Review and merge. |
 
 ## Next, in this order
 
@@ -107,6 +107,8 @@ The spend cap and usage ledger remain in the backlog.
 - **Media lifecycle.** The AWS CLI confirmed that versioning was enabled. The active lifecycle rule expires noncurrent versions after seven days (`NoncurrentVersionExpiration`) and removes expired delete markers. Promise ledger row 18 is **Yes**.
 
 ## Done and live on a11-dev
+
+**26-12-2026, PR #263 (`82f65ba`), without images.** The live test waits for the sign-in page's script before it types. `Deploy a11-dev` succeeded and the live test passed 65/65, with WebKit and Firefox screen checks. The billing sign-in uses the same wait. Test code only.
 
 **21-12-2026, PR #261 (`d3bda71`), with images.** Added non-blocking `PACK_COLOUR_SHIFT` CIE Lab pack-colour warning in `services/pixels/tools/scene_check.py`, `handler.py`, `packages/domain`, and MCP house rules. `Deploy a11-dev` succeeded; `PAPA_E2E_IMAGES=yes npm run test:e2e:live` passed 73/76 with 15/15 real AgentMail deliveries (100% of billing, RLS, MCP, export, and pixel-QA checks passed; 2 cold-wake items while `papa-dev-db` resumed from 0 ACU on the first request and 1 stochastic `LOGO_NOT_PLACED` contrast refusal in `refine`).
 
@@ -235,6 +237,7 @@ Buying media, publishing to ad accounts, invented claims, generic image generati
 - Branch from `main`. Run `npm run check` and `npm run check:public` before pushing. Open PRs under Han's GitHub account (author setting User). Reopen bot-authored work as a new PR. cubic allows 80,000 public lines monthly. If needed, comment `@cubic-dev-ai review this pull request`.
 - Merge your PR when CI and cubic pass with zero open findings on the latest commit. Only Deploy a11-dev from `main` publishes both sites and applies `services/api/src/db/migrations/`. A branch deploy can lose resources on the next merge. Run synth and deploy in sequence. Both write `infra/cdk.out`.
 - Sydney only (`ap-southeast-2`). Paid account, credits first. Lambda concurrency 1,000. Database backups last one day on dev and 35 in production. Set `app.org_id` inside every tenant transaction. Force RLS. Warm Lambda caches differ. Test immediate changes with two app instances sharing one store.
+- Stripe hosted Checkout now puts the Card row, the card fields and Subscribe inside an embedded frame (seen 26-12-2026). Its "save my information" box can ignore mouse clicks, so the billing test clears it with the keyboard. `scripts/billing-hosted.mjs` also keeps the older layouts.
 - Test scripts sign in through `fillCognitoForm` in `scripts/e2e-cognito.mjs`. On each screen it waits for `load` and for `cognitoAsfData`. Keep that wait (see Early sign-in submit under Known gaps).
 - After each confirmed deployment run `npm run test:e2e:live`. Fix failures at once in a new PR. Check `aws sts get-caller-identity` first. Renew via `aws login --remote` if needed. The test checks current access, not time left. Credentials refresh every 15 minutes until expiry.
 - Dev requires `PAPA_E2E_FAL_KEY` even for free uploads, briefs and MCP writes, plus `PAPA_AGENTMAIL_API_KEY` and access to sandbox secrets below. `PAPA_E2E_PARALLEL_KEY` adds a real search without changing the count. Use `PAPA_E2E_SHORT=yes` only deliberately. Report why and which steps ran.
