@@ -114,7 +114,9 @@ export function references(site, key, text) {
     for (const [, , value] of text.matchAll(/\s(?:href|src|poster)=(["'])(.*?)\1/g)) add(value);
     for (const [, , value] of text.matchAll(/\ssrcset=(["'])(.*?)\1/g)) for (const part of value.split(",")) add(part.trim().split(/\s+/)[0]);
   }
-  // The picture for shared links is given with a full address. The app uses the one of the marketing site.
+  // The picture for shared links has a full address, always the production one. It counts on every stage, on purpose:
+  // the same pages go to production next, so a11-dev must catch a page that names a removed picture.
+  // The app also names the picture of the marketing site, so this is for the marketing pages only.
   if (kind === "html" && site === "marketing") for (const [, value] of text.matchAll(/<meta[^>]*\scontent=["']https:\/\/[^/"']+(\/[^"']+\.(?:png|jpg|webp))["']/g)) add(value);
   if (kind === "html" || kind === "css") for (const [, , value] of text.matchAll(/url\((["']?)([^"')]+)\1\)/g)) add(value);
   if (kind === "js" || kind === "html") {

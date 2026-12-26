@@ -333,11 +333,15 @@ describe("pages that are removed or renamed", () => {
     expect(keysOf(dir, bucket("web"))).not.toContain("samples/serum-800.webp");
   });
 
-  it("does not remove the picture for shared links", async () => {
-    build("marketing", { ...marketing("AAAAAAA1"), "og.png": "og", "about/index.html": '<meta property="og:image" content="https://site.example.com/og.png">' });
+  it("on a11-dev also keeps the shared-link picture that pages name with the production address", async () => {
+    build("marketing", { ...marketing("AAAAAAA1"), "og.png": "og", "about/index.html": '<meta property="og:image" content="https://production.example.com/og.png">' });
     await deploy();
     retire({ marketing: ["og.png"] });
     await expect(release(["retire", "PapaDevStack", "--apply"])).rejects.toThrow("about/index.html needs og.png");
+    build("marketing", marketing("AAAAAAA1"));
+    await deploy();
+    await release(["retire", "PapaDevStack", "--apply"]);
+    expect(keysOf(dir, bucket("marketing"))).not.toContain("og.png");
   });
 
   it("says before and after a rollback which old pages miss a retired file", async () => {
