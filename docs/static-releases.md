@@ -88,7 +88,7 @@ If the process disappeared, its lock ends after one hour. The holder stops chang
 
 An old page would stay public, so a publish stops when a live file without a version in its name is not in the build. This includes images, for example after a takedown request.
 
-1. List the path in `scripts/retired-pages.json` in the pull request that removes it. For a takedown also list any versioned copy (`assets/...`).
+1. List the path in `scripts/retired-pages.json` in the pull request that removes it. For a takedown also list any versioned copy (`assets/...`). Change every page that uses the file in the same pull request, also on a11-dev. `og.png` counts as used while a page names its production address.
 2. After the merge and the publish, preview and then remove. Production needs the owner's yes for this step.
 
 ```bash
