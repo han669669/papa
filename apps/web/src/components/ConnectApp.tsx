@@ -19,6 +19,8 @@ const CHOICES: Array<{ value: Access; label: string; detail: string }> = [
 export function ConnectApp(props: {
   config: LiveAuthConfig;
   accessToken: string | null;
+  /** Back from the sign-in page, with its answer still on the way: do not ask for a sign-in again. */
+  signingIn: boolean;
   orgId: string | null;
   request: string;
   onSignIn: () => void;
@@ -123,7 +125,7 @@ export function ConnectApp(props: {
                 Try again
               </Button>
             </>
-          ) : app === undefined || (accessToken && !orgs && !note) ? (
+          ) : app === undefined || props.signingIn || (accessToken && !orgs && !note) ? (
             <p className="text-sm text-muted-foreground" role="status">
               One moment.
             </p>

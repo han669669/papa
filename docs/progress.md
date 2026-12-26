@@ -27,7 +27,8 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 | Work | On a11-dev | Still to prove or do |
 |---|---|---|
 | Post-cost-cut spend check (`41359dd` → `d3bda71`) | Live on `PapaDevStack` and `PapaProdStack` (PRs #255–#261, migrations `0048` and `0049` applied; all Stripe/billing, SSM gate, RLS, and `PACK_COLOUR_SHIFT` checks verified). | Re-check AWS Cost Explorer on 28-12-2026 (7 days after the 21-12-2026 prod deploy) to confirm daily AWS spend dropped from ~US$6.50/day to ~US$0.50–0.60/day. |
-| Connect Papa. to Claude button on `/mcp` and `/docs` (26-12-2026) | PR #267 (`b3472a2`) merged. The link opens Claude's own add-connector dialog with the address filled in. The follow-up PR has shorter steps, the Claude Team and Enterprise steps, clean links in `/llms.txt` and `scripts/claude-connect.test.mjs`. Han approved the merge on 26-12-2026. It is in review, not live. | Han saw the dialog open in a browser. The Claude desktop app opened its Plugins page and no dialog, so the page keeps the address and the manual steps. The screens after Continue and the Owner route are not checked in a real Claude account. The live test after the deploy and production approval are still to do. |
+| AI approval screen after sign-in (26-12-2026) | In review, not live. The screen no longer asks a person who has just signed in to sign in again. `scripts/connect-return.test.mjs` covers it. | Han approves the merge. Then the deploy and the full live test, which passed 64 of 65 before this fix. |
+| Connect Papa. to Claude button on `/mcp` and `/docs` (26-12-2026) | Live on `a11-dev` (PR #267 and PR #268, `425375d`). See Done. | The live test needs a full pass after the fix above. Han saw the dialog open in a browser. The Claude desktop app opened its Plugins page and no dialog, so the page keeps the address and the manual steps. The screens after Continue, `workspace_ping` through this link and the Owner route are not checked in a real Claude account. Production needs Han's approval and a full image run first. |
 
 ## Next, in this order
 
@@ -107,6 +108,8 @@ The spend cap and usage ledger remain in the backlog.
 - **Media lifecycle.** The AWS CLI confirmed that versioning was enabled. The active lifecycle rule expires noncurrent versions after seven days (`NoncurrentVersionExpiration`) and removes expired delete markers. Promise ledger row 18 is **Yes**.
 
 ## Done and live on a11-dev
+
+**26-12-2026, PR #268 (`425375d`), without images.** Shorter Claude steps, Team and Enterprise Owner steps and clean links in `/llms.txt`. `Deploy a11-dev` succeeded. The deployed `/mcp`, `/docs` and `/llms.txt` passed 346 of 346 checks in Chromium, WebKit and Firefox at five widths. The live test passed 64 of 65, with the WebKit and Firefox screen checks and 15 real AgentMail deliveries. The 11 image steps were off. The failed step was the AI approval through Papa.'s sign-in layer. It timed out on "Sign in", so its later checks on refusals and revoking did not run. PR #268 changed no app or API code. An older app fault that fits the failure was reproduced in a local build: the approval screen showed "Sign in" again until the sign-in service answered. The cut test log cannot prove that it was the cause on `a11-dev`.
 
 **26-12-2026, PR #264 (`45c3caf`), without images.** The billing test follows Stripe's embedded Checkout form. It waits for Subscribe and the tax, checks that the Link box is unticked and clicks Subscribe once. The full billing test passed 8/8 on `a11-dev` before the merge. `Deploy a11-dev` succeeded and the live test passed 65/65, with WebKit and Firefox screen checks. Test code only.
 
