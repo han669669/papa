@@ -27,6 +27,7 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 | Work | On a11-dev | Still to prove or do |
 |---|---|---|
 | Post-cost-cut spend check (`41359dd` → `d3bda71`) | Live on `PapaDevStack` and `PapaProdStack` (PRs #255–#261, migrations `0048` and `0049` applied; all Stripe/billing, SSM gate, RLS, and `PACK_COLOUR_SHIFT` checks verified). | Re-check AWS Cost Explorer on 28-12-2026 (7 days after the 21-12-2026 prod deploy) to confirm daily AWS spend dropped from ~US$6.50/day to ~US$0.50–0.60/day. |
+| Safe website releases (27-12-2026) | In review, not live. Publish without deletion, saved copies, rollback of either site and page removal by a reviewed list. See [Release the two websites](static-releases.md). | The first merge publishes `a11-dev` with it. Check that run, then the live test. No real rollback was run. Two AWS changes and a clean-up of old files are proposed there and need Han. |
 | Connect Papa. to Claude button on `/mcp` and `/docs` (26-12-2026) | Live on `a11-dev` and production (PRs #267 to #269, `6a2dfb2`). See Production verification. | The screens after Continue, `workspace_ping` through this link and the Owner route are not checked in a real Claude account. Han tests the personal route. In the Claude desktop app the link opened no dialog, so the page keeps the address and the manual steps. |
 
 ## Next, in this order
