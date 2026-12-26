@@ -1,25 +1,8 @@
 ---
-// Opens Claude's add-connector box. The Claude desktop app can open its Plugins page with no box, so the same click copies the
-// address first: the person can paste it there. With no JavaScript or no clipboard, the link still opens Claude.
-import { CLAUDE_CONNECT_URL, CONNECTOR_URL } from "../data/connector";
+// Opens Claude's add-connector box in a new tab. The pages that use it also show the address and the manual steps,
+// because the Claude desktop app can open its Plugins page with no box.
+import { CLAUDE_CONNECT_URL } from "../data/connector";
 const { button = "btn-ink" } = Astro.props;
 ---
 
-<div>
-  <a href={CLAUDE_CONNECT_URL} target="_blank" rel="noopener" class:list={["btn", button]} data-connect-claude={CONNECTOR_URL}><span class="centred-label">Connect Papa. to Claude</span></a>
-  <p role="status" class="mt-2 text-[15px] text-[#55574F] empty:hidden"></p>
-</div>
-
-<script>
-  document.querySelectorAll<HTMLAnchorElement>("[data-connect-claude]").forEach((link) => {
-    link.addEventListener("click", async () => {
-      const status = link.parentElement!.querySelector<HTMLElement>('[role="status"]')!;
-      try {
-        await navigator.clipboard.writeText(link.dataset.connectClaude!);
-        status.textContent = "Address copied, in case Claude opens no box.";
-      } catch {
-        status.textContent = "";
-      }
-    });
-  });
-</script>
+<a href={CLAUDE_CONNECT_URL} target="_blank" rel="noopener" class:list={["btn", button]}><span class="centred-label">Connect Papa. to Claude</span></a>
