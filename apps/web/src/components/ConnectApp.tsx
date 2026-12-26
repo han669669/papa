@@ -37,7 +37,8 @@ export function ConnectApp(props: {
   const [access, setAccess] = useState<Access>("owner_equivalent");
   const [busy, setBusy] = useState(false);
   const [leaving, setLeaving] = useState<"continue" | "deny" | null>(null);
-  const stuck = useWaited(10_000, leaving !== null);
+  // An answer from the API takes 30 seconds at most. A second visit before that would break the first one.
+  const stuck = useWaited(30_000, leaving !== null);
   const [note, setNote] = useState<string | null>(null);
 
   useEffect(() => {
@@ -112,15 +113,15 @@ export function ConnectApp(props: {
       <PlainScreen>
         <div role="status">
           <h1 className="text-2xl font-semibold tracking-tight text-foreground">Going back to {app ?? "your AI app"}</h1>
-          {leaving === "continue" && <p className="mt-2 text-sm text-muted-foreground">Not finished yet. Keep this page open.</p>}
+          {leaving === "continue" && !stuck && <p className="mt-2 text-sm text-muted-foreground">Not finished yet. Keep this page open.</p>}
         </div>
         {stuck && (
-          <div className="mt-6 flex flex-wrap gap-2">
-            <Button onClick={() => leaveTo(leaving)}>Try again</Button>
-            <Button variant="ghost" onClick={() => window.location.assign("/")}>
+          <>
+            <p className="mt-2 text-sm text-foreground">Still here? Go back to {app ?? "your AI app"} and connect again.</p>
+            <Button className="mt-6" onClick={() => window.location.assign("/")}>
               Open Papa.
             </Button>
-          </div>
+          </>
         )}
       </PlainScreen>
     );

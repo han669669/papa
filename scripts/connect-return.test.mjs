@@ -121,18 +121,20 @@ describe.each(engines)("in %s", (engine) => {
     await page.getByRole("heading", { name: "Going back to Claude" }).waitFor();
     expect(await page.getByRole("button").count()).toBe(0);
     expect(await page.getByText("Not finished yet.").count()).toBe(1);
-    await page.getByRole("button", { name: "Try again" }).click({ timeout: 15_000 });
-    await expect.poll(() => asked).toBe(2);
+    await page.getByRole("button", { name: "Open Papa." }).waitFor({ timeout: 40_000 });
+    expect(await page.getByText("Go back to Claude Code and connect again.").count()).toBe(1);
+    // A second visit would break the first one, so the screen asks only once.
+    expect(asked).toBe(1);
     await page.getByRole("button", { name: "Open Papa." }).click();
     await page.getByRole("heading", { name: "Going back to Claude" }).waitFor({ state: "detached" });
     expect(new URL(page.url()).pathname).not.toBe("/connect");
     await context.close();
-  }, 40_000);
+  }, 60_000);
 
   it("says that a slow start is normal", async () => {
     const { context, page, answer } = await returnFromSignIn((at) => (at === "/v1/orgs" ? never() : undefined));
     answer(200);
-    await page.getByText("This can take up to 30 seconds.").waitFor({ timeout: 10_000 });
+    await page.getByText("This can take a minute.").waitFor({ timeout: 10_000 });
     await context.close();
   }, 30_000);
 

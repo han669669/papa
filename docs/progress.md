@@ -27,7 +27,7 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 | Work | On a11-dev | Still to prove or do |
 |---|---|---|
 | Post-cost-cut spend check (`41359dd` → `d3bda71`) | Live on `PapaDevStack` and `PapaProdStack` (PRs #255–#261, migrations `0048` and `0049` applied; all Stripe/billing, SSM gate, RLS, and `PACK_COLOUR_SHIFT` checks verified). | Re-check AWS Cost Explorer on 28-12-2026 (7 days after the 21-12-2026 prod deploy) to confirm daily AWS spend dropped from ~US$6.50/day to ~US$0.50–0.60/day. |
-| After Allow, slow start and old AI entries (27-12-2026) | In review, not live. After Allow, the approval screen says "Going back to Claude" until the browser leaves, with a way out after 10 seconds. The loading page is a full page and says that a start can take up to 30 seconds. A first read that fails with a server error is asked once more before the person is signed out. Settings lists only connected AI apps. Activity keeps the history. | Han sees the pictures and approves the merge. Then the live test on `a11-dev`. |
+| After Allow, slow start and old AI entries (27-12-2026) | In review, not live. After Allow, the approval screen says "Going back to Claude" until the browser leaves, with a way out after 30 seconds. The loading page is a full page and says that a start can take a minute. A first read that fails with a server error is asked once more before the person is signed out. Settings lists only connected AI apps. Activity keeps the history. | Han sees the pictures and approves the merge. Then the live test on `a11-dev`. |
 
 ## Next, in this order
 
@@ -407,7 +407,7 @@ Each link below starts with `org_id` on both sides after 0042. The parent column
 
 ### UI kit and site
 
-- Show "Loading your workspace" on signed-in reload, and after five seconds that it can take up to 30. With no ads, including after deleting all, guide setup in order. Add fal.ai key, brand, then drafts. Members skip keys. Hide steps on failed brand or ad reads and skip unreadable keys. Hide New brief for Owners and Admins with a known missing key. Brand setup covers product, photo and fact.
+- Show "Loading your workspace" on signed-in reload, and after five seconds that it can take a minute. With no ads, including after deleting all, guide setup in order. Add fal.ai key, brand, then drafts. Members skip keys. Hide steps on failed brand or ad reads and skip unreadable keys. Hide New brief for Owners and Admins with a known missing key. Brand setup covers product, photo and fact.
 - Use Fluid `Dropdown` (`Select`), `Checkbox`, `RadioGroup` and `Textarea`. Inset the arrow, fit current choices and truncate longer ones. Use `Button` over a hidden file picker with the name alongside. Keep plain tabs, tiles and links. Phone bar has logo, brand and account above tabs. No light edge on ad popup. Footer link "2FA Reset". Measure with touch enabled (44px buttons versus 36px with a mouse).
 - `/sign-in` goes to sign-in or the workspace. Demo stays separate. The app logo opens Studio when signed in and home otherwise. Preserve modifier clicks. Parent cookie `papa_signed_in=1` is a display hint only. Clear at sign-out. Privacy names the cookie. A stale hint can hide Get started for under an hour.
 - Signed in, show only Open workspace in the site header. Update phone menu, footer and both home calls too. Leave demo and pricing actions alone. Below 640px use a named 44px round profile mark, white on dark and ink on light.

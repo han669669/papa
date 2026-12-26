@@ -32,7 +32,7 @@ export function Waiting({ children }: { children: ReactNode }) {
   return (
     <div role="status" className="text-sm text-muted-foreground">
       <p>{children}</p>
-      {slow && <p className="mt-2">This can take up to 30 seconds.</p>}
+      {slow && <p className="mt-2">This can take a minute.</p>}
     </div>
   );
 }
