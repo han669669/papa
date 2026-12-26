@@ -78,6 +78,7 @@ import { BRAND_HOLD_NOTES, BRAND_LIMIT_NOTE, BRIEF_LIMIT_NOTE, DISPUTE_NOTE, REA
 import { StartPlan } from "@/components/StartPlan";
 import { firstSteps } from "./lib/first-steps.js";
 import { ConnectApp } from "@/components/ConnectApp";
+import { PlainScreen, Waiting } from "@/components/WaitScreen";
 import { clearMfaSetupAsked, MfaSetup, mfaSetupAsked } from "@/components/MfaSetup";
 import { AccountSettings, returningToAccount } from "@/components/AccountSettings";
 import { ChangeKindPicker, changeKindLabel, changePoints } from "@/components/ChangeKinds";
@@ -814,7 +815,7 @@ export function App() {
     provider: ProviderName;
     expiresAt: string;
   } | null>(null);
-  const [connectRequest, setConnectRequest] = useState<string | null>(() => (liveConfig ? readConnectRequest() : null));
+  const [connectRequest] = useState<string | null>(() => (liveConfig ? readConnectRequest() : null));
 
   useEffect(() => {
     if (!liveConfig) return;
@@ -895,7 +896,11 @@ export function App() {
           }
           if (isStale()) return;
         }
-        const { orgs, closed = [], accountEmail } = await api.listOrgs();
+        const { orgs, closed = [], accountEmail } = await api.listOrgs().catch((err: unknown) => {
+          // The first read can run out of time while the database wakes. Ask once more before the person is signed out.
+          if (err instanceof ApiRequestError && err.status >= 500 && !isStale()) return api.listOrgs();
+          throw err;
+        });
         if (isStale()) return;
         setAccountEmail(accountEmail);
         setClosedOrgs(closed);
@@ -3134,10 +3139,7 @@ export function App() {
         orgId={activeOrgId}
         request={connectRequest}
         onSignIn={() => void startCognitoPkceLogin(liveConfig)}
-        onLeave={() => {
-          forgetConnectRequest();
-          setConnectRequest(null);
-        }}
+        onLeave={forgetConnectRequest}
       />
     );
   }
@@ -3194,7 +3196,13 @@ export function App() {
     </div>
   );
 
-  if (firstLoad) return <main className="p-6" role="status">Loading workspace…</main>;
+  if (firstLoad) {
+    return (
+      <PlainScreen>
+        <Waiting>Loading your workspace.</Waiting>
+      </PlainScreen>
+    );
+  }
 
   if (liveConfig && accessToken && activeOrgId && yourRole === "client_reviewer") {
     return (
@@ -4828,35 +4836,30 @@ export function App() {
                   {!grants.some((g) => g.status === "active") && (
                     <p className="p-3.5 text-[13px] text-muted-foreground">No AI connected.</p>
                   )}
-                  {grants.map((g) => (
+                  {/* Activity keeps the history of the disconnected ones. */}
+                  {grants.filter((g) => g.status === "active").map((g) => (
                     <div key={g.id} className="flex min-w-0 items-center justify-between gap-3 p-3.5">
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-[14px] font-medium text-foreground" title={g.clientIdUrl}>
                           {aiAppName(g.clientIdUrl, liveConfig?.apiUrl)}
                         </p>
                         <div className="mt-1 flex flex-wrap items-center gap-2">
-                          <Badge
-                            variant="dot"
-                            size="compact"
-                            color={g.status === "active" ? "green" : "gray"}
-                          >
-                            {g.status === "active" ? "Connected" : "Disconnected"}
+                          <Badge variant="dot" size="compact" color="green">
+                            Connected
                           </Badge>
                           <span className="text-[11px] text-muted-foreground">
                             {g.scopeMode === "read_only" ? "Read only" : "Full access"}
                           </span>
                         </div>
                       </div>
-                      {g.status === "active" && (
-                        <Button
-                          variant="destructive"
-                          size="compact"
-                          className="shrink-0"
-                          onClick={() => void handleRevokeGrant(g.id)}
-                        >
-                          Disconnect
-                        </Button>
-                      )}
+                      <Button
+                        variant="destructive"
+                        size="compact"
+                        className="shrink-0"
+                        onClick={() => void handleRevokeGrant(g.id)}
+                      >
+                        Disconnect
+                      </Button>
                     </div>
                   ))}
                 </div>

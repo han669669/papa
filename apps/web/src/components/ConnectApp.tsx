@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { aiAppName } from "@papa/domain";
 import { Dropdown } from "@/components/Dropdown";
-import { Logo } from "@/components/Logo";
+import { PlainScreen, Waiting, useWaited } from "@/components/WaitScreen";
 import { Button } from "@/components/ui/button";
 import { RadioGroup, RadioItem } from "@/components/ui/radio-group";
 import { ApiRequestError, PapaApiClient, readAiAppRequest, workspaceChoices, type LiveAuthConfig } from "@/lib/api-client";
@@ -24,7 +24,7 @@ export function ConnectApp(props: {
   orgId: string | null;
   request: string;
   onSignIn: () => void;
-  /** Forgets the request. The screen leaves for the AI app, or for the workspace when the request is no longer good. */
+  /** Forgets the request, so a reload opens the workspace. This screen stays until the browser has left. */
   onLeave: () => void;
 }) {
   const { config, accessToken, orgId, request } = props;
@@ -36,6 +36,9 @@ export function ConnectApp(props: {
   const [chosenOrgId, setChosenOrgId] = useState<string | null>(null);
   const [access, setAccess] = useState<Access>("owner_equivalent");
   const [busy, setBusy] = useState(false);
+  const [leaving, setLeaving] = useState<"continue" | "deny" | null>(null);
+  // An answer from the API takes 30 seconds at most. A second visit before that would break the first one.
+  const stuck = useWaited(30_000, leaving !== null);
   const [note, setNote] = useState<string | null>(null);
 
   useEffect(() => {
@@ -69,6 +72,7 @@ export function ConnectApp(props: {
   const query = new URLSearchParams({ request }).toString();
   const leaveTo = (path: "continue" | "deny") => {
     props.onLeave();
+    setLeaving(path);
     window.location.assign(`${config.apiUrl}/oauth/${path}?${query}`);
   };
 
@@ -103,121 +107,131 @@ export function ConnectApp(props: {
       />
     </div>
   );
+  // The way back takes some seconds. The workspace must not show in that time: it looks as if the set-up is done.
+  if (leaving) {
+    return (
+      <PlainScreen>
+        <div role="status">
+          <h1 className="text-2xl font-semibold tracking-tight text-foreground">Going back to {app ?? "your AI app"}</h1>
+          {leaving === "continue" && !stuck && <p className="mt-2 text-sm text-muted-foreground">Not finished yet. Keep this page open.</p>}
+        </div>
+        {stuck && (
+          <>
+            <p className="mt-2 text-sm text-foreground">Still here? Go back to {app ?? "your AI app"} and connect again.</p>
+            <Button className="mt-6" onClick={() => window.location.assign("/")}>
+              Open Papa.
+            </Button>
+          </>
+        )}
+      </PlainScreen>
+    );
+  }
   return (
-    <div className="flex min-h-screen flex-col bg-[#0B0C0B]">
-      <header className="mx-auto flex min-h-16 w-full max-w-[1320px] items-center px-4 py-3 text-[#FBFAF7] sm:px-8">
-        <Logo className="h-5 w-auto" dot="#85CED1" />
-      </header>
-      <div className="flex flex-1 flex-col rounded-t-[28px] bg-background">
-        <main className="mx-auto w-full max-w-[440px] flex-1 px-4 py-10 sm:py-14">
-          {appFailed ? (
-            <>
-              <p role="alert" className="text-sm text-destructive">
-                No connection.
-              </p>
-              <Button
-                className="mt-4"
-                onClick={() => {
-                  setAppFailed(false);
-                  setAppTry((n) => n + 1);
-                }}
-              >
-                Try again
-              </Button>
-            </>
-          ) : app === undefined || props.signingIn || (accessToken && !orgs && !note) ? (
-            <p className="text-sm text-muted-foreground" role="status">
-              One moment.
-            </p>
-          ) : app === null ? (
-            <>
-              <h1 className="text-2xl font-semibold tracking-tight text-foreground">This request is too old</h1>
-              <p className="mt-2 text-sm text-muted-foreground">Go back to your AI app and connect again.</p>
-              <Button
-                className="mt-6"
-                onClick={() => {
-                  props.onLeave();
-                  window.location.assign("/");
-                }}
-              >
-                Open Papa.
-              </Button>
-            </>
-          ) : !accessToken ? (
-            <>
-              <h1 className="text-2xl font-semibold tracking-tight text-foreground">{app} wants to work in Papa.</h1>
-              <p className="mt-2 text-sm text-muted-foreground">Sign in to choose what it can do.</p>
-              <div className="mt-6 flex flex-wrap gap-2">
-                <Button onClick={props.onSignIn}>Sign in</Button>
-                <Button variant="ghost" onClick={() => leaveTo("deny")}>
-                  Not now
-                </Button>
-              </div>
-            </>
-          ) : !orgs ? (
-            <p role="alert" className="text-sm text-destructive">
+    <PlainScreen>
+      {appFailed ? (
+        <>
+          <p role="alert" className="text-sm text-destructive">
+            No connection.
+          </p>
+          <Button
+            className="mt-4"
+            onClick={() => {
+              setAppFailed(false);
+              setAppTry((n) => n + 1);
+            }}
+          >
+            Try again
+          </Button>
+        </>
+      ) : app === undefined || props.signingIn || (accessToken && !orgs && !note) ? (
+        <Waiting>One moment.</Waiting>
+      ) : app === null ? (
+        <>
+          <h1 className="text-2xl font-semibold tracking-tight text-foreground">This request is too old</h1>
+          <p className="mt-2 text-sm text-muted-foreground">Go back to your AI app and connect again.</p>
+          <Button
+            className="mt-6"
+            onClick={() => {
+              props.onLeave();
+              window.location.assign("/");
+            }}
+          >
+            Open Papa.
+          </Button>
+        </>
+      ) : !accessToken ? (
+        <>
+          <h1 className="text-2xl font-semibold tracking-tight text-foreground">{app} wants to work in Papa.</h1>
+          <p className="mt-2 text-sm text-muted-foreground">Sign in to choose what it can do.</p>
+          <div className="mt-6 flex flex-wrap gap-2">
+            <Button onClick={props.onSignIn}>Sign in</Button>
+            <Button variant="ghost" onClick={() => leaveTo("deny")}>
+              Not now
+            </Button>
+          </div>
+        </>
+      ) : !orgs ? (
+        <p role="alert" className="text-sm text-destructive">
+          {note}
+        </p>
+      ) : org ? (
+        <>
+          <h1 className="text-2xl font-semibold tracking-tight text-foreground [overflow-wrap:anywhere]">
+            Let {app} work in {org.name}?
+          </h1>
+          <p className="mt-2 text-sm text-muted-foreground">You can disconnect it in Settings at any time.</p>
+          {workspacePicker}
+          <RadioGroup
+            aria-label="Access"
+            value={access}
+            onValueChange={(next) => setAccess(next as Access)}
+            inert={busy}
+            className={`mt-8 w-full ${busy ? "opacity-60" : ""}`}
+          >
+            {CHOICES.map((choice, index) => (
+              <RadioItem key={choice.value} index={index} value={choice.value} label={`${choice.label}. ${choice.detail}`} className="min-h-11 text-foreground" />
+            ))}
+          </RadioGroup>
+          {note && (
+            <p role="alert" className="mt-4 text-sm text-destructive">
               {note}
             </p>
-          ) : org ? (
-            <>
-              <h1 className="text-2xl font-semibold tracking-tight text-foreground [overflow-wrap:anywhere]">
-                Let {app} work in {org.name}?
-              </h1>
-              <p className="mt-2 text-sm text-muted-foreground">You can disconnect it in Settings at any time.</p>
-              {workspacePicker}
-              <RadioGroup
-                aria-label="Access"
-                value={access}
-                onValueChange={(next) => setAccess(next as Access)}
-                inert={busy}
-                className={`mt-8 w-full ${busy ? "opacity-60" : ""}`}
-              >
-                {CHOICES.map((choice, index) => (
-                  <RadioItem key={choice.value} index={index} value={choice.value} label={`${choice.label}. ${choice.detail}`} className="min-h-11 text-foreground" />
-                ))}
-              </RadioGroup>
-              {note && (
-                <p role="alert" className="mt-4 text-sm text-destructive">
-                  {note}
-                </p>
-              )}
-              <div className="mt-6 flex flex-wrap gap-2">
-                <Button disabled={busy} onClick={() => void allow()}>
-                  {busy ? "Connecting" : "Allow"}
-                </Button>
-                {choices.length < orgs.length && (
-                  <Button variant="ghost" disabled={busy} onClick={() => leaveTo("continue")}>
-                    Use existing access
-                  </Button>
-                )}
-                <Button variant="ghost" disabled={busy} onClick={() => leaveTo("deny")}>
-                  Not now
-                </Button>
-              </div>
-            </>
-          ) : (
-            <>
-              <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-                {app} wants to work in Papa.
-              </h1>
-              <p className="mt-2 text-sm text-muted-foreground">
-                Continue if an Owner or Admin has already approved this app. It can only use workspaces where it has access.
-              </p>
-              <div className="mt-6 flex flex-wrap gap-2">
-                <Button onClick={() => leaveTo("continue")}>Continue</Button>
-                {firstChoice && (
-                  <Button variant="ghost" onClick={() => setChosenOrgId(firstChoice.id)}>
-                    Approve a workspace
-                  </Button>
-                )}
-                <Button variant="ghost" onClick={() => leaveTo("deny")}>
-                  Not now
-                </Button>
-              </div>
-            </>
           )}
-        </main>
-      </div>
-    </div>
+          <div className="mt-6 flex flex-wrap gap-2">
+            <Button disabled={busy} onClick={() => void allow()}>
+              {busy ? "Connecting" : "Allow"}
+            </Button>
+            {choices.length < orgs.length && (
+              <Button variant="ghost" disabled={busy} onClick={() => leaveTo("continue")}>
+                Use existing access
+              </Button>
+            )}
+            <Button variant="ghost" disabled={busy} onClick={() => leaveTo("deny")}>
+              Not now
+            </Button>
+          </div>
+        </>
+      ) : (
+        <>
+          <h1 className="text-2xl font-semibold tracking-tight text-foreground">
+            {app} wants to work in Papa.
+          </h1>
+          <p className="mt-2 text-sm text-muted-foreground">
+            Continue if an Owner or Admin has already approved this app. It can only use workspaces where it has access.
+          </p>
+          <div className="mt-6 flex flex-wrap gap-2">
+            <Button onClick={() => leaveTo("continue")}>Continue</Button>
+            {firstChoice && (
+              <Button variant="ghost" onClick={() => setChosenOrgId(firstChoice.id)}>
+                Approve a workspace
+              </Button>
+            )}
+            <Button variant="ghost" onClick={() => leaveTo("deny")}>
+              Not now
+            </Button>
+          </div>
+        </>
+      )}
+    </PlainScreen>
   );
 }
