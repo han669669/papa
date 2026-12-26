@@ -35,7 +35,7 @@ The tool works in this order. A fault at any step stops it.
 3. Copy all live files with their headers. Check size, checksum and ETag, and that nothing changed during the copy. Read the saved release back with the code that a rollback uses.
 4. Compare contents and headers with the build. Size and date play no part.
 5. Send new and changed assets for both sites, then check that they are in storage.
-6. Send the pages (`.html`, `.xml`, `.txt`), each home page last.
+6. Send the pages of each site in this order: new pages, changed pages, the sitemap and text files, then the home page. So a link does not go out before its new page.
 7. Clear both CloudFront caches (`/*`) and wait.
 8. Read every file from the public address. Compare contents, type and cache header with the build, and check the security headers.
 
@@ -82,7 +82,7 @@ PAPA_ALLOW_PROD=yes node scripts/static-release.mjs rollback PapaProdStack --rel
 2. Run the same command again. It sends only what is missing and always clears the cache.
 3. If that does not work, go back with the id in the message. Do not use the copy of the second run: it holds the mixed state, and the tool refuses it.
 
-If the process disappeared, its lock ends after one hour. The holder stops changing files after 45 minutes, so two releases never write together. The lock is `.papa-release/lock.json` in each website bucket. It is public and holds only a release id, a commit id and times.
+If the process disappeared, its lock ends after one hour. The holder stops changing files after 45 minutes and stops any AWS call that takes more than 5, so two releases never write together. The lock is `.papa-release/lock.json` in each website bucket. It is public and holds only a release id, a commit id and times.
 
 ## Remove or rename a page
 
@@ -96,7 +96,7 @@ node scripts/static-release.mjs retire PapaDevStack
 node scripts/static-release.mjs retire PapaDevStack --apply
 ```
 
-`retire` saves a copy first, removes only listed files, clears the cache and checks that the files are gone. A main page cannot be listed. Take a path off the list before you use it again.
+`retire` stops if a live page still needs a listed file. It saves a copy first, removes only listed files, clears the cache and checks that the files are gone. A main page cannot be listed. Take a path off the list before you use it again.
 
 ## Storage and cost
 

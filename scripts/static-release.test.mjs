@@ -1,4 +1,4 @@
-/* global Buffer, Response */
+/* global Buffer, Response, setTimeout */
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { calls, clearCache, fakeAws, keysOf, objectFile, putObject, readObject, serve } from "./fixtures/fake-aws.mjs";
-import { LOCK_KEY, isEntry, isVersioned, loadRelease, parseArgs, readBuild, references, run } from "./static-release.mjs";
+import { CALL_LIMIT, LEASE, LOCK_KEY, WORK_LIMIT, isEntry, isVersioned, loadRelease, parseArgs, readBuild, realAws, references, run } from "./static-release.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const COMMIT = "a".repeat(40);
@@ -135,6 +135,22 @@ describe("publishing", () => {
     const checked = all.findIndex(({ action, key }) => action === "head-object" && key === "_astro/site.AAAAAAA1.css");
     expect(checked).toBeGreaterThan(-1);
     expect(checked).toBeLessThan(all.findIndex(({ action, key }) => action === "put-object" && isEntry(key) && key !== LOCK_KEY));
+  });
+
+  it("sends a new page before the pages and the sitemap that link to it", async () => {
+    await deploy();
+    forgetCalls();
+    build("marketing", {
+      ...marketing("AAAAAAA1", "two"),
+      "about/index.html": '<a href="/zebra">New</a>',
+      "zebra/index.html": "<h1>New page</h1>",
+      "sitemap.xml": sitemap("/", "/about", "/contact", "/zebra"),
+    });
+    await deploy({ aws: async (command) => {
+      if (command[1] === "put-object" && command.includes("zebra/index.html")) await new Promise((resolve) => setTimeout(resolve, 50));
+      return fakeAws(dir, command);
+    } });
+    expect(puts()).toEqual(["zebra/index.html", "about/index.html", "llms.txt", "sitemap.xml", "index.html"]);
   });
 
   it("publishes no page when an asset does not arrive", async () => {
@@ -281,6 +297,26 @@ describe("pages that are removed or renamed", () => {
     await expect(rollback(releaseId, "marketing")).rejects.toThrow("--retired skip or --retired restore");
     await rollback(releaseId, "marketing", {}, "--retired", "restore");
     expect(contents("marketing")["samples/ad.webp"].text).toBe("picture");
+  });
+
+  it("does not remove a file that a live page still names", async () => {
+    await deploy();
+    retire({ marketing: ["samples/ad.webp"] });
+    forgetCalls();
+    for (const more of [[], ["--apply"]]) {
+      await expect(release(["retire", "PapaDevStack", ...more])).rejects.toThrow("about/index.html needs samples/ad.webp");
+    }
+    expect(calls(dir).filter(({ action }) => action === "delete-object")).toEqual([]);
+    expect(lockState("marketing").state).toBe("free");
+  });
+
+  it("removes a file even when the live site already has another broken link", async () => {
+    await deploy();
+    putObject(dir, bucket("marketing"), "old/index.html", Buffer.from('<img src="/samples/gone.webp">'), { ContentType: "text/html" });
+    putObject(dir, bucket("marketing"), "about/index.html", Buffer.from('<img src="/samples/gone.webp">'), { ContentType: "text/html" });
+    retire({ marketing: ["old/index.html"] });
+    await release(["retire", "PapaDevStack", "--apply"]);
+    expect(keysOf(dir, bucket("marketing"))).not.toContain("old/index.html");
   });
 
   it("can still go back when an old script that nothing uses names a removed picture", async () => {
@@ -462,6 +498,16 @@ describe("two releases at once", () => {
     let time = Date.parse("2026-12-27T00:00:00Z");
     await expect(deploy({ now: () => time, afterBackup: () => { time += 46 * 60_000; } })).rejects.toThrow("took too long");
     expect(puts()).toEqual([]);
+  });
+
+  it("stops an upload that hangs, so it cannot outlive the lock", async () => {
+    expect(WORK_LIMIT + CALL_LIMIT).toBeLessThan(LEASE);
+    const bin = path.join(dir, "slow");
+    mkdirSync(bin);
+    writeFileSync(path.join(bin, "aws"), "#!/bin/sh\nexec sleep 20\n");
+    chmodSync(path.join(bin, "aws"), 0o755);
+    const aws = realAws({ PATH: `${bin}:${process.env.PATH}` }, 200);
+    await expect(aws(["s3api", "put-object"])).rejects.toThrow("no answer");
   });
 });
 

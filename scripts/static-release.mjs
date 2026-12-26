@@ -39,8 +39,9 @@ export const LOCK_KEY = ".papa-release/lock.json";
 const SAFE_KEY = /^(?!.*(?:^|\/)\.{1,2}(?:\/|$))[A-Za-z0-9_][A-Za-z0-9_./@+-]*$/;
 const RELEASE_ID = /^\d{8}T\d{6}Z-[0-9a-f]{8}$/;
 const MINUTE = 60_000;
-const LEASE = 60 * MINUTE; // after this another release may take over
-const WORK_LIMIT = 45 * MINUTE; // after this the holder itself stops changing files
+export const LEASE = 60 * MINUTE; // after this another release may take over
+export const WORK_LIMIT = 45 * MINUTE; // after this the holder itself stops changing files
+export const CALL_LIMIT = 5 * MINUTE; // one AWS call: the last upload ends well before the lock does
 const PARALLEL = 8;
 const FORMAT = 1;
 
@@ -54,7 +55,6 @@ const extension = (key) => path.posix.extname(key).slice(1).toLowerCase();
 export const isVersioned = (key) => /^(?:assets|_astro)\/.+[.-][A-Za-z0-9_-]{8}\.[a-z0-9]+$/.test(key);
 /** Files that name other files, or that people and crawlers open by address. They go last. */
 export const isEntry = (key) => ["html", "xml", "txt", "webmanifest", "json"].includes(extension(key));
-const entryOrder = (a, b) => Number(a === "index.html") - Number(b === "index.html") || a.localeCompare(b);
 const sameHeaders = (a, b) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
 const canonical = (value) =>
   value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])])) : value;
@@ -174,9 +174,13 @@ export function plan(site, wanted, live, { restoring = false } = {}) {
     return !now || now.sha256 !== wanted.get(key).sha256 || !sameHeaders(now.headers, wanted.get(key).headers);
   });
   const extra = [...live.keys()].filter((key) => !wanted.has(key));
+  // New pages first, then the pages that can link to them, then the sitemap and other lists, then the home page.
+  const turn = (key) => (key === "index.html" ? 3 : extension(key) !== "html" ? 2 : live.has(key) ? 1 : 0);
+  const entries = changed.filter(isEntry).sort((a, b) => turn(a) - turn(b) || a.localeCompare(b));
   return {
     assets: changed.filter((key) => !isEntry(key)).sort(),
-    entries: changed.filter(isEntry).sort(entryOrder),
+    entries,
+    entryTurns: [0, 1, 2, 3].map((n) => entries.filter((key) => turn(key) === n)),
     unchanged: wanted.size - changed.length,
     kept: extra.filter(isVersioned),
     leftOver: extra.filter((key) => !isVersioned(key)).sort(),
@@ -505,7 +509,14 @@ export async function run(argv, given = {}) {
           wanted.set(key, { ...file, bytes: readFileSync(fileOf(path.join(store, options.release), file.sha256)) });
         }
       }
-      if (command === "retire") return { site, live, wanted, remove: [...listed].filter((key) => live.has(key)), assets: [], entries: [] };
+      if (command === "retire") {
+        const remove = [...listed].filter((key) => live.has(key));
+        const read = (key) => readFileSync(fileOf(folder, live.get(key).sha256));
+        const known = new Set(siteFaults(site, new Set(live.keys()), read));
+        const faults = siteFaults(site, new Set([...live.keys()].filter((key) => !listed.has(key))), read).filter((fault) => !known.has(fault));
+        if (faults.length) throw new Error(`${site}: live files still use a file on the list: ${faults.slice(0, 10).join("; ")}. Publish the site without these links first.`);
+        return { site, live, wanted, remove, assets: [], entryTurns: [] };
+      }
       const steps = plan(site, wanted, live, { restoring: Boolean(saved) });
       const forgotten = steps.leftOver.filter((key) => !listed.has(key));
       log(`${site}: ${steps.assets.length} assets, then ${steps.entries.length} pages to publish. ${steps.unchanged} unchanged. ${steps.kept.length} older versioned files stay.`);
@@ -535,10 +546,8 @@ export async function run(argv, given = {}) {
         if (present.get(key) !== expected) throw new Error(`${site}: ${key} is not in storage as expected. No page was published.`);
       }
     }
-    for (const { site, entries, wanted, live } of jobs) {
-      const front = entries.filter((key) => key === "index.html");
-      await eachOf(entries.filter((key) => key !== "index.html"), (key) => put(site, key, wanted.get(key), live.get(key)));
-      await eachOf(front, (key) => put(site, key, wanted.get(key), live.get(key)));
+    for (const { site, entryTurns, wanted, live } of jobs) {
+      for (const keys of entryTurns) await eachOf(keys, (key) => put(site, key, wanted.get(key), live.get(key)));
     }
     for (const { site, remove, live } of jobs) {
       await eachOf(remove, async (key) => {
@@ -579,10 +588,19 @@ export async function run(argv, given = {}) {
 
 }
 
-function realAws(env) {
+export function realAws(env, limit = CALL_LIMIT) {
   const call = promisify(execFile);
   const region = env.AWS_REGION || "ap-southeast-2";
-  return async (args) => (await call("aws", [...args, "--region", region, "--output", "json"], { env: { ...env, AWS_PAGER: "" }, maxBuffer: 64 * 1024 * 1024 })).stdout;
+  return async (args) => {
+    // "wait" changes nothing and ends by itself after ten minutes.
+    const timeout = args[1] === "wait" ? 0 : limit;
+    try {
+      return (await call("aws", [...args, "--region", region, "--output", "json"], { env: { ...env, AWS_PAGER: "" }, maxBuffer: 64 * 1024 * 1024, timeout })).stdout;
+    } catch (error) {
+      if (timeout && error.killed && error.signal === "SIGTERM") throw new Error("no answer in time, so the call was stopped");
+      throw error;
+    }
+  };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
