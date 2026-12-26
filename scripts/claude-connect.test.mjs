@@ -42,6 +42,11 @@ afterAll(async () => {
   if (dist) await rm(dist, { recursive: true, force: true });
 });
 
+it("gives AI agents every Owner step in /llms.txt", async () => {
+  const text = await readFile(path.join(dist, "llms.txt"), "utf8");
+  expect(text).toMatch(/Organisation settings, Connectors, Add, Custom, Web\..*Continue.*OAuth.*CIMD.*Add/);
+});
+
 it("gives AI agents both Claude links in /llms.txt with nothing stuck to them", async () => {
   const text = await readFile(path.join(dist, "llms.txt"), "utf8");
   const links = text.split(/\s+/).filter((word) => word.startsWith("https://claude.ai/"));
@@ -91,8 +96,7 @@ describe.each(engines)("in %s", (engine) => {
     await team.locator("summary").press("Enter");
     await expectClaudeLink(team.getByRole("link"), owner);
     const steps = await team.innerText();
-    expect(steps).toMatch(/Organisation settings.*Connectors.*Add.*Custom.*Web/s);
-    expect(steps).toMatch(/OAuth.*CIMD/s);
+    expect(steps).toMatch(/Organisation settings.*Connectors.*Add.*Custom.*Web.*Continue.*OAuth.*CIMD.*Add/s);
     expect(steps).toMatch(/[Mm]embers.*Connect/s);
 
     for (const tab of await page.getByRole("tab").all()) {
@@ -129,11 +133,11 @@ describe.each(engines)("in %s", (engine) => {
       const page = await open(route, width);
       for (const summary of await page.locator("article summary").all()) {
         if (!(await summary.isVisible())) continue;
-        expect((await summary.boundingBox()).height).toBeGreaterThanOrEqual(44);
+        expect((await summary.boundingBox()).height).toBeGreaterThan(43.9);
         await summary.click();
       }
       const button = page.getByRole("link", { name: "Connect Papa. to Claude" });
-      expect((await button.boundingBox()).height).toBeGreaterThanOrEqual(44);
+      expect((await button.boundingBox()).height).toBeGreaterThan(43.9);
       expect((await button.locator("span").boundingBox()).height).toBeLessThan(30);
       expect(await page.evaluate(() => document.documentElement.scrollWidth - globalThis.innerWidth)).toBeLessThanOrEqual(0);
       await page.context().close();

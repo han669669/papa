@@ -72,10 +72,10 @@ From your AI, over MCP:
 - For Claude, open this link in a computer browser where the person is signed in to Claude:
   ${CLAUDE_CONNECT_URL}
   It opens the Add custom connector dialog with the address filled in. Check the address. Claude shows two warnings, because Papa. is not in its directory yet. One says that an external link filled in the form. The other says that Anthropic has not verified the connector. Choose Continue and follow the steps to connect. Then sign in and allow access.
-- If no dialog opens, for example in the Claude desktop app, open Plugins in Claude, choose New or Add, then Add custom connector. Paste ${CONNECTOR_URL} and name it Papa.
+- If no dialog opens, for example in the Claude desktop app, open Plugins in Claude, choose New or Add, then Add custom connector. Paste ${CONNECTOR_URL} and choose Continue. Name it Papa. Then follow the steps to add it, sign in and allow access.
 - On a Claude Team or Enterprise plan, an Owner adds Papa. first with this link:
   ${CLAUDE_OWNER_CONNECT_URL}
-  By hand, the Owner opens Organisation settings, Connectors, Add, Custom, Web. Paste ${CONNECTOR_URL} and choose OAuth, then Claude's OAuth client (CIMD). Then each member finds Papa. in their Claude connectors and chooses Connect.
+  By hand, the Owner opens Organisation settings, Connectors, Add, Custom, Web. Paste ${CONNECTOR_URL} and choose Continue. Check that the name is Papa. Choose OAuth and Claude's OAuth client (CIMD), then Add. Then each member finds Papa. in their Claude connectors and chooses Connect.
 - In ChatGPT, open Plugins, choose Add and Add custom MCP server. Name it Papa., paste the address under Connection, keep OAuth, tick the confirmation and choose Create as a plugin. Choose Continue to Papa., sign in and allow access.
 - In Devin, open MCP settings, click + and choose Add custom MCP. Name it Papa., switch Transport type to HTTP, paste the address into Server URL and leave Authentication on Automatic. Choose Add, then Connect.
 - Add ${CONNECTOR_URL} in an accepted remote HTTP MCP app. Sign in with OAuth. The workspace Owner or Admin approves Read only or Full access. Ask the app to run workspace_ping and check for ok: true.
