@@ -1,5 +1,6 @@
 ---
-import { CLAUDE_CONNECT_URL, CLAUDE_OWNER_CONNECT_URL, CONNECTOR_URL as connector } from "../data/connector";
+import ConnectClaude from "../components/ConnectClaude.astro";
+import { CLAUDE_OWNER_CONNECT_URL, CONNECTOR_URL as connector } from "../data/connector";
 import BaseLayout from "../layouts/BaseLayout.astro";
 
 const setupPrompt = "Set up Papa. MCP using https://heypapa.pro/llms.txt";
@@ -8,8 +9,8 @@ const apps = [
   {
     name: "Claude",
     status: "Verified on web and desktop",
-    setup: "Best in a computer browser where you are signed in to Claude. Claude opens a box with the name and address filled in. Check that the address matches the one above. Choose Add, then Connect.",
-    connect: { label: "Connect Papa. to Claude", href: CLAUDE_CONNECT_URL },
+    setup: "Use a computer browser where you are signed in to Claude. In the box that opens, check that the address matches the one above. Choose Continue, Add, then Connect.",
+    connectClaude: true,
   },
   {
     name: "ChatGPT",
@@ -86,7 +87,7 @@ const apps = [
         <ol class="mt-7 grid gap-6 md:grid-cols-3 md:gap-10">
           <li class="min-w-0">
             <h3 class="text-lg">1. Add Papa.</h3>
-            {app.connect && <a href={app.connect.href} target="_blank" rel="noopener" class="btn btn-ink mb-2 mt-4"><span class="centred-label">{app.connect.label}</span></a>}
+            {app.connectClaude && <div class="mb-4 mt-4"><ConnectClaude /></div>}
             <p class="mt-2 text-[16px] text-[#55574F]">{app.setup}</p>
             {app.command && <code class="mt-3 block select-all font-mono text-sm [overflow-wrap:anywhere]">{app.command}</code>}
           </li>
@@ -99,10 +100,10 @@ const apps = [
             <p class="mt-2 text-[16px] text-[#55574F]">Ask your AI to run <code class="font-mono text-sm">workspace_ping</code>. Look for <code class="font-mono text-sm">ok: true</code> before you start a brief.</p>
           </li>
         </ol>
-        {app.connect && (
+        {app.connectClaude && (
           <div class="mt-8 space-y-2 text-[15px] text-[#55574F]">
-            <p><strong>Claude Team or Enterprise?</strong> An Owner of your Claude organisation <a href={CLAUDE_OWNER_CONNECT_URL} target="_blank" rel="noopener" class="underline underline-offset-4 hover:text-aqua-deep">adds Papa. for everyone</a>. Then each person opens Connectors in Claude and chooses Connect.</p>
-            <p><strong>No box?</strong> This can happen on a phone, in the Claude app or just after you sign in. In Claude, open Connectors, choose Add custom connector, name it Papa. and paste the address above. If this address is already in your list, use that connector.</p>
+            <p><strong>Claude Team or Enterprise?</strong> An Owner of your Claude organisation <a href={CLAUDE_OWNER_CONNECT_URL} target="_blank" rel="noopener" class="underline underline-offset-4 hover:text-aqua-deep">adds Papa. for everyone</a>. Then each person finds Papa. in their Claude connectors and chooses Connect.</p>
+            <p><strong>No box?</strong> Claude can open its Plugins page instead. In Claude, open Plugins, choose New or Add, then Add custom connector. Paste the address above and name it Papa. If Papa. is already in your list, use that one.</p>
           </div>
         )}
       </section>

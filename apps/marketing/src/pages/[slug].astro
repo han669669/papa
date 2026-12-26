@@ -1,6 +1,5 @@
 ---
 import type { ComponentProps } from "astro/types";
-import { CLAUDE_CONNECT_URL } from "../data/connector";
 import { PAID_PLANS_OPEN } from "../data/launch";
 import ContentPage from "../layouts/ContentPage.astro";
 
@@ -106,13 +105,10 @@ export function getStaticPaths() {
         {
           heading: "4. Work from your AI",
           body: [
-            "Do the same work from Claude, ChatGPT or another AI app. For Claude, use the button in a computer browser where you are signed in to Claude. Check that the address is https://api.heypapa.pro/mcp. Choose Add, then Connect. Then sign in to Papa. An Owner or Admin chooses Read only or Full access.",
-            "On a Claude Team or Enterprise plan, an Owner adds Papa. first. If Claude opens no box to fill in, or for another app, follow the steps in Use with AI.",
+            "Do the same work from Claude, ChatGPT or another AI app. For Claude, use the button in a computer browser where you are signed in to Claude. Check that the address is https://api.heypapa.pro/mcp. Choose Continue, Add, then Connect. Then sign in to Papa. An Owner or Admin chooses Read only or Full access.",
+            "On a Claude Team or Enterprise plan, an Owner adds Papa. first. If Claude opens no box, or for another app, follow the steps in Use with AI.",
           ],
-          links: [
-            { label: "Connect Papa. to Claude", href: CLAUDE_CONNECT_URL, newTab: true },
-            { label: "Use with AI", href: "/mcp" },
-          ],
+          connectClaude: true,
         },
         {
           heading: "5. Get help",
