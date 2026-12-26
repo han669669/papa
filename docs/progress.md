@@ -180,6 +180,7 @@ The spend cap and usage ledger remain in the backlog.
 
 ## Decisions the owner made
 
+- **26-12-2026.** Han chose Qodo for code review until its trial is used up (it ends on 09-01-2027), then cubic. Luxor is no longer used.
 - **20-12-2026.** Han confirmed the 40% opacity (`text-[#FBFAF7]/40`, measured 3.66:1) on the `/sign-in` sample footnote in `apps/web/src/SignInPage.tsx` is intentional; increased-contrast mode (`contrast-more:text-[#FBFAF7]/80`) gives 11.96:1.
 - **17-12-2026.** Han chose to keep the Meta infinity mark (`meta.svg`) for Meta Muse on `/sign-in` and declined the Muse squiggle icon.
 
@@ -232,8 +233,8 @@ Buying media, publishing to ad accounts, invented claims, generic image generati
 
 ### PRs, AWS and the live test
 
-- Branch from `main`. Run `npm run check` and `npm run check:public` before pushing. Open PRs under Han's GitHub account (author setting User). Reopen bot-authored work as a new PR. cubic allows 80,000 public lines monthly. If needed, comment `@cubic-dev-ai review this pull request`.
-- Merge your PR when CI and cubic pass with zero open findings on the latest commit. Only Deploy a11-dev from `main` publishes both sites and applies `services/api/src/db/migrations/`. A branch deploy can lose resources on the next merge. Run synth and deploy in sequence. Both write `infra/cdk.out`.
+- Branch from `main`. Run `npm run check` and `npm run check:public` before pushing. Open PRs under Han's GitHub account (author setting User). Reopen bot-authored work as a new PR. For the current code reviewer see `AGENTS.md` section 3, rule 6. cubic allows 80,000 public lines monthly.
+- Merge your PR when CI and the current code reviewer pass with zero open findings on the latest commit. Only Deploy a11-dev from `main` publishes both sites and applies `services/api/src/db/migrations/`. A branch deploy can lose resources on the next merge. Run synth and deploy in sequence. Both write `infra/cdk.out`.
 - Sydney only (`ap-southeast-2`). Paid account, credits first. Lambda concurrency 1,000. Database backups last one day on dev and 35 in production. Set `app.org_id` inside every tenant transaction. Force RLS. Warm Lambda caches differ. Test immediate changes with two app instances sharing one store.
 - Test scripts sign in through `fillCognitoForm` in `scripts/e2e-cognito.mjs`. On each screen it waits for `load` and for `cognitoAsfData`. Keep that wait (see Early sign-in submit under Known gaps).
 - After each confirmed deployment run `npm run test:e2e:live`. Fix failures at once in a new PR. Check `aws sts get-caller-identity` first. Renew via `aws login --remote` if needed. The test checks current access, not time left. Credentials refresh every 15 minutes until expiry.
