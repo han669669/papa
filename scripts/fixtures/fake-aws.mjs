@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { runInNewContext } from "node:vm";
 
 const refuse = (code, message = code) => {
   throw Object.assign(new Error(message), { stderr: `An error occurred (${code}) when calling the operation: ${message}` });
@@ -125,14 +126,17 @@ function sync(dir, source, bucket, remove) {
   return "";
 }
 
+/** The real CloudFront function of the marketing site, read from the stack, so a test cannot repeat a wrong idea of the tool. */
+const REWRITE = readFileSync(new URL("../../infra/lib/papa-stack.ts", import.meta.url), "utf8").match(/"MarketingIndexRewriteFn"[\s\S]*?fromInline\(`([\s\S]*?)`\)/)[1];
+export const rewrite = (uri) => runInNewContext(`${REWRITE}\nhandler(event)`, { event: { request: { uri, headers: {}, querystring: {} } } }).uri;
+
 /** What the public address answers, from the CloudFront copy. */
 export function serve(dir, stack, url) {
   const { origin, pathname } = new URL(url);
   const site = origin === stack.outputs.WebPublicUrl ? "web" : "marketing";
   const bucket = stack.outputs[site === "web" ? "WebBucketName" : "MarketingBucketName"];
-  let key = pathname.slice(1);
-  if (key === "" || key.endsWith("/")) key += "index.html";
-  else if (site === "marketing" && !key.includes(".")) key += "/index.html";
+  // The app has no function, only "index.html" as its root object. S3 undoes the percent codes.
+  const key = decodeURIComponent(site === "marketing" ? rewrite(pathname) : pathname === "/" ? "/index.html" : pathname).slice(1);
   const cdn = (name) => {
     const file = path.join(dir, "cdn", bucket, encodeURIComponent(name));
     return existsSync(file) ? { bytes: readFileSync(file), headers: read(`${file}.headers`) } : null;

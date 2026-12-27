@@ -114,7 +114,7 @@ node scripts/static-release.mjs retire PapaDevStack --apply
 2. Read the live files, not the build. Undo their compression first (`gzip`, `br`, `deflate`). Stop if a file in use still names a listed file. Stop also if a file in use cannot be read, and name it. The saved copy keeps the stored bytes.
 3. Delete the listed files that are in storage. Nothing else is deleted.
 4. Clear the cache, also when there was nothing to delete.
-5. Ask the public address for **every** listed file, also one that an earlier run already deleted.
+5. Ask **every public address** of **every** listed file, also of one that an earlier run already deleted.
 
 **What proves that a file is gone.** Only the site's own answer for an unknown address. The tool compares it with the copy from step 1.
 
@@ -123,7 +123,18 @@ node scripts/static-release.mjs retire PapaDevStack --apply
 | Marketing | 404 | The live `404.html`, with its content type |
 | Workspace app | 200 | The live `index.html`, with its content type |
 
-Any other answer is a fault: the old file, other content, a server error, a redirect, no answer. The tool asks again for up to 10 minutes, then fails. It never reports success without this proof. It reads the CloudFront location nearest to it. On a11-dev the role cannot see the cache clear finish, so other locations can need a little longer.
+**Which addresses.** One page can answer at more than one address. CloudFront adds `index.html` to a path that ends with `/`, and `/index.html` to a path with no dot in it. A dot anywhere stops the second rule. The tests compare the tool with the real function in `infra/lib/papa-stack.ts`.
+
+| Marketing file | Its addresses |
+|---|---|
+| `about/index.html` | `/about`, `/about/`, `/about/index.html` |
+| `v1.2/index.html` | `/v1.2/`, `/v1.2/index.html`. Not `/v1.2`: that is another file |
+| `v1.2/notes/index.html` | `/v1.2/notes/`, `/v1.2/notes/index.html` |
+| `old.html`, `samples/old.webp` | Its own path |
+
+The workspace app has no such rule: only its home page answers at `/` too. The removal stays open if one address gives a fault, and the message names that address. A publish and a rollback check the same addresses, and the link check uses the same rule.
+
+Any other answer is a fault: the old file, other content, a server error, a redirect, no answer. The tool asks again for up to 10 minutes, then fails. It never reports success without this proof. It reads the CloudFront location nearest to it. On a11-dev the role cannot see the cache clear finish, so other locations can need a little longer. It asks for the plain spelling of an address. It does not ask for each percent-coded spelling, such as `/v1%2E2/`, or for each kind of compression. The cache clear covers them all.
 
 **A removal that stopped.** It stays open until the public address of each file is proved gone. Run the same command again. It deletes what is left, clears the cache again and checks every listed or open file.
 
@@ -140,13 +151,28 @@ Any other answer is a fault: the old file, other content, a server error, a redi
 - A build that contains an open file is refused. If the file must come back for good, finish the removal first, then publish it again.
 - `--retired restore` brings the file back when the owner chooses it. The removal stays open.
 
-**A removal with a missing or damaged list.** An old, incomplete or damaged record can say that a removal stopped, but not exactly which files it had. The tool does not guess. `noList` in the lock file marks this. Names that are left in a damaged list are only a warning: **they never allow a deletion**. A publish stops. To solve it:
+**Which record may name files to delete.** Only a whole one. This is the full list of its fields. The tool checks all of them each time that it reads the lock.
+
+| Field | Must be |
+|---|---|
+| `unfinished` | `"retire"` |
+| `result` | `"incomplete"` |
+| `was` | `"published"`, `"incomplete"`, or `null` for a site with no release yet. It cannot be missing |
+| `retiring` | A list with at least one file. Each is a file name that can be removed, and none is there twice |
+| `release` | A release id. Missing only for a site with no known release. Then `was` is not `"published"` |
+| `commit` | A full commit id, or `null` after a rollback to a copy with no commit. Missing only together with `release` |
+| `removal` | A release id. It can be missing: older versions did not write it |
+| `goBack`, `before` | A release id, or missing |
+
+No other field is allowed. If the process disappeared, the lock around the record must also agree with it: a known `action`, a release id, and `removal` equal to the run that held the lock. After a stopped publish or rollback, `was` must be `"incomplete"`.
+
+**A removal with a missing or damaged record.** If one of these points is not right, the tool does not trust any part of the record. It does not guess. `noList` in the lock file marks this, and `damage` says what was wrong. Names that are left are only a warning: **they never allow a deletion**. A publish stops. To solve it:
 
 1. Open the saved release that the message names. Read its `journal.jsonl`, and that of any `retire` run after it. The `approved` line has the whole list of that run. A `remove` line is a file that it started to delete. An older copy can have no `approved` line: then read the pull request too. If the folder is lost, compare the storage with the newest saved release.
 2. List exactly those files in `scripts/retired-pages.json`, in a reviewed pull request.
 3. Preview `retire`, then run it with `--apply`. It removes only files in `scripts/retired-pages.json`, proves that they are gone and closes the old removal. The tool cannot check that your list is complete.
 
-If the damaged list still names a file that is not in `scripts/retired-pages.json`, `retire` stops on both websites. It deletes nothing, clears no cache and keeps the record, however often you run it. Decide for each file that it names:
+If the damaged record still names a file that is not in `scripts/retired-pages.json`, `retire` stops on both websites. It deletes nothing, clears no cache and keeps the record, however often you run it. Decide for each file that it names:
 
 | The file | What to do |
 |---|---|

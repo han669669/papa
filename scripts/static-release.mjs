@@ -130,11 +130,20 @@ const unescaped = (given, css) => {
     : text.replace(/\\(?:u([0-9a-f]{4})|x([0-9a-f]{2})|u\{([0-9a-f]{1,6})\}|\/)/gi, (_, a, b, c) => (a ?? b ?? c ? char(a ?? b ?? c) : "/"));
 };
 
-/** The public addresses of a file. The marketing site serves about/index.html as /about (the usual one) and as /about/. */
-const addresses = (site, key) => {
-  if (key === "index.html") return [`${HERE}/`];
-  const folder = site === "marketing" && key.endsWith("/index.html") ? `${HERE}/${key.slice(0, -"/index.html".length)}` : null;
-  return folder ? [folder, `${folder}/`] : [`${HERE}/${key}`];
+/**
+ * The file that CloudFront reads for a path. For the marketing site it is the rule of MarketingIndexRewriteFn in
+ * infra/lib/papa-stack.ts: a dot anywhere in the path stops the short form, so /v1.2 is not the page v1.2/index.html.
+ * A test compares this with that function.
+ */
+export const servedFile = (site, pathname) => {
+  if (pathname === "/") return "index.html";
+  if (site !== "marketing") return pathname.slice(1);
+  return `${pathname}${pathname.endsWith("/") ? "index.html" : pathname.includes(".") ? "" : "/index.html"}`.slice(1);
+};
+/** Every public path of a file, the usual one first: /about, /about/ and /about/index.html, but only /v1.2/ and /v1.2/index.html. */
+export const publicPaths = (site, key) => {
+  const folder = key === "index.html" ? "/" : key.endsWith("/index.html") ? `/${key.slice(0, -"index.html".length)}` : null;
+  return [...(folder ? [folder.slice(0, -1) || "/", folder] : []), `/${key}`].filter((name, i, all) => servedFile(site, name) === key && all.indexOf(name) === i);
 };
 
 /** The file that a link means when it stands on this address, as CloudFront finds it, or null for another host or a page of the app. */
@@ -142,9 +151,8 @@ function linkedFile(site, value, base, hosts) {
   try {
     const url = new URL(value.trim(), base);
     if (!/^https?:$/.test(url.protocol) || (url.origin !== HERE && !hosts.includes(url.host))) return null;
-    const target = decodeURIComponent(url.pathname).slice(1);
-    if (path.posix.extname(target)) return target;
-    return site === "marketing" ? `${target.replace(/\/$/, "")}/index.html`.replace(/^\//, "") : null;
+    if (site !== "marketing" && (url.pathname.endsWith("/") || !path.posix.extname(url.pathname))) return null;
+    return decodeURIComponent(servedFile(site, url.pathname));
   } catch {
     return null;
   }
@@ -171,7 +179,8 @@ export function references(site, key, text, hosts = []) {
   })) : [];
   // The first <base> with an address counts. One in a comment, or with an address that is not http, does not.
   const start = tags.filter(({ name, live }) => name === "base" && live).map(({ attributes }) => attributes.find(([name]) => name === "href")?.[1]).find((value) => value !== undefined);
-  const bases = addresses(site, key).map((address) => {
+  const bases = publicPaths(site, key).map((name) => {
+    const address = `${HERE}${name}`;
     const base = start !== undefined && URL.canParse(start, address) ? new URL(start, address) : null;
     return base && /^https?:$/.test(base.protocol) ? base.href : address;
   });
@@ -225,7 +234,7 @@ export function references(site, key, text, hosts = []) {
   // A script can also open a page, for example location.href = "/about". Only the marketing site has pages in folders.
   if (site === "marketing" && (kind === "js" || kind === "html")) for (const source of sources) {
     for (const [, value] of source.matchAll(/["'`]((?:https?:\/\/[^\s"'`/]+|\.{0,2})\/[\w./@+%-]*)(?:[?#][^"'`]*)?["'`]/g)) {
-      if (path.posix.extname(value)) continue; // Found above.
+      if (path.posix.extname(value) && !value.endsWith("/")) continue; // Found above.
       add(value, false);
       if (kind === "js") loose.add(value);
     }
@@ -375,34 +384,83 @@ export function plan(site, wanted, live, { restoring = false } = {}) {
  *   removal    the release id of the last "retire" run that worked on them. Its journal has the whole approved list
  *   noList     an earlier removal whose list is missing or damaged: its release id. Nobody may guess its files. The names
  *              that are left in "retiring" are then only a warning. They never allow a deletion: the reviewed list does
+ *   damage     what is wrong with that record, for the message
  *   unread     entries of a damaged list that are not file names. They stay in the lock file until the removal is closed
  *   goBack     while something is unfinished: the saved copy of the last complete site
  *   before     this site is complete, but the release that published it did not finish on the other site: the saved
  *              copy from before that release
  * In the file, "result" is the state of the whole site, and "was" keeps "published" while a removal is unfinished.
  */
-const releaseIdOr = (id, other) => (RELEASE_ID.test(id ?? "") ? id : other);
-function recordFrom(site, last) {
-  const given = last?.retiring === undefined ? [] : [last.retiring].flat();
-  const isName = (key) => typeof key === "string" && SAFE_KEY.test(key) && !SITES[site].required.includes(key);
-  const named = given.filter(isName);
-  const started = [last?.unfinished, last?.was, last?.retiring, last?.noList].some((value) => value !== undefined);
-  // Only a record exactly as recordTo writes it may name files to delete.
-  const whole = !started || (last.unfinished === "retire" && last.result === "incomplete" && Array.isArray(last.retiring) && named.length > 0 && named.length === given.length && last.noList === undefined);
+const isId = (id) => typeof id === "string" && RELEASE_ID.test(id);
+const releaseIdOr = (id, other) => (isId(id) ? id : other);
+const isCommit = (id) => id === null || (typeof id === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id));
+const RESULTS = ["published", "incomplete", null];
+const OPEN_FIELDS = ["release", "commit", "result", "unfinished", "was", "retiring", "removal", "goBack", "before"];
+const canRetire = (site, key) => typeof key === "string" && SAFE_KEY.test(key) && !SITES[site].required.includes(key);
+/**
+ * Why the record of an open removal may not name files to delete, or null when it is whole or no removal is open.
+ * Whole means: every field exactly as recordTo writes it. "removal" can be missing: older versions of this tool did not write it.
+ * The table in docs/static-releases.md says the same.
+ */
+function recordFault(site, last) {
+  if (last === undefined || last === null) return null;
+  if (typeof last !== "object" || Array.isArray(last)) return "it is not a record";
+  const has = (name) => Object.hasOwn(last, name);
+  if (has("noList")) return typeof last.damage === "string" ? last.damage.slice(0, 300) : "its list of files is missing or damaged";
+  if (!["unfinished", "was", "retiring", "removal", "damage"].some(has)) return null;
+  const { release, commit, retiring: files } = last;
+  const unknown = Object.keys(last).filter((name) => !OPEN_FIELDS.includes(name));
+  return [
+    [last.unfinished === "retire", '"unfinished" is not "retire"'],
+    [last.result === "incomplete", '"result" is not "incomplete"'],
+    [has("was"), '"was" is missing'],
+    [!has("was") || RESULTS.includes(last.was), '"was" is not a known result'],
+    [Array.isArray(files) && files.length > 0, '"retiring" is not a list of files'],
+    [!Array.isArray(files) || files.every((key) => canRetire(site, key)), '"retiring" has an entry that is not a file name'],
+    [!Array.isArray(files) || new Set(files).size === files.length, '"retiring" names a file twice'],
+    [has("release") ? isId(release) : !has("commit"), '"release" is missing or not a release id'],
+    [!has("release") || isCommit(commit), '"commit" is missing or not a commit id'],
+    // A result comes from a release, and a site with no result yet has none.
+    [last.was !== "published" || has("release"), '"was" is "published" with no release'],
+    [last.was !== null || !has("release"), '"was" is empty, but there is a release'],
+    ...["removal", "goBack", "before"].map((name) => [!has(name) || isId(last[name]), `"${name}" is not a release id`]),
+    [!unknown.length, "it has a field that this tool does not know"],
+  ].filter(([good]) => !good).map(([, reason]) => reason).join(", ") || null;
+}
+/** The same for the lock around it. A holder that disappeared must agree with the record that it wrote. */
+function holderFault(state) {
+  const last = state.last;
+  const known = ["deploy", "rollback", "retire"].includes(state.action);
+  // With no open removal in it, the lock names no file. Then only an action that cannot be read could hide one.
+  if (last?.unfinished === undefined) return known || state.action === undefined ? null : "the lock around it is damaged";
+  if (!known || !isId(state.release) || ![undefined, true, false].includes(state.changed)) return "the lock around it is damaged";
+  if (state.changed !== true) return null;
+  if (state.action === "retire") return last.removal === undefined || last.removal === state.release ? null : '"removal" is not the run that held the lock';
+  return last.was === "incomplete" ? null : '"was" does not agree with the publish that held the lock';
+}
+function recordFrom(site, last, holder = null) {
+  const damage = [recordFault(site, last), holder].filter(Boolean).join(", ") || null;
+  // What is left of a record that is not one stays visible too.
+  const given = last === undefined || last === null ? [] : typeof last !== "object" ? [{ record: last }] : Array.isArray(last) ? last : last.retiring === undefined ? [] : [last.retiring].flat();
+  const result = last?.unfinished === undefined && last?.was === undefined ? last?.result : last.was;
+  // A result that is not known, or that has no release, is not a good one.
+  const known = damage ? isId(last?.release) && isCommit(last.commit) : typeof last?.release === "string" && ["string", "undefined"].includes(typeof (last.commit ?? undefined));
+  const none = last === undefined || last === null || (result === null && last.release === undefined);
   return {
-    release: last?.release, commit: last?.commit,
-    published: (last?.unfinished ? last.was : last?.result) ?? null,
-    retiring: named,
-    unread: given.filter((entry) => !isName(entry)),
+    ...(known ? { release: last.release, commit: last.commit } : {}),
+    published: none ? null : known && result === "published" ? result : "incomplete",
+    retiring: [...new Set(given.filter((key) => canRetire(site, key)))],
+    unread: given.filter((entry) => !canRetire(site, entry)),
     removal: releaseIdOr(last?.removal, null),
-    noList: whole ? null : [last.noList, last.removal, last.release].find((id) => RELEASE_ID.test(id ?? "")) ?? "unknown",
+    noList: damage ? [last?.noList, last?.removal, last?.release].find(isId) ?? "unknown" : null,
+    damage,
     goBack: releaseIdOr(last?.goBack, null),
     before: releaseIdOr(last?.before, null),
   };
 }
-function recordTo({ release, commit, published, retiring, unread, removal, noList, goBack, before }) {
+function recordTo({ release, commit, published, retiring, unread, removal, noList, damage, goBack, before }) {
   const back = { ...(goBack ? { goBack } : {}), ...(before ? { before } : {}) };
-  if (retiring.length || noList) return { release, commit, result: "incomplete", unfinished: "retire", was: published, retiring: [...retiring, ...unread], ...(removal ? { removal } : {}), ...(noList ? { noList } : {}), ...back };
+  if (retiring.length || noList) return { release, commit, result: "incomplete", unfinished: "retire", was: published, retiring: [...retiring, ...unread], ...(removal ? { removal } : {}), ...(noList ? { noList, damage } : {}), ...back };
   if (!published && !release) return null;
   return { release, commit, result: published, ...(published === "incomplete" ? back : before ? { before } : {}) };
 }
@@ -574,7 +632,8 @@ export async function run(argv, given = {}) {
     return answer.ETag;
   }
   function recordOf(site, state) {
-    const record = recordFrom(site, state?.last);
+    const lost = state?.state === "free" && state.last === undefined ? "the lock has no record" : null;
+    const record = recordFrom(site, state?.last, state?.state === "held" ? holderFault(state) : lost);
     // "changed" is false until the holder writes down what it is going to change. Until then the site is as it was.
     if (state?.state !== "held" || state.changed === false) return record;
     // A holder that disappeared later left the site in an unknown state.
@@ -583,7 +642,7 @@ export async function run(argv, given = {}) {
     if (state.changed === true && !record.noList && record.retiring.length) return record;
     // An older damage keeps its own id. If not, this holder is the removal, and the last publish is not.
     const known = record.noList && (state.last?.noList || record.removal);
-    return { ...record, noList: known ? record.noList : releaseIdOr(state.release, record.noList ?? "unknown") };
+    return { ...record, noList: known ? record.noList : releaseIdOr(state.release, record.noList ?? "unknown"), damage: record.damage ?? "the removal stopped before its list was on record" };
   }
   /** Writes our own lock. A repeated request after a lost answer finds it already there. */
   async function hold(site, state, etag) {
@@ -679,14 +738,22 @@ export async function run(argv, given = {}) {
   }
 
   // --- The public address. ---
-  const address = (site, key) => {
-    const base = outputs[SITES[site].outputs.url].replace(/\/+$/, "");
-    if (key === "index.html") return `${base}/`;
-    return site === "marketing" && key.endsWith("/index.html") ? `${base}/${key.slice(0, -"/index.html".length)}` : `${base}/${key}`;
-  };
-  async function publicFault(site, key, file) {
+  const address = (site, name) => `${outputs[SITES[site].outputs.url].replace(/\/+$/, "")}${name}`;
+  /**
+   * Tests every public path of a file. One good answer proves nothing about another path.
+   * A marketing file with no dot in its name has no path at all: CloudFront always reads another file for it.
+   */
+  async function everyPath(site, key, test) {
+    const names = publicPaths(site, key);
+    for (const name of names) {
+      const fault = await test(address(site, name));
+      if (fault) return names.length > 1 ? `${fault} (at ${name})` : fault;
+    }
+    return null;
+  }
+  async function publicFault(url, file) {
     try {
-      const answer = await get(address(site, key), { redirect: "manual", signal: AbortSignal.timeout(20_000) });
+      const answer = await get(url, { redirect: "manual", signal: AbortSignal.timeout(20_000) });
       const bytes = Buffer.from(await answer.arrayBuffer());
       if (answer.status !== 200) return `answered ${answer.status}`;
       if (sha256(bytes) !== sha256(decoded(file))) return "has other content";
@@ -712,9 +779,9 @@ export async function run(argv, given = {}) {
     return found;
   }
   /** Only the site's own answer for an unknown address proves that a file is gone. Every other answer is a fault. */
-  async function goneFault(site, key, old, fallback) {
+  async function goneFault(url, old, fallback) {
     try {
-      const answer = await get(address(site, key), { redirect: "manual", signal: AbortSignal.timeout(20_000) });
+      const answer = await get(url, { redirect: "manual", signal: AbortSignal.timeout(20_000) });
       const digest = sha256(Buffer.from(await answer.arrayBuffer()));
       if (old.has(digest)) return "is still served";
       if (answer.status !== fallback.status) return `answered ${answer.status}, not ${fallback.status}`;
@@ -766,7 +833,7 @@ export async function run(argv, given = {}) {
    * An earlier removal without a complete list of its files. Only a person can say which files it had. Names that are
    * left in a damaged list are a warning: "retire" stops until each one is on the reviewed list or in --keep.
    */
-  function checkNoList(site, { noList, retiring, unread }) {
+  function checkNoList(site, { noList, damage, retiring, unread }) {
     const kept = keep(site);
     const needless = kept.filter((key) => !noList || !retiring.includes(key) || retired[site].includes(key));
     if (needless.length) throw new Error(`${site}: ${needless.join(", ")} does not need a decision with --keep: it is on the reviewed list, or no damaged removal names it. Nothing was changed.`);
@@ -775,7 +842,7 @@ export async function run(argv, given = {}) {
       ...(retiring.length ? [`still names ${retiring.join(", ")}`] : []),
       ...(unread.length ? [`has ${unread.length} ${unread.length === 1 ? "entry" : "entries"} that cannot be read: ${unread.map((entry) => JSON.stringify(entry)).join(", ")}`] : []),
     ];
-    const found = `${site}: an earlier removal (${noList}) did not finish, and the release lock does not say which files it had.${parts.length ? ` Its damaged list ${parts.join(" and ")}. That does not allow a deletion.` : ""}`;
+    const found = `${site}: an earlier removal (${noList}) did not finish, and the release lock does not say which files it had. Its record cannot be used: ${damage}.${parts.length ? ` It ${parts.join(" and ")}. That does not allow a deletion.` : ""}`;
     const how = `To finish it: read the "approved" and "remove" lines in journal.jsonl of that saved release and of any "retire" run after it, list exactly those files in scripts/retired-pages.json, then run: ${tool} retire ${stack}`;
     if (command === "retire") {
       const open = retiring.filter((key) => !retired[site].includes(key) && !kept.includes(key));
@@ -962,9 +1029,11 @@ export async function run(argv, given = {}) {
     for (const { site, wanted, check, fallback } of jobs) {
       gone[site] = new Set();
       await verifyPublic(site, [
-        ...[...wanted].map(([key, file]) => ({ key, test: () => publicFault(site, key, file) })),
+        ...[...wanted].map(([key, file]) => ({ key, test: () => everyPath(site, key, (url) => publicFault(url, file)) })),
         // Every listed file, also one that an earlier run already took out of storage.
-        ...check.map((key) => { const old = oldContents(site, key); return { key, test: () => goneFault(site, key, old, fallback) }; }),
+        ...check.map((key) => { const old = oldContents(site, key); return { key, test: () => everyPath(site, key, async (url) => (await goneFault(url, old, fallback)) ??
+          // Storage can read a plain "+" as a space, so the coded form is asked too.
+          (url.includes("+") ? goneFault(url.replaceAll("+", "%2B"), old, fallback) : null)) }; }),
       ], (key) => gone[site].add(key));
       outcome[site] = "published";
       log(command === "retire" ? `${site}: ${check.length} listed ${check.length === 1 ? "file is" : "files are"} gone from the public site.` : `${site}: the public site is correct (${wanted.size} files the same).`);

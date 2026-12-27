@@ -8,8 +8,8 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { calls, clearCache, fakeAws, keysOf, objectFile, putObject, readObject, serve } from "./fixtures/fake-aws.mjs";
-import { CALL_LIMIT, LEASE, LOCK_KEY, WORK_LIMIT, isEntry, isVersioned, loadRelease, parseArgs, readBuild, realAws, references, run } from "./static-release.mjs";
+import { calls, clearCache, fakeAws, keysOf, objectFile, putObject, readObject, rewrite, serve } from "./fixtures/fake-aws.mjs";
+import { CALL_LIMIT, LEASE, LOCK_KEY, WORK_LIMIT, isEntry, isVersioned, loadRelease, parseArgs, publicPaths, readBuild, realAws, references, run, servedFile } from "./static-release.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const COMMIT = "a".repeat(40);
@@ -1862,6 +1862,355 @@ describe("a damaged list of a removal never allows a deletion (fifth review)", (
     expect(deletions()).toEqual([]);
     expect(clears()).toEqual([]);
     expect(publicText("marketing", B)).toBe("picture b");
+  });
+});
+
+describe("only a whole record of a removal allows a deletion (sixth review, finding 1)", () => {
+  const A = "samples/a.webp";
+  const B = "samples/b.webp";
+  const OLD_ID = "20261226T230000Z-0123abcd";
+  const OTHER_ID = "20261226T220000Z-0123abcd";
+  const pages = { web, marketing };
+  const url = { web: "https://app.example.com", marketing: "https://site.example.com" };
+  const publicText = (site, key) => serve(dir, stack, `${url[site]}/${key}`).bytes.toString();
+  const retireNow = (given, ...more) => release(["retire", "PapaDevStack", "--apply", ...more], given);
+  const clears = () => calls(dir).filter(({ action }) => action === "create-invalidation");
+  const last = (site) => lockState(site).last;
+  /** The record of a removal of B, exactly as the tool writes it. */
+  const whole = { release: OLD_ID, commit: COMMIT, result: "incomplete", unfinished: "retire", was: "published", retiring: [B], removal: OLD_ID, goBack: OLD_ID };
+  const states = {
+    "a held lock that ran out": (record) => ({ state: "held", action: "retire", release: OLD_ID, expiresAt: Date.parse("2026-12-26T23:59:00Z"), changed: true, last: record }),
+    "a freed lock": (record) => ({ state: "free", last: record }),
+  };
+  const store = (site, state) => putObject(dir, bucket(site), LOCK_KEY, JSON.stringify(state), {});
+  const without = (...names) => Object.fromEntries(Object.entries(whole).filter(([name]) => !names.includes(name)));
+  let first;
+  /** A and B are live and nothing links to them. The reviewed list has only A. */
+  async function start(site, state) {
+    build(site, { ...pages[site]("AAAAAAA1"), [A]: "picture a", [B]: "picture b" });
+    await deploy();
+    first = (await deploy()).releaseId;
+    build(site, pages[site]("AAAAAAA1"));
+    store(site, state);
+    retire({ [site]: [A] });
+    logs = [];
+    forgetCalls();
+  }
+  function untouched(site) {
+    expect([...deletions(), ...clears(), ...puts()]).toEqual([]);
+    for (const [key, text] of [[A, "picture a"], [B, "picture b"]]) {
+      expect(contents(site)[key].text).toBe(text);
+      expect(publicText(site, key)).toBe(text);
+    }
+    expect(last(site)).toMatchObject({ result: "incomplete", unfinished: "retire", noList: expect.any(String), damage: expect.any(String) });
+    expect(last(site).retiring).toContain(B);
+  }
+  const damages = [
+    ['"was" is missing', without("was"), '"was" is missing'],
+    ['"was" is a number', { ...whole, was: 7 }, '"was" is not a known result'],
+    ['"was" is true', { ...whole, was: true }, '"was" is not a known result'],
+    ['"was" is false', { ...whole, was: false }, '"was" is not a known result'],
+    ['"was" is an object', { ...whole, was: {} }, '"was" is not a known result'],
+    ['"was" is a list', { ...whole, was: ["published"] }, '"was" is not a known result'],
+    ['"was" is empty text', { ...whole, was: "" }, '"was" is not a known result'],
+    ['"was" is another text', { ...whole, was: "Published" }, '"was" is not a known result'],
+    ["B is there twice", { ...whole, retiring: [B, B] }, "names a file twice"],
+    ["the list has a number", { ...whole, retiring: [B, 7] }, "not a file name"],
+    ["the list has null", { ...whole, retiring: [B, null] }, "not a file name"],
+    ["the list has a list", { ...whole, retiring: [B, [B]] }, "not a file name"],
+    ["the list has a path out of the site", { ...whole, retiring: [B, "../x.webp"] }, "not a file name"],
+    ["the list is text", { ...whole, retiring: B }, "not a list"],
+    ['"result" is missing', without("result"), '"result" is not "incomplete"'],
+    ['"result" says published', { ...whole, result: "published" }, '"result" is not "incomplete"'],
+    ['"unfinished" is missing', without("unfinished"), '"unfinished" is not "retire"'],
+    ['"unfinished" is true', { ...whole, unfinished: true }, '"unfinished" is not "retire"'],
+    ['"release" is missing', without("release"), '"release" is missing'],
+    ['"release" and "commit" are missing, but the site was published', without("release", "commit"), '"published" with no release'],
+    ['"release" is not an id', { ...whole, release: "latest" }, "not a release id"],
+    ['"release" is a list with an id', { ...whole, release: [OLD_ID] }, "not a release id"],
+    ['"commit" is missing', without("commit"), '"commit" is missing'],
+    ['"commit" is a number', { ...whole, commit: 7 }, "not a commit id"],
+    ['"was" is null, but there is a release', { ...whole, was: null }, '"was" is empty'],
+    ['"removal" is null', { ...whole, removal: null }, '"removal" is not a release id'],
+    ['"goBack" is text', { ...whole, goBack: "x" }, '"goBack" is not a release id'],
+    ['"before" is a number', { ...whole, before: 7 }, '"before" is not a release id'],
+    ["a field is not known", { ...whole, extra: 1 }, "does not know"],
+  ];
+
+  describe.each(["marketing", "web"].flatMap((site) => Object.keys(states).map((state) => [site, state])))("%s, %s", (site, state) => {
+    it.each(damages)("%s: stops each time, changes nothing and says why", async (_name, record, reason) => {
+      await start(site, states[state](record));
+      for (const more of [0, 1, 2]) {
+        const attempt = retireNow({ time: hour(more) });
+        await expect(attempt).rejects.toThrow("Nothing was changed");
+        const { message } = await attempt.catch((error) => error);
+        expect(message).toContain(reason);
+        expect(message).toContain(`still names ${B}`);
+        expect(message).toContain(`--keep ${site}/${B}`);
+        untouched(site);
+      }
+    });
+
+    it.each([
+      ["with every field", whole],
+      ["from before the \"removal\" field", without("removal")],
+      ["with no way back", without("goBack")],
+      ["after a rollback to a copy with no commit", { ...whole, commit: null }],
+      ["with a way back for both websites", { ...whole, before: OTHER_ID }],
+      ["on a site that was half published", { ...whole, was: "incomplete" }],
+      ["on a site with no release yet", { ...without("release", "commit"), was: null }],
+    ])("control: a whole record %s still removes B", async (_name, record) => {
+      await start(site, states[state](record));
+      retire({});
+      await retireNow();
+      expect(deletions()).toEqual([B]);
+      expect(publicText(site, B)).not.toBe("picture b");
+      expect(contents(site)[A].text).toBe("picture a");
+      // A site with no release yet has no record at all when nothing is open.
+      expect(last(site)?.retiring).toBeUndefined();
+      expect(last(site)?.result ?? null).toBe(record.was);
+    });
+
+    it("no \"was\": rollback in an emergency, a recovery that stops, then --keep", async () => {
+      await start(site, states[state](without("was")));
+      await rollback(first, site, {}, "--retired", "skip");
+      expect(deletions()).toEqual([]);
+      expect(last(site)).toMatchObject({ unfinished: "retire", noList: OLD_ID, retiring: [B], damage: '"was" is missing' });
+      forgetCalls();
+      await expect(retireNow()).rejects.toThrow(`still names ${B}`);
+      untouched(site);
+      await expect(retireNow(vanishing(({ command }) => command?.[1] === "create-invalidation"), "--keep", `${site}/${B}`)).rejects.toThrow();
+      await expect(retireNow({ time: hour(1) })).rejects.toThrow(`${B} is not in`);
+      expect(last(site).retiring).toContain(B);
+      await retireNow({ time: hour(2) }, "--keep", `${site}/${B}`);
+      expect(deletions()).toEqual([A]);
+      expect(publicText(site, B)).toBe("picture b");
+      expect(last(site)).toEqual({ release: expect.any(String), commit: COMMIT, result: "published" });
+    });
+  });
+
+  it.each([
+    ["another run than its \"removal\"", { release: OTHER_ID }, "is not the run that held the lock"],
+    ["no action", { action: undefined }, "the lock around it is damaged"],
+    ["an unknown action", { action: "remove" }, "the lock around it is damaged"],
+    ["no release id", { release: 7 }, "the lock around it is damaged"],
+    ["text for \"changed\"", { changed: "yes" }, "the lock around it is damaged"],
+    ["a publish that would have written \"incomplete\"", { action: "deploy" }, "does not agree with the publish"],
+  ])("a held lock with %s does not agree with its record: stops", async (_name, more, reason) => {
+    await start("marketing", { ...states["a held lock that ran out"](whole), ...more });
+    await expect(retireNow()).rejects.toThrow(reason);
+    untouched("marketing");
+  });
+
+  it.each([
+    ["a held lock with an unknown action and no open removal", { ...states["a held lock that ran out"]({ release: OLD_ID, commit: COMMIT, result: "published" }), action: 7 }],
+    ["a freed lock that lost its record", { state: "free" }],
+    ["a record that is a list", { state: "free", last: [whole] }],
+    ["a record that is text", { state: "free", last: "published" }],
+  ])("%s: a publish stops, because a removal could be open", async (_name, state) => {
+    await start("marketing", state);
+    retire({ marketing: [A, B] });
+    await expect(deploy()).rejects.toThrow("Nothing was changed");
+    expect([...deletions(), ...clears(), ...puts()]).toEqual([]);
+    expect(last("marketing").noList).toEqual(expect.any(String));
+  });
+
+  it("a record that is only a list still warns about its names", async () => {
+    await start("marketing", { state: "free", last: [B, 7] });
+    for (const more of [0, 1]) await expect(retireNow({ time: hour(more) })).rejects.toThrow(`still names ${B} and has 1 entry that cannot be read: 7`);
+    untouched("marketing");
+  });
+
+  it("every record that the tool itself writes is whole: a removal that disappears at any point can go on", async () => {
+    await start("marketing", { state: "free", last: { release: OLD_ID, commit: COMMIT, result: "published" } });
+    retire({ marketing: [A, B] });
+    for (const [n, action] of ["delete-object", "create-invalidation", "wait"].entries()) {
+      await expect(retireNow({ ...vanishing(({ command }) => command?.[1] === action), time: hour(n) })).rejects.toThrow();
+      expect(last("marketing")).toMatchObject({ unfinished: "retire", retiring: [A, B] });
+      expect(last("marketing").noList).toBeUndefined();
+    }
+    await deploy({ time: hour(3) });
+    expect(last("marketing").noList).toBeUndefined();
+    retire({});
+    await retireNow({ time: hour(4) });
+    expect([...new Set(deletions())].sort()).toEqual([A, B]);
+    expect(last("marketing").retiring).toBeUndefined();
+  });
+});
+
+describe("a removed page is gone at every public address (sixth review, finding 2)", () => {
+  const PAGE = "<h1>Old page</h1>";
+  const retireNow = (given) => release(["retire", "PapaDevStack", "--apply"], given);
+  const site = "https://site.example.com";
+  const answer = (name, on = site) => serve(dir, stack, `${on}${name}`);
+  const last = () => lockState("marketing").last;
+  const denied = { command: "cloudfront wait", code: "AccessDenied" };
+  /** The page is live, and nothing links to it any more. */
+  async function live(key, more = {}) {
+    build("marketing", { ...marketing("AAAAAAA1"), ...more });
+    await deploy();
+    putObject(dir, bucket("marketing"), key, PAGE, { ContentType: "text/html" });
+    clearCache(dir, bucket("marketing"));
+    retire({ marketing: [key] });
+    logs = [];
+    forgetCalls();
+  }
+
+  it.each([
+    ["/about", "/about/index.html"], ["/about/", "/about/index.html"], ["/about/index.html", "/about/index.html"],
+    ["/v1.2", "/v1.2"], ["/v1.2/", "/v1.2/index.html"], ["/v1.2/index.html", "/v1.2/index.html"],
+    ["/v1.2/notes", "/v1.2/notes"], ["/v1.2/notes/", "/v1.2/notes/index.html"], ["/", "/index.html"], ["/old.html", "/old.html"],
+  ])("the real CloudFront function reads %s as %s, and the tool agrees", (name, file) => {
+    expect(rewrite(name)).toBe(file);
+    expect(`/${servedFile("marketing", name)}`).toBe(file);
+  });
+
+  it.each([
+    ["index.html", ["/", "/index.html"]],
+    ["about/index.html", ["/about", "/about/", "/about/index.html"]],
+    ["help/start/index.html", ["/help/start", "/help/start/", "/help/start/index.html"]],
+    ["v1.2/index.html", ["/v1.2/", "/v1.2/index.html"]],
+    ["v1.2/notes/index.html", ["/v1.2/notes/", "/v1.2/notes/index.html"]],
+    ["docs/v1.2/index.html", ["/docs/v1.2/", "/docs/v1.2/index.html"]],
+    ["old.html", ["/old.html"]],
+    ["samples/ad.webp", ["/samples/ad.webp"]],
+    ["LICENSE", []],
+  ])("the public paths of %s are all the short and full forms that the real function sends to it", (key, names) => {
+    expect(publicPaths("marketing", key)).toEqual(names);
+    const forms = new Set([`/${key}`, `/${key}/`, ...(key.endsWith("index.html") ? [`/${key.slice(0, -"index.html".length)}`, `/${key.slice(0, -"/index.html".length)}`] : [])]);
+    expect([...forms].filter((name) => rewrite(name) === `/${key}`).sort()).toEqual([...names].sort());
+  });
+
+  it("the workspace app has no short form, only its home page", () => {
+    expect(publicPaths("web", "index.html")).toEqual(["/", "/index.html"]);
+    expect(publicPaths("web", "help/index.html")).toEqual(["/help/index.html"]);
+  });
+
+  it.each([
+    ["about2/index.html", ["/about2", "/about2/", "/about2/index.html"]],
+    ["v1.2/index.html", ["/v1.2/", "/v1.2/index.html"]],
+    ["v1.2/notes/index.html", ["/v1.2/notes/", "/v1.2/notes/index.html"]],
+    ["docs/v1.2/index.html", ["/docs/v1.2/", "/docs/v1.2/index.html"]],
+    ["old.html", ["/old.html"]],
+  ])("%s: stays open while CloudFront serves it, and closes when it is gone", async (key, names) => {
+    await live(key);
+    // The a11-dev role: the cache clear is accepted, not finished, and nobody can see that.
+    setFaults([denied], { staleCache: true });
+    for (const more of [0, 1]) {
+      await expect(retireNow({ time: hour(more) })).rejects.toThrow(`${key} is still served`);
+      expect(last()).toMatchObject({ unfinished: "retire", retiring: [key] });
+      for (const name of names) expect(answer(name).bytes.toString()).toBe(PAGE);
+      expect(logs.join("\n")).not.toContain("gone from the public site");
+    }
+    setFaults([denied]);
+    forgetCalls();
+    await retireNow({ time: hour(2) });
+    expect(deletions()).toEqual([]);
+    for (const name of names) expect(answer(name).status).toBe(404);
+    expect(last()).toEqual({ release: expect.any(String), commit: COMMIT, result: "published" });
+  });
+
+  it.each(["/v1.2/", "/v1.2/index.html"])("one stale address is enough to keep it open: %s", async (bad) => {
+    await live("v1.2/index.html");
+    const fetch = (faulty) => async (url) => {
+      if (url === `${site}${faulty}`) return new Response(PAGE, { status: 200, headers: { "content-type": "text/html" } });
+      const { status, bytes, headers } = answer(new URL(url).pathname, new URL(url).origin);
+      return new Response(bytes, { status, headers });
+    };
+    await expect(retireNow({ fetch: fetch(bad) })).rejects.toThrow(`v1.2/index.html is still served (at ${bad})`);
+    expect(last().retiring).toEqual(["v1.2/index.html"]);
+    await retireNow({ fetch: fetch("/none") });
+    expect(last().retiring).toBeUndefined();
+  });
+
+  it.each([["a server error", 500], ["a redirect", 301]])("one address with %s keeps it open", async (_name, status) => {
+    await live("about2/index.html");
+    await expect(retireNow({ fetch: async (url) => {
+      if (url === `${site}/about2/index.html`) return new Response("", { status });
+      const found = answer(new URL(url).pathname, new URL(url).origin);
+      return new Response(found.bytes, { status: found.status, headers: found.headers });
+    } })).rejects.toThrow(`answered ${status}, not 404 (at /about2/index.html)`);
+    expect(last().retiring).toEqual(["about2/index.html"]);
+  });
+
+  it("does not ask for another file to disappear: the file v1.2 stays public at /v1.2", async () => {
+    await live("v1.2/index.html");
+    putObject(dir, bucket("marketing"), "v1.2", "another file", { ContentType: "text/plain" });
+    clearCache(dir, bucket("marketing"));
+    await retireNow();
+    expect(deletions()).toEqual(["v1.2/index.html"]);
+    expect(answer("/v1.2")).toMatchObject({ status: 200 });
+    expect(answer("/v1.2").bytes.toString()).toBe("another file");
+    expect(last().retiring).toBeUndefined();
+  });
+
+  it("old.html goes and old/index.html stays", async () => {
+    await live("old.html", { "old/index.html": "<h1>Another page</h1>" });
+    await retireNow();
+    expect(answer("/old").bytes.toString()).toBe("<h1>Another page</h1>");
+    expect(answer("/old.html").status).toBe(404);
+  });
+
+  it("asks for a name with a plus in its coded form too", async () => {
+    await live("samples/a+b.webp");
+    const asked = [];
+    await retireNow({ fetch: async (url) => {
+      asked.push(url);
+      const found = answer(new URL(url).pathname, new URL(url).origin);
+      return new Response(found.bytes, { status: found.status, headers: found.headers });
+    } });
+    expect(asked).toEqual(expect.arrayContaining([`${site}/samples/a+b.webp`, `${site}/samples/a%2Bb.webp`]));
+  });
+
+  it("the workspace app: a page in a folder is checked at its one address against the app's own answer", async () => {
+    build("web", { ...web("AAAAAAA1"), "help/index.html": PAGE });
+    await deploy();
+    build("web", web("AAAAAAA1"));
+    retire({ web: ["help/index.html"] });
+    await deploy();
+    setFaults([denied], { staleCache: true });
+    await expect(retireNow()).rejects.toThrow("help/index.html is still served");
+    setFaults([denied]);
+    await retireNow();
+    expect(answer("/help/index.html", "https://app.example.com")).toMatchObject({ status: 200 });
+    expect(lockState("web").last.retiring).toBeUndefined();
+  });
+
+  it("publishes a page in a folder with a dot, and goes back to it", async () => {
+    build("marketing", { ...marketing("AAAAAAA1"), "v1.2/index.html": PAGE, "sitemap.xml": sitemap("/", "/about", "/contact", "/v1.2/") });
+    await deploy();
+    build("marketing", { ...marketing("AAAAAAA1"), "v1.2/index.html": "<h1>New page</h1>", "sitemap.xml": sitemap("/", "/about", "/contact", "/v1.2/") });
+    const { releaseId } = await deploy();
+    expect(answer("/v1.2/").bytes.toString()).toBe("<h1>New page</h1>");
+    await rollback(releaseId, "marketing");
+    expect(answer("/v1.2/").bytes.toString()).toBe(PAGE);
+  });
+
+  it("a publish fails when only one address of a page has the old content", async () => {
+    await deploy();
+    await expect(deploy({ fetch: async (url) => {
+      const found = answer(new URL(url).pathname, new URL(url).origin);
+      return new Response(url === `${site}/about/` ? "old" : found.bytes, { status: found.status, headers: found.headers });
+    } })).rejects.toThrow("about/index.html has other content (at /about/)");
+  });
+
+  it.each([
+    ["a link", { "about/index.html": '<a href="/v1.2/">Old</a>' }],
+    ["a relative link", { "contact/index.html": '<a href="../v1.2/">Old</a><form data-url="https://api.example.com/public"></form>' }],
+    ["the sitemap", { "sitemap.xml": sitemap("/", "/about", "/contact", "/v1.2/") }],
+    ["a script", { "about/index.html": '<script>location.href = "/v1.2/"</script>' }],
+  ])("%s to /v1.2/ protects the page from removal", async (_name, more) => {
+    await live("v1.2/index.html");
+    for (const [key, text] of Object.entries(more)) putObject(dir, bucket("marketing"), key, text, { ContentType: key.endsWith(".xml") ? "application/xml" : "text/html" });
+    clearCache(dir, bucket("marketing"));
+    await expect(retireNow()).rejects.toThrow("a file on the list can still be in use");
+    expect(deletions()).toEqual([]);
+    expect(answer("/v1.2/").bytes.toString()).toBe(PAGE);
+  });
+
+  it("refuses a build that links to /v1.2: CloudFront does not find the page there", async () => {
+    build("marketing", { ...marketing("AAAAAAA1"), "about/index.html": '<a href="/v1.2">Old</a>', "v1.2/index.html": PAGE });
+    await expect(deploy()).rejects.toThrow("needs v1.2, which is not there");
   });
 });
 
