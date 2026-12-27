@@ -60,7 +60,12 @@ The manifest holds storage names. Keep the folder private and out of Git. The to
 
 Use this when a release broke a page, a script or sign-in, and a fix would take longer. A rollback changes website files only. It does not change the API, the database or settings. Check that the old site works with the API that is live now.
 
-The id is in the last line of the release. It names the copy taken **before** that release.
+The release prints the whole command, without `--apply`. Use that command. The tool names a copy only after it passed the same checks as a rollback:
+
+- After a normal release it is the copy taken **before** that release.
+- After a release that stopped and a good second run it is the older copy, from before the first run. The copy of the second run holds the mixed state, and the tool refuses it.
+- If each website needs another copy, it prints one command for each.
+- If no copy can be used, it says why and what to do. It then prints no command.
 
 ```bash
 PAPA_ALLOW_PROD=yes node scripts/static-release.mjs rollback PapaProdStack --release <id> --site marketing           # preview
@@ -72,19 +77,20 @@ PAPA_ALLOW_PROD=yes node scripts/static-release.mjs rollback PapaProdStack --rel
 - It saves the present state first, so a rollback can itself be undone.
 - It restores contents and headers, assets first, then clears the cache and checks the public site against the manifest.
 - Pages that are newer than the copy stay public. The tool lists them.
-- If the copy holds files that were retired later, the tool stops. Choose `--retired skip` (for example after a takedown) or `--retired restore`. With `skip`, an old page can miss a picture. The preview names each one.
+- If the copy holds files that were retired later, or whose removal is not finished, the tool stops. Choose `--retired skip` (for example after a takedown) or `--retired restore`. With `skip`, an old page can miss a picture. The preview names each one.
 
-**a11-dev.** The workflow's copy lives only as long as the job. To go back, revert the change on `main`.
+**a11-dev.** The workflow's copy lives only as long as the job, so the workflow prints no rollback command. To go back, revert the change on `main`.
 
 ## A release that stopped halfway
 
 1. Read the message and `journal.jsonl`. If the fault came before the pages, the old site is still complete.
 2. Run the same command again. It sends only what is missing and always clears the cache.
-3. If that does not work, go back with the id in the message. Do not use the copy of the second run: it holds the mixed state, and the tool refuses it.
+3. If that does not work, go back with the command in the message. It stays correct after more stops and in a new process, because the lock file keeps the id of the last complete copy (`goBack`).
+4. If the message says that the copy cannot be used, look for it in the `PAPA_RELEASE_DIR` of the first run. If it is lost, publish the last approved commit again (production) or revert on `main` (a11-dev).
 
 For a removal, see "A removal that stopped" below.
 
-If the process disappeared, its lock ends after one hour. The holder stops changing files after 45 minutes and stops any AWS call that takes more than 5, so two releases never write together. The lock is `.papa-release/lock.json` in each website bucket. It is public and holds only the command, a release id, a commit id, a result and times.
+If the process disappeared, its lock ends after one hour. The holder stops changing files after 45 minutes and stops any AWS call that takes more than 5, so two releases never write together. The lock is `.papa-release/lock.json` in each website bucket. It is public and holds only the command, release ids, a commit id, results, the names of files in an open removal and times.
 
 ## Remove or rename a page
 
@@ -115,7 +121,19 @@ node scripts/static-release.mjs retire PapaDevStack --apply
 
 Any other answer is a fault: the old file, other content, a server error, a redirect, no answer. The tool asks again for up to 10 minutes, then fails. It never reports success without this proof. It reads the CloudFront location nearest to it. On a11-dev the role cannot see the cache clear finish, so other locations can need a little longer.
 
-**A removal that stopped.** Run the same command again. It deletes what is left, clears the cache again and checks every listed file. Until a run succeeds, the lock file says `"result": "incomplete", "unfinished": "retire"`. After that it shows the result of the last publish again.
+**A removal that stopped.** It stays open until the public address of each file is proved gone. Run the same command again. It deletes what is left, clears the cache again and checks every listed or open file.
+
+- The lock file names the open files of each website before the first deletion, so a stopped process cannot lose them:
+
+  ```json
+  { "result": "incomplete", "unfinished": "retire", "was": "published", "retiring": ["samples/old.webp"], "goBack": "<id>" }
+  ```
+
+  `result` is the state of the whole site. `was` is the result of the last publish or rollback alone. `retiring` holds the files with no proof yet.
+- A publish and a rollback still work. They print a WARNING with the open files, and they never close the removal, delete a file or bring one back. So a rollback in an emergency does not have to wait.
+- Only `retire` closes it. It also checks open files that somebody took off the list.
+- A build that contains an open file is refused. If the file must come back for good, finish the removal first, then publish it again.
+- `--retired restore` brings the file back when the owner chooses it. The removal stays open.
 
 **Which links the check follows**
 

@@ -394,6 +394,8 @@ describe("proof that a removed file is gone (review finding 3)", () => {
   /** Both sites are live with an unused picture, which is then listed. "answer" replaces what the public address says about it. */
   const retireWith = async (site, answer, given = {}) => {
     retire({});
+    // Each case starts on a site with no unfinished removal.
+    for (const each of ["web", "marketing"]) rmSync(objectFile(dir, bucket(each), LOCK_KEY), { force: true });
     build(site, { ...(site === "web" ? web : marketing)("AAAAAAA1"), [OLD[site]]: "old picture" });
     await deploy();
     logs = [];
@@ -953,6 +955,469 @@ describe("going back", () => {
   });
 });
 
+/** Follows the way back that the tool printed: previews it, then runs it with --apply. Returns the commands. */
+async function followAdvice(lines, given) {
+  const commands = lines.flatMap((line) => line.match(/preview this: (.*)$/)?.[1] ?? []);
+  // The first version of the tool named only an id. This keeps the tests honest against it: they follow that id.
+  const id = lines.join("\n").match(/saved release (\d{8}T\d{6}Z-[0-9a-f]{8})/)?.[1];
+  if (!commands.length && id) commands.push(`node scripts/static-release.mjs rollback PapaDevStack --release ${id} --site all`);
+  for (const command of commands) {
+    const [settings, args] = command.split("node scripts/static-release.mjs ");
+    const env = Object.fromEntries([...settings.matchAll(/(\w+)=(?:'([^']*)'|(\S+))/g)].map(([, name, a, b]) => [name, a ?? b]));
+    for (const more of [[], ["--apply"]]) await release([...args.split(" "), ...more], { ...given, ...(settings ? { env } : {}) });
+  }
+  return commands;
+}
+const setFaults = (faults, more = {}) => { Object.assign(stack, { faults, staleCache: false }, more); saveStack(); };
+const deletions = () => calls(dir).filter(({ action }) => action === "delete-object").map(({ key }) => key);
+
+describe("a removal that is not finished stays open (third review, finding 1)", () => {
+  const OLD = "samples/old.webp";
+  const OLDER = "samples/older.webp";
+  const pictures = { [OLD]: "old picture", [OLDER]: "older picture" };
+  const retireNow = (given) => release(["retire", "PapaDevStack", "--apply"], given);
+  const isPublic = (key, site = "marketing") => serve(dir, stack, `${stack.outputs[site === "web" ? "WebPublicUrl" : "MarketingPublicUrl"]}/${key}`).bytes.toString() === pictures[key];
+  const open = (site = "marketing") => lockState(site).last?.retiring;
+  /** A copy of both sites from before the removal. */
+  const copyWithOld = () => readdirSync(releases()).find((name) => {
+    const { sites } = JSON.parse(readFileSync(path.join(releases(), name, "manifest.json")));
+    return sites.web && sites.marketing?.before[OLD];
+  });
+  const accessDenied = { command: "cloudfront wait", code: "AccessDenied" };
+  /** The pictures leave storage, but CloudFront still serves them, so the removal fails. */
+  const stuck = async (keys = [OLD], sites = ["marketing"], faults = []) => {
+    const files = { web: web("AAAAAAA1"), marketing: marketing("AAAAAAA1") };
+    for (const site of sites) build(site, { ...files[site], ...pictures });
+    await deploy();
+    retire(Object.fromEntries(sites.map((site) => [site, keys])));
+    for (const site of sites) build(site, files[site]);
+    if (keys.length === 1) for (const site of sites) build(site, { ...files[site], [OLDER]: pictures[OLDER] });
+    await deploy();
+    setFaults(faults, { staleCache: true });
+    await expect(retireNow()).rejects.toThrow("is still served");
+    // The edge keeps the pictures, and takes every other change.
+    setFaults(faults);
+    keepAtEdge(keys, sites);
+    logs = [];
+    forgetCalls();
+  };
+  /** CloudFront takes new files but goes on serving these. */
+  let edge = [];
+  const keepAtEdge = (keys, sites) => { edge = sites.flatMap((site) => keys.map((key) => `${stack.outputs[site === "web" ? "WebPublicUrl" : "MarketingPublicUrl"]}/${key}`)); };
+  const stale = async (url) => {
+    if (edge.includes(url)) return new Response(pictures[url.slice(url.indexOf("samples/"))], { status: 200, headers: { "content-type": "image/webp" } });
+    const { status, bytes, headers } = serve(dir, stack, url);
+    return new Response(bytes, { status, headers });
+  };
+  beforeEach(() => { edge = []; });
+  const keep = (...more) => ({ ...marketing(...more), [OLDER]: pictures[OLDER] });
+
+  it("a later publish succeeds, but the removal stays open and is named", async () => {
+    await stuck();
+    build("marketing", keep("BBBBBBB2", "two"));
+    expect((await deploy({ fetch: stale })).applied).toBe(true);
+    expect(lockState("marketing").last).toMatchObject({ commit: COMMIT, result: "incomplete", unfinished: "retire", was: "published", retiring: [OLD] });
+    expect(logs.join("\n")).toMatch(/marketing: WARNING: a removal is not finished.*samples\/old\.webp.*retire PapaDevStack --apply/);
+    expect(deletions()).toEqual([]);
+    await expect(retireNow({ fetch: stale })).rejects.toThrow("samples/old.webp is still served");
+    expect(open()).toEqual([OLD]);
+  });
+
+  it("a publish that changes nothing does not close it", async () => {
+    await stuck();
+    await deploy({ fetch: stale });
+    expect(puts()).toEqual([]);
+    expect(open()).toEqual([OLD]);
+  });
+
+  it("a publish that stops halfway keeps both facts apart: publish and removal", async () => {
+    await stuck();
+    build("marketing", keep("BBBBBBB2", "two"));
+    setFaults([{ command: "s3api put-object", key: "index.html", code: "InternalError" }]);
+    await expect(deploy({ fetch: stale })).rejects.toThrow("InternalError");
+    expect(lockState("marketing").last).toMatchObject({ was: "incomplete", retiring: [OLD] });
+    setFaults([]);
+    edge = [];
+    await retireNow();
+    // The removal is proved. The publish is still not finished.
+    expect(lockState("marketing").last).toMatchObject({ result: "incomplete" });
+    expect(open()).toBeUndefined();
+    await deploy();
+    expect(lockState("marketing").last).toEqual({ release: expect.any(String), commit: COMMIT, result: "published" });
+  });
+
+  it("a rollback with --retired skip does not close it, and the emergency way back stays open", async () => {
+    await stuck();
+    const id = copyWithOld();
+    expect((await rollback(id, "marketing", { fetch: stale }, "--retired", "skip")).applied).toBe(true);
+    expect(open()).toEqual([OLD]);
+    expect(lockState("marketing").last.was).toBe("published");
+    expect(contents("marketing")[OLD]).toBeUndefined();
+    expect(deletions()).toEqual([]);
+  });
+
+  it("the owner can restore the file with a clear choice, and the removal still stays open", async () => {
+    await stuck();
+    const id = copyWithOld();
+    await expect(rollback(id, "marketing")).rejects.toThrow("--retired skip or --retired restore");
+    await rollback(id, "marketing", {}, "--retired", "restore");
+    expect(isPublic(OLD)).toBe(true);
+    expect(open()).toEqual([OLD]);
+  });
+
+  it("a second failed removal keeps it open, and a third run closes it without another deletion", async () => {
+    await stuck();
+    await expect(retireNow({ fetch: stale })).rejects.toThrow("is still served");
+    expect(open()).toEqual([OLD]);
+    await retireNow();
+    expect(deletions()).toEqual([]);
+    expect(isPublic(OLD)).toBe(false);
+    expect(lockState("marketing").last).toEqual({ release: expect.any(String), commit: COMMIT, result: "published" });
+  });
+
+  it("closes only the files that are proved gone, and names the rest", async () => {
+    await stuck([OLD, OLDER]);
+    expect(open()).toEqual([OLD, OLDER]);
+    keepAtEdge([OLDER], ["marketing"]);
+    await expect(retireNow({ fetch: stale })).rejects.toThrow("samples/older.webp is still served");
+    expect(open()).toEqual([OLDER]);
+    await deploy({ fetch: stale });
+    expect(open()).toEqual([OLDER]);
+    await retireNow();
+    expect(open()).toBeUndefined();
+  });
+
+  it("keeps the two websites apart", async () => {
+    await stuck([OLD, OLDER], ["web", "marketing"]);
+    keepAtEdge([OLD, OLDER], ["web"]);
+    await expect(retireNow({ fetch: stale })).rejects.toThrow("web: the public site is not as expected");
+    expect(open("web")).toEqual([OLD, OLDER]);
+    keepAtEdge([OLD], ["marketing"]);
+    await expect(retireNow({ fetch: stale })).rejects.toThrow("marketing: the public site is not as expected");
+    expect([open("web"), open("marketing")]).toEqual([undefined, [OLD]]);
+    await deploy({ fetch: stale });
+    expect([lockState("web").last.result, open("marketing")]).toEqual(["published", [OLD]]);
+  });
+
+  it.each([
+    ["before the first deletion", "delete-object"],
+    ["after the deletion", "create-invalidation"],
+  ])("survives a process that disappears %s, and a publish after its lock ran out", async (_name, step) => {
+    build("marketing", { ...marketing("AAAAAAA1"), ...pictures });
+    await deploy();
+    build("marketing", keep("AAAAAAA1"));
+    retire({ marketing: [OLD] });
+    await deploy();
+    // From this call on nothing is written any more, as when the machine is gone.
+    let dead = false;
+    await expect(retireNow({ aws: async (command) => {
+      if (command[1] === step) dead = true;
+      if (dead) throw new Error("the process is gone");
+      return fakeAws(dir, command);
+    } })).rejects.toThrow("the process is gone");
+    expect(lockState("marketing")).toMatchObject({ state: "held", last: { retiring: [OLD] } });
+    const later = { time: Date.parse("2026-12-27T01:01:00Z"), fetch: stale };
+    await expect(deploy({ ...later, time: Date.parse("2026-12-27T00:30:00Z") })).rejects.toThrow("Another release is running");
+    keepAtEdge([OLD], ["marketing"]);
+    await deploy(later);
+    expect(open()).toEqual([OLD]);
+    await expect(retireNow(later)).rejects.toThrow("is still served");
+    await retireNow();
+    expect(open()).toBeUndefined();
+  });
+
+  it("survives a publish that disappears after it", async () => {
+    await stuck();
+    build("marketing", keep("BBBBBBB2", "two"));
+    let dead = false;
+    await expect(deploy({ aws: async (command) => {
+      if (command[1] === "put-object" && command.includes("index.html")) dead = true;
+      if (dead) throw new Error("the process is gone");
+      return fakeAws(dir, command);
+    } })).rejects.toThrow();
+    expect(lockState("marketing")).toMatchObject({ state: "held", last: { was: "incomplete", retiring: [OLD] } });
+    await deploy({ time: Date.parse("2026-12-27T01:01:00Z"), fetch: stale });
+    expect(lockState("marketing").last).toMatchObject({ was: "published", retiring: [OLD] });
+  });
+
+  it("does not lose it when the file leaves the list", async () => {
+    await stuck();
+    retire({});
+    await deploy({ fetch: stale });
+    expect(open()).toEqual([OLD]);
+    logs = [];
+    forgetCalls();
+    await release(["retire", "PapaDevStack"]);
+    expect(logs.join("\n")).toContain("already out of storage, to check: samples/old.webp");
+    expect(changes()).toEqual([]);
+    await expect(retireNow({ fetch: stale })).rejects.toThrow("samples/old.webp is still served");
+    await retireNow();
+    expect(open()).toBeUndefined();
+    logs = [];
+    expect((await retireNow()).applied).toBe(false);
+    expect(logs.join("\n")).toContain("Nothing is listed");
+  });
+
+  it("does not let a build bring the file back, also when it left the list", async () => {
+    await stuck();
+    retire({});
+    build("marketing", { ...keep("BBBBBBB2", "two"), [OLD]: pictures[OLD] });
+    await expect(deploy()).rejects.toThrow("the build has files whose removal is not finished: samples/old.webp");
+    const id = copyWithOld();
+    await expect(rollback(id, "marketing")).rejects.toThrow("--retired skip or --retired restore");
+    expect(puts()).toEqual([]);
+    expect(open()).toEqual([OLD]);
+  });
+
+  it("works for the a11-dev role, which cannot see the cache clear finish", async () => {
+    await stuck([OLD], ["marketing"], [accessDenied]);
+    await deploy({ fetch: stale });
+    expect(open()).toEqual([OLD]);
+    await expect(retireNow({ fetch: stale })).rejects.toThrow("is still served");
+    await retireNow();
+    expect(logs.join("\n")).toContain("cannot read the state of the cache clear");
+    expect(open()).toBeUndefined();
+  });
+
+  it("no command reports the removal as done while the file is public", async () => {
+    await stuck();
+    const id = copyWithOld();
+    for (const step of [() => deploy({ fetch: stale }), () => rollback(id, "all", { fetch: stale }, "--retired", "skip"), () => retireNow({ fetch: stale }).catch(() => {}), () => deploy({ fetch: stale })]) {
+      logs = [];
+      await step();
+      expect(open()).toEqual([OLD]);
+      expect(lockState("marketing").last.result).toBe("incomplete");
+      expect(logs.join("\n")).not.toContain("gone from the public site");
+      expect(logs.join("\n")).toContain("WARNING: a removal is not finished");
+    }
+  });
+});
+
+describe("the way back that the tool prints (third review, finding 2)", () => {
+  let first;
+  const failAt = (site, key = "index.html") => async (command) => {
+    if (command[1] === "put-object" && command.includes(bucket(site)) && command.includes(key)) throw Object.assign(new Error("InternalError"), { stderr: "InternalError" });
+    return fakeAws(dir, command);
+  };
+  const change = (version, title) => { build("web", web(version)); build("marketing", marketing(version, title)); };
+  /** Files of the first release, with contents and headers. Newer versioned files may stay beside them. */
+  const isFirst = (...sites) => { for (const site of sites) expect(contents(site)).toMatchObject(first[site]); };
+  beforeEach(async () => {
+    await deploy();
+    putObject(dir, bucket("marketing"), "robots.txt", "User-agent: *", { ContentType: "text/plain", CacheControl: "max-age=60", ContentLanguage: "en", Metadata: { note: "kept" } });
+    first = { web: contents("web"), marketing: contents("marketing") };
+    change("BBBBBBB2", "two");
+    logs = [];
+  });
+  const run2 = async (work) => { logs = []; await work(); const lines = logs; logs = []; return lines; };
+
+  it("after a normal publish", async () => {
+    const lines = await run2(deploy);
+    expect(await followAdvice(lines)).toHaveLength(1);
+    isFirst("web", "marketing");
+  });
+
+  it("after a publish that stopped halfway, at once", async () => {
+    const lines = await run2(() => expect(deploy({ aws: failAt("marketing") })).rejects.toThrow("InternalError"));
+    await followAdvice(lines);
+    isFirst("web", "marketing");
+  });
+
+  it("after a publish that stopped halfway and a good second run", async () => {
+    await expect(deploy({ aws: failAt("marketing") })).rejects.toThrow("InternalError");
+    const lines = await run2(deploy);
+    expect(contents("marketing")["index.html"].text).toContain("two");
+    await followAdvice(lines);
+    isFirst("web", "marketing");
+    expect(contents("marketing")["robots.txt"]).toEqual(first.marketing["robots.txt"]);
+  });
+
+  it("after several stopped publishes and a good one", async () => {
+    await expect(deploy({ aws: failAt("marketing") })).rejects.toThrow("InternalError");
+    change("CCCCCCC3", "three");
+    await expect(deploy({ aws: failAt("web") })).rejects.toThrow("InternalError");
+    await expect(deploy({ aws: failAt("marketing", "llms.txt") })).rejects.toThrow("InternalError");
+    const lines = await run2(deploy);
+    await followAdvice(lines);
+    isFirst("web", "marketing");
+  });
+
+  it("after a process that disappeared, once its lock ran out", async () => {
+    let dead = false;
+    await expect(deploy({ aws: async (command) => {
+      if (command.includes("llms.txt")) dead = true;
+      if (dead) throw new Error("the process is gone");
+      return fakeAws(dir, command);
+    } })).rejects.toThrow("the process is gone");
+    expect(lockState("marketing").state).toBe("held");
+    const lines = await run2(() => deploy({ time: Date.parse("2026-12-27T01:01:00Z") }));
+    await followAdvice(lines, { time: Date.parse("2026-12-27T02:30:00Z") });
+    isFirst("web", "marketing");
+  });
+
+  it("a process that disappeared before its first change leaves a complete site", async () => {
+    await expect(deploy({ aws: async (command) => {
+      if (command[1] === "put-object" && !command.includes("--if-none-match") && existsSync(path.join(dir, "gone"))) throw new Error("the process is gone");
+      return fakeAws(dir, command);
+    }, afterBackup: () => { writeFileSync(path.join(dir, "gone"), ""); throw new Error("the process is gone"); } })).rejects.toThrow("the process is gone");
+    expect(lockState("web")).toMatchObject({ state: "held", changed: false, last: { result: "published" } });
+    const lines = await run2(() => deploy({ time: Date.parse("2026-12-27T01:01:00Z") }));
+    await followAdvice(lines, { time: Date.parse("2026-12-27T02:30:00Z") });
+    isFirst("web", "marketing");
+  });
+
+  it.each([["web", "marketing"], ["marketing", "web"]])("when only %s stopped, it names one copy for each site", async (site, other) => {
+    // Only this site has a new version in the first run, so the other one stays complete.
+    build(other, (other === "web" ? web : marketing)("AAAAAAA1"));
+    putObject(dir, bucket("marketing"), "robots.txt", "User-agent: *", { ContentType: "text/plain", Metadata: {} });
+    first.marketing = contents("marketing");
+    await expect(deploy({ aws: failAt(site) })).rejects.toThrow("InternalError");
+    expect([lockState(site).last.result, lockState(other).last.result]).toEqual(["incomplete", "published"]);
+    // The second run changes both sites.
+    change("BBBBBBB2", "two");
+    const lines = await run2(deploy);
+    expect(await followAdvice(lines)).toHaveLength(2);
+    isFirst("web", "marketing");
+  });
+
+  it("after a rollback that stopped halfway and a good second run", async () => {
+    const { releaseId } = await deploy();
+    const second = { web: contents("web"), marketing: contents("marketing") };
+    await expect(rollback(releaseId, "all", { aws: failAt("marketing") })).rejects.toThrow("InternalError");
+    const lines = await run2(() => rollback(releaseId, "all"));
+    isFirst("web", "marketing");
+    await followAdvice(lines);
+    for (const site of ["web", "marketing"]) expect(contents(site)).toMatchObject(second[site]);
+  });
+
+  it("does not offer a way back to the mixed state after going back from it", async () => {
+    const failed = await run2(() => expect(deploy({ aws: failAt("marketing") })).rejects.toThrow("InternalError"));
+    const id = failed.join("\n").match(/--release (\S+)/)[1];
+    const lines = await run2(() => rollback(id, "all"));
+    expect(lines.join("\n")).toContain("no way back to it");
+    expect(await followAdvice(lines)).toEqual([]);
+  });
+
+  describe("after a removal", () => {
+    const OLD = "samples/old.webp";
+    const status = () => serve(dir, stack, `https://site.example.com/${OLD}`).status;
+    const retireNow = () => release(["retire", "PapaDevStack", "--apply"]);
+    let before;
+    beforeEach(async () => {
+      build("marketing", { ...marketing("BBBBBBB2", "two"), [OLD]: "old picture" });
+      await deploy();
+      build("marketing", marketing("BBBBBBB2", "two"));
+      retire({ marketing: [OLD] });
+      await deploy();
+      before = contents("marketing");
+    });
+
+    it("that stopped and then finished: keeps the file away, and only the owner's choice brings it back", async () => {
+      setFaults([{ command: "cloudfront create-invalidation", code: "ServiceUnavailable" }]);
+      await expect(retireNow()).rejects.toThrow("ServiceUnavailable");
+      setFaults([]);
+      const lines = await run2(retireNow);
+      const [command] = await followAdvice(lines);
+      expect(command).toContain("--site marketing --retired skip");
+      expect(status()).toBe(404);
+      const id = command.match(/--release (\S+)/)[1];
+      await rollback(id, "marketing", {}, "--retired", "restore");
+      expect(contents("marketing")).toEqual(before);
+    });
+
+    it("whose file left the list: prints no command that would bring it back", async () => {
+      setFaults([{ command: "cloudfront create-invalidation", code: "ServiceUnavailable" }]);
+      await expect(retireNow()).rejects.toThrow("ServiceUnavailable");
+      setFaults([]);
+      retire({});
+      const lines = await run2(retireNow);
+      expect(lines.join("\n")).toContain("would bring that back");
+      expect(await followAdvice(lines)).toEqual([]);
+    });
+
+    it("that is still open: a publish offers the last complete release, not the one before the removal", async () => {
+      setFaults([{ command: "cloudfront create-invalidation", code: "ServiceUnavailable" }]);
+      await expect(retireNow()).rejects.toThrow("ServiceUnavailable");
+      setFaults([]);
+      const live = contents("marketing");
+      build("marketing", marketing("CCCCCCC3", "three"));
+      await deploy();
+      const third = contents("marketing");
+      build("marketing", marketing("DDDDDDD4", "four"));
+      const lines = await run2(deploy);
+      await followAdvice(lines);
+      expect(contents("marketing")).toMatchObject(third);
+      expect(live[OLD]).toBeUndefined();
+      expect(lockState("marketing").last.retiring).toEqual([OLD]);
+    });
+  });
+
+  it.each([
+    ["is missing", (folder) => rmSync(folder, { recursive: true })],
+    ["has a damaged file", (folder) => { const files = path.join(folder, "files"); writeFileSync(path.join(files, readdirSync(files)[0]), "x"); }],
+    ["has a changed manifest", (folder) => writeFileSync(path.join(folder, "manifest.json"), "{}")],
+  ])("prints no command when the copy %s, and says what to do", async (_name, spoil) => {
+    const failed = await run2(() => expect(deploy({ aws: failAt("marketing") })).rejects.toThrow("InternalError"));
+    const id = failed.join("\n").match(/\d{8}T\d{6}Z-[0-9a-f]{8}/)[0];
+    spoil(path.join(releases(), id));
+    const lines = await run2(deploy);
+    expect(await followAdvice(lines)).toEqual([]);
+    expect(lines.join("\n")).toMatch(new RegExp(`the last complete copy is ${id}, but it cannot be used`));
+    expect(lines.join("\n")).toContain("revert the change on main");
+  });
+
+  it("in a new process with another release folder: names the copy, and the first folder still works", async () => {
+    await expect(deploy({ aws: failAt("marketing") })).rejects.toThrow("InternalError");
+    const other = { PAPA_RELEASE_DIR: path.join(dir, "other releases") };
+    const lines = await run2(() => deploy({ env: other }));
+    expect(await followAdvice(lines)).toEqual([]);
+    const id = lines.join("\n").match(/the last complete copy is (\S+),/)[1];
+    await rollback(id, "all");
+    isFirst("web", "marketing");
+  });
+
+  it("works from a folder with a space in its name", async () => {
+    const lines = await run2(() => deploy({ env: { PAPA_RELEASE_DIR: path.join(dir, "other releases") } }));
+    expect(await followAdvice(lines)).toHaveLength(1);
+    isFirst("web", "marketing");
+  });
+
+  it("in the a11-dev workflow: does not name a copy that ends with the job", async () => {
+    const lines = await run2(() => deploy({ env: { PAPA_RELEASE_DIR: path.join(dir, "releases"), GITHUB_ACTIONS: "true" } }));
+    expect(await followAdvice(lines)).toEqual([]);
+    expect(lines.join("\n")).toContain("is not kept after this job. To go back on a11-dev, revert the change on main.");
+  });
+
+  it("says so when no complete copy is known", async () => {
+    for (const site of ["web", "marketing"]) putObject(dir, bucket(site), LOCK_KEY, JSON.stringify({ state: "free", last: { release: "r", commit: COMMIT, result: "incomplete" } }), {});
+    const lines = await run2(deploy);
+    expect(await followAdvice(lines)).toEqual([]);
+    expect(lines.join("\n")).toContain("no saved copy of a complete site is known");
+  });
+
+  it("names no way back when nothing was changed", async () => {
+    await deploy();
+    const lines = await run2(deploy);
+    expect(lines.join("\n")).toContain("changed nothing");
+    expect(await followAdvice(lines)).toEqual([]);
+  });
+
+  it("on production asks for the owner's yes and prints the guard", async () => {
+    useStack("PapaProdStack");
+    const prod = { PAPA_ALLOW_PROD: "yes", PAPA_RELEASE_DIR: path.join(dir, "releases") };
+    const publish = () => release(["deploy", "PapaProdStack", "--commit", COMMIT, "--apply"], { env: prod });
+    await publish();
+    const live = contents("marketing");
+    change("CCCCCCC3", "three");
+    await expect(release(["deploy", "PapaProdStack", "--commit", COMMIT, "--apply"], { env: prod, aws: failAt("marketing") })).rejects.toThrow("InternalError");
+    const lines = await run2(publish);
+    expect(lines.join("\n")).toContain("Then add --apply, after the owner's yes.");
+    const [command] = await followAdvice(lines);
+    expect(command).toMatch(/^PAPA_RELEASE_DIR='[^']+' PAPA_ALLOW_PROD=yes node /);
+    expect(contents("marketing")).toMatchObject(live);
+  });
+});
+
 describe("two releases at once", () => {
   it("lets only one of them publish", async () => {
     await deploy();
@@ -1110,6 +1575,21 @@ describe("scripts/deploy-static.sh", () => {
     expect(stdout).toContain("Preview only");
     expect(changes()).toEqual([]);
   }, 30_000);
+
+  it("prints a way back that works as it is, in a shell, after a stop and a good second run", async () => {
+    await script(["PapaDevStack", "--apply"]);
+    const before = contents("marketing");
+    build("marketing", { ...marketing("BBBBBBB2", "two"), "pricing/index.html": stack.outputs.WebPublicUrl });
+    setFaults([{ command: "s3api put-object", key: "index.html", code: "InternalError" }]);
+    await expect(script(["PapaDevStack", "--apply"])).rejects.toMatchObject({ code: 1 });
+    setFaults([]);
+    const { stdout } = await script(["PapaDevStack", "--apply"], { GITHUB_ACTIONS: "" });
+    const command = stdout.match(/preview this: (.*)/)?.[1] ?? `node scripts/static-release.mjs rollback PapaDevStack --release ${stdout.match(/saved release (\S+)\./)[1]} --site marketing`;
+    const shell = (line) => promisify(execFile)("bash", ["-c", line], { cwd: root(), env: { ...process.env, NODE_USE_ENV_PROXY: "", PATH: `${path.join(dir, "bin")}:${process.env.PATH}`, FAKE_AWS_DIR: dir, PAPA_RELEASE_DIR: path.join(dir, "releases") } });
+    expect((await shell(command)).stdout).toContain("Preview only");
+    await shell(`${command} --apply`);
+    expect(contents("marketing")).toMatchObject(before);
+  }, 60_000);
 
   it("keeps the production guard", async () => {
     await expect(script(["PapaProdStack", "--apply"])).rejects.toMatchObject({ stderr: expect.stringContaining("PAPA_ALLOW_PROD=yes") });
