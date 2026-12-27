@@ -534,7 +534,8 @@ export class PapaApiClient {
     return this.request<{ billing?: PlanState | null; confirming?: boolean }>(`/v1/orgs/${orgId}/billing/change/undo`, { method: "POST" });
   }
 
-  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  /** `firstRead` adds one more try after a server fault. It says whether the answer is still wanted. */
+  private async request<T>(path: string, init: RequestInit = {}, firstRead?: () => boolean): Promise<T> {
     const send = () =>
       fetch(`${this.baseUrl}${path}`, {
         ...init,
@@ -548,9 +549,12 @@ export class PapaApiClient {
     let res = await send();
     // A read is safe to repeat. The gateway answers 429 or 503 when it is briefly out of capacity.
     const isRead = (init.method ?? "GET") === "GET";
+    let faultTries = firstRead ? 1 : 0;
     for (const waitMs of [300, 900]) {
-      if (!isRead || (res.status !== 429 && res.status !== 503)) break;
-      await new Promise((resolve) => setTimeout(resolve, waitMs));
+      if (!isRead) break;
+      if (res.status === 429 || res.status === 503) await new Promise((resolve) => setTimeout(resolve, waitMs));
+      else if (![500, 502, 504].includes(res.status) || faultTries-- === 0) break;
+      if (firstRead && !firstRead()) break;
       res = await send();
     }
     if (!res.ok) {
@@ -583,12 +587,16 @@ export class PapaApiClient {
     return (await res.json()) as T;
   }
 
-  listOrgs() {
+  /**
+   * The first read of a visit can run out of time while the database wakes, so it passes `firstRead` and is asked once
+   * more before the person is signed out. One read makes three requests at most.
+   */
+  listOrgs(firstRead?: () => boolean) {
     return this.request<{
       accountEmail?: string;
       orgs: Array<{ id: string; name: string; slug: string; role: MemberRole }>;
       closed?: Array<{ id: string; name: string; slug: string; removeAfter: string }>;
-    }>("/v1/orgs");
+    }>("/v1/orgs", {}, firstRead);
   }
 
   /** Deletes a workspace: closed at once, kept for 30 days. */
