@@ -1426,6 +1426,376 @@ describe("the way back that the tool prints (third review, finding 2)", () => {
   });
 });
 
+/** The hour after which the lock of a process that disappeared has run out, counted from the first release of a test. */
+const hour = (n) => Date.parse("2026-12-27T00:00:00Z") + n * 61 * 60_000;
+/** A process that disappears: from the first call that matches, nothing more reaches AWS, also not the release of the lock. */
+const vanishing = (matches) => {
+  let dead = false;
+  const check = (call) => {
+    dead ||= Boolean(matches(call));
+    if (dead) throw new Error("the process is gone");
+  };
+  return {
+    aws: async (command) => { check({ command }); return fakeAws(dir, command); },
+    fetch: async (url) => {
+      check({ url });
+      const { status, bytes, headers } = serve(dir, stack, url);
+      return new Response(bytes, { status, headers });
+    },
+  };
+};
+
+describe("a removal never grows by itself (fourth review, finding 1)", () => {
+  const A = "samples/a.webp";
+  const B = "samples/b.webp";
+  const C = "samples/c.webp";
+  const pictures = { [A]: "picture a", [B]: "picture b" };
+  const retireNow = (given) => release(["retire", "PapaDevStack", "--apply"], given);
+  const recorded = (site = "marketing") => lockState(site).last?.retiring;
+  const publicStatus = (key) => serve(dir, stack, `https://site.example.com/${key}`).status;
+  const keepsB = () => {
+    expect(contents("marketing")[B].text).toBe("picture b");
+    expect(publicStatus(B)).toBe(200);
+    expect(deletions()).not.toContain(B);
+  };
+  let first;
+  /** A and B are live. Only A is on the reviewed list. */
+  beforeEach(async () => {
+    build("marketing", { ...marketing("AAAAAAA1"), ...pictures });
+    first = (await deploy()).releaseId;
+    build("marketing", { ...marketing("AAAAAAA1"), [B]: pictures[B] });
+    retire({ marketing: [A] });
+    await deploy();
+    first = readdirSync(releases()).find((name) => name !== first);
+    logs = [];
+    forgetCalls();
+  });
+  const stops = {
+    "before the first deletion": ({ command }) => command?.[1] === "delete-object",
+    "after the deletion, before the cache clear": ({ command }) => command?.[1] === "create-invalidation",
+    "during the public check": ({ url }) => url?.endsWith(A),
+  };
+  const nextSteps = {
+    "an unchanged publish": (given) => deploy(given),
+    "a changed publish": (given) => { build("marketing", marketing("BBBBBBB2", "two")); return deploy(given); },
+    "a rollback": (given) => rollback(first, "marketing", given, "--retired", "skip"),
+  };
+  const cases = Object.keys(stops).flatMap((stop) => Object.keys(nextSteps).map((step) => [stop, step]));
+
+  it.each(cases)("stopped %s, then %s while B was on the list for a moment: B stays", async (stop, step) => {
+    await expect(retireNow(vanishing(stops[stop]))).rejects.toThrow();
+    expect(lockState("marketing")).toMatchObject({ state: "held", changed: true, last: { retiring: [A] } });
+    retire({ marketing: [A, B] });
+    build("marketing", marketing("AAAAAAA1"));
+    await nextSteps[step]({ time: hour(1) });
+    const kept = recorded();
+    retire({ marketing: [A] });
+    await retireNow({ time: hour(2) });
+    keepsB();
+    expect(kept).toEqual([A]);
+    expect(publicStatus(A)).toBe(404);
+    expect(recorded()).toBeUndefined();
+  });
+
+  it("control: the same steps with a removal that failed but did not disappear", async () => {
+    setFaults([{ command: "cloudfront create-invalidation", code: "ServiceUnavailable" }]);
+    await expect(retireNow()).rejects.toThrow("ServiceUnavailable");
+    setFaults([]);
+    retire({ marketing: [A, B] });
+    build("marketing", marketing("AAAAAAA1"));
+    await deploy();
+    retire({ marketing: [A] });
+    await retireNow();
+    keepsB();
+  });
+
+  it("a preview of a longer list adds nothing", async () => {
+    await expect(retireNow(vanishing(stops["during the public check"]))).rejects.toThrow();
+    retire({ marketing: [A, B] });
+    forgetCalls();
+    await release(["retire", "PapaDevStack"], { time: hour(1) });
+    expect(changes()).toEqual([]);
+    retire({ marketing: [A] });
+    await retireNow({ time: hour(1) });
+    keepsB();
+  });
+
+  it("an explicit later removal can add B", async () => {
+    await expect(retireNow(vanishing(stops["during the public check"]))).rejects.toThrow();
+    retire({ marketing: [A, B] });
+    build("marketing", marketing("AAAAAAA1"));
+    await deploy({ time: hour(1) });
+    expect(deletions()).toEqual([A]);
+    await retireNow({ time: hour(2) });
+    expect(deletions()).toEqual([A, B]);
+    expect([publicStatus(A), publicStatus(B)]).toEqual([404, 404]);
+  });
+
+  it("keeps A open when it left the list, and still does not touch B", async () => {
+    await expect(retireNow(vanishing(stops["before the first deletion"]))).rejects.toThrow();
+    retire({ marketing: [B] });
+    build("marketing", { ...marketing("AAAAAAA1") });
+    await deploy({ time: hour(1) });
+    retire({});
+    await retireNow({ time: hour(2) });
+    expect(deletions()).toEqual([A]);
+    keepsB();
+  });
+
+  it("stays exact over several processes that disappear, one after the other", async () => {
+    await expect(retireNow(vanishing(stops["after the deletion, before the cache clear"]))).rejects.toThrow();
+    retire({ marketing: [A, B] });
+    build("marketing", marketing("BBBBBBB2", "two"));
+    const page = (name) => ({ command }) => command?.[1] === "put-object" && command.includes(name);
+    await expect(deploy({ ...vanishing(page("index.html")), time: hour(1) })).rejects.toThrow();
+    await expect(rollback(first, "marketing", { ...vanishing(page("llms.txt")), time: hour(2) }, "--retired", "skip")).rejects.toThrow();
+    retire({ marketing: [A] });
+    await expect(retireNow({ ...vanishing(stops["during the public check"]), time: hour(3) })).rejects.toThrow();
+    retire({ marketing: [A, B] });
+    await deploy({ time: hour(4) });
+    expect(recorded()).toEqual([A]);
+    retire({ marketing: [A] });
+    await retireNow({ time: hour(5) });
+    keepsB();
+  });
+
+  it("records the files of both websites before the first deletion, and keeps each list exact", async () => {
+    build("web", { ...web("AAAAAAA1"), ...pictures, [C]: "picture c" });
+    retire({ marketing: [A] });
+    await deploy();
+    build("web", { ...web("AAAAAAA1"), [B]: pictures[B] });
+    retire({ web: [A, C], marketing: [A] });
+    await deploy();
+    forgetCalls();
+    await expect(retireNow(vanishing(stops["before the first deletion"]))).rejects.toThrow();
+    retire({ web: [A, B, C], marketing: [A, B] });
+    build("web", web("AAAAAAA1"));
+    build("marketing", marketing("AAAAAAA1"));
+    await deploy({ time: hour(1) });
+    expect([recorded("web"), recorded()]).toEqual([[A, C], [A]]);
+    retire({});
+    await retireNow({ time: hour(2) });
+    expect(calls(dir).filter(({ action }) => action === "delete-object").map(({ bucket: name, key }) => `${name === bucket("web") ? "web" : "marketing"} ${key}`).sort()).toEqual([`marketing ${A}`, `web ${A}`, `web ${C}`]);
+    expect(contents("web")[B].text).toBe("picture b");
+    keepsB();
+  });
+
+  describe("when the lock does not say which files a removal had", () => {
+    const OLD_ID = "20261226T230000Z-0123abcd";
+    const last = { release: OLD_ID, commit: COMMIT, result: "published" };
+    const store = (state) => putObject(dir, bucket("marketing"), LOCK_KEY, typeof state === "string" ? state : JSON.stringify(state), {});
+    const held = { state: "held", action: "retire", release: OLD_ID, expiresAt: Date.parse("2026-12-26T23:59:00Z") };
+    beforeEach(() => { retire({ marketing: [A, B] }); build("marketing", marketing("AAAAAAA1")); });
+
+    it.each([
+      ["a lock of an older version", { ...held, last }],
+      ["a stopped removal with an empty list", { ...held, changed: true, last }],
+      ["a stopped removal with a damaged list", { ...held, changed: true, last: { ...last, result: "incomplete", unfinished: "retire", was: "published", retiring: [A, 7] } }],
+      ["a freed lock of an older version", { state: "free", last: { ...last, result: "incomplete", unfinished: "retire", was: "published" } }],
+    ])("%s: stops, guesses nothing and says what to do", async (_name, state) => {
+      store(state);
+      for (const step of [() => deploy(), () => release(["deploy", "PapaDevStack"]), () => rollback(first, "marketing")]) {
+        await expect(step()).rejects.toThrow(new RegExp(`${OLD_ID}.*does not say which files.*Nothing was changed.*journal\\.jsonl`));
+      }
+      expect(puts()).toEqual([]);
+      // An emergency rollback stays possible, with a clear choice. It does not close the removal.
+      await rollback(first, "marketing", {}, "--retired", "skip");
+      expect(logs.join("\n")).toContain("WARNING: this rollback cannot know");
+      expect(lockState("marketing").last.noList).toBe(OLD_ID);
+      expect(deletions()).toEqual([]);
+      retire({});
+      await expect(retireNow()).rejects.toThrow("list exactly those files");
+      // A person looked it up: the removal had only A.
+      retire({ marketing: [A] });
+      await retireNow();
+      expect(deletions()).toEqual([A]);
+      keepsB();
+      expect(lockState("marketing").last).toEqual({ release: expect.any(String), commit: COMMIT, result: "published" });
+    });
+
+    it.each([["text that is not JSON", "{"], ["an empty object", {}], ["a held lock with no end", { state: "held", release: OLD_ID }]])("a damaged lock (%s): every command stops", async (_name, state) => {
+      store(state);
+      for (const step of [() => deploy(), () => rollback(first, "marketing", {}, "--retired", "skip"), () => retireNow()]) await expect(step()).rejects.toThrow("is damaged");
+      expect(puts()).toEqual([]);
+      expect(deletions()).toEqual([]);
+      expect(lockState("web").state).toBe("free");
+    });
+
+    it("no lock at all: a publish works and removes nothing", async () => {
+      rmSync(objectFile(dir, bucket("marketing"), LOCK_KEY));
+      rmSync(`${objectFile(dir, bucket("marketing"), LOCK_KEY)}.headers`);
+      await deploy();
+      expect(recorded()).toBeUndefined();
+      keepsB();
+    });
+  });
+});
+
+describe("the way back after a release that finished on one website only (fourth review, finding 2)", () => {
+  const change = (version, title) => { build("web", web(version)); build("marketing", marketing(version, title)); };
+  const run2 = async (work) => { logs = []; await work(); const lines = logs; logs = []; return lines; };
+  const origin = (site) => stack.outputs[site === "web" ? "WebPublicUrl" : "MarketingPublicUrl"];
+  /** The public address of one website answers 500. */
+  const down = (site) => ({ fetch: async (url) => {
+    const { status, bytes, headers } = serve(dir, stack, url);
+    return url.startsWith(origin(site)) ? new Response("fault", { status: 500 }) : new Response(bytes, { status, headers });
+  } });
+  const fails = (given, reason) => expect(deploy(given)).rejects.toThrow(reason);
+  /** Contents and headers in storage, and what the public address answers. */
+  const isFirst = (...sites) => { for (const site of sites) {
+    expect(contents(site)).toMatchObject(first[site]);
+    expect(serve(dir, stack, `${origin(site)}/`).bytes.toString()).toBe(first[site]["index.html"].text);
+  } };
+  const only = (lines, site) => lines.join("\n").match(new RegExp(`Only ${site}, the other website stays as it is now: (.*)`))?.[1];
+  const runPrinted = (command) => followAdvice([`preview this: ${command}`]);
+  let first;
+  beforeEach(async () => {
+    await deploy();
+    putObject(dir, bucket("marketing"), "robots.txt", "User-agent: *", { ContentType: "text/plain", CacheControl: "max-age=60", ContentLanguage: "en", Metadata: { note: "kept" } });
+    putObject(dir, bucket("web"), "robots.txt", "User-agent: app", { ContentType: "text/plain", Metadata: { note: "web" } });
+    first = { web: contents("web"), marketing: contents("marketing") };
+    const extra = { "robots.txt": "User-agent: app" };
+    build("web", { ...web("BBBBBBB2"), ...extra });
+    build("marketing", marketing("BBBBBBB2", "two"));
+  });
+  const next = (version, title) => { change(version, title); build("web", { ...web(version), "robots.txt": "User-agent: app" }); };
+
+  it.each(["marketing", "web"])("the public check of %s fails, and the second run changes nothing", async (site) => {
+    const failed = await run2(() => fails(down(site), `${site}: the public site is not as expected`));
+    forgetCalls();
+    const lines = await run2(deploy);
+    expect(puts()).toEqual([]);
+    const id = (text) => text.join("\n").match(/--release (\S+) --site all/)?.[1];
+    expect(id(lines)).toBe(id(failed));
+    const commands = await followAdvice(lines);
+    expect(commands).toHaveLength(1);
+    expect(commands[0]).toContain("--site all");
+    isFirst("web", "marketing");
+  });
+
+  it.each([
+    ["the storage of web", [{ command: "s3api put-object", key: "assets/index-BBBBBBB2.js", code: "InternalError" }]],
+    ["the storage of marketing", [{ command: "s3api put-object", key: "llms.txt", code: "InternalError" }]],
+    ["the cache clear", [{ command: "cloudfront create-invalidation", code: "InternalError" }]],
+  ])("a fault in %s, then a good second run", async (_name, faults) => {
+    setFaults(faults);
+    await fails({}, "InternalError");
+    setFaults([]);
+    expect(await followAdvice(await run2(deploy))).not.toHaveLength(0);
+    isFirst("web", "marketing");
+  });
+
+  it.each([["web", "marketing"], ["marketing", "web"]])("each website can also go back alone: %s", async (site, other) => {
+    await fails(down("marketing"), "public site");
+    const lines = await run2(() => deploy({ git: (...command) => (command[0] === "rev-parse" ? "b".repeat(40) : "") }));
+    const newer = contents(other);
+    expect(lines.join("\n")).toContain(`${site} then has commit ${COMMIT.slice(0, 7)}, as it was live at 2026-12-27T00:00:00.000Z.`);
+    await runPrinted(only(lines, site));
+    isFirst(site);
+    expect(contents(other)).toEqual(newer);
+    // Alone and then the other one gives the same as both together.
+    await runPrinted(only(lines, other));
+    isFirst("web", "marketing");
+  });
+
+  it.each(["web", "marketing"])("the second run changes only %s", async (site) => {
+    await fails(down("marketing"), "public site");
+    build(site, site === "web" ? { ...web("CCCCCCC3"), "robots.txt": "User-agent: app" } : marketing("CCCCCCC3", "three"));
+    expect(await followAdvice(await run2(deploy))).toHaveLength(1);
+    isFirst("web", "marketing");
+  });
+
+  it("several failed runs before a good one, also with a newer build", async () => {
+    await fails(down("marketing"), "public site");
+    // A failed run that changes nothing still names the way back.
+    const again = await run2(() => fails(down("marketing"), "public site"));
+    expect(again.join("\n")).toContain("--site all");
+    next("CCCCCCC3", "three");
+    await fails(down("web"), "public site");
+    await fails(down("marketing"), "public site");
+    expect(await followAdvice(await run2(deploy))).toHaveLength(1);
+    isFirst("web", "marketing");
+  });
+
+  it.each([
+    ["during the public check of marketing", ({ url }) => url?.startsWith("https://site.example.com")],
+    ["before it frees the lock of marketing", ({ command }) => command?.[1] === "put-object" && command.includes(LOCK_KEY) && command.includes(bucket("marketing")) && JSON.parse(readFileSync(command[command.indexOf("--body") + 1])).state === "free"],
+  ])("a process that disappears %s", async (_name, matches) => {
+    await deploy(vanishing(matches)).catch(() => {});
+    expect(lockState("marketing").state).toBe("held");
+    expect(await followAdvice(await run2(() => deploy({ time: hour(1) })), { time: hour(2) })).toHaveLength(1);
+    isFirst("web", "marketing");
+  });
+
+  it("in a new process without the copies: names them for both websites and prints no command", async () => {
+    await fails(down("marketing"), "public site");
+    const lines = await run2(() => deploy({ env: { PAPA_RELEASE_DIR: path.join(dir, "other releases") } }));
+    expect(await followAdvice(lines)).toEqual([]);
+    const ids = ["web", "marketing"].map((site) => lines.join("\n").match(new RegExp(`${site}: the last complete copy is (\\S+), but it cannot be used`))?.[1]);
+    expect(ids[0]).toBe(ids[1]);
+    await rollback(ids[0], "all");
+    isFirst("web", "marketing");
+  });
+
+  it("in the a11-dev workflow: says for both websites that the copy ends with the job", async () => {
+    await fails(down("marketing"), "public site");
+    const lines = await run2(() => deploy({ env: { PAPA_RELEASE_DIR: path.join(dir, "releases"), GITHUB_ACTIONS: "true" } }));
+    expect(await followAdvice(lines)).toEqual([]);
+    for (const site of ["web", "marketing"]) expect(lines.join("\n")).toMatch(new RegExp(`${site}: the saved copy \\S+ is not kept after this job`));
+  });
+
+  it("another valid copy for each website: prints both and says to run both", async () => {
+    build("marketing", marketing("AAAAAAA1"));
+    putObject(dir, bucket("marketing"), "robots.txt", "User-agent: *", { ContentType: "text/plain", Metadata: {} });
+    first.marketing = contents("marketing");
+    await fails(down("web"), "public site");
+    next("CCCCCCC3", "three");
+    await fails(down("marketing"), "public site");
+    const lines = await run2(deploy);
+    expect(lines.join("\n")).toContain("To restore both, run both.");
+    const commands = await followAdvice(lines);
+    expect(commands.map((command) => command.match(/--site (\S+)/)[1])).toEqual(["web", "marketing"]);
+    isFirst("web", "marketing");
+  });
+
+  it("says so when only one website can go back", async () => {
+    putObject(dir, bucket("marketing"), "robots.txt", "packed", { ContentType: "text/plain", ContentEncoding: "zstd", Metadata: {} });
+    await fails(down("marketing"), "public site");
+    const lines = await run2(deploy);
+    expect(lines.join("\n")).toContain("WARNING: this does not restore both websites");
+    expect((await followAdvice(lines)).map((command) => command.match(/--site (\S+)/)[1])).toEqual(["web"]);
+    isFirst("web");
+  });
+
+  it("with an open removal: goes back on both websites and keeps the retired file away", async () => {
+    const OLD = "samples/old.webp";
+    build("marketing", { ...marketing("BBBBBBB2", "two"), [OLD]: "old picture" });
+    await deploy();
+    build("marketing", marketing("BBBBBBB2", "two"));
+    retire({ marketing: [OLD] });
+    await deploy();
+    const before = { web: contents("web"), marketing: contents("marketing") };
+    delete before.marketing[OLD];
+    next("CCCCCCC3", "three");
+    await fails(down("marketing"), "public site");
+    setFaults([{ command: "cloudfront create-invalidation", code: "ServiceUnavailable" }]);
+    await expect(release(["retire", "PapaDevStack", "--apply"])).rejects.toThrow("ServiceUnavailable");
+    setFaults([]);
+    const [command] = await followAdvice(await run2(deploy));
+    expect(command).toContain("--site all --retired skip");
+    for (const site of ["web", "marketing"]) expect(contents(site)).toMatchObject(before[site]);
+    expect(contents("marketing")[OLD]).toBeUndefined();
+    expect(lockState("marketing").last.retiring).toEqual([OLD]);
+  });
+
+  it("control: a good release, then an unchanged one, prints no way back and keeps no old id", async () => {
+    await deploy();
+    const lines = await run2(deploy);
+    expect(await followAdvice(lines)).toEqual([]);
+    for (const site of ["web", "marketing"]) expect(lockState(site).last).toEqual({ release: expect.any(String), commit: COMMIT, result: "published" });
+  });
+});
+
 describe("two releases at once", () => {
   it("lets only one of them publish", async () => {
     await deploy();

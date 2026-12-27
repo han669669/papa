@@ -64,7 +64,10 @@ The release prints the whole command, without `--apply`. Use that command. The t
 
 - After a normal release it is the copy taken **before** that release.
 - After a release that stopped and a good second run it is the older copy, from before the first run. The copy of the second run holds the mixed state, and the tool refuses it.
-- If each website needs another copy, it prints one command for each.
+- After a release of both websites that finished on one of them only, it goes back on **both**, also when the second run changed nothing. It also prints one command for each website alone.
+- Below each command it says which commit each website then has, and when that version was live.
+- If each website needs another copy, it prints one command for each. To restore both, run both.
+- If only one website can go back, it says so.
 - If no copy can be used, it says why and what to do. It then prints no command.
 
 ```bash
@@ -85,7 +88,7 @@ PAPA_ALLOW_PROD=yes node scripts/static-release.mjs rollback PapaProdStack --rel
 
 1. Read the message and `journal.jsonl`. If the fault came before the pages, the old site is still complete.
 2. Run the same command again. It sends only what is missing and always clears the cache.
-3. If that does not work, go back with the command in the message. It stays correct after more stops and in a new process, because the lock file keeps the id of the last complete copy (`goBack`).
+3. If that does not work, go back with the command in the message. It stays correct after more stops and in a new process, because the lock file keeps the id of the last complete copy (`goBack`). A website that finished while the other did not keeps the same id as `before`, until a release finishes on both. A rollback of one website alone does not clear it for the other.
 4. If the message says that the copy cannot be used, look for it in the `PAPA_RELEASE_DIR` of the first run. If it is lost, publish the last approved commit again (production) or revert on `main` (a11-dev).
 
 For a removal, see "A removal that stopped" below.
@@ -123,17 +126,28 @@ Any other answer is a fault: the old file, other content, a server error, a redi
 
 **A removal that stopped.** It stays open until the public address of each file is proved gone. Run the same command again. It deletes what is left, clears the cache again and checks every listed or open file.
 
-- The lock file names the open files of each website before the first deletion, so a stopped process cannot lose them:
+- The lock file names the open files of **both** websites before the first deletion, so a stopped process cannot lose them:
 
   ```json
   { "result": "incomplete", "unfinished": "retire", "was": "published", "retiring": ["samples/old.webp"], "goBack": "<id>" }
   ```
 
   `result` is the state of the whole site. `was` is the result of the last publish or rollback alone. `retiring` holds the files with no proof yet.
+- Only `retire --apply` adds a file to `retiring`. The tool never fills it from `scripts/retired-pages.json` at a publish, a rollback, a preview or after a lock ran out. So a file that was on the list for a moment is not removed later by an old removal.
 - A publish and a rollback still work. They print a WARNING with the open files, and they never close the removal, delete a file or bring one back. So a rollback in an emergency does not have to wait.
 - Only `retire` closes it. It also checks open files that somebody took off the list.
 - A build that contains an open file is refused. If the file must come back for good, finish the removal first, then publish it again.
 - `--retired restore` brings the file back when the owner chooses it. The removal stays open.
+
+**A removal with no list of its files.** An old or incomplete lock can say that a removal stopped, but not which files it had. The tool does not guess. A publish stops. To solve it:
+
+1. Open the saved release that the message names. Read the `remove` lines in its `journal.jsonl`. If the folder is lost, compare the storage with the newest saved release.
+2. List exactly those files in `scripts/retired-pages.json`, in a reviewed pull request.
+3. Preview `retire`, then run it with `--apply`. It removes only the listed files, proves that they are gone and closes the old removal. The tool cannot check that your list is complete.
+
+In an emergency a rollback works with `--retired skip` or `--retired restore`. The old removal stays open, and files that are not on the list can come back.
+
+**A damaged lock.** If `.papa-release/lock.json` cannot be read, every command stops, because nobody can rule out an open removal. Make sure that no release is running. Read the last saved release (`journal.jsonl` and `release` in `manifest.json`) and note open removals. With the owner's yes, delete only that lock file. Then list the open files and run `retire`. A missing lock counts as "no history", so do not skip the note.
 
 **Which links the check follows**
 
