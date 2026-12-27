@@ -7,10 +7,10 @@ const seeded = (seed: number) => () => {
   return seed / 2147483647;
 };
 
-const play = (width: number, fps: number, seed: number, seconds: number, jumps = true) => {
-  const game = newGame();
+const play = (width: number, fps: number, seed: number, { round = 0, jumps = true } = {}) => {
+  const game = newGame(round);
   const random = seeded(seed);
-  for (let i = 0; i < seconds * fps && !game.over; i++) {
+  for (let i = 0; i < 60 * fps && !game.over && !game.finish; i++) {
     const next = game.products.find((p) => p.x + p.width > GAME.dotX);
     if (jumps && next && game.y === 0 && next.x - GAME.dotX < 45) press(game);
     step(game, 1 / fps, width, random);
@@ -19,16 +19,18 @@ const play = (width: number, fps: number, seed: number, seconds: number, jumps =
 };
 
 describe("the loading page game", () => {
-  it("can always be won: a player who jumps in time never meets an impossible gap", () => {
-    for (const width of [288, 440]) for (const fps of [60, 120]) for (let seed = 1; seed <= 20; seed++) {
-      const game = play(width, fps, seed, 90);
-      expect(game.over, `width ${width}, fps ${fps}, seed ${seed}, score ${game.score}`).toBe(false);
-      expect(game.score).toBeGreaterThan(40);
+  it("can be won in every round, in the time that the database needs to wake", () => {
+    for (const width of [288, 440]) for (const fps of [60, 120]) for (const round of [0, 1, 9]) for (let seed = 1; seed <= 40; seed++) {
+      const game = play(width, fps, seed, { round });
+      expect(game, `width ${width}, fps ${fps}, round ${round}, seed ${seed}`).toMatchObject({ over: false, score: GAME.goal });
+      expect(game.finish).toBeGreaterThan(0);
+      expect(game.time).toBeGreaterThan(7);
+      expect(game.time).toBeLessThan(16);
     }
   });
 
   it("ends by itself when nobody plays, so the workspace can open", () => {
-    const game = play(440, 60, 1, 10, false);
+    const game = play(440, 60, 1, { jumps: false });
     expect(game.over).toBe(true);
     expect(game.score).toBe(0);
   });

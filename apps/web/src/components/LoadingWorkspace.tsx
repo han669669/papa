@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from "react";
+import { LETTERS } from "@/components/Logo";
 import { Button } from "@/components/ui/button";
 import { PlainScreen, useWaited } from "@/components/WaitScreen";
-import { GAME, newGame, press, step, type Game } from "@/lib/jump-game";
+import { FINISH, GAME, newGame, press, step, type Game } from "@/lib/jump-game";
 
 const INK = "#191B19";
 const PAPER = "#FBFAF7";
 const DOT = "#1F7A7E";
+/** The logotype at the size where its full stop is the dot of the game. It is 336 wide, its full stop is at 323. */
+const LOGO = GAME.dotRadius / 13;
 
 function draw(canvas: HTMLCanvasElement, game: Game) {
   const ctx = canvas.getContext("2d");
@@ -39,11 +42,29 @@ function draw(canvas: HTMLCanvasElement, game: Game) {
     if (kind === "box") block(x + 5, top + 8, w - 10, 9, 1);
     else block(x + 3, top + h * 0.5, w - 6, h * 0.25, 1);
   }
-  // Flat after a hit.
   const r = GAME.dotRadius;
+  let x = GAME.dotX;
+  let y = game.y;
+  let flat = game.over ? 0.4 : 0;
+  if (game.finish) {
+    const left = width / 2 - 168 * LOGO;
+    const leap = Math.min(1, game.finish / (FINISH * 0.75));
+    const rise = Math.min(1, game.finish / (FINISH * 0.5));
+    ctx.save();
+    ctx.globalAlpha = rise;
+    ctx.fillStyle = INK;
+    ctx.translate(left, GAME.ground - 100 * LOGO + (1 - rise) ** 2 * 30);
+    ctx.scale(LOGO, LOGO);
+    ctx.fill(new Path2D(LETTERS));
+    ctx.restore();
+    x += (left + 323 * LOGO - x) * leap;
+    y = 4 * 105 * leap * (1 - leap);
+    // The dot gives a little when it lands.
+    if (leap === 1) flat = 0.4 * Math.max(0, 1 - (game.finish / FINISH - 0.75) / 0.25);
+  }
   ctx.fillStyle = DOT;
   ctx.beginPath();
-  ctx.ellipse(GAME.dotX, GAME.ground - game.y - (game.over ? r * 0.6 : r), game.over ? r * 1.3 : r, game.over ? r * 0.6 : r, 0, 0, Math.PI * 2);
+  ctx.ellipse(x, GAME.ground - y - r * (1 - flat), r * (1 + flat * 0.75), r * (1 - flat), 0, 0, Math.PI * 2);
   ctx.fill();
 }
 
@@ -55,25 +76,31 @@ export function LoadingWorkspace({ ready, onPlaying }: { ready: boolean; onPlayi
   const slow = useWaited(3000);
   const canvas = useRef<HTMLCanvasElement>(null);
   const game = useRef(newGame());
-  const [phase, setPhase] = useState<"start" | "playing" | "over">("start");
+  const [phase, setPhase] = useState<"start" | "playing" | "over" | "won">("start");
   const [score, setScore] = useState(0);
   const touch = window.matchMedia("(pointer: coarse)").matches;
 
   const rested = useRef(false);
   const key = touch ? "Tap" : "Press Space";
-  const hint = phase === "start" ? `${key} to play.` : ready ? `Score ${score}.` : `Score ${score}. ${key} to play again.`;
+  const count = `${score} of ${GAME.goal}`;
+  const hint = {
+    start: `${key} to play.`,
+    playing: count,
+    over: ready ? `${count}.` : `${count}. ${key} to try again.`,
+    won: ready ? "You made it." : `You made it. ${key} for round ${game.current.round + 2}.`,
+  }[phase];
 
   const jump = () => {
     if (phase === "playing") return press(game.current);
-    if (ready || (phase === "over" && !rested.current)) return;
-    game.current = newGame();
+    if (ready || (phase !== "start" && !rested.current)) return;
+    game.current = newGame(game.current.round + (phase === "won" ? 1 : 0));
     setScore(0);
     setPhase("playing");
     onPlaying(true);
   };
-  // A short rest after a hit: the last press must not start a new game, or land on the workspace.
+  // A short rest after a round: the last press must not start a new game, or land on the workspace.
   useEffect(() => {
-    if (phase !== "over") return;
+    if (phase !== "over" && phase !== "won") return;
     rested.current = false;
     const rest = window.setTimeout(() => (rested.current = true), 500);
     const end = window.setTimeout(() => onPlaying(false), 1200);
@@ -99,6 +126,7 @@ export function LoadingWorkspace({ ready, onPlaying }: { ready: boolean; onPlayi
       draw(field, game.current);
       setScore(game.current.score);
       if (game.current.over) setPhase("over");
+      else if (game.current.finish >= FINISH) setPhase("won");
       else frame = requestAnimationFrame(next);
     });
     return () => cancelAnimationFrame(frame);
@@ -121,24 +149,29 @@ export function LoadingWorkspace({ ready, onPlaying }: { ready: boolean; onPlayi
       <div role="status" className="text-sm text-muted-foreground">
         <p>{ready ? "Your workspace is ready." : "Loading your workspace."}</p>
         {slow && !ready && <p className="mt-2">This can take a minute.</p>}
-        {ready && <p className="mt-2">It opens when your game ends.</p>}
+        {ready && <p className="mt-2">It opens after this round.</p>}
       </div>
       {slow && (
         <div
           role="button"
           tabIndex={0}
           aria-label="Play a jump game while you wait"
+          aria-describedby="game-hint"
           className="relative mt-8 cursor-pointer touch-none select-none overflow-hidden rounded-[20px] bg-muted outline-none [-webkit-tap-highlight-color:transparent] focus-visible:ring-2 focus-visible:ring-[#1F7A7E]"
           style={{ height: GAME.height }}
           onPointerDown={(e) => e.button === 0 && jump()}
           onClick={(e) => e.detail === 0 && jump()}
         >
           <canvas ref={canvas} aria-hidden="true" className="block h-full w-full" />
-          <p className="absolute inset-x-4 top-5 text-sm font-medium text-foreground">
-            {phase === "playing" ? score : hint}
+          <p id="game-hint" className="absolute inset-x-4 top-5 text-sm font-medium text-foreground">
+            {hint}
           </p>
         </div>
       )}
+      <p role="status" className="sr-only">
+        {phase === "over" && `Game over. ${count}.`}
+        {phase === "won" && "You made it."}
+      </p>
       {ready && (
         <Button className="mt-6" onClick={() => onPlaying(false)}>
           Open workspace

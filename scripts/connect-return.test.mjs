@@ -150,11 +150,12 @@ describe.each(engines)("in %s", (engine) => {
     const field = page.getByRole("button", { name: "Play a jump game" });
     await field.getByText("to play.").waitFor({ timeout: 10_000 });
     await page.keyboard.press("Space");
-    await field.getByText("0", { exact: true }).waitFor();
+    await field.getByText("0 of 8", { exact: true }).waitFor();
     ready([200, { orgs: [{ id: orgId, name: "Test Studio", slug: "test", role: "owner" }], closed: [] }]);
     await page.getByText("Your workspace is ready.").waitFor();
     expect(await field.count()).toBe(1);
     // Nobody jumps, so the game ends, and the workspace opens by itself.
+    await page.getByRole("status").getByText("Game over. 0 of 8.").waitFor();
     await field.waitFor({ state: "detached", timeout: 10_000 });
     await context.close();
   }, 40_000);
