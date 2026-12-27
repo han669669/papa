@@ -790,6 +790,16 @@ describe("links that the second review found (finding 5)", () => {
     ["a base in a comment", "images/old.webp", { ...page('<!-- <base href="/images/"> --><script src="/loader.js"></script>'), "loader.js": 'x="./old.webp"', "old.webp": "x" }],
   ])("C: does not count %s", (_, key, extra) => removes("marketing", key, extra));
 
+  it.each([
+    ["an escaped slash in JSON", "old.webp", { "list.json": '{"src":"\\/old.webp"}' }],
+    ["a character code in JSON", "old.webp", { "list.json": '{"src":"\\u002fold.webp"}' }],
+    ["an escaped slash in a script", "old.webp", page('<script>x="\\/old.webp"</script>')],
+    ["an escape in CSS", "old.webp", { "main.css": 'a{background:url("old\\.webp")}' }],
+    ["a page inside a page", "old.webp", page('<iframe srcdoc="<img src=&quot;/old.webp&quot;>"></iframe>')],
+    ["a redirect in the page", "talk/index.html", page('<meta http-equiv="refresh" content="0; URL=/talk">')],
+    ["the stylesheet of an SVG", "old.css", { "art.svg": '<?xml-stylesheet href="old.css"?><svg></svg>' }],
+  ])("keeps a file named by %s", (_, key, extra) => refusesUntilUnused("marketing", key, extra));
+
   const holders = [["a script file", (code) => ({ ...loads, "loader.js": code })], ["a script in the page", (code) => page(`<script>${code}</script>`)]];
   it.each(holders.flatMap(([where, hold]) => [
     ["./data.json", "data.json"], ["/data.json", "data.json"], ["data.json", "data.json"], ["./data.json?v=2#top", "data.json"],

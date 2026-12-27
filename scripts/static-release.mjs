@@ -118,6 +118,11 @@ const HERE = "https://here.invalid";
 const plain = (text) => text.replace(/&(?:amp|quot|apos|#(\d+)|#x([0-9a-f]+));/gi, (all, ten, hex) =>
   ten ? String.fromCodePoint(Number(ten)) : hex ? String.fromCodePoint(parseInt(hex, 16)) : { "&amp;": "&", "&quot;": '"', "&apos;": "'" }[all.toLowerCase()]);
 
+/** Text with its escapes undone: "\/old.webp" and "\u002fold.webp" in a script or JSON, "old\.webp" in CSS. */
+const unescaped = (text, css) => css
+  ? text.replace(/\\(?:([0-9a-f]{1,6})\s?|([^\n]))/gi, (all, code, char) => char ?? (parseInt(code, 16) <= 0x10ffff ? String.fromCodePoint(parseInt(code, 16)) : all))
+  : text.replace(/\\(?:u([0-9a-f]{4})|x([0-9a-f]{2})|\/)/gi, (_, four, two) => (four ?? two ? String.fromCharCode(parseInt(four ?? two, 16)) : "/"));
+
 /** The public addresses of a file. The marketing site serves about/index.html as /about (the usual one) and as /about/. */
 const addresses = (site, key) => {
   if (key === "index.html") return [`${HERE}/`];
@@ -152,7 +157,7 @@ export function references(site, key, text, hosts = []) {
   const markup = kind === "html" || kind === "svg";
   const page = text.replace(/(<(script|style)\b[^>]*>)[\s\S]*?<\/\2>/gi, "$1");
   const comments = [...page.matchAll(/<!--[\s\S]*?-->/g)].map((found) => [found.index, found.index + found[0].length]);
-  const tags = markup ? [...page.matchAll(/<([a-z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^"'>])*)>/gi)].map(({ 1: name, 2: rest, index }) => ({
+  const tags = markup ? [...page.matchAll(/<\??([a-z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^"'>])*)>/gi)].map(({ 1: name, 2: rest, index }) => ({
     name: name.toLowerCase(),
     live: !comments.some(([from, to]) => index > from && index < to),
     attributes: [...rest.matchAll(/([^\s"'=/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)].map(([, attribute, a, b, c]) => [attribute.toLowerCase(), plain(a ?? b ?? c)]),
@@ -170,6 +175,7 @@ export function references(site, key, text, hosts = []) {
 
   for (const { name, attributes } of tags) for (const [attribute, value] of attributes) {
     if (name === "base") continue;
+    if (name === "meta" && attribute === "content" && /^[\d.\s]*[;,]\s*url\s*=/i.test(value)) add(value.replace(/^.*?=\s*["']?|["']\s*$/g, ""));
     if (["href", "xlink:href", "src", "poster"].includes(attribute) || (name === "object" && attribute === "data")) add(value);
     else if (["srcset", "imagesrcset"].includes(attribute)) for (const part of value.split(",")) add(part.trim().split(/\s+/)[0]);
     else if (new RegExp(`^\\S+\\.${ANY}(?:[?#]\\S*)?$`).test(value)) add(value, false);
@@ -179,9 +185,9 @@ export function references(site, key, text, hosts = []) {
     if (site === "marketing" && name === "meta" && attribute === "content" && /^https:\/\/[^/]+\/.+\.(?:png|jpg|webp)$/.test(value)) add(new URL(value).pathname);
   }
   if (markup || kind === "css") {
-    for (const [, , value] of plain(text).matchAll(/url\(\s*(["']?)([^"')]+)\1\s*\)|@import\s*(["'])(.*?)\3/gi).map((m) => [m[0], m[1], m[2] ?? m[4]])) {
+    for (const source of new Set([plain(text), unescaped(plain(text), true)])) for (const [, , value] of source.matchAll(/url\(\s*(["']?)([^"')]+)\1\s*\)|@import\s*(["'])(.*?)\3/gi).map((m) => [m[0], m[1], m[2] ?? m[4]])) {
       if (value.includes("${")) continue;
-      if (new RegExp(`\\.${ASSET}(?:[?#]|$)`, "i").test(value.trim())) add(value);
+      if (new RegExp(`\\.${ASSET}(?:[?#]|$)`, "i").test(value.trim())) add(value, !value.includes("\\") && source === plain(text));
       else add(value, false);
     }
   }
@@ -190,12 +196,14 @@ export function references(site, key, text, hosts = []) {
     for (const [, value] of text.matchAll(/["'`(]\/?((?:assets|_astro)\/[\w.-]+\.(?:js|css|webp|png|svg|jpg|woff2))["'`)]/g)) needs.add(value);
     for (const [, value] of text.matchAll(new RegExp(`["'\`(,\\s](/[\\w./@+-]+\\.${ASSET})(?=["'\`),\\s?#])`, "g"))) add(value);
   }
-  if (["js", "html", "json", "webmanifest"].includes(kind)) {
-    for (const { 1: value, index } of text.matchAll(new RegExp(`["'\`(,\\s}]((?:https?://[^\\s"'\`),]+?|[\\w./@+%-]+)\\.${ANY})(?=["'\`),\\s?#])`, "g"))) {
+  // As written, with escapes undone, and with the entities of a page inside a page (srcdoc) undone.
+  const sources = [...new Set([text, unescaped(text), ...(kind === "html" ? [plain(text)] : [])])];
+  if (["js", "html", "json", "webmanifest"].includes(kind)) for (const source of sources) {
+    for (const { 1: value, index } of source.matchAll(new RegExp(`["'\`(,\\s}]((?:https?://[^\\s"'\`),]+?|[\\w./@+%-]+)\\.${ANY})(?=["'\`),\\s?#])`, "g"))) {
       add(value, false);
       if (kind !== "js" && kind !== "json") continue;
-      const own = /\b(?:from|import\s*\(?)\s*["'`]$/.test(text.slice(Math.max(0, index - 30), index + 1)) ||
-        /^[^"'`]*["'`]\s*,\s*import\.meta\.url\b/.test(text.slice(index + 1 + value.length, index + 200 + value.length));
+      const own = /\b(?:from|import\s*\(?)\s*["'`]$/.test(source.slice(Math.max(0, index - 30), index + 1)) ||
+        /^[^"'`]*["'`]\s*,\s*import\.meta\.url\b/.test(source.slice(index + 1 + value.length, index + 200 + value.length));
       if (!own) loose.add(value);
     }
   }
@@ -203,8 +211,8 @@ export function references(site, key, text, hosts = []) {
     for (const [, value] of text.matchAll(/["'`](\.{1,2}\/[\w./@+-]*)(?:\$\{|["'`]\s*(?:\+|\.concat\())/g)) stems.add(value);
   }
   // A script can also open a page, for example location.href = "/about". Only the marketing site has pages in folders.
-  if (site === "marketing" && (kind === "js" || kind === "html")) {
-    for (const [, value] of text.matchAll(/["'`]((?:https?:\/\/[^\s"'`/]+|\.{0,2})\/[\w./@+%-]*)(?:[?#][^"'`]*)?["'`]/g)) {
+  if (site === "marketing" && (kind === "js" || kind === "html")) for (const source of sources) {
+    for (const [, value] of source.matchAll(/["'`]((?:https?:\/\/[^\s"'`/]+|\.{0,2})\/[\w./@+%-]*)(?:[?#][^"'`]*)?["'`]/g)) {
       if (path.posix.extname(value)) continue; // Found above.
       add(value, false);
       if (kind === "js") loose.add(value);
