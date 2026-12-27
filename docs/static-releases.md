@@ -157,7 +157,7 @@ In an emergency a rollback works with `--retired skip` or `--retired restore`. T
 - Scripts on the marketing site: page addresses in quotes, such as `"/about"`, `"./about/"` and `"/about/index.html"`.
 - Relative links count from the public address of the page, the stylesheet or the script. `about/index.html` answers at `/about` and at `/about/`, so both meanings protect a file.
 - `<base>` changes where the links of a page count from. An address in a script or JSON file counts from **every** page in use and from the file itself, because the tool does not know which page runs it. An `import` and `new URL(…, import.meta.url)` count only from the script.
-- Another host does not count. The site's own hosts are the one of this stage and the one in `sitemap.xml`. The picture for shared links (`<meta content>`) counts with any host.
+- Another host does not count. The site's own hosts are the one of this stage and the one in `sitemap.xml`, on the marketing site also with `www.` in front. The picture for shared links (`<meta content>`) counts with any host.
 
 **Limits.** The check reads text. It does not run scripts. It can miss an address that a script gets from the API or builds in another way (for example `/blog/${name}` for a page). It can miss a page name without a slash (`"about"`). It does not look at links in `.txt` files, from the other website, in emails or on other sites. It can also stop for a name that is not really a link: change the name, then run it again.
 

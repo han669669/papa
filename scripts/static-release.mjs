@@ -270,6 +270,8 @@ function siteFaults(site, address, keys, read, gone = []) {
   };
   // The site's own hosts: this stage, and the one in the sitemap. A link to any other host is not a file here.
   const hosts = [new URL(address).host, ...(keys.has("sitemap.xml") ? [...text("sitemap.xml").matchAll(/<loc>([^<]+)<\/loc>/g)].map(([, value]) => new URL(value).host) : [])];
+  // CloudFront sends www. of the marketing site to the same path on the site.
+  if (site === "marketing") hosts.push(...hosts.map((host) => `www.${host}`));
   const removed = new Set(gone);
   const loose = [];
   const stems = [];
