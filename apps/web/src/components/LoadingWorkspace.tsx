@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { LETTERS } from "@/components/Logo";
 import { Button } from "@/components/ui/button";
 import { PlainScreen, useWaited } from "@/components/WaitScreen";
-import { FINISH, GAME, newGame, press, release, step, type Game } from "@/lib/jump-game";
+import { FINISH, GAME, ROUNDS, newGame, press, release, step, type Game } from "@/lib/jump-game";
 
 const INK = "#191B19";
 const PAPER = "#FBFAF7";
@@ -71,7 +71,7 @@ function draw(canvas: HTMLCanvasElement, game: Game) {
 /**
  * The page while the workspace loads. The database can need 30 seconds to wake, so a slow start offers a small game.
  * A round in play is not cut off. After round 1 the workspace opens by itself. From round 2 people can keep trying,
- * and open it with the button.
+ * and open it with the button. The game ends after the last round.
  */
 export function LoadingWorkspace({ ready, onPlaying }: { ready: boolean; onPlaying: (playing: boolean) => void }) {
   const slow = useWaited(3000);
@@ -84,14 +84,15 @@ export function LoadingWorkspace({ ready, onPlaying }: { ready: boolean; onPlayi
   const rested = useRef(false);
   const key = touch ? "Tap" : "Press Space";
   const { round, goal } = game.current;
-  const count = `${round ? `Round ${round + 1}: ` : ""}${score} of ${goal}`;
+  const final = round === ROUNDS - 1;
+  const count = `${final ? "Final round: " : round ? `Round ${round + 1}: ` : ""}${score} of ${goal}`;
   // The workspace opens by itself after round 1 only.
   const last = ready && !round;
   const hint = {
     start: `${key} to play. Hold to jump higher.`,
     playing: count,
     over: last ? `${count}.` : `${count}. ${key} to try again.`,
-    won: last ? "You made it." : `You made it. ${key} for round ${round + 2}.`,
+    won: last ? "You made it." : final ? `You won all ${ROUNDS} rounds.` : `You made it. ${key} for round ${round + 2}.`,
   }[phase];
 
   // The key or pointer that started the newest press. Only its own end lets go.
@@ -99,7 +100,7 @@ export function LoadingWorkspace({ ready, onPlaying }: { ready: boolean; onPlayi
   const jump = (by: string | number | null) => {
     held.current = by;
     if (phase === "playing") return press(game.current);
-    if (last || (phase !== "start" && !rested.current)) return;
+    if (last || (final && phase === "won") || (phase !== "start" && !rested.current)) return;
     game.current = newGame(round + (phase === "won" ? 1 : 0));
     setScore(0);
     setPhase("playing");
@@ -193,7 +194,7 @@ export function LoadingWorkspace({ ready, onPlaying }: { ready: boolean; onPlayi
       )}
       <p role="status" className="sr-only">
         {phase === "over" && `Game over. ${count}.`}
-        {phase === "won" && "You made it."}
+        {phase === "won" && (final ? `You won all ${ROUNDS} rounds.` : "You made it.")}
       </p>
       {ready && (
         <Button className="mt-6" onClick={() => onPlaying(false)}>

@@ -4,6 +4,8 @@
  * Round 1 is easy. From round 2 the products differ in height and stand closer, so the length of each jump matters.
  */
 export const GAME = { height: 180, ground: 150, dotX: 44, dotRadius: 9 };
+/** The game ends after this many rounds. */
+export const ROUNDS = 10;
 /** The finish, in seconds: the dot leaps to the end of the word Papa and becomes its full stop. */
 export const FINISH = 1.1;
 const GRAVITY = 2000;
