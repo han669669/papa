@@ -130,23 +130,36 @@ Any other answer is a fault: the old file, other content, a server error, a redi
 - The lock file names the open files of **both** websites before the first deletion, so a stopped process cannot lose them:
 
   ```json
-  { "result": "incomplete", "unfinished": "retire", "was": "published", "retiring": ["samples/old.webp"], "goBack": "<id>" }
+  { "result": "incomplete", "unfinished": "retire", "was": "published", "retiring": ["samples/old.webp"], "removal": "<id>", "goBack": "<id>" }
   ```
 
-  `result` is the state of the whole site. `was` is the result of the last publish or rollback alone. `retiring` holds the files with no proof yet.
+  `result` is the state of the whole site. `was` is the result of the last publish or rollback alone. `retiring` holds the files with no proof yet. `removal` is the last `retire` run that worked on them.
 - Only `retire --apply` adds a file to `retiring`. The tool never fills it from `scripts/retired-pages.json` at a publish, a rollback, a preview or after a lock ran out. So a file that was on the list for a moment is not removed later by an old removal.
 - A publish and a rollback still work. They print a WARNING with the open files, and they never close the removal, delete a file or bring one back. So a rollback in an emergency does not have to wait.
-- Only `retire` closes it. It also checks open files that somebody took off the list.
+- Only `retire` closes it. It also removes and checks open files that somebody took off the list, if the record is complete.
 - A build that contains an open file is refused. If the file must come back for good, finish the removal first, then publish it again.
 - `--retired restore` brings the file back when the owner chooses it. The removal stays open.
 
-**A removal with no list of its files.** An old or incomplete lock can say that a removal stopped, but not which files it had. The tool does not guess. A publish stops. To solve it:
+**A removal with a missing or damaged list.** An old, incomplete or damaged record can say that a removal stopped, but not exactly which files it had. The tool does not guess. `noList` in the lock file marks this. Names that are left in a damaged list are only a warning: **they never allow a deletion**. A publish stops. To solve it:
 
-1. Open the saved release that the message names. Read the `remove` lines in its `journal.jsonl`. If the folder is lost, compare the storage with the newest saved release.
+1. Open the saved release that the message names. Read its `journal.jsonl`, and that of any `retire` run after it. The `approved` line has the whole list of that run. A `remove` line is a file that it started to delete. An older copy can have no `approved` line: then read the pull request too. If the folder is lost, compare the storage with the newest saved release.
 2. List exactly those files in `scripts/retired-pages.json`, in a reviewed pull request.
-3. Preview `retire`, then run it with `--apply`. It removes only the listed files, proves that they are gone and closes the old removal. The tool cannot check that your list is complete.
+3. Preview `retire`, then run it with `--apply`. It removes only files in `scripts/retired-pages.json`, proves that they are gone and closes the old removal. The tool cannot check that your list is complete.
 
-In an emergency a rollback works with `--retired skip` or `--retired restore`. The old removal stays open, and files that are not on the list can come back.
+If the damaged list still names a file that is not in `scripts/retired-pages.json`, `retire` stops on both websites. It deletes nothing, clears no cache and keeps the record, however often you run it. Decide for each file that it names:
+
+| The file | What to do |
+|---|---|
+| It was part of the old removal | List it in `scripts/retired-pages.json`, in a reviewed pull request |
+| It was never part of it, and must stay public | Leave it off the list and add `--keep <site>/<file>` to `retire`. Use commas for more files |
+
+```bash
+node scripts/static-release.mjs retire PapaDevStack --keep marketing/samples/b.webp
+```
+
+`--keep` deletes nothing. It works only for a file that a damaged record names and that is still in storage. On production it needs the owner's yes, like the removal itself. The names and the damaged entries stay on record until the removal has passed its public check, so a run that fails asks again.
+
+In an emergency a rollback works with `--retired skip` or `--retired restore`. The old removal stays open with its record, and files that are not on the list can come back.
 
 **A damaged lock.** If `.papa-release/lock.json` cannot be read, every command stops, because nobody can rule out an open removal. Make sure that no release is running. Read the last saved release (`journal.jsonl` and `release` in `manifest.json`) and note open removals. With the owner's yes, delete only that lock file. Then list the open files and run `retire`. A missing lock counts as "no history", so do not skip the note.
 

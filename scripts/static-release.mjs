@@ -77,7 +77,7 @@ export function parseArgs(argv) {
   if (!["deploy", "rollback", "retire"].includes(command)) return fail("The command is deploy, rollback or retire.");
   if (!Object.hasOwn(STACKS, stack ?? "")) return fail("The stack is PapaDevStack or PapaProdStack.");
   const args = { command, stack, stage: STACKS[stack], apply: false };
-  const takes = { deploy: ["commit"], rollback: ["release", "site", "retired"], retire: [] }[command];
+  const takes = { deploy: ["commit"], rollback: ["release", "site", "retired"], retire: ["keep"] }[command];
   for (let i = 0; i < rest.length; i += 1) {
     if (rest[i] === "--apply") { args.apply = true; continue; }
     const name = rest[i].replace(/^--/, "");
@@ -89,6 +89,9 @@ export function parseArgs(argv) {
   }
   if (args.commit !== undefined && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(args.commit)) return fail("--commit is the full commit id.");
   if (command === "deploy" && args.stage === "prod" && !args.commit) return fail("Production needs --commit <full id>, the commit that was approved.");
+  if (args.keep !== undefined && !args.keep.split(",").every((entry) => Object.keys(SITES).some((site) => entry.startsWith(`${site}/`) && SAFE_KEY.test(entry.slice(site.length + 1))))) {
+    return fail("--keep is a list of website and file with commas, such as marketing/samples/old.webp.");
+  }
   if (command === "rollback") {
     if (!RELEASE_ID.test(args.release ?? "")) return fail("--release is the id of one saved release.");
     if (!["web", "marketing", "all"].includes(args.site)) return fail("--site is web, marketing or all.");
@@ -369,28 +372,37 @@ export function plan(site, wanted, live, { restoring = false } = {}) {
  *   published  the result of the last publish or rollback ("published", "incomplete" or null)
  *   retiring   files whose removal started and is not proved yet. Only an explicit "retire" adds a file, and only
  *              its passed public check takes a file out. scripts/retired-pages.json alone never adds one
- *   noList     an earlier removal that did not record its files: its release id. Nobody may guess them
+ *   removal    the release id of the last "retire" run that worked on them. Its journal has the whole approved list
+ *   noList     an earlier removal whose list is missing or damaged: its release id. Nobody may guess its files. The names
+ *              that are left in "retiring" are then only a warning. They never allow a deletion: the reviewed list does
+ *   unread     entries of a damaged list that are not file names. They stay in the lock file until the removal is closed
  *   goBack     while something is unfinished: the saved copy of the last complete site
  *   before     this site is complete, but the release that published it did not finish on the other site: the saved
  *              copy from before that release
  * In the file, "result" is the state of the whole site, and "was" keeps "published" while a removal is unfinished.
  */
 const releaseIdOr = (id, other) => (RELEASE_ID.test(id ?? "") ? id : other);
-function recordFrom(last) {
-  const named = Array.isArray(last?.retiring) ? last.retiring.filter((key) => typeof key === "string" && SAFE_KEY.test(key)) : [];
-  const whole = last?.unfinished || last?.retiring !== undefined ? named.length > 0 && named.length === last.retiring.length : true;
+function recordFrom(site, last) {
+  const given = last?.retiring === undefined ? [] : [last.retiring].flat();
+  const isName = (key) => typeof key === "string" && SAFE_KEY.test(key) && !SITES[site].required.includes(key);
+  const named = given.filter(isName);
+  const started = [last?.unfinished, last?.was, last?.retiring, last?.noList].some((value) => value !== undefined);
+  // Only a record exactly as recordTo writes it may name files to delete.
+  const whole = !started || (last.unfinished === "retire" && last.result === "incomplete" && Array.isArray(last.retiring) && named.length > 0 && named.length === given.length && last.noList === undefined);
   return {
     release: last?.release, commit: last?.commit,
     published: (last?.unfinished ? last.was : last?.result) ?? null,
     retiring: named,
-    noList: whole && !last?.noList ? null : releaseIdOr(last.noList ?? last.release, "unknown"),
+    unread: given.filter((entry) => !isName(entry)),
+    removal: releaseIdOr(last?.removal, null),
+    noList: whole ? null : [last.noList, last.removal, last.release].find((id) => RELEASE_ID.test(id ?? "")) ?? "unknown",
     goBack: releaseIdOr(last?.goBack, null),
     before: releaseIdOr(last?.before, null),
   };
 }
-function recordTo({ release, commit, published, retiring, noList, goBack, before }) {
+function recordTo({ release, commit, published, retiring, unread, removal, noList, goBack, before }) {
   const back = { ...(goBack ? { goBack } : {}), ...(before ? { before } : {}) };
-  if (retiring.length || noList) return { release, commit, result: "incomplete", unfinished: "retire", was: published, retiring, ...(noList ? { noList } : {}), ...back };
+  if (retiring.length || noList) return { release, commit, result: "incomplete", unfinished: "retire", was: published, retiring: [...retiring, ...unread], ...(removal ? { removal } : {}), ...(noList ? { noList } : {}), ...back };
   if (!published && !release) return null;
   return { release, commit, result: published, ...(published === "incomplete" ? back : before ? { before } : {}) };
 }
@@ -505,7 +517,7 @@ export async function run(argv, given = {}) {
   function checkCopy(copy, site) {
     const before = copy.sites[site]?.before;
     if (!before) throw new Error(`This saved release has no ${site} files.`);
-    if (recordFrom(copy.sites[site].release).published === "incomplete") throw new Error(`This copy of ${site} was taken after a release that did not finish. Use the saved release before it.`);
+    if (recordFrom(site, copy.sites[site].release).published === "incomplete") throw new Error(`This copy of ${site} was taken after a release that did not finish. Use the saved release before it.`);
     const faults = siteFaults(site, outputs[SITES[site].outputs.url], new Set(Object.keys(before)), (key) => ({ bytes: readFileSync(fileOf(path.join(store, copy.releaseId), before[key].sha256)), headers: before[key].headers }));
     const missing = faults.filter((entry) => !entry.includes(UNREADABLE));
     if (missing.length) throw new Error(`The saved ${site} files are not a complete website: ${missing.slice(0, 10).join("; ")}`);
@@ -517,6 +529,8 @@ export async function run(argv, given = {}) {
   const releaseId = `${new Date(now()).toISOString().replace(/[-:]|\.\d+/g, "")}-${randomBytes(4).toString("hex")}`;
   const started = now();
   const locks = {};
+  /** Files that a person took out of a damaged removal with --keep. */
+  const keep = (site) => (options.keep ?? "").split(",").filter((entry) => entry.startsWith(`${site}/`)).map((entry) => entry.slice(site.length + 1));
   const changed = new Set();
   let journal = () => {};
 
@@ -560,13 +574,16 @@ export async function run(argv, given = {}) {
     return answer.ETag;
   }
   function recordOf(site, state) {
-    const record = recordFrom(state?.last);
+    const record = recordFrom(site, state?.last);
     // "changed" is false until the holder writes down what it is going to change. Until then the site is as it was.
     if (state?.state !== "held" || state.changed === false) return record;
     // A holder that disappeared later left the site in an unknown state.
     if (state.action !== "retire") return { ...record, published: "incomplete" };
     // A removal wrote down its exact files before its first deletion. Today's list can hold other files, so it never fills a gap.
-    return state.changed === true && record.retiring.length ? record : { ...record, noList: record.noList ?? releaseIdOr(state.release, "unknown") };
+    if (state.changed === true && !record.noList && record.retiring.length) return record;
+    // An older damage keeps its own id. If not, this holder is the removal, and the last publish is not.
+    const known = record.noList && (state.last?.noList || record.removal);
+    return { ...record, noList: known ? record.noList : releaseIdOr(state.release, record.noList ?? "unknown") };
   }
   /** Writes our own lock. A repeated request after a lost answer finds it already there. */
   async function hold(site, state, etag) {
@@ -604,7 +621,7 @@ export async function run(argv, given = {}) {
     own.marked ??= (async () => {
       const { previous, goBack } = own;
       own.pending = command === "retire"
-        ? { ...previous, retiring: union(previous.retiring, check), goBack }
+        ? { ...previous, retiring: union(previous.retiring, check), removal: releaseId, goBack }
         : { ...previous, ...thisRelease(site), published: "incomplete", goBack, before: null };
       own.etag = await hold(site, { changed: true, last: recordTo(own.pending) }, own.etag);
       changed.add(site);
@@ -741,15 +758,35 @@ export async function run(argv, given = {}) {
   const quoted = (text) => `'${text.replaceAll("'", "'\\''")}'`;
   const tool = `${stage === "prod" ? "PAPA_ALLOW_PROD=yes " : ""}node scripts/static-release.mjs`;
   const forward = stage === "dev" ? "To go back on a11-dev, revert the change on main." : "Run the same command again, or publish the last approved commit.";
-  function sayUnfinished(site, retiring) {
-    if (retiring.length) log(`${site}: WARNING: a removal is not finished. These files can still be public: ${retiring.join(", ")}. To finish it, run: ${tool} retire ${stack} --apply`);
+  function sayUnfinished(site, { retiring, noList }) {
+    // Without a complete list, checkNoList has already said what is known and what to do.
+    if (retiring.length && !noList) log(`${site}: WARNING: a removal is not finished. These files can still be public: ${retiring.join(", ")}. To finish it, run: ${tool} retire ${stack} --apply`);
   }
-  /** An earlier removal without a list of its files. Only a person can say which files it had. */
-  function checkNoList(site, { noList }) {
+  /**
+   * An earlier removal without a complete list of its files. Only a person can say which files it had. Names that are
+   * left in a damaged list are a warning: "retire" stops until each one is on the reviewed list or in --keep.
+   */
+  function checkNoList(site, { noList, retiring, unread }) {
+    const kept = keep(site);
+    const needless = kept.filter((key) => !noList || !retiring.includes(key) || retired[site].includes(key));
+    if (needless.length) throw new Error(`${site}: ${needless.join(", ")} does not need a decision with --keep: it is on the reviewed list, or no damaged removal names it. Nothing was changed.`);
     if (!noList) return;
-    const found = `${site}: an earlier removal (${noList}) did not finish, and the release lock does not say which files it had.`;
-    const how = `To finish it: read the "remove" lines in journal.jsonl of that saved release, list exactly those files in scripts/retired-pages.json, then run: ${tool} retire ${stack}`;
-    if (command === "retire" && retired[site].length) return log(`${found} This run removes only the files on the list and then closes that removal. Check first that the list has all of its files.`);
+    const parts = [
+      ...(retiring.length ? [`still names ${retiring.join(", ")}`] : []),
+      ...(unread.length ? [`has ${unread.length} ${unread.length === 1 ? "entry" : "entries"} that cannot be read: ${unread.map((entry) => JSON.stringify(entry)).join(", ")}`] : []),
+    ];
+    const found = `${site}: an earlier removal (${noList}) did not finish, and the release lock does not say which files it had.${parts.length ? ` Its damaged list ${parts.join(" and ")}. That does not allow a deletion.` : ""}`;
+    const how = `To finish it: read the "approved" and "remove" lines in journal.jsonl of that saved release and of any "retire" run after it, list exactly those files in scripts/retired-pages.json, then run: ${tool} retire ${stack}`;
+    if (command === "retire") {
+      const open = retiring.filter((key) => !retired[site].includes(key) && !kept.includes(key));
+      if (open.length) {
+        throw new Error(`${found} Nothing was changed. ${open.join(", ")} ${open.length === 1 ? "is" : "are"} not in scripts/retired-pages.json, so the two lists disagree. ${how}. If the journal shows that a file was never part of that removal, leave it off the list and add this to the command: --keep ${[...kept, ...open].map((key) => `${site}/${key}`).join(",")}`);
+      }
+      if (retired[site].length) {
+        if (kept.length) log(`${site}: this run keeps ${kept.join(", ")}, as you said with --keep.`);
+        return log(`${found} This run removes only files in scripts/retired-pages.json (${retired[site].join(", ")}) and then closes that removal. Check first that the list has all of its files.`);
+      }
+    }
     if (command === "rollback" && options.retired) return log(`${found} WARNING: this rollback cannot know if it brings one of them back. ${how}`);
     throw new Error(`${found} Nothing was changed. ${how}${command === "rollback" ? ". In an emergency, add --retired skip or --retired restore. Files that are not on the list can come back" : ""}`);
   }
@@ -807,7 +844,7 @@ export async function run(argv, given = {}) {
       const busy = [];
       for (const site of sites) {
         const { retiring, noList } = recordOf(site, (await readLock(site))?.state);
-        if (retired[site].length || retiring.length || noList) busy.push(site);
+        if (retired[site].length || retiring.length || noList || keep(site).length) busy.push(site);
       }
       sites = busy;
       if (!sites.length) { log("Nothing is listed in scripts/retired-pages.json, and no removal is unfinished."); return { applied: false }; }
@@ -840,9 +877,10 @@ export async function run(argv, given = {}) {
     jobs = sites.map((site) => {
       const live = new Map(Object.entries(backup.sites[site].before));
       const wanted = builds[site] ?? new Map();
-      const { retiring } = previous[site];
-      const listed = new Set(union(retired[site], retiring));
-      if (command !== "retire") sayUnfinished(site, retiring);
+      const { retiring, noList } = previous[site];
+      // A rollback keeps every named file away. A deletion needs the reviewed list or a complete record.
+      const listed = new Set(command === "retire" && noList ? retired[site] : union(retired[site], retiring));
+      if (command !== "retire") sayUnfinished(site, previous[site]);
       const undone = retiring.filter((key) => builds[site]?.has(key));
       if (undone.length) throw new Error(`${site}: the build has files whose removal is not finished: ${undone.join(", ")}. Nothing was changed. Finish the removal with "retire" first, or take them out of the build. A rollback is still possible.`);
       if (saved) {
@@ -857,6 +895,8 @@ export async function run(argv, given = {}) {
         if (missing.length) log(`${site}: WARNING: these old files will miss a retired file: ${missing.join("; ")}`);
       }
       if (command === "retire") {
+        const lost = keep(site).filter((key) => !live.has(key));
+        if (lost.length) throw new Error(`${site}: ${lost.join(", ")} is not in storage, so the old removal probably deleted it. Nothing was changed. Put it in scripts/retired-pages.json in place of --keep: the run then checks that it is gone.`);
         const remove = [...listed].filter((key) => live.has(key));
         const absent = [...listed].filter((key) => !live.has(key));
         const read = (key) => ({ bytes: readFileSync(fileOf(folder, live.get(key).sha256)), headers: live.get(key).headers });
@@ -905,6 +945,7 @@ export async function run(argv, given = {}) {
     // check has passed, even when storage did not change.
     if (command === "retire") for (const { site, check } of jobs) {
       mayChange();
+      journal({ event: "approved", site, keys: check });
       await mark(site, check);
     }
     for (const { site, remove, live } of jobs) {
@@ -930,7 +971,7 @@ export async function run(argv, given = {}) {
     }
     journal({ event: "done" });
     log("Done.");
-    for (const site of sites) if (command !== "retire") sayUnfinished(site, previous[site].retiring);
+    for (const site of sites) if (command !== "retire") sayUnfinished(site, previous[site]);
     if (!changed.size) log("Every file was already there, so this run changed nothing.");
     sayGoBack(jobs);
     return { applied: true, releaseId };
@@ -939,7 +980,7 @@ export async function run(argv, given = {}) {
     if (changed.size || (sites.length && sites.every((site) => locks[site] && !locks[site].previous.noList) && sites.some(needsWayBack))) {
       journal({ event: "failed", reason: error.message });
       log("This release did not finish. Older versioned files are still there. Run the same command again, or go back (docs/static-releases.md).");
-      for (const site of changed) sayUnfinished(site, left(site));
+      for (const site of changed) sayUnfinished(site, { ...locks[site].previous, retiring: left(site) });
       sayGoBack(jobs);
     }
     throw error;
@@ -950,7 +991,7 @@ export async function run(argv, given = {}) {
     for (const site of held) {
       const { previous, pending, goBack } = locks[site];
       last[site] = changed.has(site) ? { ...pending, retiring: left(site) } : previous;
-      if (outcome[site] && command === "retire") last[site] = { ...last[site], goBack: previous.goBack, noList: null };
+      if (outcome[site] && command === "retire") last[site] = { ...last[site], goBack: previous.goBack, retiring: last[site].retiring.filter((key) => !keep(site).includes(key)), unread: [], noList: null };
       // While the other site is unfinished, this one keeps the way back to the state before their common release.
       else if (outcome[site]) last[site] = { ...last[site], ...thisRelease(site), published: "published", goBack: null, before: !finished && needsWayBack(site) ? goBack : null };
     }

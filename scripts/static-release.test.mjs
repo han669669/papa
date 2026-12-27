@@ -1633,6 +1633,238 @@ describe("a removal never grows by itself (fourth review, finding 1)", () => {
   });
 });
 
+describe("a damaged list of a removal never allows a deletion (fifth review)", () => {
+  const A = "samples/a.webp";
+  const B = "samples/b.webp";
+  const OLD_ID = "20261226T230000Z-0123abcd";
+  const pages = { web, marketing };
+  const url = { web: "https://app.example.com", marketing: "https://site.example.com" };
+  const publicText = (site, key) => serve(dir, stack, `${url[site]}/${key}`).bytes.toString();
+  const retireNow = (given, ...more) => release(["retire", "PapaDevStack", "--apply", ...more], given);
+  const clears = () => calls(dir).filter(({ action }) => action === "create-invalidation");
+  const last = (site) => lockState(site).last;
+  const open = { release: OLD_ID, commit: COMMIT, result: "incomplete", unfinished: "retire", was: "published" };
+  const states = {
+    "a held lock that ran out": (list) => ({ state: "held", changed: true, action: "retire", release: OLD_ID, expiresAt: Date.parse("2026-12-26T23:59:00Z"), last: { ...open, retiring: list } }),
+    "a freed lock": (list) => ({ state: "free", last: { ...open, retiring: list } }),
+  };
+  const store = (site, state) => putObject(dir, bucket(site), LOCK_KEY, JSON.stringify(state), {});
+  let first;
+  /** A and B are live in storage and nothing links to them. The lock holds a list that somebody or something damaged. */
+  async function damaged(site, list, state = "a freed lock") {
+    build(site, { ...pages[site]("AAAAAAA1"), [A]: "picture a", [B]: "picture b" });
+    await deploy();
+    const { releaseId } = await deploy();
+    first = releaseId;
+    build(site, pages[site]("AAAAAAA1"));
+    store(site, states[state](list));
+    logs = [];
+    forgetCalls();
+  }
+  /** Nothing was deleted, no cache was cleared, B is public, and the removal is still open with every entry it had. */
+  function untouched(site, list) {
+    expect(deletions()).toEqual([]);
+    expect(clears()).toEqual([]);
+    expect(puts()).toEqual([]);
+    for (const [key, text] of [[A, "picture a"], [B, "picture b"]]) {
+      expect(contents(site)[key].text).toBe(text);
+      expect(publicText(site, key)).toBe(text);
+    }
+    expect(last(site)).toMatchObject({ release: OLD_ID, result: "incomplete", unfinished: "retire" });
+    expect(new Set(last(site).retiring)).toEqual(new Set(list));
+  }
+  const both = ["marketing", "web"].flatMap((site) => Object.keys(states).map((state) => [site, state]));
+
+  describe.each(both)("%s, %s", (site, state) => {
+    it.each([["[B, 7]", [B, 7]], ["[A, B, 7]", [A, B, 7]]])("damaged %s, list [A]: stops before any change, each time, and names B", async (_name, list) => {
+      await damaged(site, list, state);
+      retire({ [site]: [A] });
+      for (const more of [0, 1, 2]) {
+        await expect(retireNow({ time: hour(more) })).rejects.toThrow(new RegExp(`${site}: .*${OLD_ID}.*still names .*${B}.*Nothing was changed\\. ${B} is not in scripts/retired-pages.json.*--keep ${site}/${B}$`));
+        untouched(site, list);
+      }
+      await expect(release(["retire", "PapaDevStack"])).rejects.toThrow(`${B} is not in scripts/retired-pages.json`);
+      expect(logs.join("\n")).not.toContain("removes only the files on the list");
+    });
+
+    it("damaged [A, 7], list [A]: removes A alone and closes the removal", async () => {
+      await damaged(site, [A, 7], state);
+      retire({ [site]: [A] });
+      await retireNow();
+      expect(deletions()).toEqual([A]);
+      expect(publicText(site, A)).not.toBe("picture a");
+      expect(publicText(site, B)).toBe("picture b");
+      expect(logs.join("\n")).toContain("1 entry that cannot be read: 7");
+      expect(last(site)).toEqual({ release: expect.any(String), commit: COMMIT, result: "published" });
+    });
+
+    it("damaged [B, 7], empty list: stops", async () => {
+      await damaged(site, [B, 7], state);
+      retire({});
+      await expect(retireNow()).rejects.toThrow(`still names ${B}`);
+      untouched(site, [B, 7]);
+    });
+
+    it("damaged [B, 7]: an emergency rollback works, and the removal still stops after it", async () => {
+      await damaged(site, [B, 7], state);
+      retire({ [site]: [A] });
+      await rollback(first, site, {}, "--retired", "skip");
+      expect(logs.join("\n")).toContain(`WARNING: this rollback cannot know`);
+      expect(logs.join("\n")).not.toContain("To finish it, run:");
+      expect(deletions()).toEqual([]);
+      expect(last(site)).toMatchObject({ noList: OLD_ID, was: "published" });
+      expect(new Set(last(site).retiring)).toEqual(new Set([B, 7]));
+      forgetCalls();
+      await expect(retireNow()).rejects.toThrow(`still names ${B}`);
+      expect([...deletions(), ...clears(), ...puts()]).toEqual([]);
+      expect(publicText(site, B)).toBe("picture b");
+      expect(new Set(last(site).retiring)).toEqual(new Set([B, 7]));
+    });
+
+    it("control: a complete record [B] still removes B, also when it left the list", async () => {
+      await damaged(site, [B], state);
+      retire({});
+      await retireNow();
+      expect(deletions()).toEqual([B]);
+      expect(publicText(site, B)).not.toBe("picture b");
+      expect(last(site).result).toBe("published");
+      expect(last(site).retiring).toBeUndefined();
+    });
+
+    it("control: a complete record [B] and a new reviewed file A: both go", async () => {
+      await damaged(site, [B], state);
+      retire({ [site]: [A] });
+      await retireNow();
+      expect(deletions().sort()).toEqual([A, B]);
+    });
+  });
+
+  it("the difference is solved when B goes on the reviewed list", async () => {
+    await damaged("marketing", [B, 7]);
+    retire({ marketing: [A] });
+    await expect(retireNow()).rejects.toThrow("still names");
+    retire({ marketing: [A, B] });
+    await retireNow();
+    expect(deletions().sort()).toEqual([A, B]);
+    expect(last("marketing").retiring).toBeUndefined();
+  });
+
+  it("the difference is solved when a person says to keep B", async () => {
+    await damaged("marketing", [B, 7]);
+    retire({ marketing: [A] });
+    await release(["retire", "PapaDevStack", "--keep", `marketing/${B}`]);
+    untouched("marketing", [B, 7]);
+    await retireNow({}, "--keep", `marketing/${B}`);
+    expect(deletions()).toEqual([A]);
+    expect(publicText("marketing", B)).toBe("picture b");
+    expect(logs.join("\n")).toContain(`keeps ${B}`);
+    expect(last("marketing")).toEqual({ release: expect.any(String), commit: COMMIT, result: "published" });
+  });
+
+  it("a recovery that fails keeps B and the damage on record, so the next run asks again", async () => {
+    await damaged("marketing", [B, 7]);
+    retire({ marketing: [A] });
+    setFaults([{ command: "cloudfront create-invalidation", code: "ServiceUnavailable" }]);
+    await expect(retireNow({}, "--keep", `marketing/${B}`)).rejects.toThrow("ServiceUnavailable");
+    setFaults([]);
+    expect(last("marketing").noList).toBe(OLD_ID);
+    expect(new Set(last("marketing").retiring)).toEqual(new Set([7, A, B]));
+    await expect(retireNow()).rejects.toThrow(`${B} is not in`);
+    await retireNow({}, "--keep", `marketing/${B}`);
+    expect(deletions()).toEqual([A]);
+    expect(publicText("marketing", B)).toBe("picture b");
+    expect(last("marketing").retiring).toBeUndefined();
+  });
+
+  it("a recovery that disappears keeps B on record too", async () => {
+    await damaged("marketing", [B, 7]);
+    retire({ marketing: [A] });
+    await expect(retireNow(vanishing(({ command }) => command?.[1] === "create-invalidation"), "--keep", `marketing/${B}`)).rejects.toThrow();
+    await expect(retireNow({ time: hour(1) })).rejects.toThrow(`${B} is not in`);
+    expect(deletions()).toEqual([A]);
+    expect(publicText("marketing", B)).toBe("picture b");
+  });
+
+  it.each([
+    ["a file that the record does not name", `marketing/${A}`, "does not need a decision"],
+    ["the same file on the other website", `web/${B}`, "does not need a decision"],
+    ["a name without its website", B, "--keep"],
+  ])("--keep refuses %s", async (_name, value, reason) => {
+    await damaged("marketing", [B, 7]);
+    retire({ marketing: [A] });
+    await expect(retireNow({}, "--keep", value)).rejects.toThrow(reason);
+    untouched("marketing", [B, 7]);
+  });
+
+  it("--keep refuses a file that is not in storage any more: the old removal probably deleted it", async () => {
+    await damaged("marketing", ["samples/gone.webp", 7]);
+    retire({ marketing: [A] });
+    await expect(retireNow({}, "--keep", "marketing/samples/gone.webp")).rejects.toThrow("not in storage");
+    untouched("marketing", ["samples/gone.webp", 7]);
+  });
+
+  it("--keep does not work on a complete record", async () => {
+    await damaged("marketing", [B]);
+    retire({ marketing: [A] });
+    await expect(retireNow({}, "--keep", `marketing/${B}`)).rejects.toThrow("does not need a decision");
+    expect(deletions()).toEqual([]);
+  });
+
+  it("a damaged record on one website stops the removal on both", async () => {
+    build("web", { ...web("AAAAAAA1"), [A]: "picture a" });
+    await deploy();
+    build("web", web("AAAAAAA1"));
+    retire({ web: [A] });
+    await damaged("marketing", [B, 7]);
+    retire({ web: [A], marketing: [A] });
+    await expect(retireNow()).rejects.toThrow(`still names ${B}`);
+    untouched("marketing", [B, 7]);
+    expect(contents("web")[A].text).toBe("picture a");
+  });
+
+  it.each(["held", "free"])("the message names the run that has the approved list in its journal, not the last publish (%s)", async (state) => {
+    await damaged("marketing", [B]);
+    store("marketing", { state: "free", last: { release: OLD_ID, commit: COMMIT, result: "published" } });
+    retire({ marketing: [A, B] });
+    if (state === "held") await expect(retireNow(vanishing(({ command }) => command?.[1] === "delete-object"))).rejects.toThrow();
+    else {
+      setFaults([{ command: "s3api delete-object", code: "ServiceUnavailable" }]);
+      await expect(retireNow()).rejects.toThrow("ServiceUnavailable");
+      setFaults([]);
+    }
+    const lock = lockState("marketing");
+    // The list loses A, and its id is lost too in the held lock.
+    store("marketing", { ...lock, last: { ...lock.last, retiring: [B, 7], ...(state === "held" ? { removal: undefined } : {}) } });
+    retire({ marketing: [A] });
+    const error = await retireNow({ time: hour(1) }).catch((reason) => reason);
+    const named = error.message.match(/removal \((\S+)\)/)[1];
+    expect(named).not.toBe(OLD_ID);
+    const lines = readFileSync(path.join(releases(), named, "journal.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(lines).toContainEqual(expect.objectContaining({ event: "approved", site: "marketing", keys: [A, B] }));
+    // The person follows it.
+    retire({ marketing: [A, B] });
+    await retireNow({ time: hour(2) });
+    expect(last("marketing").retiring).toBeUndefined();
+    expect([...new Set(deletions())].sort()).toEqual([A, B]);
+  });
+
+  it.each([
+    ["no mark that it is unfinished", { result: "published", retiring: [B] }],
+    ["another mark", { ...open, unfinished: "other", retiring: [B] }],
+    ["a main page in the list", { ...open, retiring: [B, "index.html"] }],
+    ["text in place of a list", { ...open, retiring: B }],
+    ["an empty release id for the damage", { ...open, retiring: [B], noList: "" }],
+  ])("a record with %s allows no deletion", async (_name, record) => {
+    await damaged("marketing", [B]);
+    store("marketing", { state: "free", last: { release: OLD_ID, commit: COMMIT, ...record } });
+    retire({ marketing: [A] });
+    await expect(retireNow()).rejects.toThrow("Nothing was changed");
+    expect(deletions()).toEqual([]);
+    expect(clears()).toEqual([]);
+    expect(publicText("marketing", B)).toBe("picture b");
+  });
+});
+
 describe("the way back after a release that finished on one website only (fourth review, finding 2)", () => {
   const change = (version, title) => { build("web", web(version)); build("marketing", marketing(version, title)); };
   const run2 = async (work) => { logs = []; await work(); const lines = logs; logs = []; return lines; };
