@@ -897,11 +897,7 @@ export function App() {
           }
           if (isStale()) return;
         }
-        const { orgs, closed = [], accountEmail } = await api.listOrgs().catch((err: unknown) => {
-          // The first read can run out of time while the database wakes. Ask once more before the person is signed out.
-          if (err instanceof ApiRequestError && err.status >= 500 && !isStale()) return api.listOrgs();
-          throw err;
-        });
+        const { orgs, closed = [], accountEmail } = await api.listOrgs(() => !isStale());
         if (isStale()) return;
         setAccountEmail(accountEmail);
         setClosedOrgs(closed);

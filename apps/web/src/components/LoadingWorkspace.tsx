@@ -15,10 +15,11 @@ function draw(canvas: HTMLCanvasElement, game: Game) {
   if (!ctx) return;
   const scale = window.devicePixelRatio || 1;
   const width = canvas.clientWidth;
-  if (canvas.width !== Math.round(width * scale)) {
-    canvas.width = Math.round(width * scale);
-    canvas.height = Math.round(GAME.height * scale);
-  }
+  // Setting a size clears the picture, so only when it is wrong. A new canvas is 300 by 150: check both sides.
+  const wide = Math.round(width * scale);
+  const high = Math.round(GAME.height * scale);
+  if (canvas.width !== wide) canvas.width = wide;
+  if (canvas.height !== high) canvas.height = high;
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
   ctx.clearRect(0, 0, width, GAME.height);
   ctx.fillStyle = INK;

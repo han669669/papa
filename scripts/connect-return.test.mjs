@@ -1,3 +1,4 @@
+/* global window, sessionStorage, HTMLCanvasElement, Event */
 import { Buffer } from "node:buffer";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -188,18 +189,127 @@ describe.each(engines)("in %s", (engine) => {
     await context.close();
   }, 30_000);
 
-  it("asks once more when the first read runs out of time, and does not sign the person out", async () => {
-    let reads = 0;
-    const { context, page, answer } = await returnFromSignIn((at) => {
-      if (at !== "/v1/orgs") return undefined;
-      reads += 1;
-      return reads === 1 ? [500, { message: "Internal Server Error" }] : undefined;
+  /** Opens the workspace as a signed-in person. `orgs` answers the nth read of the workspaces, from 1. */
+  const openWorkspace = async (orgs, options = {}) => {
+    const context = await browser.newContext(options);
+    const page = await context.newPage();
+    const reads = [];
+    await context.addInitScript(([key, value]) => {
+      if (window.name !== "signed-in-once") sessionStorage.setItem(key, value);
+      window.name = "signed-in-once";
+    }, ["papa.auth.access_token", token]);
+    await context.route("**/*", async (route) => {
+      const url = new URL(route.request().url());
+      if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
+      if (url.origin === WEB) {
+        const file = path.join(dist, path.extname(url.pathname) ? url.pathname : "index.html");
+        const body = await readFile(file).catch(() => null);
+        return route.fulfill({ status: body ? 200 : 404, contentType: types[path.extname(file)], body: body ?? "" });
+      }
+      if (url.pathname !== "/v1/orgs") return route.fulfill({ status: 402, headers: cors, json: { error: "plan_required" } });
+      reads.push(route.request().method());
+      const status = await orgs(reads.length);
+      return route.fulfill({
+        status,
+        headers: cors,
+        json: status === 200 ? { orgs: [{ id: orgId, name: "Test Studio", slug: "test", role: "owner" }], closed: [] } : { error: "x" },
+      });
     });
-    answer(200);
-    await page.getByRole("button", { name: "Allow", exact: true }).waitFor();
-    expect(reads).toBeGreaterThan(1);
+    await page.goto(`${WEB}/`);
+    return { context, page, reads };
+  };
+  const signedIn = (page) => page.evaluate(() => Boolean(sessionStorage.getItem("papa.auth.access_token")));
+
+  it.each([
+    { name: "works at once", answers: [200], reads: 1, stays: true },
+    { name: "500, then works", answers: [500, 200], reads: 2, stays: true },
+    { name: "504, then works", answers: [504, 200], reads: 2, stays: true },
+    { name: "503, then works", answers: [503, 200], reads: 2, stays: true },
+    { name: "always 500", answers: [500], reads: 2 },
+    { name: "always 504", answers: [504], reads: 2 },
+    { name: "always 503", answers: [503], reads: 3 },
+    { name: "always 429", answers: [429], reads: 3 },
+    { name: "401", answers: [401], reads: 1 },
+    { name: "403", answers: [403], reads: 1 },
+  ])("reads the workspaces $reads times: $name", async ({ answers, reads: expected, stays = false }) => {
+    const { context, page, reads } = await openWorkspace((n) => answers[Math.min(n, answers.length) - 1]);
+    await page.getByText("Loading your workspace.").waitFor({ state: "detached" });
+    // Longer than every wait between two tries, so a late one is counted too.
+    await page.waitForTimeout(1500);
+    expect(reads).toEqual(Array(expected).fill("GET"));
+    expect(await signedIn(page)).toBe(stays);
     await context.close();
   }, 30_000);
+
+  it.each([500, 503])("does not ask again after %i when the person is no longer signed in", async (status) => {
+    let answer;
+    const { context, page, reads } = await openWorkspace(() => new Promise((resolve) => { answer = resolve; }));
+    await expect.poll(() => reads.length).toBe(1);
+    await page.evaluate(() => sessionStorage.removeItem("papa.auth.access_token"));
+    answer(status);
+    await page.waitForTimeout(2000);
+    expect(reads.length).toBe(1);
+    await context.close();
+  }, 30_000);
+
+  /** Opens the game in a window of this width, on a new page each time. */
+  const openGame = async (width, deviceScaleFactor = 1) => {
+    const { context, page } = await openWorkspace(never, { deviceScaleFactor, viewport: { width, height: 800 } });
+    await page.getByRole("button", { name: "Play a game while you wait" }).click({ timeout: 10_000 });
+    const canvas = page.locator("canvas");
+    const size = () => canvas.evaluate((c) => ({ css: c.clientWidth, tall: c.clientHeight, wide: c.width, high: c.height }));
+    return { context, page, size };
+  };
+
+  // A new canvas is 300 by 150 pixels. A field that needs a width of 300 kept that height, and the picture was stretched.
+  it.each([
+    { css: 300, dpr: 1 },
+    { css: 150, dpr: 2 },
+    { css: 272, dpr: 1 },
+    { css: 342, dpr: 2 },
+  ])("draws a field of $css px at $dpr pixels per point in its true shape", async ({ css, dpr }) => {
+    const probe = await openGame(390);
+    const margin = 390 - (await probe.size()).css;
+    await probe.context.close();
+    const { context, size } = await openGame(css + margin, dpr);
+    expect(await size()).toEqual({ css, tall: 180, wide: css * dpr, high: 180 * dpr });
+    await context.close();
+  }, 40_000);
+
+  it("follows a new window size and a sharper screen, and leaves a right size alone", async () => {
+    const { context, page, size } = await openGame(1440);
+    const right = async (dpr) => {
+      const { css, tall, wide, high } = await size();
+      return tall === 180 && wide === Math.round(css * dpr) && high === 180 * dpr;
+    };
+    expect(await right(1)).toBe(true);
+    const wideField = (await size()).css;
+    await page.setViewportSize({ width: 390, height: 800 });
+    await expect.poll(async () => (await size()).css < wideField && right(1)).toBe(true);
+    // As when the page is zoomed.
+    await page.evaluate(() => {
+      Object.defineProperty(window, "devicePixelRatio", { value: 1.5, configurable: true });
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(await right(1.5)).toBe(true);
+    // Each time a size is set the picture is cleared, so a round in play must not do it.
+    await page.evaluate(() => {
+      window.sized = 0;
+      for (const side of ["width", "height"]) {
+        const own = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, side);
+        Object.defineProperty(HTMLCanvasElement.prototype, side, { ...own, set(value) { window.sized += 1; own.set.call(this, value); } });
+      }
+    });
+    await page.keyboard.press("Space");
+    await page.getByText("0 of 8", { exact: true }).waitFor();
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => window.sized)).toBe(0);
+    // A new size during the round.
+    await page.setViewportSize({ width: 768, height: 800 });
+    await expect.poll(() => right(1.5)).toBe(true);
+    expect(await page.evaluate(() => window.sized)).toBeGreaterThan(0);
+    await context.close();
+  }, 40_000);
 
   it("lists only the AI apps that are connected", async () => {
     const app = (id, status) => ({ id, status, clientIdUrl: "https://claude.ai/oauth/claude-code-client-metadata", scopeMode: "read_only" });
