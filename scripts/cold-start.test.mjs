@@ -78,6 +78,14 @@ describe("a database that is not asleep", () => {
     expect(clock.now()).toBe(t("03:20:00"));
     expect(judge({ target: DEV, waitedForPause: quiet.state, firstRequestAt: null, browsers: [], ...quiet })).toMatchObject({ outcome: "not_cold", database: "awake" });
   });
+  it("does not start on two capacity points with a minute missing between them", () => {
+    const now = t("04:33:30");
+    const events = [{ at: "2026-12-27T04:20:00Z", arn: DEV.arn, kind: "paused" }];
+    const at = (...minutes) => minutes.map((m) => ({ at: `2026-12-27T04:${m}:00Z`, arn: DEV.arn, min: 0, max: 0 }));
+    expect(sleepNow({ target: DEV, events, capacity: at(31, 32) }, now)).toBe("asleep");
+    expect(sleepNow({ target: DEV, events, capacity: at(30, 32) }, now)).toBe("unknown");
+    expect(sleepNow({ target: DEV, events, capacity: at(32) }, now)).toBe("unknown");
+  });
   it("starts only after the pause that AWS recorded", async () => {
     const clock = fakeClock(t("04:22:07"));
     const quiet = await waitForPause({ target: DEV, read: reader(fakeAws(clock).aws, DEV), ...clock });
@@ -166,6 +174,11 @@ describe("the app after the wake", () => {
     const result = judge({ ...run, browsers: change(run, "chromium", { opened: false, fault: "Timeout 90000ms exceeded" }) });
     expect(result).toMatchObject({ outcome: "failed", database: "asleep" });
     expect(result.reasons[0]).toBe("chromium: the workspace did not open (Timeout 90000ms exceeded)");
+  });
+  it("fails when the page broke before it asked the API for anything", async () => {
+    const run = await recordedRun("asleep");
+    const browsers = run.browsers.map((b) => ({ ...b, opened: false, reads: [] }));
+    expect(judge({ ...run, browsers, waitedForPause: "asleep", firstRequestAt: null })).toMatchObject({ outcome: "failed", database: "unknown" });
   });
   it("fails when a person lost the sign-in, also when the page opened", async () => {
     const run = await recordedRun("asleep");

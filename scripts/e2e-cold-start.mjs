@@ -48,8 +48,10 @@ async function live() {
   const read = reader(async (...args) => aws(...args), target);
   const { WebUrl: WEB, ApiUrl: API, UserPoolId: POOL } = outputs;
 
+  // The clean-up needs a code from a real mailbox. Checked before anything is made, so no workspace is left behind.
   const inbox = await openInbox();
-  const email = inbox.address("e2e-cold") ?? `success+e2e-cold-${Date.now()}@simulator.amazonses.com`;
+  if (inbox.mode !== "agentmail") throw new Error(`Not started: the clean-up needs a mailbox (${inbox.reason})`);
+  const email = inbox.address("e2e-cold");
   const password = `E2e-${randomBytes(12).toString("base64url")}9aA`;
   const engines = { chromium, webkit, firefox };
   const open = [];
@@ -75,11 +77,14 @@ async function live() {
         sessionStorage.setItem(key, value);
       }, [TOKEN, token]);
       page = await context.newPage();
+      // The first request to the API is what can wake the database. A page load before it does not count.
+      page.on("request", (r) => {
+        if (new URL(r.url()).origin === new URL(API).origin && r.method() !== "OPTIONS") evidence.firstRequestAt ??= new Date().toISOString();
+      });
       page.on("response", (r) => {
         if (new URL(r.url()).pathname === "/v1/orgs" && r.request().method() === "GET") seen.reads.push({ status: r.status(), at: new Date().toISOString() });
       });
       const start = Date.now();
-      evidence.firstRequestAt ??= new Date(start).toISOString();
       // From here a fault is a fault of the app. Before, it is a fault of the test, and "opened" stays unknown.
       seen.opened = false;
       await page.goto(WEB);
@@ -134,7 +139,7 @@ async function live() {
     if (quiet.state === "asleep") {
       await Promise.all(ENGINES.map(visit));
       console.log("info  waiting for the records of AWS, up to 10 minutes");
-      Object.assign(evidence, await waitForWake({ target, read, firstRequestAt: evidence.firstRequestAt }));
+      Object.assign(evidence, await waitForWake({ target, read, firstRequestAt: evidence.firstRequestAt ?? new Date().toISOString(), limitMs: evidence.firstRequestAt ? undefined : 0 }));
     }
   } catch (err) {
     problems.push(`setup: ${String(err.stderr || err.message).slice(0, 200)}`);
@@ -157,7 +162,6 @@ async function live() {
 
   /** Deletes only the workspace that this run made. A new device needs the six digits from the inbox first. */
   async function removeWorkspace() {
-    if (inbox.mode !== "agentmail") throw new Error("no mailbox, so the empty test workspace stays");
     await inbox.skipOld(email);
     const asked = await rest("/v1/security/email-code", { method: "POST" });
     if (asked.status !== 200) throw new Error(`the email code was not sent (${asked.status}), so the empty test workspace stays`);
@@ -168,6 +172,10 @@ async function live() {
     const body = JSON.stringify({ confirmSlug: org.slug });
     const shut = await rest(`/v1/orgs/${org.id}`, { method: "DELETE", headers, body });
     const gone = await rest(`/v1/orgs/${org.id}/closed`, { method: "DELETE", headers, body });
-    if (gone.status >= 300) throw new Error(`the test workspace stays (${shut.status}, ${gone.status})`);
+    // The code made this device a trusted one. Forget it while the sign-in still works.
+    const forgot = await rest("/v1/security/devices", { method: "DELETE" });
+    if (gone.status === 202) throw new Error(`the removal of the test workspace ${org.id} is not finished; the daily task tries again`);
+    if (gone.status !== 200) throw new Error(`the test workspace ${org.id} stays (${shut.status}, ${gone.status})`);
+    if (forgot.status !== 200) throw new Error(`the trusted device of the test person stays (${forgot.status})`);
   }
 }

@@ -115,6 +115,9 @@ function browserFaults(evidence) {
 export function judge(evidence) {
   const say = (outcome, database, reasons) => ({ outcome, summary: OUTCOMES[outcome], database, reasons });
   if (!evidence?.target?.arn) return say("insufficient_evidence", "unknown", ["the record does not name its database"]);
+  const { failed, missing } = browserFaults(evidence);
+  // A page that broke before it asked the API for anything is a fault of the app too.
+  if (!evidence.firstRequestAt && failed.length) return say("failed", "unknown", [...failed, "the app sent no request to the API"]);
   // The run stopped before it opened a browser: the database did not go to sleep in time, or nobody could tell.
   if (!evidence.firstRequestAt) {
     const slept = evidence.waitedForPause;
@@ -125,7 +128,6 @@ export function judge(evidence) {
   if (!Number.isFinite(ms(evidence.firstRequestAt))) return say("insufficient_evidence", "unknown", ["the time of the first request is not readable"]);
   const before = stateBefore(evidence);
   const wake = wakeAfter(evidence);
-  const { failed, missing } = browserFaults(evidence);
   const reasons = [`before the first request: ${before.why}`, `after it: ${wake.why}`];
   // An app fault is a fault whatever the database did, so it comes first.
   if (failed.length) return say("failed", before.state, [...failed, ...reasons]);
@@ -152,7 +154,7 @@ export function sleepNow({ target, events, capacity }, now) {
   const fresh = last && now - ms(last.at) <= 4 * MINUTE;
   if (wokeLately(event, now)) return "awake";
   if (fresh && last.min > 0 && !(event?.kind === "paused" && ms(event.at) >= ms(last.at))) return "awake";
-  return event?.kind === "paused" && fresh && before?.max === 0 && last.max === 0 ? "asleep" : "unknown";
+  return event?.kind === "paused" && fresh && before?.max === 0 && last.max === 0 && ms(last.at) - ms(before.at) === MINUTE ? "asleep" : "unknown";
 }
 
 /** A fault in one read is tried again until the time is up. The last good answer is kept. */
