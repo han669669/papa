@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { LETTERS } from "@/components/Logo";
 import { Button } from "@/components/ui/button";
 import { PlainScreen, useWaited } from "@/components/WaitScreen";
-import { FINISH, GAME, newGame, press, step, type Game } from "@/lib/jump-game";
+import { FINISH, GAME, newGame, press, release, step, type Game } from "@/lib/jump-game";
 
 const INK = "#191B19";
 const PAPER = "#FBFAF7";
@@ -70,7 +70,8 @@ function draw(canvas: HTMLCanvasElement, game: Game) {
 
 /**
  * The page while the workspace loads. The database can need 30 seconds to wake, so a slow start offers a small game.
- * A game in play is not cut off: the workspace opens when it ends, or at once with the button.
+ * A round in play is not cut off. After round 1 the workspace opens by itself. From round 2 people can keep trying,
+ * and open it with the button.
  */
 export function LoadingWorkspace({ ready, onPlaying }: { ready: boolean; onPlaying: (playing: boolean) => void }) {
   const slow = useWaited(3000);
@@ -82,18 +83,21 @@ export function LoadingWorkspace({ ready, onPlaying }: { ready: boolean; onPlayi
 
   const rested = useRef(false);
   const key = touch ? "Tap" : "Press Space";
-  const count = `${score} of ${GAME.goal}`;
+  const { round, goal } = game.current;
+  const count = `${round ? `Round ${round + 1}: ` : ""}${score} of ${goal}`;
+  // The workspace opens by itself after round 1 only.
+  const last = ready && !round;
   const hint = {
-    start: `${key} to play.`,
+    start: `${key} to play. Hold to jump higher.`,
     playing: count,
-    over: ready ? `${count}.` : `${count}. ${key} to try again.`,
-    won: ready ? "You made it." : `You made it. ${key} for round ${game.current.round + 2}.`,
+    over: last ? `${count}.` : `${count}. ${key} to try again.`,
+    won: last ? "You made it." : `You made it. ${key} for round ${round + 2}.`,
   }[phase];
 
   const jump = () => {
     if (phase === "playing") return press(game.current);
-    if (ready || (phase !== "start" && !rested.current)) return;
-    game.current = newGame(game.current.round + (phase === "won" ? 1 : 0));
+    if (last || (phase !== "start" && !rested.current)) return;
+    game.current = newGame(round + (phase === "won" ? 1 : 0));
     setScore(0);
     setPhase("playing");
     onPlaying(true);
@@ -103,7 +107,7 @@ export function LoadingWorkspace({ ready, onPlaying }: { ready: boolean; onPlayi
     if (phase !== "over" && phase !== "won") return;
     rested.current = false;
     const rest = window.setTimeout(() => (rested.current = true), 500);
-    const end = window.setTimeout(() => onPlaying(false), 1200);
+    const end = window.setTimeout(() => game.current.round === 0 && onPlaying(false), 1200);
     return () => {
       window.clearTimeout(rest);
       window.clearTimeout(end);
@@ -143,13 +147,20 @@ export function LoadingWorkspace({ ready, onPlaying }: { ready: boolean; onPlayi
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
+  // The press can end anywhere, also outside the field.
+  useEffect(() => {
+    const ends = ["pointerup", "pointercancel", "keyup", "blur"];
+    const onEnd = () => release(game.current);
+    ends.forEach((name) => window.addEventListener(name, onEnd));
+    return () => ends.forEach((name) => window.removeEventListener(name, onEnd));
+  }, []);
 
   return (
     <PlainScreen centred>
       <div role="status" className="text-sm text-muted-foreground">
         <p>{ready ? "Your workspace is ready." : "Loading your workspace."}</p>
         {slow && !ready && <p className="mt-2">This can take a minute.</p>}
-        {ready && <p className="mt-2">It opens after this round.</p>}
+        {ready && <p className="mt-2">{round ? "Open it when you like." : "It opens after this round."}</p>}
       </div>
       {slow && (
         <div
@@ -157,10 +168,16 @@ export function LoadingWorkspace({ ready, onPlaying }: { ready: boolean; onPlayi
           tabIndex={0}
           aria-label="Play a jump game while you wait"
           aria-describedby="game-hint"
-          className="relative mt-8 cursor-pointer touch-none select-none overflow-hidden rounded-[20px] bg-muted outline-none [-webkit-tap-highlight-color:transparent] focus-visible:ring-2 focus-visible:ring-[#1F7A7E]"
+          className="relative mt-8 cursor-pointer touch-none select-none overflow-hidden rounded-[20px] bg-muted outline-none [-webkit-tap-highlight-color:transparent] [-webkit-touch-callout:none] focus-visible:ring-2 focus-visible:ring-[#1F7A7E]"
           style={{ height: GAME.height }}
           onPointerDown={(e) => e.button === 0 && jump()}
-          onClick={(e) => e.detail === 0 && jump()}
+          onContextMenu={(e) => e.preventDefault()}
+          onClick={(e) => {
+            // A click without a pointer, for example from a screen reader.
+            if (e.detail !== 0) return;
+            jump();
+            release(game.current);
+          }}
         >
           <canvas ref={canvas} aria-hidden="true" className="block h-full w-full" />
           <p id="game-hint" className="absolute inset-x-4 top-5 text-sm font-medium text-foreground">
