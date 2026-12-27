@@ -94,7 +94,10 @@ export function LoadingWorkspace({ ready, onPlaying }: { ready: boolean; onPlayi
     won: last ? "You made it." : `You made it. ${key} for round ${round + 2}.`,
   }[phase];
 
-  const jump = () => {
+  // The key or pointer that started the newest press. Only its own end lets go.
+  const held = useRef<string | number | null>(null);
+  const jump = (by: string | number | null) => {
+    held.current = by;
     if (phase === "playing") return press(game.current);
     if (last || (phase !== "start" && !rested.current)) return;
     game.current = newGame(round + (phase === "won" ? 1 : 0));
@@ -142,7 +145,7 @@ export function LoadingWorkspace({ ready, onPlaying }: { ready: boolean; onPlayi
       if (![" ", "ArrowUp", "Enter"].includes(e.key) || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.target instanceof HTMLButtonElement || (e.key === "Enter" && e.target === document.body)) return;
       e.preventDefault();
-      if (!e.repeat) jump();
+      if (!e.repeat) jump(e.code);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -150,7 +153,10 @@ export function LoadingWorkspace({ ready, onPlaying }: { ready: boolean; onPlayi
   // The press can end anywhere, also outside the field.
   useEffect(() => {
     const ends = ["pointerup", "pointercancel", "keyup", "blur"];
-    const onEnd = () => release(game.current);
+    const onEnd = (e: Event) => {
+      const by = e instanceof KeyboardEvent ? e.code : e instanceof PointerEvent ? e.pointerId : held.current;
+      if (by === held.current) release(game.current);
+    };
     ends.forEach((name) => window.addEventListener(name, onEnd));
     return () => ends.forEach((name) => window.removeEventListener(name, onEnd));
   }, []);
@@ -170,12 +176,12 @@ export function LoadingWorkspace({ ready, onPlaying }: { ready: boolean; onPlayi
           aria-describedby="game-hint"
           className="relative mt-8 cursor-pointer touch-none select-none overflow-hidden rounded-[20px] bg-muted outline-none [-webkit-tap-highlight-color:transparent] [-webkit-touch-callout:none] focus-visible:ring-2 focus-visible:ring-[#1F7A7E]"
           style={{ height: GAME.height }}
-          onPointerDown={(e) => e.button === 0 && jump()}
+          onPointerDown={(e) => e.button === 0 && jump(e.pointerId)}
           onContextMenu={(e) => e.preventDefault()}
           onClick={(e) => {
             // A click without a pointer, for example from a screen reader.
             if (e.detail !== 0) return;
-            jump();
+            jump(null);
             release(game.current);
           }}
         >
