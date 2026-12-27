@@ -9,14 +9,24 @@ export const OUTCOMES = {
   passed: "The database was asleep, the first request woke it, and every browser opened the workspace still signed in.",
   failed: "The app did not recover, or a person lost the sign-in.",
   not_cold: "The database was not asleep before the first request, so this was no cold-start test.",
-  insufficient_evidence: "The monitoring records do not prove what the database did.",
+  insufficient_evidence: "The records do not prove a cold start and a recovery.",
 };
 /** 0 only for a pass. The others differ, so a caller cannot mix them up. */
 export const EXIT_CODES = { passed: 0, failed: 1, not_cold: 2, insufficient_evidence: 3 };
 export const ENGINES = ["chromium", "webkit", "firefox"];
 
 const MINUTE = 60_000;
-const ms = (value) => (typeof value === "number" ? value : Date.parse(value));
+/**
+ * How long one recovery can take, from the first request. It is the runner's own limit for one browser: 30 seconds for
+ * the page and 90 for the workspace. The recorded cold start of 27-12-2026 needed 6.6 seconds to the wake, 21 to 22 to
+ * the first answers and 27 to 29 to the open workspace. Aurora needs at least 5 minutes before it can pause again, so
+ * two wakes never fit in this window. The window is about the time of an event, not the time AWS shows it.
+ */
+export const RECOVERY_MS = 2 * MINUTE;
+const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)$/;
+/** NaN for anything that is not a full time with its zone, so an unreadable time never fits. */
+const ms = (value) => (typeof value === "string" && TIME.test(value) ? Date.parse(value) : NaN);
+const list = (value) => (Array.isArray(value) ? value.filter((x) => x && typeof x === "object") : []);
 const iso = (value) => new Date(value).toISOString();
 
 /** The one database a run is about, from the DbClusterArn that its own stack gives. */
@@ -59,7 +69,7 @@ export const readCapacity = (answer, target) =>
 
 /** Only records of this exact cluster count. The ARN holds the AWS account, the region and the cluster. */
 const own = (records, target) =>
-  (records ?? []).filter((r) => target?.arn && r.arn === target.arn).sort((a, b) => ms(a.at) - ms(b.at));
+  list(records).filter((r) => target?.arn && r.arn === target.arn && Number.isFinite(ms(r.at))).sort((a, b) => ms(a.at) - ms(b.at));
 
 /** Aurora waits at least 5 minutes (its lowest setting) before a pause, so a younger wake means awake. */
 const wokeLately = (event, at) => Boolean(event) && ["resuming", "resumed"].includes(event.kind) && at - ms(event.at) < 5 * MINUTE;
@@ -83,51 +93,76 @@ export function stateBefore(evidence) {
   return { state: "asleep", why: `paused at ${event.at}, and capacity 0 in the two whole minutes to ${iso(ms(last.at) + MINUTE)}` };
 }
 
-/** The wake that the first request caused. Both the message and the capacity must show it. */
+/** When a workspace was open. The recordings of 27-12-2026 have only the duration, counted from the first request. */
+const openedAt = (browser, evidence) =>
+  "openedAt" in browser ? ms(browser.openedAt) : Number.isFinite(browser.openedAfterMs) ? ms(evidence.firstRequestAt) + browser.openedAfterMs : NaN;
+
+/** The wake that the first request caused. The message and the capacity must both show it, during the recovery. */
 export function wakeAfter(evidence) {
   const opened = ms(evidence.firstRequestAt);
-  const event = own(evidence.events, evidence.target).find((e) => e.kind === "resuming" && ms(e.at) >= opened);
-  const risen = own(evidence.capacity, evidence.target).find((p) => ms(p.at) + MINUTE > opened && p.max > 0);
-  if (!event) return { seen: false, why: "there is no wake message for this database after the first request" };
-  if (!risen) return { seen: false, why: "the capacity does not show the wake yet" };
-  const answered = (evidence.browsers ?? []).flatMap((b) => b.reads ?? []).filter((r) => r.status === 200).map((r) => ms(r.at));
-  if (answered.some((at) => at < ms(event.at))) return { seen: false, why: "the app answered before the wake began, so the records do not fit together" };
+  const limit = opened + RECOVERY_MS;
+  const event = own(evidence.events, evidence.target).find((e) => e.kind === "resuming" && ms(e.at) >= opened && ms(e.at) <= limit);
+  if (!event) return { seen: false, why: "there is no wake message for this database during the recovery" };
+  const ends = list(evidence.browsers).map((b) => openedAt(b, evidence)).filter((at) => at >= ms(event.at) && at <= limit);
+  const end = ends.length ? Math.max(...ends) : limit;
+  // A point covers the minute after its time. That minute must touch the time from the wake to the last open workspace.
+  const risen = own(evidence.capacity, evidence.target).some((p) => ms(p.at) <= end && ms(p.at) + MINUTE > ms(event.at) && Number.isFinite(p.max) && p.max > 0);
+  if (!risen) return { seen: false, at: event.at, why: "the capacity does not show the wake during the recovery" };
   return { seen: true, at: event.at, why: `the wake began at ${event.at}` };
 }
 
-/** What went wrong in the browsers, and what was not recorded. */
-function browserFaults(evidence) {
+/** What went wrong in the browsers, and what the record does not prove. All of ENGINES must be there, whatever it says. */
+function browserFaults(evidence, wake) {
   const failed = [];
   const missing = [];
-  for (const name of evidence.expected?.length ? evidence.expected : ENGINES) {
-    const b = (evidence.browsers ?? []).find((x) => x.engine === name);
-    if (!b) { missing.push(`${name}: no record`); continue; }
-    const refused = (b.reads ?? []).find((r) => r.status === 401 || r.status === 403);
-    if (b.signedIn === false || refused) failed.push(`${name}: the sign-in was lost${refused ? ` (${refused.status})` : ""}`);
-    else if (b.opened === false) failed.push(`${name}: the workspace did not open${b.fault ? ` (${b.fault})` : ""}`);
-    else if (b.opened !== true || b.signedIn !== true) missing.push(`${name}: the result was not recorded`);
-    else if (!(b.reads ?? []).some((r) => r.status === 200)) missing.push(`${name}: no successful answer was recorded`);
+  const first = ms(evidence.firstRequestAt);
+  const browsers = list(evidence.browsers);
+  for (const b of browsers) if (!ENGINES.includes(b.engine)) missing.push(`${b.engine}: not a browser of this test`);
+  for (const name of ENGINES) {
+    const records = browsers.filter((b) => b.engine === name);
+    if (records.length !== 1) missing.push(`${name}: ${records.length || "no"} record${records.length ? "s, so it is not clear which one counts" : ""}`);
+    for (const b of records) {
+      const reads = list(b.reads);
+      const refused = reads.find((r) => r.status === 401 || r.status === 403);
+      if (b.signedIn === false || refused) { failed.push(`${name}: the sign-in was lost${refused ? ` (${refused.status})` : ""}`); continue; }
+      if (b.opened === false) { failed.push(`${name}: the workspace did not open${b.fault ? ` (${b.fault})` : ""}`); continue; }
+      const why = b.opened !== true || b.signedIn !== true || b.fault ? "the result was not recorded, or does not fit together" : timing(reads, b);
+      if (why) missing.push(`${name}: ${why}`);
+    }
   }
   return { failed, missing };
+
+  /** First request, wake, answer, open workspace: in this order and in the window. AWS may say "resumed" after the answer. */
+  function timing(reads, b) {
+    const good = reads.filter((r) => r.status === 200);
+    if (!good.length) return "no successful answer was recorded";
+    if (reads.length !== b.reads.length || reads.some((r) => !Number.isInteger(r.status) || !Number.isFinite(ms(r.at)))) return "an answer has no readable time or status";
+    if (reads.some((r) => ms(r.at) < first)) return "an answer is older than the first request";
+    if (wake.at && good.some((r) => ms(r.at) < ms(wake.at))) return "the app answered before the wake began";
+    const open = openedAt(b, evidence);
+    if (!Number.isFinite(open)) return "the time of the open workspace was not recorded";
+    if (open > first + RECOVERY_MS) return "the workspace opened too late for this wake";
+    return good.some((r) => ms(r.at) <= open) ? null : "the workspace opened before the first answer";
+  }
 }
 
 /** One outcome, with every reason. `database` is kept apart, so an app fault never hides what the database did. */
 export function judge(evidence) {
   const say = (outcome, database, reasons) => ({ outcome, summary: OUTCOMES[outcome], database, reasons });
   if (!evidence?.target?.arn) return say("insufficient_evidence", "unknown", ["the record does not name its database"]);
-  const { failed, missing } = browserFaults(evidence);
+  const wake = wakeAfter(evidence);
+  const { failed, missing } = browserFaults(evidence, wake);
   // A page that broke before it asked the API for anything is a fault of the app too.
   if (!evidence.firstRequestAt && failed.length) return say("failed", "unknown", [...failed, "the app sent no request to the API"]);
   // The run stopped before it opened a browser: the database did not go to sleep in time, or nobody could tell.
   if (!evidence.firstRequestAt) {
     const slept = evidence.waitedForPause;
-    return slept === "awake"
+    return slept === "awake" && !list(evidence.browsers).length
       ? say("not_cold", "awake", ["the database did not go to sleep in the waiting time"])
       : say("insufficient_evidence", "unknown", ["no request was sent, and the records do not show if the database slept"]);
   }
   if (!Number.isFinite(ms(evidence.firstRequestAt))) return say("insufficient_evidence", "unknown", ["the time of the first request is not readable"]);
   const before = stateBefore(evidence);
-  const wake = wakeAfter(evidence);
   const reasons = [`before the first request: ${before.why}`, `after it: ${wake.why}`];
   // An app fault is a fault whatever the database did, so it comes first.
   if (failed.length) return say("failed", before.state, [...failed, ...reasons]);
@@ -176,7 +211,7 @@ export async function waitForPause({ target, read, limitMs = 20 * MINUTE, everyM
 }
 
 /** AWS can show its records late. Waits for the wake, then gives what there is. The judge decides, never this wait. */
-export function waitForWake({ target, read, firstRequestAt, limitMs = 10 * MINUTE, everyMs = 15_000, now = clock.now, sleep = clock.sleep }) {
-  const done = (x) => stateBefore({ target, ...x, firstRequestAt }).state !== "unknown" && wakeAfter({ target, ...x, firstRequestAt }).seen;
+export function waitForWake({ target, read, firstRequestAt, browsers, limitMs = 10 * MINUTE, everyMs = 15_000, now = clock.now, sleep = clock.sleep }) {
+  const done = (x) => stateBefore({ target, ...x, firstRequestAt }).state !== "unknown" && wakeAfter({ target, ...x, firstRequestAt, browsers }).seen;
   return poll({ read, from: ms(firstRequestAt) - DAY, done, limitMs, everyMs, now, sleep });
 }

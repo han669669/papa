@@ -1,9 +1,10 @@
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
-import { ENGINES, EXIT_CODES, judge, reader, sleepNow, targetFrom, waitForPause, waitForWake } from "./cold-start.mjs";
+import { ENGINES, EXIT_CODES, RECOVERY_MS, judge, reader, sleepNow, targetFrom, waitForPause, waitForWake } from "./cold-start.mjs";
 
 const recorded = JSON.parse(readFileSync(new URL("fixtures/cold-start-2026-12-27.json", import.meta.url), "utf8"));
 const arn = (cluster, account = "ACCOUNT", region = "ap-southeast-2") => `arn:aws:rds:${region}:${account}:cluster:${cluster}`;
@@ -26,7 +27,7 @@ function fakeAws({ now = () => Infinity, lateBy = 0, answers = recorded } = {}) 
   return { aws, asked };
 }
 const records = (to) => reader(fakeAws().aws, DEV)(t("02:30:00"), to);
-const recordedRun = async (name, change = {}) => ({ target: DEV, expected: ENGINES, ...recorded.runs[name], ...(await records(Date.parse(recorded.runs[name].firstRequestAt) + 90_000)), ...change });
+const recordedRun = async (name, change = {}) => ({ target: DEV, ...recorded.runs[name], ...(await records(Date.parse(recorded.runs[name].firstRequestAt) + 90_000)), ...change });
 /** A clock that moves only when something waits. */
 function fakeClock(start) {
   let at = start;
@@ -194,8 +195,110 @@ describe("the app after the wake", () => {
   });
 });
 
+/** Changes the answers of every browser, or of one. */
+const reads = (run, to, only) => run.browsers.map((b) => (only && b.engine !== only ? b : { ...b, reads: b.reads.map((r) => ({ ...r, ...to })) }));
+const without = ({ at: _at, ...rest }) => rest;
+const untimed = (run, only) => run.browsers.map((b) => (only && b.engine !== only ? b : { ...b, reads: b.reads.map(without) }));
+const wakeAt = (run, at) => run.events.map((e) => (e.kind === "resuming" && e.at.startsWith("2026-12-27T04:34") ? { ...e, at } : e));
+const capacityAt = (at) => ({ at, arn: DEV.arn, min: 1, max: 2 });
+const beforeWake = (run) => run.capacity.filter((p) => p.at < "2026-12-27T04:34");
+const twin = (run, to = {}) => [...run.browsers, { ...run.browsers.find((b) => b.engine === "chromium"), ...to }];
+
+// Every changed record of the 04:34 run, with the outcome it must get. None may pass.
+const CHANGED = [
+  // Times
+  ["no time on any answer", (r) => ({ browsers: untimed(r) })],
+  ["no readable time on any answer", (r) => ({ browsers: reads(r, { at: "not-a-time" }) })],
+  ["no answer times, and only a wake seven minutes later", (r) => ({ browsers: untimed(r), events: wakeAt(r, "2026-12-27T04:41:20.000Z") })],
+  ["capacity only seven minutes after the recovery", (r) => ({ capacity: [...beforeWake(r), capacityAt("2026-12-27T04:41:00.000Z")] })],
+  ...ENGINES.map((name) => [`no answer time in ${name} alone`, (r) => ({ browsers: untimed(r, name) })]),
+  ...[null, "", "Infinity", "2026-12-27", "2026-12-27T04:34:32", "2026-13-45T04:34:32Z", 1798346072695, Number.POSITIVE_INFINITY].map((at) =>
+    [`the answer time ${JSON.stringify(at)} (${typeof at})`, (r) => ({ browsers: reads(r, { at }) })]),
+  ["a second answer with no readable time", (r) => ({ browsers: r.browsers.map((b) => ({ ...b, reads: [...b.reads, { status: 200, at: "later" }] })) })],
+  ["answers from before the first request", (r) => ({ browsers: reads(r, { at: "2026-12-27T04:34:05.000Z" }) })],
+  ["answers from before the wake", (r) => ({ browsers: reads(r, { at: "2026-12-27T04:34:15.000Z" }) })],
+  ["one browser answered before the wake", (r) => ({ browsers: reads(r, { at: "2026-12-27T04:34:15.000Z" }, "webkit") })],
+  ["answers from after the workspace was open", (r) => ({ browsers: reads(r, { at: "2026-12-27T04:36:00.000Z" }) })],
+  ["a wake after the workspace was open", (r) => ({ events: wakeAt(r, "2026-12-27T04:35:00.000Z") })],
+  ["a later wake and a later capacity rise, with good answers", (r) => ({ events: wakeAt(r, "2026-12-27T04:41:20.000Z"), capacity: [...beforeWake(r), capacityAt("2026-12-27T04:41:00.000Z")] })],
+  ["everything seven minutes after the first request", (r) => ({ events: wakeAt(r, "2026-12-27T04:41:20.000Z"), browsers: reads(r, { at: "2026-12-27T04:41:40.000Z" }).map((b) => ({ ...b, openedAfterMs: 460_000 })), capacity: [...beforeWake(r), capacityAt("2026-12-27T04:41:00.000Z")] })],
+  ["the capacity missing in the minute of the recovery", (r) => ({ capacity: r.capacity.filter((p) => !p.at.includes("T04:34")) })],
+  ["the capacity still 0 in the minute of the recovery", (r) => ({ capacity: r.capacity.map((p) => (p.at.includes("T04:34") ? { ...p, max: 0 } : p)) })],
+  ["no time for the open workspace", (r) => ({ browsers: change(r, "firefox", { openedAfterMs: null }) })],
+  ["an unreadable time for the open workspace", (r) => ({ browsers: change(r, "firefox", { openedAt: "soon" }) })],
+  // Browsers
+  ["WebKit alone, with an expected list that says so", (r) => ({ expected: ["webkit"], browsers: r.browsers.filter((b) => b.engine === "webkit") })],
+  ...ENGINES.map((name) => [`${name} missing`, (r) => ({ browsers: r.browsers.filter((b) => b.engine !== name) })]),
+  ["one browser missing and an empty expected list", (r) => ({ expected: [], browsers: r.browsers.slice(1) })],
+  ["one browser twice", (r) => ({ browsers: twin(r) })],
+  ["two different records of one browser", (r) => ({ browsers: twin(r, { opened: null }) })],
+  ["an unknown browser in place of Firefox", (r) => ({ browsers: change(r, "firefox", { engine: "opera" }) })],
+  ["an unknown browser beside the three", (r) => ({ browsers: [...r.browsers, { ...r.browsers[0], engine: "opera" }] })],
+  ["a browser that opened and has a fault", (r) => ({ browsers: change(r, "webkit", { fault: "Timeout" }) })],
+  ["a browser with no answers", (r) => ({ browsers: change(r, "webkit", { reads: [] }) })],
+  ["answers that are not a list", (r) => ({ browsers: change(r, "webkit", { reads: "200" }) })],
+  ["an answer with no status", (r) => ({ browsers: change(r, "webkit", { reads: [...r.browsers[0].reads, { at: "2026-12-27T04:34:33Z" }] }) })],
+  ["browsers that are not a list", () => ({ browsers: { webkit: true } })],
+  ["empty browser records", () => ({ browsers: [null, null, null] })],
+  // Faults of the app stay faults
+  ["a browser that never opened", (r) => ({ browsers: change(r, "firefox", { opened: false }) }), "failed"],
+  ["a browser that lost the sign-in", (r) => ({ browsers: change(r, "firefox", { signedIn: false }) }), "failed"],
+  ["a refused answer beside a good one", (r) => ({ browsers: change(r, "webkit", { reads: [...r.browsers[0].reads, { status: 403, at: "2026-12-27T04:34:36Z" }] }) }), "failed"],
+  ["two records of one browser, one with a lost sign-in", (r) => ({ browsers: twin(r, { signedIn: false }) }), "failed"],
+];
+
+describe("changed copies of the recorded cold start", () => {
+  it.each(CHANGED)("never passes with %s", async (_name, to, outcome = "insufficient_evidence") => {
+    const run = await recordedRun("asleep");
+    expect(judge({ ...run, ...to(run) })).toMatchObject({ outcome, database: "asleep" });
+  });
+  it("needs all three browsers and does not read an expected list", async () => {
+    const run = await recordedRun("asleep");
+    for (const expected of [undefined, null, [], ["webkit"], ENGINES]) expect(judge({ ...run, expected }).outcome).toBe("passed");
+    expect(ENGINES).toEqual(["chromium", "webkit", "firefox"]);
+  });
+  it("takes the measured time of the open workspace, and answers that failed while the database woke", async () => {
+    const run = await recordedRun("asleep");
+    const browsers = run.browsers.map((b) => ({ ...b, openedAt: "2026-12-27T04:34:39.000Z", reads: [{ status: 503, at: "2026-12-27T04:34:14.000Z" }, ...b.reads] }));
+    expect(judge({ ...run, browsers }).outcome).toBe("passed");
+  });
+  it("finds the right wake among more pauses and wakes, before and after", async () => {
+    const run = await recordedRun("asleep");
+    const more = [["2026-12-27T04:46:00.000Z", "paused"], ["2026-12-27T04:52:00.000Z", "resuming"], ["2026-12-27T04:52:15.000Z", "resumed"]].map(([at, kind]) => ({ at, kind, arn: DEV.arn }));
+    const result = judge({ ...run, events: [...more, ...run.events] });
+    expect(run.events.filter((e) => e.kind === "resuming" && e.arn === DEV.arn).length).toBeGreaterThan(1);
+    expect(result.outcome).toBe("passed");
+    expect(result.reasons.join(" ")).toContain("the wake began at 2026-12-27T04:34:17.697Z");
+  });
+  it("keeps the window shorter than the 5 minutes that Aurora needs before a pause", () => {
+    expect(RECOVERY_MS).toBeLessThan(5 * 60_000);
+  });
+});
+
 describe("the command", () => {
   const script = new URL("e2e-cold-start.mjs", import.meta.url).pathname;
+  it("gives every changed record the same outcome and exit code with --replay", async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), "papa-cold-"));
+    try {
+      const run = await recordedRun("asleep");
+      const left = CHANGED.map(([name, to, outcome = "insufficient_evidence"], i) => ({ name, outcome, file: path.join(folder, `${i}.json`), evidence: { ...run, ...to(run) } }));
+      const wrong = [];
+      const work = async () => {
+        for (let c = left.pop(); c; c = left.pop()) {
+          writeFileSync(c.file, JSON.stringify({ evidence: c.evidence }));
+          const done = await promisify(execFile)(process.execPath, [script, "--replay", c.file]).catch((err) => err);
+          if ((done.code ?? 0) !== EXIT_CODES[c.outcome] || !done.stdout.includes(`${c.outcome.toUpperCase()}: `)) wrong.push(`${c.name}: exit ${done.code ?? 0}`);
+        }
+      };
+      await Promise.all([work(), work(), work(), work()]);
+      expect(wrong).toEqual([]);
+    } finally {
+      rmSync(folder, { recursive: true });
+    }
+  }, 120_000);
+  it("does not call an unreadable report a fault of the app", () => {
+    expect(spawnSync(process.execPath, [script, "--replay", "/nonexistent.json"]).status).toBe(EXIT_CODES.insufficient_evidence);
+  });
   it("judges a saved record again and gives each outcome its own exit code", async () => {
     const folder = mkdtempSync(path.join(tmpdir(), "papa-cold-"));
     try {

@@ -15,6 +15,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { chromium, firefox, webkit } from "playwright";
 import { ENGINES, EXIT_CODES, judge, reader, targetFrom, waitForPause, waitForWake } from "./cold-start.mjs";
+import { startSession, withoutSecrets } from "./cold-start-session.mjs";
 import { fillCognitoForm } from "./e2e-cognito.mjs";
 import { openInbox } from "./e2e-inbox.mjs";
 
@@ -31,7 +32,13 @@ function finish(evidence) {
 
 const replay = process.argv.indexOf("--replay");
 if (replay > 0) {
-  finish(JSON.parse(readFileSync(process.argv[replay + 1], "utf8")).evidence);
+  let saved = null;
+  try {
+    saved = JSON.parse(readFileSync(process.argv[replay + 1], "utf8"));
+  } catch {
+    console.log("The report could not be read.");
+  }
+  finish(saved?.evidence);
 } else {
   await live();
 }
@@ -56,27 +63,23 @@ async function live() {
   const engines = { chromium, webkit, firefox };
   const open = [];
   const problems = [];
-  const evidence = { target, expected: ENGINES, waitedForPause: null, firstRequestAt: null, browsers: [], events: [], capacity: [] };
+  const evidence = { target, waitedForPause: null, firstRequestAt: null, browsers: [], events: [], capacity: [] };
   let token;
   let org;
+  const safe = (err, length = 160) => withoutSecrets(err?.stderr || err?.message || err, [token, password]).slice(0, length);
   const rest = (path, init = {}) => fetch(`${API}${path}`, { ...init, headers: { "content-type": "application/json", authorization: `Bearer ${token}`, ...init.headers } });
 
   /** One person opens the workspace. Every answer to the first read is kept with its time. */
   async function visit(engine) {
-    const seen = { engine, reads: [], opened: null, signedIn: null, openedAfterMs: null, fault: null };
+    const seen = { engine, reads: [], opened: null, signedIn: null, openedAt: null, openedAfterMs: null, fault: null };
     evidence.browsers.push(seen);
     let page;
     try {
       const browser = await engines[engine].launch();
       open.push(browser);
       const context = await browser.newContext({ viewport: { width: engine === "webkit" ? 390 : 1024, height: 800 } });
-      await context.addInitScript(([key, value]) => {
-        // Once only. A sign-out during the wait must stay visible.
-        if (sessionStorage.getItem("e2e-cold")) return;
-        sessionStorage.setItem("e2e-cold", "1");
-        sessionStorage.setItem(key, value);
-      }, [TOKEN, token]);
       page = await context.newPage();
+      await startSession(page, WEB, TOKEN, token);
       // The first request to the API is what can wake the database. A page load before it does not count.
       page.on("request", (r) => {
         if (new URL(r.url()).origin === new URL(API).origin && r.method() !== "OPTIONS") evidence.firstRequestAt ??= new Date().toISOString();
@@ -87,12 +90,13 @@ async function live() {
       const start = Date.now();
       // From here a fault is a fault of the app. Before, it is a fault of the test, and "opened" stays unknown.
       seen.opened = false;
-      await page.goto(WEB);
+      await page.goto(WEB, { timeout: 30_000 });
       await page.getByRole("button", { name: "Settings", exact: true }).first().waitFor({ timeout: 90_000 });
       seen.opened = true;
-      seen.openedAfterMs = Date.now() - start;
+      seen.openedAt = new Date().toISOString();
+      seen.openedAfterMs = Date.parse(seen.openedAt) - start;
     } catch (err) {
-      seen.fault = String(err?.message ?? err).split("\n")[0].slice(0, 160);
+      seen.fault = safe(err).split("\n")[0];
     }
     // Still signed in: the same token, the way out on the screen, and an answer to one more read with it. A check that
     // could not be made leaves the result unknown.
@@ -139,18 +143,18 @@ async function live() {
     if (quiet.state === "asleep") {
       await Promise.all(ENGINES.map(visit));
       console.log("info  waiting for the records of AWS, up to 10 minutes");
-      Object.assign(evidence, await waitForWake({ target, read, firstRequestAt: evidence.firstRequestAt ?? new Date().toISOString(), limitMs: evidence.firstRequestAt ? undefined : 0 }));
+      Object.assign(evidence, await waitForWake({ target, read, browsers: evidence.browsers, firstRequestAt: evidence.firstRequestAt ?? new Date().toISOString(), limitMs: evidence.firstRequestAt ? undefined : 0 }));
     }
   } catch (err) {
-    problems.push(`setup: ${String(err.stderr || err.message).slice(0, 200)}`);
+    problems.push(`setup: ${safe(err, 200)}`);
   } finally {
     for (const browser of open) await browser.close().catch(() => {});
-    if (org) await removeWorkspace().catch((err) => problems.push(`clean-up: ${String(err.message).slice(0, 160)}`));
+    if (org) await removeWorkspace().catch((err) => problems.push(`clean-up: ${safe(err)}`));
     if (made) {
       try {
         aws("cognito-idp", "admin-delete-user", "--user-pool-id", POOL, "--username", email);
       } catch (err) {
-        problems.push(`clean-up: ${String(err.stderr || err.message).slice(0, 160)}`);
+        problems.push(`clean-up: ${safe(err)}`);
       }
     }
   }
