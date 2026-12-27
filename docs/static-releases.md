@@ -24,6 +24,7 @@ Set `PAPA_RELEASE_DIR` to a private folder outside the repository. The tool save
 ```bash
 export PAPA_RELEASE_DIR=/full/path/to/papa-releases
 commit="$(git rev-parse HEAD)"   # must be the commit that the owner approved
+npm ci   # the build tools of this commit, not older local ones: the tool cannot see those
 PAPA_ALLOW_PROD=yes scripts/deploy-static.sh PapaProdStack --commit "$commit"           # preview
 PAPA_ALLOW_PROD=yes scripts/deploy-static.sh PapaProdStack --commit "$commit" --apply   # after the owner's yes
 ```
@@ -159,7 +160,7 @@ In an emergency a rollback works with `--retired skip` or `--retired restore`. T
 - `<base>` changes where the links of a page count from. An address in a script or JSON file counts from **every** page in use and from the file itself, because the tool does not know which page runs it. An `import` and `new URL(…, import.meta.url)` count only from the script.
 - Another host does not count. The site's own hosts are the one of this stage and the one in `sitemap.xml`, on the marketing site also with `www.` in front. The picture for shared links (`<meta content>`) counts with any host.
 
-**Limits.** The check reads text. It does not run scripts. It can miss an address that a script gets from the API or builds in another way (for example `/blog/${name}` for a page). It can miss a page name without a slash (`"about"`). It does not look at links in `.txt` files, from the other website, in emails or on other sites. It can also stop for a name that is not really a link: change the name, then run it again.
+**Limits.** The check reads text. It does not run scripts. It can miss an address that a script gets from the API or builds in another way (for example `/blog/${name}` for a page). It can miss a page name without a slash (`"about"`). It does not look at links in `.txt` files, from the other website, in emails or on other sites. It can also stop for a name that is not really a link, or a link in an HTML comment: change or remove it, then run it again.
 
 ## Storage and cost
 
