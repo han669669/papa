@@ -82,7 +82,9 @@ PAPA_ALLOW_PROD=yes node scripts/static-release.mjs rollback PapaProdStack --rel
 2. Run the same command again. It sends only what is missing and always clears the cache.
 3. If that does not work, go back with the id in the message. Do not use the copy of the second run: it holds the mixed state, and the tool refuses it.
 
-If the process disappeared, its lock ends after one hour. The holder stops changing files after 45 minutes and stops any AWS call that takes more than 5, so two releases never write together. The lock is `.papa-release/lock.json` in each website bucket. It is public and holds only a release id, a commit id and times.
+For a removal, see "A removal that stopped" below.
+
+If the process disappeared, its lock ends after one hour. The holder stops changing files after 45 minutes and stops any AWS call that takes more than 5, so two releases never write together. The lock is `.papa-release/lock.json` in each website bucket. It is public and holds only the command, a release id, a commit id, a result and times.
 
 ## Remove or rename a page
 
@@ -96,7 +98,34 @@ node scripts/static-release.mjs retire PapaDevStack
 node scripts/static-release.mjs retire PapaDevStack --apply
 ```
 
-`retire` stops if a live page or script still needs a listed file, or can build its address from a name. It saves a copy first, removes only listed files, clears the cache and checks that the files are gone. A main page cannot be listed. Take a path off the list before you use it again.
+`retire` works in this order. A main page cannot be listed. Take a path off the list before you use it again.
+
+1. Save a copy of the live files.
+2. Read the live files, not the build. Stop if a file in use still names a listed file.
+3. Delete the listed files that are in storage. Nothing else is deleted.
+4. Clear the cache, also when there was nothing to delete.
+5. Ask the public address for **every** listed file, also one that an earlier run already deleted.
+
+**What proves that a file is gone.** Only the site's own answer for an unknown address. The tool compares it with the copy from step 1.
+
+| Site | Status | Content |
+|---|---|---|
+| Marketing | 404 | The live `404.html`, with its content type |
+| Workspace app | 200 | The live `index.html`, with its content type |
+
+Any other answer is a fault: the old file, other content, a server error, a redirect, no answer. The tool asks again for up to 10 minutes, then fails. It never reports success without this proof. It reads the CloudFront location nearest to it. On a11-dev the role cannot see the cache clear finish, so other locations can need a little longer.
+
+**A removal that stopped.** Run the same command again. It deletes what is left, clears the cache again and checks every listed file. Until a run succeeds, the lock file says `"result": "incomplete", "unfinished": "retire"`. After that it shows the result of the last publish again.
+
+**Which links the check follows**
+
+- HTML and SVG: `href`, `src`, `poster`, `srcset`, `imagesrcset`, `<object data>`, `<base>`, styles in the page, and other attributes that hold a file address.
+- CSS: `url()`, `@import` and quoted file names. JSON and web manifests: file names.
+- Scripts: full file addresses, and addresses built from a folder and a name or a size, such as `/samples/${name}-800.webp`.
+- Relative links count from the public address of the page, the stylesheet or the script. `about/index.html` answers at `/about` and at `/about/`, so both meanings protect a file.
+- Another host does not count. The site's own hosts are the one of this stage and the one in `sitemap.xml`. The picture for shared links (`<meta content>`) counts with any host.
+
+**Limits.** The check reads text. It does not run scripts. It can miss an address that a script gets from the API, takes apart in another way, or writes with escapes. It does not look at links in `.txt` files, from the other website, in emails or on other sites. It can also stop for a name that is not really a link: change the name, then run it again.
 
 ## Storage and cost
 

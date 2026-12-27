@@ -65,7 +65,8 @@ export function fakeAws(dir, args) {
     return JSON.stringify({ Stacks: [{ Outputs: Object.entries(stack.outputs).map(([OutputKey, OutputValue]) => ({ OutputKey, OutputValue })) }] });
   }
   if (command === "cloudfront create-invalidation") {
-    clearCache(dir, stack.distributions[option("--distribution-id")]);
+    // "staleCache" stands for an edge that still holds the old files after the request was accepted.
+    if (!stack.staleCache) clearCache(dir, stack.distributions[option("--distribution-id")]);
     return JSON.stringify({ Invalidation: { Id: "I1" } });
   }
   if (command === "cloudfront wait") return "";

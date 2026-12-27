@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { calls, clearCache, fakeAws, keysOf, objectFile, putObject, readObject, serve } from "./fixtures/fake-aws.mjs";
 import { CALL_LIMIT, LEASE, LOCK_KEY, WORK_LIMIT, isEntry, isVersioned, loadRelease, parseArgs, readBuild, realAws, references, run } from "./static-release.mjs";
@@ -387,6 +388,281 @@ describe("pages that are removed or renamed", () => {
   });
 });
 
+describe("proof that a removed file is gone (review finding 3)", () => {
+  const OLD = { web: "samples/old.webp", marketing: "samples/old.webp" };
+  const url = (site) => `${stack.outputs[site === "web" ? "WebPublicUrl" : "MarketingPublicUrl"]}/samples/old.webp`;
+  /** Both sites are live with an unused picture, which is then listed. "answer" replaces what the public address says about it. */
+  const retireWith = async (site, answer, given = {}) => {
+    retire({});
+    build(site, { ...(site === "web" ? web : marketing)("AAAAAAA1"), [OLD[site]]: "old picture" });
+    await deploy();
+    logs = [];
+    retire({ [site]: [OLD[site]] });
+    let asked = 0;
+    const result = release(["retire", "PapaDevStack", "--apply"], {
+      fetch: async (address) => {
+        const { status, bytes, headers } = serve(dir, stack, address);
+        const real = () => new Response(bytes, { status, headers });
+        return address === url(site) ? (answer?.(asked++, real) ?? real()) : real();
+      },
+      ...given,
+    });
+    return result.then((value) => ({ ...value, asked }));
+  };
+  const say = (status, body, headers = {}) => new Response(status >= 300 && status < 400 ? null : body, { status, headers: { "content-type": "text/html", ...headers } });
+
+  it("accepts the marketing site's own 404 page", async () => {
+    expect((await retireWith("marketing")).applied).toBe(true);
+    expect(serve(dir, stack, url("marketing")).status).toBe(404);
+  });
+
+  it("accepts the app's own fallback page", async () => {
+    expect((await retireWith("web")).applied).toBe(true);
+    expect(serve(dir, stack, url("web")).bytes.toString()).toBe(web("AAAAAAA1")["index.html"]);
+  });
+
+  it.each(["web", "marketing"])("refuses 200 with the old file on %s", async (site) => {
+    await expect(retireWith(site, () => say(200, "old picture"))).rejects.toThrow("samples/old.webp is still served");
+  });
+
+  it.each(["web", "marketing"])("refuses 200 with unknown content on %s", async (site) => {
+    await expect(retireWith(site, () => say(200, "<h1>Something else</h1>"))).rejects.toThrow("samples/old.webp");
+  });
+
+  it.each(["web", "marketing"].flatMap((site) => [500, 502, 503, 504, 403].map((status) => [site, status])))("refuses an error on %s: %i", async (site, status) => {
+    await expect(retireWith(site, () => say(status, "Service error"))).rejects.toThrow(`samples/old.webp answered ${status}`);
+  });
+
+  it("refuses an answer that belongs to the other kind of site, or a 404 with another page", async () => {
+    await expect(retireWith("web", () => say(404, "<h1>Not here</h1>"))).rejects.toThrow("answered 404");
+    await expect(retireWith("marketing", () => say(404, "gateway: not found"))).rejects.toThrow("samples/old.webp");
+    await expect(retireWith("marketing", () => say(200, "<h1>Not here</h1>"))).rejects.toThrow("answered 200");
+  });
+
+  it.each([301, 302, 307, 308])("refuses a redirect: %i", async (status) => {
+    await expect(retireWith("marketing", () => say(status, null, { location: "https://site.example.com/" }))).rejects.toThrow(`answered ${status}`);
+  });
+
+  it.each(["TypeError", "TimeoutError"])("refuses when the address cannot be read: %s", async (name) => {
+    await expect(retireWith("web", () => { throw Object.assign(new Error("no answer"), { name }); })).rejects.toThrow(`could not be read (${name})`);
+  });
+
+  it("knows the old file when it was stored compressed", async () => {
+    build("marketing", { ...marketing("AAAAAAA1"), "samples/old.webp": "x" });
+    await deploy();
+    putObject(dir, bucket("marketing"), "samples/old.webp", gzipSync("old picture"), { ContentType: "image/webp", ContentEncoding: "gzip" });
+    retire({ marketing: ["samples/old.webp"] });
+    // fetch undoes the compression, so the answer holds the plain content.
+    await expect(release(["retire", "PapaDevStack", "--apply"], { fetch: async (address) => (address === url("marketing") ? say(200, "old picture") : new Response("")) })).rejects.toThrow("is still served");
+  });
+
+  it("goes on after a short fault, once the removal is proved", async () => {
+    const { applied, asked } = await retireWith("marketing", (n) => (n < 2 ? say(503, "busy") : undefined));
+    expect([applied, asked]).toEqual([true, 3]);
+  });
+
+  it("stops after a limited time and does not record success", async () => {
+    let asked = 0;
+    await expect(retireWith("marketing", () => { asked += 1; return say(500, "broken"); })).rejects.toThrow("not as expected");
+    expect(asked).toBeGreaterThan(1);
+    expect(asked).toBeLessThan(100);
+    expect(logs.join("\n")).not.toContain("gone from the public site");
+    expect(lockState("marketing").last).toMatchObject({ result: "incomplete", unfinished: "retire" });
+  });
+});
+
+describe("a removal that stopped halfway (review finding 4)", () => {
+  const files = ["samples/old.webp", "samples/older.webp"];
+  const setUp = async (listed = files.slice(0, 1)) => {
+    build("marketing", { ...marketing("AAAAAAA1"), "samples/old.webp": "old picture", "samples/older.webp": "older picture" });
+    await deploy();
+    retire({ marketing: listed });
+    forgetCalls();
+  };
+  const fault = (faults, more = {}) => { Object.assign(stack, { faults, staleCache: false }, more); saveStack(); };
+  const again = (given) => release(["retire", "PapaDevStack", "--apply"], given);
+  const removed = () => calls(dir).filter(({ action }) => action === "delete-object").map(({ key }) => key);
+  const cleared = () => calls(dir).filter(({ action }) => action === "create-invalidation").length;
+  const status = (key) => serve(dir, stack, `https://site.example.com/${key}`).status;
+
+  it("does not report success on a second run while the old file is still public", async () => {
+    await setUp();
+    fault([{ command: "cloudfront create-invalidation", code: "ServiceUnavailable" }]);
+    await expect(again()).rejects.toThrow("ServiceUnavailable");
+    expect(keysOf(dir, bucket("marketing"))).not.toContain("samples/old.webp");
+    expect(status("samples/old.webp")).toBe(200);
+    const afterFirst = lockState("marketing");
+
+    fault([], { staleCache: true });
+    await expect(again()).rejects.toThrow("samples/old.webp is still served");
+    expect(logs.join("\n")).not.toContain("gone from the public site");
+    for (const lock of [afterFirst, lockState("marketing")]) expect(lock).toMatchObject({ state: "free", last: { result: "incomplete", unfinished: "retire" } });
+  });
+
+  it("finishes on a second run: clears the cache again, deletes nothing more and proves the removal", async () => {
+    await setUp();
+    fault([{ command: "cloudfront create-invalidation", code: "ServiceUnavailable" }]);
+    await expect(again()).rejects.toThrow();
+    fault([]);
+    forgetCalls();
+    await again();
+    expect([removed(), cleared(), status("samples/old.webp")]).toEqual([[], 1, 404]);
+    expect(lockState("marketing").last).toEqual({ release: expect.any(String), commit: COMMIT, result: "published" });
+    // The site is whole again, so a later copy of it can be used to go back.
+    build("marketing", { ...marketing("AAAAAAA1"), "samples/older.webp": "older picture" });
+    const { releaseId } = await deploy();
+    await rollback(releaseId, "marketing");
+  });
+
+  it("checks a file that was not in storage before the first run", async () => {
+    await setUp();
+    fakeAws(dir, ["s3api", "delete-object", "--bucket", bucket("marketing"), "--key", "samples/old.webp"]);
+    fault([], { staleCache: true });
+    await expect(again()).rejects.toThrow("samples/old.webp is still served");
+    // Nothing in storage changed, but the removal is not proved, so the record must say so.
+    expect(lockState("marketing").last).toMatchObject({ result: "incomplete", unfinished: "retire" });
+    fault([]);
+    expect((await again()).applied).toBe(true);
+  });
+
+  it("goes on when only some of the files were deleted", async () => {
+    await setUp(files);
+    fault([{ command: "s3api delete-object", key: "samples/older.webp", code: "InternalError" }]);
+    await expect(again()).rejects.toThrow("InternalError");
+    expect(keysOf(dir, bucket("marketing"))).toContain("samples/older.webp");
+    expect(keysOf(dir, bucket("marketing"))).not.toContain("samples/old.webp");
+    fault([]);
+    forgetCalls();
+    await again();
+    expect(removed()).toEqual(["samples/older.webp"]);
+    expect(files.map(status)).toEqual([404, 404]);
+  });
+
+  it("goes on after a process that disappeared in the middle", async () => {
+    await setUp();
+    const { etag } = readObject(dir, bucket("marketing"), LOCK_KEY);
+    putObject(dir, bucket("marketing"), LOCK_KEY, JSON.stringify({ state: "held", action: "retire", release: "gone", expiresAt: Date.parse("2026-12-26T23:59:00Z"), last: { release: "r1", commit: COMMIT, result: "published" } }), {});
+    expect(readObject(dir, bucket("marketing"), LOCK_KEY).etag).not.toBe(etag);
+    fakeAws(dir, ["s3api", "delete-object", "--bucket", bucket("marketing"), "--key", "samples/old.webp"]);
+    await again();
+    expect(status("samples/old.webp")).toBe(404);
+    expect(lockState("marketing").last).toEqual({ release: "r1", commit: COMMIT, result: "published" });
+  });
+
+  it("does not turn an unfinished publish into a finished one", async () => {
+    await setUp();
+    const last = { release: "r2", commit: COMMIT, result: "incomplete" };
+    putObject(dir, bucket("marketing"), LOCK_KEY, JSON.stringify({ state: "free", last }), {});
+    await again();
+    expect(lockState("marketing").last).toEqual(last);
+  });
+
+  it("can run again after success, and checks again", async () => {
+    await setUp();
+    const before = keysOf(dir, bucket("marketing")).filter((key) => key !== LOCK_KEY);
+    for (const expected of [["samples/old.webp"], [], []]) {
+      forgetCalls();
+      logs = [];
+      expect((await again()).applied).toBe(true);
+      expect(removed()).toEqual(expected);
+      expect(cleared()).toBe(1);
+      expect(logs.join("\n")).toContain("1 listed file is gone from the public site");
+    }
+    expect(keysOf(dir, bucket("marketing")).filter((key) => key !== LOCK_KEY)).toEqual(before.filter((key) => key !== "samples/old.webp"));
+  });
+
+  it("stays unfinished when storage is right but the public check fails", async () => {
+    await setUp();
+    fault([], { staleCache: true });
+    await expect(again()).rejects.toThrow("is still served");
+    expect(removed()).toEqual(["samples/old.webp"]);
+    expect(lockState("marketing").last.result).toBe("incomplete");
+  });
+
+  it("shows in a preview what is already out of storage and still needs its check", async () => {
+    await setUp(files);
+    fakeAws(dir, ["s3api", "delete-object", "--bucket", bucket("marketing"), "--key", "samples/old.webp"]);
+    await release(["retire", "PapaDevStack"]);
+    expect(logs.join("\n")).toContain("to delete: samples/older.webp");
+    expect(logs.join("\n")).toContain("already out of storage, to check: samples/old.webp");
+  });
+});
+
+describe("links that protect a file from removal (review finding 5)", () => {
+  /** Publishes one extra page or file with this text beside the picture, lists the picture and tries to remove it. */
+  const tryRemoving = async (site, key, extra) => {
+    build(site, { ...(site === "web" ? web : marketing)("AAAAAAA1"), [key]: "old", ...extra });
+    await deploy();
+    retire({ [site]: [key] });
+    return release(["retire", "PapaDevStack", "--apply"]);
+  };
+  const script = web("AAAAAAA1")["assets/index-AAAAAAA1.js"];
+  const front = web("AAAAAAA1")["index.html"];
+
+  it.each([
+    // The address of about/index.html is /about, and /about/ also works. So both meanings of a relative link count.
+    ["marketing", "a picture beside the page address", "old.webp", { "about/index.html": '<img src="./old.webp">' }],
+    ["marketing", "the same without a dot", "old.webp", { "about/index.html": '<img src="old.webp">' }],
+    ["marketing", "a parent path", "images/old.webp", { "docs/setup/index.html": '<img src="../images/old.webp">' }],
+    ["marketing", "a nested path", "docs/img/deep/old.webp", { "docs/setup/index.html": '<img src="img/deep/old.webp">' }],
+    ["marketing", "a path from the root", "images/old.webp", { "about/index.html": '<img src="/images/old.webp">' }],
+    ["marketing", "a query and a fragment", "old.webp", { "about/index.html": '<img src="./old.webp?v=2#top">' }],
+    ["marketing", "an encoded name", "old+2.webp", { "about/index.html": '<img src="./old%2B2.webp">' }],
+    ["marketing", "an attribute with no quotes", "old.webp", { "about/index.html": "<img src=./old.webp alt=x>" }],
+    ["marketing", "srcset", "old.webp", { "about/index.html": '<img srcset="./new.webp 1x, ./old.webp 2x">', "new.webp": "new" }],
+    ["marketing", "a preload with imagesrcset", "old.webp", { "about/index.html": '<link rel="preload" as="image" imagesrcset="./old.webp 1x">' }],
+    ["marketing", "poster", "old.webp", { "about/index.html": '<video poster="./old.webp"></video>' }],
+    ["marketing", "a base address", "images/old.webp", { "about/index.html": '<base href="/images/"><img src="old.webp">' }],
+    ["marketing", "the site's own full address", "old.webp", { "about/index.html": '<img src="https://site.example.com/old.webp">' }],
+    ["marketing", "a style in the page", "old.webp", { "about/index.html": "<style>a{background:url(./old.webp)}</style>" }],
+    ["marketing", "a stylesheet, from its own folder", "styles/img/old.webp", { "about/index.html": '<link href="/styles/main.css">', "styles/main.css": "a{background:url('img/old.webp?x#y')}" }],
+    ["marketing", "a font", "fonts/old.woff2", { "about/index.html": '<link href="/styles/main.css">', "styles/main.css": "@font-face{src:url(../fonts/old.woff2)}" }],
+    ["marketing", "a stylesheet that is imported", "styles/old.css", { "about/index.html": '<link href="/styles/main.css">', "styles/main.css": '@import "./old.css";' }],
+    ["marketing", "a picture in an imported stylesheet", "styles/more/old.webp", { "about/index.html": '<link href="/styles/main.css">', "styles/main.css": '@import url("more/next.css");', "styles/more/next.css": "a{background:url(old.webp)}" }],
+    ["marketing", "a relative page link", "talk/index.html", { "about/index.html": '<a href="./talk">Talk</a>' }],
+    ["web", "a relative path in the page", "old.webp", { "index.html": `${front}<img src="./old.webp">` }],
+    ["web", "a script, relative to the page", "samples/old.webp", { "assets/index-AAAAAAA1.js": `${script};x="./samples/old.webp?v=1"` }],
+    ["web", "a script, relative to itself", "assets/img/old.webp", { "assets/index-AAAAAAA1.js": `${script};new URL("img/old.webp",import.meta.url)` }],
+    ["web", "a script that another script loads", "assets/old.js", { "assets/index-AAAAAAA1.js": `${script};import("./old.js")` }],
+    ["web", "a relative address built from a name", "samples/old-800.webp", { "assets/index-AAAAAAA1.js": `${script};n="old";x=\`./samples/\${n}-800.webp\`` }],
+    ["web", "an address built from a size", "samples/old-800.webp", { "assets/index-AAAAAAA1.js": `${script};x=\`/samples/old-\${w}.webp\`` }],
+    ["web", "a folder joined to a full name", "samples/old.webp", { "assets/index-AAAAAAA1.js": `${script};x="/samples/"+"old.webp"` }],
+    ["web", "an address in the main folder built from a name", "old.webp", { "assets/index-AAAAAAA1.js": `${script};n="old";x=\`/\${n}.webp\`` }],
+    ["web", "a web manifest", "icons/old.png", { "index.html": `${front}<link rel="manifest" href="/site.webmanifest">`, "site.webmanifest": '{"icons":[{"src":"icons/old.png"}]}' }],
+  ])("%s: keeps a file named by %s", async (site, _, key, extra) => {
+    await expect(tryRemoving(site, key, extra)).rejects.toThrow(key);
+    expect(keysOf(dir, bucket(site))).toContain(key);
+    expect(calls(dir).filter(({ action }) => action === "delete-object")).toEqual([]);
+  });
+
+  it.each([
+    ["marketing", "a picture on another host", "old.webp", { "about/index.html": '<img src="https://cdn.example.net/old.webp"><img src="//cdn.example.net/old.webp">' }],
+    ["marketing", "the same name in another folder", "old.webp", { "about/index.html": '<img src="/images/old.webp">', "images/old.webp": "other" }],
+    ["marketing", "links that are not files", "old.webp", { "about/index.html": '<a href="mailto:?subject=old.webp">m</a><a href="#old.webp">f</a><img src="data:image/webp;base64,AA">' }],
+    ["marketing", "a style on another host", "old.webp", { "about/index.html": "<style>a{background:url(https://cdn.example.net/old.webp)}</style>" }],
+    ["web", "a script that names another host", "old.webp", { "assets/index-AAAAAAA1.js": `${script};x="https://cdn.example.net/old.webp"` }],
+    ["web", "nothing at all", "samples/old.webp", {}],
+  ])("%s: removes an unused file beside %s", async (site, _, key, extra) => {
+    expect((await tryRemoving(site, key, extra)).applied).toBe(true);
+    expect(keysOf(dir, bucket(site))).not.toContain(key);
+  });
+
+  it("reads the live page, not the new build", async () => {
+    build("marketing", { ...marketing("AAAAAAA1"), "old.webp": "old", "about/index.html": '<img src="./old.webp">' });
+    await deploy();
+    build("marketing", marketing("AAAAAAA1"));
+    retire({ marketing: ["old.webp"] });
+    await expect(release(["retire", "PapaDevStack", "--apply"])).rejects.toThrow("about/index.html needs old.webp");
+    await deploy();
+    expect((await release(["retire", "PapaDevStack", "--apply"])).applied).toBe(true);
+  });
+
+  it("refuses a build with a relative link to a file that is not there", async () => {
+    build("marketing", { ...marketing("AAAAAAA1"), "about/index.html": '<img src="./gone.webp">' });
+    await expect(deploy()).rejects.toThrow("about/index.html needs gone.webp");
+  });
+});
+
 describe("the copy before a release", () => {
   it("saves commit, time, stage, files, checksums and headers", async () => {
     await deploy();
@@ -613,7 +889,7 @@ describe("previews and production", () => {
 it("knows versioned names and page references", () => {
   expect(["assets/index-CJMjR-s6.css", "_astro/_slug_.CzXQAGhr.css"].every(isVersioned)).toBe(true);
   expect(["samples/ad-800.webp", "assets/logo.svg", "og.png"].some(isVersioned)).toBe(false);
-  expect(references("marketing", "x.html", `<a href="/contact?topic=a&#38;open=1"><img srcset="/a.webp 1x, /b.webp 2x"><a href="//cdn.example.com/x.js">`)).toEqual(["contact/index.html", "a.webp", "b.webp"]);
+  expect(references("marketing", "x.html", `<a href="/contact?topic=a&#38;open=1"><img srcset="/a.webp 1x, /b.webp 2x"><a href="//cdn.example.com/x.js">`).needs).toEqual(["contact/index.html", "a.webp", "b.webp"]);
 });
 
 // The real shell script, with "aws" and "npm" replaced by stand-ins and a local web server as the public address.

@@ -17,12 +17,14 @@ import { brotliDecompressSync, gunzipSync } from "node:zlib";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const STACKS = { PapaDevStack: "dev", PapaProdStack: "prod" };
+// "fallback" is what CloudFront answers for an address with no file (errorResponses in infra/lib/papa-stack.ts).
 const SITES = {
-  web: { outputs: { bucket: "WebBucketName", distribution: "WebDistributionId", url: "WebPublicUrl" }, dist: "apps/web/dist", required: ["index.html"] },
+  web: { outputs: { bucket: "WebBucketName", distribution: "WebDistributionId", url: "WebPublicUrl" }, dist: "apps/web/dist", required: ["index.html"], fallback: { file: "index.html", status: 200 } },
   marketing: {
     outputs: { bucket: "MarketingBucketName", distribution: "MarketingDistributionId", url: "MarketingPublicUrl" },
     dist: "apps/marketing/dist",
     required: ["index.html", "404.html", "sitemap.xml", "robots.txt", "llms.txt"],
+    fallback: { file: "404.html", status: 404 },
   },
 };
 // The types S3 already holds for these files. An unknown extension stops the release.
@@ -99,59 +101,133 @@ async function eachOf(items, work) {
   if (faults.length) throw faults[0];
 }
 
-/** Files that this file needs, as keys. A page link such as /about counts as about/index.html. */
-export function references(site, key, text) {
-  const found = new Set();
-  const add = (raw) => {
-    const clean = raw.replaceAll("&#38;", "&").replaceAll("&amp;", "&").split(/[?#]/)[0];
-    if (!clean.startsWith("/") || clean.startsWith("//")) return;
-    const target = decodeURI(clean).slice(1);
-    if (path.posix.extname(target)) found.add(target);
-    else if (site === "marketing") found.add(target === "" ? "index.html" : `${target.replace(/\/$/, "")}/index.html`);
-  };
-  const kind = extension(key);
-  if (kind === "html") {
-    for (const [, , value] of text.matchAll(/\s(?:href|src|poster)=(["'])(.*?)\1/g)) add(value);
-    for (const [, , value] of text.matchAll(/\ssrcset=(["'])(.*?)\1/g)) for (const part of value.split(",")) add(part.trim().split(/\s+/)[0]);
+const ASSET = "(?:js|css|webp|png|svg|jpg|ico|woff2)";
+const HERE = "https://here.invalid";
+const plain = (text) => text.replace(/&(?:amp|quot|apos|#(\d+)|#x([0-9a-f]+));/gi, (all, ten, hex) =>
+  ten ? String.fromCodePoint(Number(ten)) : hex ? String.fromCodePoint(parseInt(hex, 16)) : { "&amp;": "&", "&quot;": '"', "&apos;": "'" }[all.toLowerCase()]);
+
+/** The public addresses of a file. The marketing site serves about/index.html as /about (the usual one) and as /about/. */
+const addresses = (site, key) => {
+  if (key === "index.html") return [`${HERE}/`];
+  const folder = site === "marketing" && key.endsWith("/index.html") ? `${HERE}/${key.slice(0, -"/index.html".length)}` : null;
+  return folder ? [folder, `${folder}/`] : [`${HERE}/${key}`];
+};
+
+/** The file that a link means when it stands on this address, as CloudFront finds it, or null for another host or a page of the app. */
+function linkedFile(site, value, base, hosts) {
+  try {
+    const url = new URL(value.trim(), base);
+    if (!/^https?:$/.test(url.protocol) || (url.origin !== HERE && !hosts.includes(url.host))) return null;
+    const target = decodeURIComponent(url.pathname).slice(1);
+    if (path.posix.extname(target)) return target;
+    return site === "marketing" ? `${target.replace(/\/$/, "")}/index.html`.replace(/^\//, "") : null;
+  } catch {
+    return null;
   }
-  // The picture for shared links has a full address, always the production one. It counts on every stage, on purpose:
-  // the same pages go to production next, so a11-dev must catch a page that names a removed picture.
-  // The app also names the picture of the marketing site, so this is for the marketing pages only.
-  if (kind === "html" && site === "marketing") for (const [, value] of text.matchAll(/<meta[^>]*\scontent=["']https:\/\/[^/"']+(\/[^"']+\.(?:png|jpg|webp))["']/g)) add(value);
-  if (kind === "html" || kind === "css") for (const [, , value] of text.matchAll(/url\((["']?)([^"')]+)\1\)/g)) add(value);
+}
+
+/**
+ * What a file names, as keys. "needs" must exist. "may" has a second possible meaning, so it only stops a removal.
+ * "loose" holds relative addresses in a script: they can count from any page that runs it.
+ */
+export function references(site, key, text, hosts = []) {
+  const needs = new Set();
+  const may = new Set();
+  const loose = new Set();
+  const kind = extension(key);
+  const markup = kind === "html" || kind === "svg";
+  const page = text.replace(/(<(script|style)\b[^>]*>)[\s\S]*?<\/\2>/gi, "$1");
+  const tags = markup ? [...page.matchAll(/<([a-z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^"'>])*)>/gi)].map(([, name, rest]) => ({
+    name: name.toLowerCase(),
+    attributes: [...rest.matchAll(/([^\s"'=/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)].map(([, attribute, a, b, c]) => [attribute.toLowerCase(), plain(a ?? b ?? c)]),
+  })) : [];
+  const start = tags.find(({ name }) => name === "base")?.attributes.find(([name]) => name === "href")?.[1];
+  const bases = addresses(site, key).map((address) => (start && URL.canParse(start, address) ? new URL(start, address).href : address));
+  const add = (value, certain = true) => bases.forEach((base, i) => {
+    const target = linkedFile(site, value, base, hosts);
+    if (target) (certain && i === 0 ? needs : may).add(target);
+  });
+
+  for (const { name, attributes } of tags) for (const [attribute, value] of attributes) {
+    if (name === "base") continue;
+    if (["href", "xlink:href", "src", "poster"].includes(attribute) || (name === "object" && attribute === "data")) add(value);
+    else if (["srcset", "imagesrcset"].includes(attribute)) for (const part of value.split(",")) add(part.trim().split(/\s+/)[0]);
+    else if (new RegExp(`^\\S+\\.${ASSET}(?:[?#]\\S*)?$`).test(value)) add(value, false);
+    // The picture for shared links has a full address, always the production one. It counts on every stage, on purpose:
+    // the same pages go to production next, so a11-dev must catch a page that names a removed picture.
+    // The app also names the picture of the marketing site, so this is for the marketing pages only.
+    if (site === "marketing" && name === "meta" && attribute === "content" && /^https:\/\/[^/]+\/.+\.(?:png|jpg|webp)$/.test(value)) add(new URL(value).pathname);
+  }
+  if (markup || kind === "css") {
+    for (const [, , value] of plain(text).matchAll(/url\(\s*(["']?)([^"')]+)\1\s*\)|@import\s*(["'])(.*?)\3/g).map((m) => [m[0], m[1], m[2] ?? m[4]])) {
+      if (new RegExp(`\\.${ASSET}(?:[?#]|$)`).test(value.trim()) && !value.includes("${")) add(value);
+    }
+  }
+  if (kind === "css") for (const [, , value] of text.matchAll(new RegExp(`(["'])([^"'\\s]+\\.${ASSET}(?:[?#][^"']*)?)\\1`, "g"))) add(value, false);
   if (kind === "js" || kind === "html") {
-    for (const [, value] of text.matchAll(/["'`(]\/?((?:assets|_astro)\/[\w.-]+\.(?:js|css|webp|png|svg|jpg|woff2))["'`)]/g)) found.add(value);
-    for (const [, value] of text.matchAll(/["'`(,\s](\/[\w./@+-]+\.(?:js|css|webp|png|svg|jpg|ico|woff2))(?=["'`),\s])/g)) add(value);
+    for (const [, value] of text.matchAll(/["'`(]\/?((?:assets|_astro)\/[\w.-]+\.(?:js|css|webp|png|svg|jpg|woff2))["'`)]/g)) needs.add(value);
+    for (const [, value] of text.matchAll(new RegExp(`["'\`(,\\s](/[\\w./@+-]+\\.${ASSET})(?=["'\`),\\s?#])`, "g"))) add(value);
+  }
+  if (["js", "html", "json", "webmanifest"].includes(kind)) {
+    for (const [, value] of text.matchAll(new RegExp(`["'\`(,\\s}]((?:https?://[^\\s"'\`),]+?|[\\w./@+%-]+)\\.${ASSET})(?=["'\`),\\s?#])`, "g"))) {
+      add(value, false);
+      if (kind === "js") loose.add(value);
+    }
   }
   if (key === "sitemap.xml") for (const [, value] of text.matchAll(/<loc>([^<]+)<\/loc>/g)) add(new URL(value).pathname);
-  return [...found];
+  return { needs: [...needs], may: [...may], loose: [...loose] };
 }
 
 /** True when a script can build this address from parts, for example `/samples/${name}-800.webp` with "serum" in the same site. */
 function builtByScript(key, scripts) {
-  const folder = path.posix.dirname(key);
-  if (folder === "." || !["${", '"', "'", "`"].some((next) => scripts.includes(`${folder}/${next}`))) return false;
+  const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const name = path.posix.basename(key);
+  const folder = path.posix.basename(path.posix.dirname(key));
+  // The fixed start of the file name after the folder: "" in `/samples/${name}.webp`, "oat-" in `/samples/oat-${size}.webp`.
+  const starts = folder === "."
+    ? new RegExp(`(?:\\}|\\+\\s*["'\`])[\\w.-]*\\${path.posix.extname(key)}["'\`]`).test(scripts) ? [...scripts.matchAll(/["'`]\.{0,2}\/([\w.@+-]*)(?:\$\{|["']\s*\+)/g)] : []
+    : [...scripts.matchAll(new RegExp(`(?<![\\w-])${escaped(folder)}/([\\w.@+-]*)(?=\\$\\{|["'\`])`, "g"))];
+  if (starts.some(([, start]) => start && start !== name && name.startsWith(start))) return true;
+  if (!starts.some(([, start]) => !start)) return false;
   const words = path.posix.basename(key, path.posix.extname(key)).split(/(?=[-_.])/);
-  return words.some((_, i) => {
-    const name = words.slice(0, i + 1).join("");
-    return [`"${name}"`, `'${name}'`, `\`${name}\``].some((text) => scripts.includes(text)) || new RegExp(`[{,]\\s*${name.replace(/[.+]/g, "\\$&")}\\s*:`).test(scripts);
-  });
+  return [name, ...words.map((_, i) => words.slice(0, i + 1).join(""))].some((part) =>
+    [`"${part}"`, `'${part}'`, `\`${part}\``].some((text) => scripts.includes(text)) || new RegExp(`[{,]\\s*${escaped(part)}\\s*:`).test(scripts));
 }
 
-/** What is wrong with a set of files as a website: missing main pages, or a file in use that names one that is not there (or one in "gone"). */
-function siteFaults(site, keys, read, gone = []) {
+/**
+ * What is wrong with a set of files as a website: missing main pages, or a file in use that names one that is not there.
+ * For files in "gone", a possible use is a fault too. "address" is the public address of the site.
+ */
+function siteFaults(site, address, keys, read, gone = []) {
   const faults = SITES[site].required.filter((key) => !keys.has(key)).map((key) => `${key} is missing`);
+  const text = (key) => read(key).toString("utf8");
+  // The site's own hosts: this stage, and the one in the sitemap. A link to any other host is not a file here.
+  const hosts = [new URL(address).host, ...(keys.has("sitemap.xml") ? [...text("sitemap.xml").matchAll(/<loc>([^<]+)<\/loc>/g)].map(([, value]) => new URL(value).host) : [])];
+  const removed = new Set(gone);
+  const loose = [];
   // Older versioned files stay in storage. They count only when something in use still names them.
   const inUse = new Set([...keys].filter((key) => !isVersioned(key)));
   for (const key of inUse) {
-    if (!["html", "css", "js", "xml"].includes(extension(key))) continue;
-    for (const target of references(site, key, read(key).toString("utf8"))) {
+    if (!["html", "css", "js", "xml", "svg", "json", "webmanifest"].includes(extension(key))) continue;
+    const found = references(site, key, text(key), hosts);
+    for (const target of found.needs) {
       if (keys.has(target)) inUse.add(target);
       else faults.push(`${key} needs ${target}, which is not there`);
     }
+    for (const target of found.may) {
+      if (keys.has(target)) inUse.add(target);
+      else if (removed.has(target) && !found.needs.includes(target)) faults.push(`${key} can need ${target}`);
+    }
+    for (const value of found.loose) loose.push([key, value]);
   }
-  const scripts = gone.length ? [...inUse].filter((key) => ["html", "js"].includes(extension(key))).map((key) => read(key).toString("utf8")).join("\n") : "";
-  for (const key of gone) if (builtByScript(key, scripts)) faults.push(`a script can build the address of ${key}`);
+  if (!removed.size) return faults;
+  const pages = [...inUse].filter((key) => extension(key) === "html").flatMap((key) => addresses(site, key));
+  for (const [key, value] of loose) {
+    const target = pages.map((page) => linkedFile(site, value, page, hosts)).find((file) => removed.has(file));
+    if (target) faults.push(`${key} can need ${target}`);
+  }
+  const scripts = [...inUse].filter((key) => ["html", "js"].includes(extension(key))).map(text).join("\n");
+  for (const key of removed) if (builtByScript(key, scripts)) faults.push(`a script can build the address of ${key}`);
   return faults;
 }
 
@@ -173,7 +249,7 @@ export function readBuild(site, folder, outputs) {
   };
   if (!existsSync(folder)) throw new Error(`${site}: there is no build`);
   walk("");
-  const faults = siteFaults(site, new Set(files.keys()), (key) => files.get(key).bytes);
+  const faults = siteFaults(site, outputs[SITES[site].outputs.url], new Set(files.keys()), (key) => files.get(key).bytes);
   // A build with the addresses of another stage must not go out.
   const text = [...files].filter(([key]) => ["html", "js"].includes(extension(key))).map(([, file]) => file.bytes.toString("utf8")).join("\n");
   const settings = site === "web" ? ["ApiUrl", "CognitoDomainUrl", "WebClientId"] : ["ApiUrl", "WebPublicUrl"];
@@ -203,6 +279,13 @@ export function plan(site, wanted, live, { restoring = false } = {}) {
     kept: extra.filter(isVersioned),
     leftOver: extra.filter((key) => !isVersioned(key)).sort(),
   };
+}
+
+// A removal does not change which release is live. While one is unfinished, "was" keeps the result of that release.
+const retireUnfinished = (last) => (last?.unfinished ? last : { ...last, result: "incomplete", unfinished: "retire", was: last?.result ?? null });
+function retireDone(last) {
+  if (!last?.unfinished) return last;
+  return last.was ? { release: last.release, commit: last.commit, result: last.was } : null;
 }
 
 const fileOf = (folder, digest) => path.join(folder, "files", digest);
@@ -315,7 +398,7 @@ export async function run(argv, given = {}) {
     const before = saved.sites[site]?.before;
     if (!before) throw new Error(`This saved release has no ${site} files.`);
     if (saved.sites[site].release?.result === "incomplete") throw new Error(`This copy of ${site} was taken after a release that did not finish. Use the saved release before it.`);
-    const faults = siteFaults(site, new Set(Object.keys(before)), (key) => readFileSync(fileOf(path.join(store, options.release), before[key].sha256)));
+    const faults = siteFaults(site, outputs[SITES[site].outputs.url], new Set(Object.keys(before)), (key) => readFileSync(fileOf(path.join(store, options.release), before[key].sha256)));
     if (faults.length) throw new Error(`The saved ${site} files are not a complete website: ${faults.slice(0, 10).join("; ")}`);
   }
 
@@ -369,10 +452,10 @@ export async function run(argv, given = {}) {
     }
     if (busy) throw new Error(`Another release is running on ${site}. Nothing was changed.`);
     // A holder that disappeared left the site in an unknown state.
-    const previous = current?.state.state === "held" ? { ...last, result: "incomplete" } : last;
+    const previous = current?.state.state !== "held" ? last : current.state.action === "retire" ? retireUnfinished(last) : { ...retireDone(last), result: "incomplete" };
     mayChange();
     try {
-      const etag = await writeLock(site, { state: "held", release: releaseId, expiresAt: started + LEASE, last: previous }, current?.etag);
+      const etag = await writeLock(site, { state: "held", action: command, release: releaseId, expiresAt: started + LEASE, last: previous }, current?.etag);
       locks[site] = { etag, previous };
     } catch (error) {
       if (!lostRace(error)) throw error;
@@ -453,10 +536,28 @@ export async function run(argv, given = {}) {
       return `could not be read (${error.name})`;
     }
   }
-  async function goneFault(site, key, file) {
+  /** Contents that a listed file had, from all saved releases of this stage. It only makes the message about a fault exact. */
+  function oldContents(site, key) {
+    const found = new Set();
+    for (const name of existsSync(store) ? readdirSync(store).filter((entry) => RELEASE_ID.test(entry)) : []) {
+      try {
+        const folder = path.join(store, name);
+        const { before, wanted } = JSON.parse(readFileSync(path.join(folder, "manifest.json"), "utf8")).sites[site];
+        if (wanted?.[key]) found.add(wanted[key].sha256);
+        if (before[key]) found.add(sha256(decoded({ bytes: readFileSync(fileOf(folder, before[key].sha256)), headers: before[key].headers })));
+      } catch { /* A damaged or unfinished copy tells nothing here. */ }
+    }
+    return found;
+  }
+  /** Only the site's own answer for an unknown address proves that a file is gone. Every other answer is a fault. */
+  async function goneFault(site, key, old, fallback) {
     try {
       const answer = await get(address(site, key), { redirect: "manual", signal: AbortSignal.timeout(20_000) });
-      return sha256(Buffer.from(await answer.arrayBuffer())) === file.sha256 ? "is still served" : null;
+      const digest = sha256(Buffer.from(await answer.arrayBuffer()));
+      if (old.has(digest)) return "is still served";
+      if (answer.status !== fallback.status) return `answered ${answer.status}, not ${fallback.status}`;
+      if (digest !== fallback.sha256 || answer.headers.get("content-type") !== fallback.headers.ContentType) return "answered with content that is not the site's page for an unknown address";
+      return null;
     } catch (error) {
       return `could not be read (${error.name})`;
     }
@@ -478,6 +579,8 @@ export async function run(argv, given = {}) {
   }
   async function clearCache(site) {
     mayChange();
+    // From here a removal counts as unfinished until the public check has passed, even when storage did not change.
+    if (command === "retire") changed.add(site);
     const distribution = outputs[SITES[site].outputs.distribution];
     const { Invalidation } = await aws("cloudfront", "create-invalidation", "--distribution-id", distribution, "--paths", "/*");
     journal({ event: "invalidate", site });
@@ -527,16 +630,23 @@ export async function run(argv, given = {}) {
           wanted.set(key, { ...file, bytes: readFileSync(fileOf(path.join(store, options.release), file.sha256)) });
         }
         // The owner chose this with --retired skip. After a takedown a missing picture is better than its return.
-        const missing = options.retired === "skip" ? siteFaults(site, new Set(wanted.keys()), (key) => wanted.get(key).bytes, back) : [];
+        const missing = options.retired === "skip" ? siteFaults(site, outputs[SITES[site].outputs.url], new Set(wanted.keys()), (key) => wanted.get(key).bytes, back) : [];
         if (missing.length) log(`${site}: WARNING: these old files will miss a retired file: ${missing.join("; ")}`);
       }
       if (command === "retire") {
         const remove = [...listed].filter((key) => live.has(key));
+        const absent = [...listed].filter((key) => !live.has(key));
         const read = (key) => readFileSync(fileOf(folder, live.get(key).sha256));
-        const known = new Set(siteFaults(site, new Set(live.keys()), read));
-        const faults = siteFaults(site, new Set([...live.keys()].filter((key) => !listed.has(key))), read, remove).filter((fault) => !known.has(fault));
+        const url = outputs[SITES[site].outputs.url];
+        const known = new Set(siteFaults(site, url, new Set(live.keys()), read));
+        const faults = siteFaults(site, url, new Set([...live.keys()].filter((key) => !listed.has(key))), read, [...listed]).filter((fault) => !known.has(fault));
         if (faults.length) throw new Error(`${site}: live files still use a file on the list: ${faults.slice(0, 10).join("; ")}. Publish the site without these links first.`);
-        return { site, live, wanted, remove, assets: [], entryTurns: [] };
+        const { file: name, status } = SITES[site].fallback;
+        if (!live.has(name)) throw new Error(`${site}: ${name} is not live, so the removal of a file cannot be proved.`);
+        const fallback = { status, headers: live.get(name).headers, sha256: sha256(decoded({ bytes: read(name), headers: live.get(name).headers })) };
+        log(`${site}: ${remove.length ? `to delete: ${remove.join(", ")}` : "nothing to delete"}.`);
+        if (absent.length) log(`${site}: already out of storage, to check: ${absent.join(", ")}`);
+        return { site, live, wanted, remove, check: [...listed], fallback, assets: [], entryTurns: [] };
       }
       const steps = plan(site, wanted, live, { restoring: Boolean(saved) });
       const forgotten = steps.leftOver.filter((key) => !listed.has(key));
@@ -548,10 +658,8 @@ export async function run(argv, given = {}) {
       if (saved && steps.leftOver.length) log(`${site}: newer files stay public after this rollback: ${steps.leftOver.join(", ")}`);
       const waiting = steps.leftOver.filter((key) => listed.has(key));
       if (waiting.length && !saved) log(`${site}: retired files are still public until "retire" runs: ${waiting.join(", ")}`);
-      return { site, live, wanted, ...steps, remove: [] };
+      return { site, live, wanted, ...steps, remove: [], check: [] };
     });
-    if (command === "retire") for (const { site, remove } of jobs) log(`${site}: ${remove.length ? `to remove: ${remove.join(", ")}` : "no listed file is live."}`);
-
     if (!apply) {
       log("Preview only. Nothing was changed. Add --apply to do it.");
       return { applied: false };
@@ -577,16 +685,19 @@ export async function run(argv, given = {}) {
         changed.add(site);
         await aws("s3api", "delete-object", "--bucket", buckets[site], "--key", key, "--if-match", live.get(key).etag);
       });
+      const left = remove.length ? (await list(site)).filter(([key]) => remove.includes(key)) : [];
+      if (left.length) throw new Error(`${site}: still in storage after the removal: ${left.map(([key]) => key).join(", ")}`);
     }
     // Always, even with no upload: an earlier run can have stopped between the upload and this step.
     for (const { site } of jobs) await clearCache(site);
-    for (const { site, wanted, remove, live } of jobs) {
+    for (const { site, wanted, check, fallback } of jobs) {
       await verifyPublic(site, [
         ...[...wanted].map(([key, file]) => ({ key, test: () => publicFault(site, key, file) })),
-        ...remove.map((key) => ({ key, test: () => goneFault(site, key, live.get(key)) })),
+        // Every listed file, also one that an earlier run already took out of storage.
+        ...check.map((key) => { const old = oldContents(site, key); return { key, test: () => goneFault(site, key, old, fallback) }; }),
       ]);
       outcome[site] = "published";
-      log(`${site}: the public site is correct (${wanted.size} files the same${remove.length ? `, ${remove.length} removed` : ""}).`);
+      log(command === "retire" ? `${site}: ${check.length} listed ${check.length === 1 ? "file is" : "files are"} gone from the public site.` : `${site}: the public site is correct (${wanted.size} files the same).`);
     }
     journal({ event: "done" });
     log(`Done. To go back, use the saved release ${releaseId}.`);
@@ -599,9 +710,12 @@ export async function run(argv, given = {}) {
     throw error;
   } finally {
     for (const site of Object.keys(locks)) {
-      const release = { release: releaseId, commit: saved ? (saved.sites[site].release?.commit ?? null) : command === "retire" ? (locks[site].previous?.commit ?? null) : commit };
-      const done = outcome[site] && command !== "retire";
-      const last = done ? { ...release, result: "published" } : changed.has(site) && !outcome[site] ? { ...release, result: "incomplete" } : locks[site].previous;
+      const { previous } = locks[site];
+      const release = { release: releaseId, commit: saved ? (saved.sites[site].release?.commit ?? null) : commit };
+      let last = previous;
+      if (command === "retire") last = outcome[site] ? retireDone(previous) : changed.has(site) ? retireUnfinished(previous) : previous;
+      else if (outcome[site]) last = { ...release, result: "published" };
+      else if (changed.has(site)) last = { ...release, result: "incomplete" };
       await unlock(site, last);
     }
     rmSync(work, { recursive: true, force: true });
