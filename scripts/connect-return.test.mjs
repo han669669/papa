@@ -138,6 +138,27 @@ describe.each(engines)("in %s", (engine) => {
     await context.close();
   }, 30_000);
 
+  it("offers a game while it waits, and does not cut a game off when the workspace is ready", async () => {
+    let ready;
+    let orgs;
+    const back = await returnFromSignIn((at) => (at === "/v1/orgs" ? orgs : at === "/oauth/continue" ? [204] : undefined));
+    const { context, page } = back;
+    await allow(back);
+    await page.getByRole("heading", { name: "Going back to Claude" }).waitFor();
+    orgs = new Promise((resolve) => { ready = resolve; });
+    await page.goto(`${WEB}/`);
+    const field = page.getByRole("button", { name: "Play a jump game" });
+    await field.getByText("to play.").waitFor({ timeout: 10_000 });
+    await page.keyboard.press("Space");
+    await field.getByText("0", { exact: true }).waitFor();
+    ready([200, { orgs: [{ id: orgId, name: "Test Studio", slug: "test", role: "owner" }], closed: [] }]);
+    await page.getByText("Your workspace is ready.").waitFor();
+    expect(await field.count()).toBe(1);
+    // Nobody jumps, so the game ends, and the workspace opens by itself.
+    await field.waitFor({ state: "detached", timeout: 10_000 });
+    await context.close();
+  }, 40_000);
+
   it("asks once more when the first read runs out of time, and does not sign the person out", async () => {
     let reads = 0;
     const { context, page, answer } = await returnFromSignIn((at) => {

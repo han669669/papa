@@ -1,15 +1,15 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Logo } from "@/components/Logo";
 
-/** The page for a single message or question, before the workspace shows. */
-export function PlainScreen({ children }: { children: ReactNode }) {
+/** The page for a single message or question, before the workspace shows. A message is centred. A form is not. */
+export function PlainScreen({ children, centred = false }: { children: ReactNode; centred?: boolean }) {
   return (
     <div className="flex min-h-screen flex-col bg-[#0B0C0B]">
       <header className="mx-auto flex min-h-16 w-full max-w-[1320px] items-center px-4 py-3 text-[#FBFAF7] sm:px-8">
         <Logo className="h-5 w-auto" dot="#85CED1" />
       </header>
       <div className="flex flex-1 flex-col rounded-t-[28px] bg-background">
-        <main className="mx-auto w-full max-w-[440px] flex-1 px-4 py-10 sm:py-14">{children}</main>
+        <main className={`mx-auto w-full max-w-[440px] flex-1 px-4 py-10 sm:py-14 ${centred ? "text-center" : ""}`}>{children}</main>
       </div>
     </div>
   );

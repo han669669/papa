@@ -78,7 +78,7 @@ import { BRAND_HOLD_NOTES, BRAND_LIMIT_NOTE, BRIEF_LIMIT_NOTE, DISPUTE_NOTE, REA
 import { StartPlan } from "@/components/StartPlan";
 import { firstSteps } from "./lib/first-steps.js";
 import { ConnectApp } from "@/components/ConnectApp";
-import { PlainScreen, Waiting } from "@/components/WaitScreen";
+import { LoadingWorkspace } from "@/components/LoadingWorkspace";
 import { clearMfaSetupAsked, MfaSetup, mfaSetupAsked } from "@/components/MfaSetup";
 import { AccountSettings, returningToAccount } from "@/components/AccountSettings";
 import { ChangeKindPicker, changeKindLabel, changePoints } from "@/components/ChangeKinds";
@@ -479,6 +479,7 @@ const STARTS_SIGNED_IN = Boolean(readLiveAuthConfig() && (getStoredAccessToken()
 export function App() {
   // True until the first read of the person's workspace ends, well or not.
   const [firstLoad, setFirstLoad] = useState(STARTS_SIGNED_IN);
+  const [playing, setPlaying] = useState(false);
   const [accountAction, setAccountAction] = useState(returningToAccount);
   const [accountEmail, setAccountEmail] = useState<string>();
   const [tab, setTab] = useState<TabId>(accountAction ? "settings" : "studio");
@@ -3196,13 +3197,7 @@ export function App() {
     </div>
   );
 
-  if (firstLoad) {
-    return (
-      <PlainScreen>
-        <Waiting>Loading your workspace.</Waiting>
-      </PlainScreen>
-    );
-  }
+  if (firstLoad || (playing && accessToken)) return <LoadingWorkspace ready={!firstLoad} onPlaying={setPlaying} />;
 
   if (liveConfig && accessToken && activeOrgId && yourRole === "client_reviewer") {
     return (

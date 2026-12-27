@@ -110,7 +110,7 @@ export function ConnectApp(props: {
   // The way back takes some seconds. The workspace must not show in that time: it looks as if the set-up is done.
   if (leaving) {
     return (
-      <PlainScreen>
+      <PlainScreen centred>
         <div role="status">
           <h1 className="text-2xl font-semibold tracking-tight text-foreground">Going back to {app ?? "your AI app"}</h1>
           {leaving === "continue" && !stuck && <p className="mt-2 text-sm text-muted-foreground">Not finished yet. Keep this page open.</p>}
@@ -126,8 +126,9 @@ export function ConnectApp(props: {
       </PlainScreen>
     );
   }
+  const loading = app === undefined || props.signingIn || Boolean(accessToken && !orgs && !note);
   return (
-    <PlainScreen>
+    <PlainScreen centred={appFailed || loading || app === null}>
       {appFailed ? (
         <>
           <p role="alert" className="text-sm text-destructive">
@@ -143,7 +144,7 @@ export function ConnectApp(props: {
             Try again
           </Button>
         </>
-      ) : app === undefined || props.signingIn || (accessToken && !orgs && !note) ? (
+      ) : loading ? (
         <Waiting>One moment.</Waiting>
       ) : app === null ? (
         <>
