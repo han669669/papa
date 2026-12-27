@@ -66,6 +66,7 @@ Use [the blank template](../.env.example) as a checklist. The scripts read the p
 | `PAPA_AGENTMAIL_INBOX` | Select the test inbox when the key lists several | Private test settings |
 | `PAPA_E2E_PARALLEL_KEY` | Add a real Parallel search | Private test secrets |
 | `PAPA_E2E_IMAGES` | Enable paid image steps under AGENTS.md section 3 | One command |
+| `PAPA_E2E_COLD_START` | Allow the live cold-start test, on dev only. Ask Han first. | One command |
 | `PAPA_E2E_SHORT` | Allow a partial run with missing test keys. Report skipped steps. | One command |
 | `PAPA_E2E_ENGINES` | Require the extra browser checks | One command |
 | `PAPA_E2E_ENGINES_TRACE` | Enable engine diagnostics. Keep output private. | One command |
@@ -92,6 +93,8 @@ PAPA_E2E_STACK=PapaDevStack PAPA_E2E_IMAGES=yes npm run test:e2e:live
 PAPA_E2E_STACK=PapaDevStack npm run test:e2e:billing
 aws cloudwatch describe-alarms --state-value ALARM --region ap-southeast-2
 ```
+
+`npm run test:e2e:cold-start` opens the workspace while the dev database sleeps. A live run needs `PAPA_E2E_COLD_START=yes` and Han's yes, takes up to about 35 minutes and needs the dev site left alone. With `-- --replay <report>` it judges a saved report again, offline. Only `passed` (exit 0) is a pass. AWS files the pause and wake messages of the database under the cluster: ask `describe-events` with `--source-type db-cluster`.
 
 The alarm command covers all stacks in Sydney. Check the `PapaProdStack` entries and keep raw output private. For production, get Han's approval first. Set `PAPA_E2E_ALLOW_PROD=yes` for a live test or `PAPA_ALLOW_PROD=yes` for a static publish or orphan check. Scope each guard to that command.
 
