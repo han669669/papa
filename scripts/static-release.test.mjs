@@ -795,7 +795,11 @@ describe("links that the second review found (finding 5)", () => {
     ["a character code in JSON", "old.webp", { "list.json": '{"src":"\\u002fold.webp"}' }],
     ["an escaped slash in a script", "old.webp", page('<script>x="\\/old.webp"</script>')],
     ["an escape in CSS", "old.webp", { "main.css": 'a{background:url("old\\.webp")}' }],
+    ["a longer character code in a script", "old.webp", page('<script>x="\\u{2f}old.webp"</script>')],
+    ["a CSS string on two lines", "old.webp", { "main.css": 'a{background:url("ol\\\nd.webp")}' }],
     ["a page inside a page", "old.webp", page('<iframe srcdoc="<img src=&quot;/old.webp&quot;>"></iframe>')],
+    ["a page inside a page, with no quotes", "old.webp", page('<iframe srcdoc="&lt;img src=/old.webp&gt;"></iframe>')],
+    ["a page inside a page with a base address", "images/old.webp", page('<base href="/images/"><iframe srcdoc="<img src=old.webp>"></iframe>')],
     ["a redirect in the page", "talk/index.html", page('<meta http-equiv="refresh" content="0; URL=/talk">')],
     ["the stylesheet of an SVG", "old.css", { "art.svg": '<?xml-stylesheet href="old.css"?><svg></svg>' }],
   ])("keeps a file named by %s", (_, key, extra) => refusesUntilUnused("marketing", key, extra));

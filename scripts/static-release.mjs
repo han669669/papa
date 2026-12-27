@@ -115,13 +115,17 @@ const ASSET = "(?:js|css|webp|png|svg|jpg|ico|woff2)";
 // Any file type. It is only used for "may" and "loose", so a wide match cannot stop a publish.
 const ANY = "[A-Za-z0-9]{1,12}";
 const HERE = "https://here.invalid";
-const plain = (text) => text.replace(/&(?:amp|quot|apos|#(\d+)|#x([0-9a-f]+));/gi, (all, ten, hex) =>
-  ten ? String.fromCodePoint(Number(ten)) : hex ? String.fromCodePoint(parseInt(hex, 16)) : { "&amp;": "&", "&quot;": '"', "&apos;": "'" }[all.toLowerCase()]);
+const plain = (text) => text.replace(/&(?:amp|quot|apos|lt|gt|sol|period|#(\d+)|#x([0-9a-f]+));/gi, (all, ten, hex) =>
+  ten ? String.fromCodePoint(Number(ten)) : hex ? String.fromCodePoint(parseInt(hex, 16)) : { "&amp;": "&", "&quot;": '"', "&apos;": "'", "&lt;": "<", "&gt;": ">", "&sol;": "/", "&period;": "." }[all.toLowerCase()]);
 
 /** Text with its escapes undone: "\/old.webp" and "\u002fold.webp" in a script or JSON, "old\.webp" in CSS. */
-const unescaped = (text, css) => css
-  ? text.replace(/\\(?:([0-9a-f]{1,6})\s?|([^\n]))/gi, (all, code, char) => char ?? (parseInt(code, 16) <= 0x10ffff ? String.fromCodePoint(parseInt(code, 16)) : all))
-  : text.replace(/\\(?:u([0-9a-f]{4})|x([0-9a-f]{2})|\/)/gi, (_, four, two) => (four ?? two ? String.fromCharCode(parseInt(four ?? two, 16)) : "/"));
+const unescaped = (given, css) => {
+  const text = given.replace(/\\(?:\r\n|[\n\r\f])/g, ""); // A string that goes on in the next line.
+  const char = (code) => (parseInt(code, 16) <= 0x10ffff ? String.fromCodePoint(parseInt(code, 16)) : "");
+  return css
+    ? text.replace(/\\(?:([0-9a-f]{1,6})\s?|(.))/gi, (_, code, other) => (code ? char(code) : other))
+    : text.replace(/\\(?:u([0-9a-f]{4})|x([0-9a-f]{2})|u\{([0-9a-f]{1,6})\}|\/)/gi, (_, a, b, c) => (a ?? b ?? c ? char(a ?? b ?? c) : "/"));
+};
 
 /** The public addresses of a file. The marketing site serves about/index.html as /about (the usual one) and as /about/. */
 const addresses = (site, key) => {
@@ -175,6 +179,12 @@ export function references(site, key, text, hosts = []) {
 
   for (const { name, attributes } of tags) for (const [attribute, value] of attributes) {
     if (name === "base") continue;
+    if (attribute === "srcdoc") {
+      // A page inside this page. Its links count from the same address, unless it has its own <base>, which comes first here.
+      const inner = references(site, key, start === undefined ? value : `${value}<base href="${start.replaceAll('"', "%22")}">`, hosts);
+      for (const target of [...inner.needs, ...inner.may]) may.add(target);
+      for (const stem of inner.stems) stems.add(stem);
+    }
     if (name === "meta" && attribute === "content" && /^[\d.\s]*[;,]\s*url\s*=/i.test(value)) add(value.replace(/^.*?=\s*["']?|["']\s*$/g, ""));
     if (["href", "xlink:href", "src", "poster"].includes(attribute) || (name === "object" && attribute === "data")) add(value);
     else if (["srcset", "imagesrcset"].includes(attribute)) for (const part of value.split(",")) add(part.trim().split(/\s+/)[0]);
@@ -196,8 +206,7 @@ export function references(site, key, text, hosts = []) {
     for (const [, value] of text.matchAll(/["'`(]\/?((?:assets|_astro)\/[\w.-]+\.(?:js|css|webp|png|svg|jpg|woff2))["'`)]/g)) needs.add(value);
     for (const [, value] of text.matchAll(new RegExp(`["'\`(,\\s](/[\\w./@+-]+\\.${ASSET})(?=["'\`),\\s?#])`, "g"))) add(value);
   }
-  // As written, with escapes undone, and with the entities of a page inside a page (srcdoc) undone.
-  const sources = [...new Set([text, unescaped(text), ...(kind === "html" ? [plain(text)] : [])])];
+  const sources = [...new Set([text, unescaped(text)])];
   if (["js", "html", "json", "webmanifest"].includes(kind)) for (const source of sources) {
     for (const { 1: value, index } of source.matchAll(new RegExp(`["'\`(,\\s}]((?:https?://[^\\s"'\`),]+?|[\\w./@+%-]+)\\.${ANY})(?=["'\`),\\s?#])`, "g"))) {
       add(value, false);
