@@ -101,7 +101,7 @@ node scripts/static-release.mjs retire PapaDevStack --apply
 `retire` works in this order. A main page cannot be listed. Take a path off the list before you use it again.
 
 1. Save a copy of the live files.
-2. Read the live files, not the build. Stop if a file in use still names a listed file.
+2. Read the live files, not the build. Undo their compression first (`gzip`, `br`, `deflate`). Stop if a file in use still names a listed file. Stop also if a file in use cannot be read, and name it. The saved copy keeps the stored bytes.
 3. Delete the listed files that are in storage. Nothing else is deleted.
 4. Clear the cache, also when there was nothing to delete.
 5. Ask the public address for **every** listed file, also one that an earlier run already deleted.
@@ -120,10 +120,11 @@ Any other answer is a fault: the old file, other content, a server error, a redi
 **Which links the check follows**
 
 - HTML and SVG: `href`, `src`, `poster`, `srcset`, `imagesrcset`, `<object data>`, `<base>`, styles in the page, and other attributes that hold a file address.
-- CSS: `url()`, `@import` and quoted file names. JSON and web manifests: file names.
-- Scripts: full file addresses, and addresses built from a folder and a name or a size, such as `/samples/${name}-800.webp`.
+- CSS: `url()` and `@import` in small or capital letters, and quoted file names. JSON and web manifests: file names.
+- Scripts: addresses of any file type, for example `fetch("./data.json?v=2")`, and addresses built from a folder and a name or a size, such as `/samples/${name}-800.webp`.
 - Scripts on the marketing site: page addresses in quotes, such as `"/about"`, `"./about/"` and `"/about/index.html"`.
 - Relative links count from the public address of the page, the stylesheet or the script. `about/index.html` answers at `/about` and at `/about/`, so both meanings protect a file.
+- `<base>` changes where the links of a page count from. An address in a script or JSON file counts from **every** page in use and from the file itself, because the tool does not know which page runs it. An `import` and `new URL(…, import.meta.url)` count only from the script.
 - Another host does not count. The site's own hosts are the one of this stage and the one in `sitemap.xml`. The picture for shared links (`<meta content>`) counts with any host.
 
 **Limits.** The check reads text. It does not run scripts. It can miss an address that a script gets from the API or builds in another way (for example `/blog/${name}` for a page), or writes with escapes. It can miss a page name without a slash (`"about"`). It does not look at links in `.txt` files, from the other website, in emails or on other sites. It can also stop for a name that is not really a link: change the name, then run it again.

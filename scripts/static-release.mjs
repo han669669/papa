@@ -5,7 +5,7 @@
 //   node scripts/static-release.mjs retire PapaDevStack [--apply]
 // Without --apply nothing remote changes. A production stack also needs PAPA_ALLOW_PROD=yes, even for a preview.
 // Only "retire" deletes, and only the files named in scripts/retired-pages.json.
-/* global AbortController, AbortSignal, Buffer, fetch, setTimeout */
+/* global AbortController, AbortSignal, Buffer, TextDecoder, fetch, setTimeout */
 import { execFile, execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { brotliDecompressSync, gunzipSync } from "node:zlib";
+import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const STACKS = { PapaDevStack: "dev", PapaProdStack: "prod" };
@@ -51,7 +51,17 @@ const hash = (algorithm, bytes, encoding = "hex") => createHash(algorithm).updat
 const sha256 = (bytes) => hash("sha256", bytes);
 const etagOf = (bytes) => `"${hash("md5", bytes)}"`;
 /** What a browser sees: fetch undoes the compression that a stored file declares. */
-const decoded = ({ bytes, headers }) => ({ gzip: gunzipSync, br: brotliDecompressSync })[headers.ContentEncoding]?.(bytes) ?? bytes;
+const decoded = ({ bytes, headers }) => {
+  const steps = (headers.ContentEncoding ?? "").toLowerCase().split(",").map((step) => step.trim()).filter((step) => step && step !== "identity");
+  return steps.reduceRight((content, step) => {
+    if (!Object.hasOwn(DECODERS, step)) throw new Error(`the compression "${step}" is not known`);
+    return DECODERS[step](content, { maxOutputLength: 64 * 1024 * 1024 });
+  }, bytes);
+};
+const DECODERS = { gzip: gunzipSync, "x-gzip": gunzipSync, br: brotliDecompressSync, deflate: inflateSync };
+/** The text of a stored file, for reading its links. It throws when the text cannot be known: a link could hide there. */
+const textOf = (file) => new TextDecoder("utf-8", { fatal: true }).decode(decoded(file));
+const UNREADABLE = "cannot be read, so its links are not known";
 const extension = (key) => path.posix.extname(key).slice(1).toLowerCase();
 /** Vite and Astro put a hash of the content in these names, so a name never changes its content. */
 export const isVersioned = (key) => /^(?:assets|_astro)\/.+[.-][A-Za-z0-9_-]{8}\.[a-z0-9]+$/.test(key);
@@ -102,6 +112,8 @@ async function eachOf(items, work) {
 }
 
 const ASSET = "(?:js|css|webp|png|svg|jpg|ico|woff2)";
+// Any file type. It is only used for "may" and "loose", so a wide match cannot stop a publish.
+const ANY = "[A-Za-z0-9]{1,12}";
 const HERE = "https://here.invalid";
 const plain = (text) => text.replace(/&(?:amp|quot|apos|#(\d+)|#x([0-9a-f]+));/gi, (all, ten, hex) =>
   ten ? String.fromCodePoint(Number(ten)) : hex ? String.fromCodePoint(parseInt(hex, 16)) : { "&amp;": "&", "&quot;": '"', "&apos;": "'" }[all.toLowerCase()]);
@@ -128,21 +140,29 @@ function linkedFile(site, value, base, hosts) {
 
 /**
  * What a file names, as keys. "needs" must exist. "may" has a second possible meaning, so it only stops a removal.
- * "loose" holds relative addresses in a script: they can count from any page that runs it.
+ * "loose" holds addresses in a script or JSON file that count from the page that uses it. An import counts from the script itself,
+ * so it is not one of them. "stems" are the relative starts of addresses that a script builds. "bases" is where the links of this file count from.
  */
 export function references(site, key, text, hosts = []) {
   const needs = new Set();
   const may = new Set();
   const loose = new Set();
+  const stems = new Set();
   const kind = extension(key);
   const markup = kind === "html" || kind === "svg";
   const page = text.replace(/(<(script|style)\b[^>]*>)[\s\S]*?<\/\2>/gi, "$1");
-  const tags = markup ? [...page.matchAll(/<([a-z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^"'>])*)>/gi)].map(([, name, rest]) => ({
+  const comments = [...page.matchAll(/<!--[\s\S]*?-->/g)].map((found) => [found.index, found.index + found[0].length]);
+  const tags = markup ? [...page.matchAll(/<([a-z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^"'>])*)>/gi)].map(({ 1: name, 2: rest, index }) => ({
     name: name.toLowerCase(),
+    live: !comments.some(([from, to]) => index > from && index < to),
     attributes: [...rest.matchAll(/([^\s"'=/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)].map(([, attribute, a, b, c]) => [attribute.toLowerCase(), plain(a ?? b ?? c)]),
   })) : [];
-  const start = tags.find(({ name }) => name === "base")?.attributes.find(([name]) => name === "href")?.[1];
-  const bases = addresses(site, key).map((address) => (start && URL.canParse(start, address) ? new URL(start, address).href : address));
+  // The first <base> with an address counts. One in a comment, or with an address that is not http, does not.
+  const start = tags.filter(({ name, live }) => name === "base" && live).map(({ attributes }) => attributes.find(([name]) => name === "href")?.[1]).find((value) => value !== undefined);
+  const bases = addresses(site, key).map((address) => {
+    const base = start !== undefined && URL.canParse(start, address) ? new URL(start, address) : null;
+    return base && /^https?:$/.test(base.protocol) ? base.href : address;
+  });
   const add = (value, certain = true) => bases.forEach((base, i) => {
     const target = linkedFile(site, value, base, hosts);
     if (target) (certain && i === 0 ? needs : may).add(target);
@@ -152,41 +172,50 @@ export function references(site, key, text, hosts = []) {
     if (name === "base") continue;
     if (["href", "xlink:href", "src", "poster"].includes(attribute) || (name === "object" && attribute === "data")) add(value);
     else if (["srcset", "imagesrcset"].includes(attribute)) for (const part of value.split(",")) add(part.trim().split(/\s+/)[0]);
-    else if (new RegExp(`^\\S+\\.${ASSET}(?:[?#]\\S*)?$`).test(value)) add(value, false);
+    else if (new RegExp(`^\\S+\\.${ANY}(?:[?#]\\S*)?$`).test(value)) add(value, false);
     // The picture for shared links has a full address, always the production one. It counts on every stage, on purpose:
     // the same pages go to production next, so a11-dev must catch a page that names a removed picture.
     // The app also names the picture of the marketing site, so this is for the marketing pages only.
     if (site === "marketing" && name === "meta" && attribute === "content" && /^https:\/\/[^/]+\/.+\.(?:png|jpg|webp)$/.test(value)) add(new URL(value).pathname);
   }
   if (markup || kind === "css") {
-    for (const [, , value] of plain(text).matchAll(/url\(\s*(["']?)([^"')]+)\1\s*\)|@import\s*(["'])(.*?)\3/g).map((m) => [m[0], m[1], m[2] ?? m[4]])) {
-      if (new RegExp(`\\.${ASSET}(?:[?#]|$)`).test(value.trim()) && !value.includes("${")) add(value);
+    for (const [, , value] of plain(text).matchAll(/url\(\s*(["']?)([^"')]+)\1\s*\)|@import\s*(["'])(.*?)\3/gi).map((m) => [m[0], m[1], m[2] ?? m[4]])) {
+      if (value.includes("${")) continue;
+      if (new RegExp(`\\.${ASSET}(?:[?#]|$)`, "i").test(value.trim())) add(value);
+      else add(value, false);
     }
   }
-  if (kind === "css") for (const [, , value] of text.matchAll(new RegExp(`(["'])([^"'\\s]+\\.${ASSET}(?:[?#][^"']*)?)\\1`, "g"))) add(value, false);
+  if (kind === "css") for (const [, , value] of text.matchAll(new RegExp(`(["'])([^"'\\s]+\\.${ANY}(?:[?#][^"']*)?)\\1`, "g"))) add(value, false);
   if (kind === "js" || kind === "html") {
     for (const [, value] of text.matchAll(/["'`(]\/?((?:assets|_astro)\/[\w.-]+\.(?:js|css|webp|png|svg|jpg|woff2))["'`)]/g)) needs.add(value);
     for (const [, value] of text.matchAll(new RegExp(`["'\`(,\\s](/[\\w./@+-]+\\.${ASSET})(?=["'\`),\\s?#])`, "g"))) add(value);
   }
   if (["js", "html", "json", "webmanifest"].includes(kind)) {
-    for (const [, value] of text.matchAll(new RegExp(`["'\`(,\\s}]((?:https?://[^\\s"'\`),]+?|[\\w./@+%-]+)\\.${ASSET})(?=["'\`),\\s?#])`, "g"))) {
+    for (const { 1: value, index } of text.matchAll(new RegExp(`["'\`(,\\s}]((?:https?://[^\\s"'\`),]+?|[\\w./@+%-]+)\\.${ANY})(?=["'\`),\\s?#])`, "g"))) {
       add(value, false);
-      if (kind === "js") loose.add(value);
+      if (kind !== "js" && kind !== "json") continue;
+      const own = /\b(?:from|import\s*\(?)\s*["'`]$/.test(text.slice(Math.max(0, index - 30), index + 1)) ||
+        /^[^"'`]*["'`]\s*,\s*import\.meta\.url\b/.test(text.slice(index + 1 + value.length, index + 200 + value.length));
+      if (!own) loose.add(value);
     }
+  }
+  if (kind === "js" || kind === "html") {
+    for (const [, value] of text.matchAll(/["'`](\.{1,2}\/[\w./@+-]*)(?:\$\{|["'`]\s*(?:\+|\.concat\())/g)) stems.add(value);
   }
   // A script can also open a page, for example location.href = "/about". Only the marketing site has pages in folders.
   if (site === "marketing" && (kind === "js" || kind === "html")) {
     for (const [, value] of text.matchAll(/["'`]((?:https?:\/\/[^\s"'`/]+|\.{0,2})\/[\w./@+%-]*)(?:[?#][^"'`]*)?["'`]/g)) {
+      if (path.posix.extname(value)) continue; // Found above.
       add(value, false);
       if (kind === "js") loose.add(value);
     }
   }
   if (key === "sitemap.xml") for (const [, value] of text.matchAll(/<loc>([^<]+)<\/loc>/g)) add(new URL(value).pathname);
-  return { needs: [...needs], may: [...may], loose: [...loose] };
+  return { needs: [...needs], may: [...may], loose: [...loose], stems: [...stems], bases };
 }
 
 /** True when a script can build this address from parts, for example `/samples/${name}-800.webp` with "serum" in the same site. */
-function builtByScript(key, scripts) {
+function builtByScript(key, scripts, stems) {
   const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const name = path.posix.basename(key);
   const folder = path.posix.basename(path.posix.dirname(key));
@@ -194,6 +223,11 @@ function builtByScript(key, scripts) {
   const starts = folder === "."
     ? new RegExp(`(?:\\}|\\+\\s*["'\`])[\\w.-]*\\${path.posix.extname(key)}["'\`]`).test(scripts) ? [...scripts.matchAll(/["'`]\.{0,2}\/([\w.@+-]*)(?:\$\{|["']\s*\+)/g)] : []
     : [...scripts.matchAll(new RegExp(`(?<![\\w-])${escaped(folder)}/([\\w.@+-]*)(?=\\$\\{|["'\`])`, "g"))];
+  // A relative start, already resolved from a page or a script: "/images/" in `./${name}.webp` on a page with that base address.
+  if (new RegExp(`(?:\\}|["'\`])[\\w.-]*\\${path.posix.extname(key)}["'\`?#]`).test(scripts)) {
+    const place = key.slice(0, -name.length);
+    for (const stem of stems) if (stem.startsWith(place) && !stem.slice(place.length).includes("/")) starts.push(["", stem.slice(place.length)]);
+  }
   if (starts.some(([, start]) => start && start !== name && name.startsWith(start))) return true;
   if (!starts.some(([, start]) => !start)) return false;
   const words = path.posix.basename(key, path.posix.extname(key)).split(/(?=[-_.])/);
@@ -203,19 +237,32 @@ function builtByScript(key, scripts) {
 
 /**
  * What is wrong with a set of files as a website: missing main pages, or a file in use that names one that is not there.
- * For files in "gone", a possible use is a fault too. "address" is the public address of the site.
+ * "read" gives the stored bytes and headers of a file. For files in "gone", a possible use is a fault too. "address" is the public address of the site.
  */
 function siteFaults(site, address, keys, read, gone = []) {
   const faults = SITES[site].required.filter((key) => !keys.has(key)).map((key) => `${key} is missing`);
-  const text = (key) => read(key).toString("utf8");
+  const texts = new Map();
+  const text = (key) => {
+    if (!texts.has(key)) {
+      try { texts.set(key, textOf(read(key))); } catch (error) {
+        texts.set(key, "");
+        faults.push(`${key} ${UNREADABLE} (${error.message})`);
+      }
+    }
+    return texts.get(key);
+  };
   // The site's own hosts: this stage, and the one in the sitemap. A link to any other host is not a file here.
   const hosts = [new URL(address).host, ...(keys.has("sitemap.xml") ? [...text("sitemap.xml").matchAll(/<loc>([^<]+)<\/loc>/g)].map(([, value]) => new URL(value).host) : [])];
   const removed = new Set(gone);
   const loose = [];
+  const stems = [];
+  const pages = [];
   // Older versioned files stay in storage. They count only when something in use still names them.
   const inUse = new Set([...keys].filter((key) => !isVersioned(key)));
-  for (const key of inUse) {
-    if (!["html", "css", "js", "xml", "svg", "json", "webmanifest"].includes(extension(key))) continue;
+  const followed = new Set();
+  const follow = (key) => {
+    followed.add(key);
+    if (!["html", "css", "js", "xml", "svg", "json", "webmanifest"].includes(extension(key))) return;
     const found = references(site, key, text(key), hosts);
     for (const target of found.needs) {
       if (keys.has(target)) inUse.add(target);
@@ -226,15 +273,25 @@ function siteFaults(site, address, keys, read, gone = []) {
       else if (removed.has(target) && !found.needs.includes(target)) faults.push(`${key} can need ${target}`);
     }
     for (const value of found.loose) loose.push([key, value]);
-  }
+    // Which page runs which script is not known, so a script counts from every page in use.
+    if (extension(key) === "html") pages.push(...found.bases);
+    for (const value of found.stems) stems.push([found.bases, value]);
+  };
+  const followAll = () => { for (const key of inUse) if (!followed.has(key)) follow(key); };
+  followAll();
   if (!removed.size) return faults;
-  const pages = [...inUse].filter((key) => extension(key) === "html").flatMap((key) => addresses(site, key));
+  const places = [...new Set(pages)];
   for (const [key, value] of loose) {
-    const target = pages.map((page) => linkedFile(site, value, page, hosts)).find((file) => removed.has(file));
-    if (target) faults.push(`${key} can need ${target}`);
+    const targets = places.map((page) => linkedFile(site, value, page, hosts));
+    const lost = targets.find((file) => removed.has(file));
+    if (lost) faults.push(`${key} can need ${lost}`);
+    // A file that is found here can name more files, so "loose" can still grow.
+    for (const file of targets) if (keys.has(file)) inUse.add(file);
+    followAll();
   }
   const scripts = [...inUse].filter((key) => ["html", "js"].includes(extension(key))).map(text).join("\n");
-  for (const key of removed) if (builtByScript(key, scripts)) faults.push(`a script can build the address of ${key}`);
+  const starts = [...new Set(stems.flatMap(([own, value]) => [...own, ...places].map((base) => new URL(value, base)).filter(({ origin, host }) => origin === HERE || hosts.includes(host)).map(({ pathname }) => pathname.slice(1))))];
+  for (const key of removed) if (builtByScript(key, scripts, starts)) faults.push(`a script can build the address of ${key}`);
   return faults;
 }
 
@@ -256,7 +313,7 @@ export function readBuild(site, folder, outputs) {
   };
   if (!existsSync(folder)) throw new Error(`${site}: there is no build`);
   walk("");
-  const faults = siteFaults(site, outputs[SITES[site].outputs.url], new Set(files.keys()), (key) => files.get(key).bytes);
+  const faults = siteFaults(site, outputs[SITES[site].outputs.url], new Set(files.keys()), (key) => files.get(key));
   // A build with the addresses of another stage must not go out.
   const text = [...files].filter(([key]) => ["html", "js"].includes(extension(key))).map(([, file]) => file.bytes.toString("utf8")).join("\n");
   const settings = site === "web" ? ["ApiUrl", "CognitoDomainUrl", "WebClientId"] : ["ApiUrl", "WebPublicUrl"];
@@ -405,7 +462,10 @@ export async function run(argv, given = {}) {
     const before = saved.sites[site]?.before;
     if (!before) throw new Error(`This saved release has no ${site} files.`);
     if (saved.sites[site].release?.result === "incomplete") throw new Error(`This copy of ${site} was taken after a release that did not finish. Use the saved release before it.`);
-    const faults = siteFaults(site, outputs[SITES[site].outputs.url], new Set(Object.keys(before)), (key) => readFileSync(fileOf(path.join(store, options.release), before[key].sha256)));
+    const faults = siteFaults(site, outputs[SITES[site].outputs.url], new Set(Object.keys(before)), (key) => ({ bytes: readFileSync(fileOf(path.join(store, options.release), before[key].sha256)), headers: before[key].headers }));
+    // Going back deletes nothing and restores exact bytes, so an unknown compression is only a warning here.
+    for (const fault of faults.filter((entry) => entry.includes(UNREADABLE))) log(`${site}: WARNING: ${fault}`);
+    faults.splice(0, faults.length, ...faults.filter((entry) => !entry.includes(UNREADABLE)));
     if (faults.length) throw new Error(`The saved ${site} files are not a complete website: ${faults.slice(0, 10).join("; ")}`);
   }
 
@@ -637,20 +697,20 @@ export async function run(argv, given = {}) {
           wanted.set(key, { ...file, bytes: readFileSync(fileOf(path.join(store, options.release), file.sha256)) });
         }
         // The owner chose this with --retired skip. After a takedown a missing picture is better than its return.
-        const missing = options.retired === "skip" ? siteFaults(site, outputs[SITES[site].outputs.url], new Set(wanted.keys()), (key) => wanted.get(key).bytes, back) : [];
+        const missing = options.retired === "skip" ? siteFaults(site, outputs[SITES[site].outputs.url], new Set(wanted.keys()), (key) => wanted.get(key), back) : [];
         if (missing.length) log(`${site}: WARNING: these old files will miss a retired file: ${missing.join("; ")}`);
       }
       if (command === "retire") {
         const remove = [...listed].filter((key) => live.has(key));
         const absent = [...listed].filter((key) => !live.has(key));
-        const read = (key) => readFileSync(fileOf(folder, live.get(key).sha256));
+        const read = (key) => ({ bytes: readFileSync(fileOf(folder, live.get(key).sha256)), headers: live.get(key).headers });
         const url = outputs[SITES[site].outputs.url];
         const known = new Set(siteFaults(site, url, new Set(live.keys()), read));
-        const faults = siteFaults(site, url, new Set([...live.keys()].filter((key) => !listed.has(key))), read, [...listed]).filter((fault) => !known.has(fault));
-        if (faults.length) throw new Error(`${site}: live files still use a file on the list: ${faults.slice(0, 10).join("; ")}. Publish the site without these links first.`);
+        const faults = siteFaults(site, url, new Set([...live.keys()].filter((key) => !listed.has(key))), read, [...listed]).filter((fault) => !known.has(fault) || fault.includes(UNREADABLE));
+        if (faults.length) throw new Error(`${site}: a file on the list can still be in use: ${faults.slice(0, 10).join("; ")}. Nothing was deleted. Publish the site without these links first.`);
         const { file: name, status } = SITES[site].fallback;
         if (!live.has(name)) throw new Error(`${site}: ${name} is not live, so the removal of a file cannot be proved.`);
-        const fallback = { status, headers: live.get(name).headers, sha256: sha256(decoded({ bytes: read(name), headers: live.get(name).headers })) };
+        const fallback = { status, headers: live.get(name).headers, sha256: sha256(decoded(read(name))) };
         log(`${site}: ${remove.length ? `to delete: ${remove.join(", ")}` : "nothing to delete"}.`);
         if (absent.length) log(`${site}: already out of storage, to check: ${absent.join(", ")}`);
         return { site, live, wanted, remove, check: [...listed], fallback, assets: [], entryTurns: [] };

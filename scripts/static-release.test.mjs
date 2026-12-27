@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { gzipSync } from "node:zlib";
+import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { calls, clearCache, fakeAws, keysOf, objectFile, putObject, readObject, serve } from "./fixtures/fake-aws.mjs";
 import { CALL_LIMIT, LEASE, LOCK_KEY, WORK_LIMIT, isEntry, isVersioned, loadRelease, parseArgs, readBuild, realAws, references, run } from "./static-release.mjs";
@@ -667,6 +667,148 @@ describe("links that protect a file from removal (review finding 5)", () => {
   it("refuses a build with a relative link to a file that is not there", async () => {
     build("marketing", { ...marketing("AAAAAAA1"), "about/index.html": '<img src="./gone.webp">' });
     await expect(deploy()).rejects.toThrow("about/index.html needs gone.webp");
+  });
+});
+
+describe("links that the second review found (finding 5)", () => {
+  const front = web("AAAAAAA1")["index.html"];
+  const packed = { gzip: gzipSync, br: brotliCompressSync, deflate: deflateSync, GZIP: gzipSync, "gzip, br": (text) => brotliCompressSync(gzipSync(text)) };
+  const files = (site, key, extra) => ({ ...(site === "web" ? web : marketing)("AAAAAAA1"), ...(key ? { [key]: "{}" } : {}), ...extra });
+  const deletions = () => calls(dir).filter(({ action }) => action === "delete-object").map(({ key }) => key);
+  /** Publishes, then stores some files compressed, as another tool could have done. */
+  const publish = async (site, key, extra, encoding) => {
+    retire({});
+    build(site, files(site, key, extra));
+    await deploy();
+    if (encoding) for (const [name, text] of Object.entries(extra)) {
+      putObject(dir, bucket(site), name, packed[encoding](text), { ...readObject(dir, bucket(site), name).headers, ContentEncoding: encoding });
+    }
+    retire({ [site]: [key] });
+    forgetCalls();
+    logs = [];
+  };
+  /** The refusal, and then the removal after the link is really gone. */
+  const refusesUntilUnused = async (site, key, extra, encoding) => {
+    await publish(site, key, extra, encoding);
+    const before = contents(site);
+    const { last } = lockState(site);
+    await expect(release(["retire", "PapaDevStack", "--apply"])).rejects.toThrow(new RegExp(`(?:needs|can need|address of) ${key}`));
+    expect(contents(site)).toEqual(before);
+    expect(calls(dir).filter(({ action }) => ["delete-object", "create-invalidation"].includes(action))).toEqual([]);
+    expect(lockState(site).last).toEqual(last);
+    expect(logs.join("\n")).not.toContain("gone from the public site");
+
+    // The same files without the link: the ones that held it now hold nothing.
+    build(site, files(site, null, Object.fromEntries(Object.keys(extra).map((name) => [name, name === "index.html" ? front : " "]))));
+    await deploy();
+    forgetCalls();
+    expect((await release(["retire", "PapaDevStack", "--apply"])).applied).toBe(true);
+    expect(deletions()).toEqual([key]);
+    expect(logs.join("\n")).toContain("1 listed file is gone from the public site");
+  };
+  const removes = async (site, key, extra, encoding) => {
+    await publish(site, key, extra, encoding);
+    expect((await release(["retire", "PapaDevStack", "--apply"])).applied).toBe(true);
+    expect(deletions()).toEqual([key]);
+  };
+  const page = (text) => ({ "about/index.html": text });
+  const loads = page('<script src="/loader.js"></script>');
+  const based = page('<base href="/images/"><script src="/loader.js"></script>');
+
+  it.each(Object.keys(packed))("A: reads a page stored as %s", async (encoding) => {
+    // Long enough for a real compression: a short text can stay readable inside br.
+    const html = `${"<p>Real product, real label, one clear idea.</p>\n".repeat(40)}<img src="./old.webp"><img alt="./old.web" src="./old.webp">`;
+    expect(packed[encoding](html).includes('"./old.webp"')).toBe(false);
+    await refusesUntilUnused("marketing", "old.webp", page(html), encoding);
+  });
+  it.each([
+    ["css", { "main.css": "a{background:url(old.webp)}" }],
+    ["js", { "loader.js": 'x="/old.webp"' }],
+    ["svg", { "art.svg": '<svg><image href="old.webp"/></svg>' }],
+    ["json", { "list.json": '{"src":"/old.webp"}' }],
+    ["webmanifest", { "site.webmanifest": '{"icons":[{"src":"old.webp"}]}' }],
+  ])("A: reads compressed %s on both sites", async (_, extra) => {
+    for (const site of ["web", "marketing"]) await refusesUntilUnused(site, "old.webp", extra, "gzip");
+  });
+  it.each([
+    ["damaged gzip", Buffer.from("not gzip"), { ContentEncoding: "gzip" }],
+    ["cut gzip", gzipSync('<img src="./old.webp">').subarray(0, 20), { ContentEncoding: "gzip" }],
+    ["damaged br", Buffer.from("not brotli"), { ContentEncoding: "br" }],
+    ["an unknown compression", Buffer.from('<img src="./old.webp">'), { ContentEncoding: "zstd" }],
+    ["compression that is not declared", gzipSync('<img src="./old.webp">'), {}],
+  ])("A: refuses when a page has %s, and names the page", async (_, bytes, headers) => {
+    await publish("marketing", "old.webp", {});
+    putObject(dir, bucket("marketing"), "about/index.html", bytes, { ContentType: "text/html", ...headers });
+    await expect(release(["retire", "PapaDevStack", "--apply"])).rejects.toThrow("about/index.html cannot be read");
+    expect(keysOf(dir, bucket("marketing"))).toContain("old.webp");
+    expect(deletions()).toEqual([]);
+  });
+  it("A: removes an unused file beside a compressed page", () => removes("marketing", "old.webp", page('<img src="/samples/ad.webp">'), "br"));
+  it("A: goes back to the exact compressed bytes and headers, even of a file that it cannot read", async () => {
+    await publish("marketing", "old.webp", page('<img src="./old.webp">'), "br");
+    putObject(dir, bucket("marketing"), "contact/index.html", Buffer.from("other"), { ContentType: "text/html", ContentEncoding: "zstd" });
+    const stored = () => ["about/index.html", "contact/index.html"].map((key) => { const { bytes, headers } = readObject(dir, bucket("marketing"), key); return [bytes.toString("hex"), headers]; });
+    const before = stored();
+    retire({});
+    build("marketing", files("marketing", "old.webp", page("new")));
+    const { releaseId } = await deploy();
+    expect(stored()).not.toEqual(before);
+    // The public check cannot pass for a compression that nobody can undo. It says so, after the files are back.
+    await expect(rollback(releaseId, "marketing")).rejects.toThrow("contact/index.html");
+    expect(stored()).toEqual(before);
+    expect(logs.join("\n")).toContain("WARNING: contact/index.html cannot be read");
+  });
+
+  it.each([
+    ["URL( )", "body { background: URL(../old.webp) }"],
+    ["Url( ) with quotes", "body { background: Url( '../old.webp' ) }"],
+    ["@IMPORT with quotes", '@IMPORT "../old.css";'],
+    ["@Import URL( )", "@Import URL(../old.css);"],
+  ])("B: finds %s in a stylesheet", (_, css) => refusesUntilUnused("marketing", css.includes("old.css") ? "old.css" : "old.webp", { ...page('<link href="/styles/main.css">'), "styles/main.css": css }));
+  it.each([
+    ["a style in the page", "<STYLE>a{background:URL(/old.webp)}</STYLE>"],
+    ["a style attribute", '<p style="background:URL(/old.webp)">'],
+  ])("B: finds URL( ) in %s", (_, html) => refusesUntilUnused("marketing", "old.webp", page(html)));
+  it("B: does not count URL( ) on another host or in another folder", () =>
+    removes("marketing", "old.webp", { "main.css": "a{background:URL(https://cdn.example.net/old.webp)}b{background:URL(img/old.webp)}", "img/old.webp": "x" }));
+
+  it("C: counts an address in a script file from the base address of the page", () =>
+    refusesUntilUnused("marketing", "images/old.webp", { ...based, "loader.js": 'new Image().src = "./old.webp";' }));
+  it("C: the same in the app", () =>
+    refusesUntilUnused("web", "images/old.webp", { "index.html": `<base href="/images/">${front}`, "loader.js": 'new Image().src = "./old.webp";' }));
+  it.each(["images/old.webp", "photos/old.webp"])("C: counts for each page of a shared script: %s", (key) =>
+    refusesUntilUnused("marketing", key, { ...based, "team/index.html": '<BASE target="_top"><BASE HREF="/photos/"><script src="/loader.js"></script>', "loader.js": 'new Image().src = "./old.webp";' }));
+  it("C: finds a built address on a page with a base address", () =>
+    refusesUntilUnused("marketing", "images/old.webp", { ...page('<base href="/images/start"><script src="/loader.js"></script>'), "loader.js": 'n="old";new Image().src=`./${n}.webp`' }));
+  it("C: counts an import from the script itself", () =>
+    refusesUntilUnused("marketing", "scripts/old.js", { ...page('<base href="/images/"><script type="module" src="/scripts/go.js"></script>'), "scripts/go.js": 'import "./old.js"' }));
+  it.each([
+    ["an import, from the page", "images/old.js", { ...based, "loader.js": 'import("./old.js");import a from "./old.js"', "old.js": " " }],
+    ["import.meta.url, from the page", "images/old.webp", { ...based, "loader.js": 'new URL("./old.webp",import.meta.url)', "old.webp": "x" }],
+    ["a page link, from the address without the base", "talk.webp", { ...page('<base href="/images/"><img src="talk.webp">'), "images/talk.webp": "x" }],
+    ["a base on another host", "old.webp", page('<base href="https://cdn.example.net/"><img src="old.webp">')],
+    ["a base in a comment", "images/old.webp", { ...page('<!-- <base href="/images/"> --><script src="/loader.js"></script>'), "loader.js": 'x="./old.webp"', "old.webp": "x" }],
+  ])("C: does not count %s", (_, key, extra) => removes("marketing", key, extra));
+
+  const holders = [["a script file", (code) => ({ ...loads, "loader.js": code })], ["a script in the page", (code) => page(`<script>${code}</script>`)]];
+  it.each(holders.flatMap(([where, hold]) => [
+    ["./data.json", "data.json"], ["/data.json", "data.json"], ["data.json", "data.json"], ["./data.json?v=2#top", "data.json"],
+    ["../files/data.json?v=2", "files/data.json"], ["https://site.example.com/data.json", "data.json"],
+    ["/notes/old.txt", "notes/old.txt"], ["/feed/old.xml", "feed/old.xml"], ["./old.webmanifest", "old.webmanifest"], ["/old.ico", "old.ico"], ["/pages/old.html", "pages/old.html"],
+  ].map(([address, key]) => [address, where, key, hold(`fetch("${address}")`)])))("D: keeps %s named by %s", (_, __, key, extra) => refusesUntilUnused("marketing", key, extra));
+  it.each(["./data.json", "/data.json"])("D: keeps %s in the app", (address) => refusesUntilUnused("web", "data.json", { "loader.js": `fetch('${address}')` }));
+  it.each([
+    ["an attribute", page('<div data-src="./data.json"></div>')],
+    ["another JSON file", { "list.json": '["data.json"]' }],
+    ["a JSON file in another folder, from the page", { ...loads, "loader.js": 'fetch("/lists/all.json")', "lists/all.json": '["./data.json"]' }],
+  ])("D: keeps a JSON file named by %s", (_, extra) => refusesUntilUnused("marketing", "data.json", extra));
+  it.each([
+    ["another folder", 'fetch("/other/data.json")', { "other/data.json": "{}" }],
+    ["another host", 'fetch("https://cdn.example.net/data.json");fetch("//cdn.example.net/data.json")', {}],
+    ["a longer name", 'fetch("/my-data.json")', { "my-data.json": "{}" }],
+    ["nothing", "let a = 1", {}],
+  ])("D: removes an unused JSON file beside %s", async (_, code, extra) => {
+    for (const [, hold] of holders) await removes("marketing", "data.json", { "loader.js": " ", ...hold(code), ...extra });
   });
 });
 
