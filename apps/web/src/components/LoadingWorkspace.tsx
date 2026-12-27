@@ -70,11 +70,13 @@ function draw(canvas: HTMLCanvasElement, game: Game) {
 
 /**
  * The page while the workspace loads. The database can need 30 seconds to wake, so a slow start offers a small game.
+ * It stays behind a link: people who came to work must not meet it, or start it with a stray press.
  * A round in play is not cut off. After round 1 the workspace opens by itself. From round 2 people can keep trying,
  * and open it with the button. The game ends after the last round.
  */
 export function LoadingWorkspace({ ready, onPlaying }: { ready: boolean; onPlaying: (playing: boolean) => void }) {
   const slow = useWaited(3000);
+  const [open, setOpen] = useState(false);
   const canvas = useRef<HTMLCanvasElement>(null);
   const game = useRef(newGame());
   const [phase, setPhase] = useState<"start" | "playing" | "over" | "won">("start");
@@ -119,7 +121,7 @@ export function LoadingWorkspace({ ready, onPlaying }: { ready: boolean; onPlayi
   }, [phase, onPlaying]);
 
   useEffect(() => {
-    if (!slow || !canvas.current) return;
+    if (!open || !canvas.current) return;
     const field = canvas.current;
     if (phase !== "playing") {
       const redraw = () => draw(field, game.current);
@@ -138,10 +140,14 @@ export function LoadingWorkspace({ ready, onPlaying }: { ready: boolean; onPlayi
       else frame = requestAnimationFrame(next);
     });
     return () => cancelAnimationFrame(frame);
-  }, [slow, phase]);
+  }, [open, phase]);
 
+  // The link is gone, so the keyboard moves to the game.
   useEffect(() => {
-    if (!slow) return;
+    if (open) canvas.current?.parentElement?.focus();
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (![" ", "ArrowUp", "Enter"].includes(e.key) || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.target instanceof HTMLButtonElement || (e.key === "Enter" && e.target === document.body)) return;
@@ -169,7 +175,16 @@ export function LoadingWorkspace({ ready, onPlaying }: { ready: boolean; onPlayi
         {slow && !ready && <p className="mt-2">This can take a minute.</p>}
         {ready && <p className="mt-2">{round ? "Open it when you like." : "It opens after this round."}</p>}
       </div>
-      {slow && (
+      {slow && !open && (
+        <button
+          type="button"
+          className="mt-4 min-h-11 text-sm font-medium text-foreground underline underline-offset-4"
+          onClick={() => setOpen(true)}
+        >
+          Play a game while you wait
+        </button>
+      )}
+      {open && (
         <div
           role="button"
           tabIndex={0}

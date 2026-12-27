@@ -148,7 +148,14 @@ describe.each(engines)("in %s", (engine) => {
     orgs = new Promise((resolve) => { ready = resolve; });
     await page.goto(`${WEB}/`);
     const field = page.getByRole("button", { name: "Play a jump game" });
-    await field.getByText("to play.").waitFor({ timeout: 10_000 });
+    const link = page.getByRole("button", { name: "Play a game while you wait" });
+    await link.waitFor({ timeout: 10_000 });
+    // A stray press does not open or start it.
+    await page.keyboard.press("Space");
+    await page.mouse.click(200, 300);
+    expect(await field.count()).toBe(0);
+    await link.click();
+    await field.getByText("to play.").waitFor();
     await page.keyboard.press("Space");
     await field.getByText("0 of 8", { exact: true }).waitFor();
     ready([200, { orgs: [{ id: orgId, name: "Test Studio", slug: "test", role: "owner" }], closed: [] }]);
@@ -159,6 +166,27 @@ describe.each(engines)("in %s", (engine) => {
     await field.waitFor({ state: "detached", timeout: 10_000 });
     await context.close();
   }, 40_000);
+
+  it("keeps the game away from people who came to work", async () => {
+    let ready;
+    let orgs;
+    const back = await returnFromSignIn((at) => (at === "/v1/orgs" ? orgs : at === "/oauth/continue" ? [204] : undefined));
+    const { context, page } = back;
+    await allow(back);
+    await page.getByRole("heading", { name: "Going back to Claude" }).waitFor();
+    orgs = new Promise((resolve) => { ready = resolve; });
+    await page.goto(`${WEB}/`);
+    await page.getByText("Loading your workspace.").waitFor();
+    const link = page.getByRole("button", { name: "Play a game while you wait" });
+    await page.waitForTimeout(1500);
+    expect(await link.count()).toBe(0);
+    await link.waitFor({ timeout: 10_000 });
+    ready([200, { orgs: [{ id: orgId, name: "Test Studio", slug: "test", role: "owner" }], closed: [] }]);
+    // Nobody played, so the workspace opens by itself.
+    await page.getByText("Loading your workspace.").waitFor({ state: "detached" });
+    expect(await page.getByRole("button", { name: "Open workspace" }).count()).toBe(0);
+    await context.close();
+  }, 30_000);
 
   it("asks once more when the first read runs out of time, and does not sign the person out", async () => {
     let reads = 0;
