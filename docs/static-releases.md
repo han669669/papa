@@ -122,10 +122,11 @@ Any other answer is a fault: the old file, other content, a server error, a redi
 - HTML and SVG: `href`, `src`, `poster`, `srcset`, `imagesrcset`, `<object data>`, `<base>`, styles in the page, and other attributes that hold a file address.
 - CSS: `url()`, `@import` and quoted file names. JSON and web manifests: file names.
 - Scripts: full file addresses, and addresses built from a folder and a name or a size, such as `/samples/${name}-800.webp`.
+- Scripts on the marketing site: page addresses in quotes, such as `"/about"`, `"./about/"` and `"/about/index.html"`.
 - Relative links count from the public address of the page, the stylesheet or the script. `about/index.html` answers at `/about` and at `/about/`, so both meanings protect a file.
 - Another host does not count. The site's own hosts are the one of this stage and the one in `sitemap.xml`. The picture for shared links (`<meta content>`) counts with any host.
 
-**Limits.** The check reads text. It does not run scripts. It can miss an address that a script gets from the API, takes apart in another way, or writes with escapes. It does not look at links in `.txt` files, from the other website, in emails or on other sites. It can also stop for a name that is not really a link: change the name, then run it again.
+**Limits.** The check reads text. It does not run scripts. It can miss an address that a script gets from the API or builds in another way (for example `/blog/${name}` for a page), or writes with escapes. It can miss a page name without a slash (`"about"`). It does not look at links in `.txt` files, from the other website, in emails or on other sites. It can also stop for a name that is not really a link: change the name, then run it again.
 
 ## Storage and cost
 

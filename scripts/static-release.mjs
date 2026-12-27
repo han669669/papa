@@ -174,6 +174,13 @@ export function references(site, key, text, hosts = []) {
       if (kind === "js") loose.add(value);
     }
   }
+  // A script can also open a page, for example location.href = "/about". Only the marketing site has pages in folders.
+  if (site === "marketing" && (kind === "js" || kind === "html")) {
+    for (const [, value] of text.matchAll(/["'`]((?:https?:\/\/[^\s"'`/]+|\.{0,2})\/[\w./@+%-]*)(?:[?#][^"'`]*)?["'`]/g)) {
+      add(value, false);
+      if (kind === "js") loose.add(value);
+    }
+  }
   if (key === "sitemap.xml") for (const [, value] of text.matchAll(/<loc>([^<]+)<\/loc>/g)) add(new URL(value).pathname);
   return { needs: [...needs], may: [...may], loose: [...loose] };
 }
