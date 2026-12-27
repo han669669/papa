@@ -737,6 +737,10 @@ export async function run(argv, given = {}) {
       try {
         copy = loadRelease(path.join(store, id), { stack, buckets });
         checkCopy(copy, site);
+        // The public check at the end of a rollback must be able to read each file.
+        for (const [key, { sha256: digest, headers }] of Object.entries(copy.sites[site].before)) {
+          try { decoded({ bytes: readFileSync(fileOf(path.join(store, id), digest)), headers }); } catch { throw new Error(`The public check cannot read ${key} (${headers.ContentEncoding}), so a rollback would restore the files but not finish`); }
+        }
       } catch (error) {
         log(`${site}: the last complete copy is ${id}, but it cannot be used from this PAPA_RELEASE_DIR. ${error.message}. If another folder holds it, set PAPA_RELEASE_DIR to that folder and preview a rollback to it. If not: ${forward}`);
         continue;

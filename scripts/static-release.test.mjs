@@ -1366,6 +1366,14 @@ describe("the way back that the tool prints (third review, finding 2)", () => {
     expect(lines.join("\n")).toContain("revert the change on main");
   });
 
+  it("prints no command when the copy has a file that the public check cannot read", async () => {
+    putObject(dir, bucket("marketing"), "robots.txt", "packed", { ContentType: "text/plain", ContentEncoding: "zstd", Metadata: {} });
+    const lines = await run2(deploy);
+    const commands = await followAdvice(lines);
+    expect(commands.map((command) => command.match(/--site (\S+)/)[1])).toEqual(["web"]);
+    expect(lines.join("\n")).toContain("The public check cannot read robots.txt (zstd)");
+  });
+
   it("in a new process with another release folder: names the copy, and the first folder still works", async () => {
     await expect(deploy({ aws: failAt("marketing") })).rejects.toThrow("InternalError");
     const other = { PAPA_RELEASE_DIR: path.join(dir, "other releases") };
