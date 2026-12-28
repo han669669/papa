@@ -73,6 +73,7 @@ Use [the blank template](../.env.example) as a checklist. The scripts read the p
 | `PAPA_E2E_WEB_URL` | Override the web address for a trusted test build | Shell |
 | `PAPA_E2E_ALLOW_PROD` | Production guard for the live test only | One approved command |
 | `PAPA_ALLOW_PROD` | Production guard for static publishing and orphan checks | One approved command |
+| `PAPA_RELEASE_DIR` | Private folder outside Git for saved website releases. Required to publish or go back. | Shell |
 | `PAPA_PROD_STACK` | Select the stack for database initialisation. Writes require `--apply`. | Shell |
 | `DEBUG`, `PWDEBUG`, `NODE_DEBUG` | Unset all three for billing tests | Shell |
 | `VITE_PAPA_API_URL`, `VITE_PAPA_COGNITO_DOMAIN`, `VITE_PAPA_COGNITO_CLIENT_ID` | Build the workspace with the stage API and sign-in settings | Stack outputs via `deploy-static.sh` |

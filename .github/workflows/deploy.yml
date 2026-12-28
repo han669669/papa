@@ -79,4 +79,7 @@ jobs:
         run: npx cdk deploy PapaDnsStack PapaDevStack --require-approval never
 
       - name: Publish the workspace and the marketing site
-        run: scripts/deploy-static.sh PapaDevStack
+        env:
+          # The copy of the old files lives as long as this job. docs/static-releases.md says how to go back on a11-dev.
+          PAPA_RELEASE_DIR: ${{ runner.temp }}/papa-releases
+        run: scripts/deploy-static.sh PapaDevStack --apply
