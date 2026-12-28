@@ -118,8 +118,11 @@ const ASSET = "(?:js|css|webp|png|svg|jpg|ico|woff2)";
 // Any file type. It is only used for "may" and "loose", so a wide match cannot stop a publish.
 const ANY = "[A-Za-z0-9]{1,12}";
 const HERE = "https://here.invalid";
-const plain = (text) => text.replace(/&(?:amp|quot|apos|lt|gt|sol|period|#(\d+)|#x([0-9a-f]+));/gi, (all, ten, hex) =>
-  ten ? String.fromCodePoint(Number(ten)) : hex ? String.fromCodePoint(parseInt(hex, 16)) : { "&amp;": "&", "&quot;": '"', "&apos;": "'", "&lt;": "<", "&gt;": ">", "&sol;": "/", "&period;": "." }[all.toLowerCase()]);
+const plain = (text) => text.replace(/&(?:amp|quot|apos|lt|gt|sol|period|#(\d+)|#x([0-9a-f]+));/gi, (all, ten, hex) => {
+  const code = ten ? Number(ten) : hex ? parseInt(hex, 16) : null;
+  if (code !== null) return code <= 0x10ffff ? String.fromCodePoint(code) : all;
+  return { "&amp;": "&", "&quot;": '"', "&apos;": "'", "&lt;": "<", "&gt;": ">", "&sol;": "/", "&period;": "." }[all.toLowerCase()];
+});
 
 /** Text with its escapes undone: "\/old.webp" and "\u002fold.webp" in a script or JSON, "old\.webp" in CSS. */
 const unescaped = (given, css) => {
@@ -166,12 +169,15 @@ function textLinks(text, hosts) {
     for (const [, value] of source.matchAll(/\]\(\s*<([^<>\n]*)>/g)) found.add(value);
     for (const [, value] of source.matchAll(/\]\(\s*((?:[^\s()<>]|\([^\s()]*\))+)/g)) found.add(value);
     for (const [, value] of source.matchAll(/^[ \t>]*\[[^\]\n]+\]:\s*<?([^\s<>]+)/gm)) found.add(value);
-    for (const [, , value] of source.matchAll(/\b(?:href|src)\s*=\s*(["'])(.*?)\1/gi)) found.add(value);
+    for (const [, , quoted, bare] of source.matchAll(/\b(?:href|src)\s*=\s*(?:(["'])(.*?)\1|([^\s"'<>]+))/gi)) found.add(quoted ?? bare);
     // Full addresses, also without "https://". A sentence can end right after one.
     for (const [word] of source.matchAll(/[^\s<>()[\]"'`,;|*]+/g)) {
-      const value = word.replace(/[.:!?_~]+$/, "");
-      if (/^(?:https?:)?\/\//i.test(value)) found.add(value);
-      else if (hosts.some((host) => value.toLowerCase().startsWith(`${host}/`))) found.add(`https://${value}`);
+      const start = word.replace(/^[_~]+/, "");
+      // "_" and "~" at the end can belong to the address or to the text around it, so both meanings count.
+      for (const value of [start.replace(/[.:!?]+$/, ""), start.replace(/[.:!?_~]+$/, "")]) {
+        if (/^(?:https?:)?\/\//i.test(value)) found.add(value);
+        else if (hosts.some((host) => value.toLowerCase().startsWith(`${host}/`))) found.add(`https://${value}`);
+      }
     }
   }
   return found;
@@ -315,6 +321,8 @@ function siteFaults(site, address, keys, read, gone = []) {
   const follow = (key) => {
     followed.add(key);
     if (!["html", "css", "js", "xml", "svg", "json", "webmanifest", "txt"].includes(extension(key))) return;
+    // A text file only matters for a removal, so one that cannot be read does not stop a publish.
+    if (extension(key) === "txt" && !removed.size) return;
     const found = references(site, key, text(key), hosts);
     for (const target of found.needs) {
       if (keys.has(target)) inUse.add(target);

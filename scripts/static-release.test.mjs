@@ -893,6 +893,10 @@ describe("links in llms.txt protect a page from removal", () => {
     ["a page deep in a folder with a dot", "docs/v1.2/setup/index.html", "- [Old](/docs/v1.2/setup/?a#b)"],
     ["a picture", "samples/old.webp", `![Old](${site}/samples/old.webp)`],
     ["a file with no page", "guide.txt", `Read ${site}/guide.txt.`],
+    ["an href with no quotes", "old/index.html", "<a href=/old>Old</a>"],
+    ["an address that ends in an underscore", "old_/index.html", `See ${site}/old_`],
+    ["an underscore that is only for the text", "old/index.html", `See _${site}/old_`],
+    ["a broken character code in the same file", "old/index.html", "&#99999999999; &#xffffffff; [Old](/old)"],
   ])("refuses, for %s", (_, key, text) => refuses(key, `# Papa.\n\n${text}\n`));
 
   it("refuses for another text file, and for a text file of the app", async () => {
@@ -903,6 +907,17 @@ describe("links in llms.txt protect a page from removal", () => {
   it("reads a compressed llms.txt, and refuses one that it cannot read", async () => {
     await refuses("old/index.html", "- [Old](/old)", { encoding: gzipSync });
     await publish("old/index.html", "- [Old](/old)", { encoding: (text) => Buffer.from(text) });
+    await expect(release(["retire", "PapaDevStack", "--apply"])).rejects.toThrow("llms.txt cannot be read, so its links are not known");
+    expect(calls(dir).filter(({ action }) => ["delete-object", "create-invalidation"].includes(action))).toEqual([]);
+  });
+
+  it("publishes a text file that it cannot read, and only stops a removal", async () => {
+    retire({});
+    build("marketing", { ...marketing("AAAAAAA1"), "old/index.html": "<h1>Old</h1>", "llms.txt": Buffer.from([0x23, 0xff, 0xfe]) });
+    await deploy();
+    expect(readObject(dir, bucket("marketing"), "llms.txt").bytes).toEqual(Buffer.from([0x23, 0xff, 0xfe]));
+    retire({ marketing: ["old/index.html"] });
+    forgetCalls();
     await expect(release(["retire", "PapaDevStack", "--apply"])).rejects.toThrow("llms.txt cannot be read, so its links are not known");
     expect(calls(dir).filter(({ action }) => ["delete-object", "create-invalidation"].includes(action))).toEqual([]);
   });
