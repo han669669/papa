@@ -158,6 +158,25 @@ function linkedFile(site, value, base, hosts) {
   }
 }
 
+/** The links in a Markdown or plain text file: [text](link), [name]: link, <link>, href="link", and full addresses of this site. */
+function textLinks(text, hosts) {
+  const found = new Set();
+  // "\_" is a plain "_" in Markdown, and "&amp;" a plain "&".
+  for (const source of new Set([text, plain(text.replace(/\\([!-/:-@[-`{-~])/g, "$1"))])) {
+    for (const [, value] of source.matchAll(/\]\(\s*<([^<>\n]*)>/g)) found.add(value);
+    for (const [, value] of source.matchAll(/\]\(\s*((?:[^\s()<>]|\([^\s()]*\))+)/g)) found.add(value);
+    for (const [, value] of source.matchAll(/^[ \t>]*\[[^\]\n]+\]:\s*<?([^\s<>]+)/gm)) found.add(value);
+    for (const [, , value] of source.matchAll(/\b(?:href|src)\s*=\s*(["'])(.*?)\1/gi)) found.add(value);
+    // Full addresses, also without "https://". A sentence can end right after one.
+    for (const [word] of source.matchAll(/[^\s<>()[\]"'`,;|*]+/g)) {
+      const value = word.replace(/[.:!?_~]+$/, "");
+      if (/^(?:https?:)?\/\//i.test(value)) found.add(value);
+      else if (hosts.some((host) => value.toLowerCase().startsWith(`${host}/`))) found.add(`https://${value}`);
+    }
+  }
+  return found;
+}
+
 /**
  * What a file names, as keys. "needs" must exist. "may" has a second possible meaning, so it only stops a removal.
  * "loose" holds addresses in a script or JSON file that count from the page that uses it. An import counts from the script itself,
@@ -239,6 +258,8 @@ export function references(site, key, text, hosts = []) {
       if (kind === "js") loose.add(value);
     }
   }
+  // Text for AI readers, such as llms.txt. A link here never stops a publish, only the removal of its page.
+  if (kind === "txt") for (const value of textLinks(text, hosts)) add(value, false);
   if (key === "sitemap.xml") for (const [, value] of text.matchAll(/<loc>([^<]+)<\/loc>/g)) add(new URL(value).pathname);
   return { needs: [...needs], may: [...may], loose: [...loose], stems: [...stems], bases };
 }
@@ -293,7 +314,7 @@ function siteFaults(site, address, keys, read, gone = []) {
   const followed = new Set();
   const follow = (key) => {
     followed.add(key);
-    if (!["html", "css", "js", "xml", "svg", "json", "webmanifest"].includes(extension(key))) return;
+    if (!["html", "css", "js", "xml", "svg", "json", "webmanifest", "txt"].includes(extension(key))) return;
     const found = references(site, key, text(key), hosts);
     for (const target of found.needs) {
       if (keys.has(target)) inUse.add(target);

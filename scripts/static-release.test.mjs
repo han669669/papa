@@ -830,6 +830,120 @@ describe("links that the second review found (finding 5)", () => {
   });
 });
 
+describe("links in llms.txt protect a page from removal", () => {
+  const site = "https://site.example.com";
+  /** A live page that only llms.txt names, listed for removal. */
+  const publish = async (key, text, { file = "llms.txt", where = "marketing", encoding } = {}) => {
+    retire({});
+    const files = where === "web" ? { ...web("AAAAAAA1"), [key]: "old" } : { ...marketing("AAAAAAA1"), [key]: "<h1>Old</h1>" };
+    build(where, { ...files, [file]: text });
+    await deploy();
+    if (encoding) putObject(dir, bucket(where), file, encoding(text), { ContentType: "text/plain", ContentEncoding: "gzip" });
+    retire({ [where]: [key] });
+    forgetCalls();
+    logs = [];
+  };
+  const refuses = async (key, text, given = {}) => {
+    const { file = "llms.txt", where = "marketing" } = given;
+    await publish(key, text, given);
+    const before = contents(where);
+    const { last } = lockState(where);
+    for (const mode of [[], ["--apply"]]) {
+      await expect(release(["retire", "PapaDevStack", ...mode])).rejects.toThrow(`${where}: a file on the list can still be in use: ${file} can need ${key}. Nothing was deleted.`);
+    }
+    expect(contents(where)).toEqual(before);
+    expect(calls(dir).filter(({ action }) => ["delete-object", "create-invalidation"].includes(action))).toEqual([]);
+    expect(lockState(where).last).toEqual(last);
+    expect(logs.join("\n")).not.toContain("gone from the public site");
+  };
+  const removes = async (key, text, given = {}) => {
+    const { where = "marketing" } = given;
+    await publish(key, text, given);
+    await release(["retire", "PapaDevStack", "--apply"]);
+    expect(calls(dir).filter(({ action }) => action === "delete-object").map(({ key: gone }) => gone)).toEqual([key]);
+    expect(lockState(where).last.retiring ?? []).toEqual([]);
+  };
+
+  it.each([
+    ["a full Markdown link", "old/index.html", `See [Old](${site}/old) for the status.`],
+    ["a full Markdown link with a slash", "old/index.html", `See [Old](${site}/old/).`],
+    ["a full Markdown link to the file", "old/index.html", `See [Old](${site}/old/index.html).`],
+    ["the www. address", "old/index.html", "See [Old](https://www.site.example.com/old)."],
+    ["capitals in the host", "old/index.html", "See [Old](HTTPS://Site.Example.com/old)."],
+    ["a link from the root", "old/index.html", "- [Old](/old): the old page"],
+    ["a link from the folder", "old/index.html", "- [Old](old)"],
+    ["a link with a dot", "old/index.html", "- [Old](./old/)"],
+    ["a link with two dots", "old/index.html", "- [Old](../old)"],
+    ["a link with a title", "old/index.html", `- [Old](/old "The old page")`],
+    ["a link in angle brackets", "old/index.html", "- [Old](</old>)"],
+    ["a link with a part", "old/index.html", `- [Old](${site}/old#plans)`],
+    ["a link with a query", "old/index.html", `- [Old](${site}/old?from=ai&amp;x=1)`],
+    ["a relative link with both", "old/index.html", "- [Old](/old/?a=1#b)"],
+    ["a link in a list of links", "old/index.html", "Read [the old page][1].\n\n[1]: /old"],
+    ["an address in angle brackets", "old/index.html", `Read <${site}/old>.`],
+    ["a plain address at the end of a sentence", "old/index.html", `Read ${site}/old. Then sign in.`],
+    ["a plain address without https", "old/index.html", "Read site.example.com/old, then sign in."],
+    ["an address in bold", "old/index.html", `Read **${site}/old**.`],
+    ["an HTML link", "old/index.html", `<a href="/old">Old</a>`],
+    ["an escaped name", "old_page/index.html", "- [Old](/old\\_page)"],
+    ["a percent code", "old+page/index.html", "- [Old](/old%2Bpage)"],
+    ["a folder with a dot", "v1.2/index.html", `- [Old](${site}/v1.2/)`],
+    ["a folder with a dot, to the file", "v1.2/index.html", `- [Old](${site}/v1.2/index.html)`],
+    ["a page deep in folders", "guides/2026/old/index.html", `- [Old](${site}/guides/2026/old)`],
+    ["a page deep in a folder with a dot", "docs/v1.2/setup/index.html", "- [Old](/docs/v1.2/setup/?a#b)"],
+    ["a picture", "samples/old.webp", `![Old](${site}/samples/old.webp)`],
+    ["a file with no page", "guide.txt", `Read ${site}/guide.txt.`],
+  ])("refuses, for %s", (_, key, text) => refuses(key, `# Papa.\n\n${text}\n`));
+
+  it("refuses for another text file, and for a text file of the app", async () => {
+    await refuses("old/index.html", `Read [Old](/old).`, { file: "docs/llms-full.txt" });
+    await refuses("old.webp", "See https://app.example.com/old.webp.", { where: "web" });
+  });
+
+  it("reads a compressed llms.txt, and refuses one that it cannot read", async () => {
+    await refuses("old/index.html", "- [Old](/old)", { encoding: gzipSync });
+    await publish("old/index.html", "- [Old](/old)", { encoding: (text) => Buffer.from(text) });
+    await expect(release(["retire", "PapaDevStack", "--apply"])).rejects.toThrow("llms.txt cannot be read, so its links are not known");
+    expect(calls(dir).filter(({ action }) => ["delete-object", "create-invalidation"].includes(action))).toEqual([]);
+  });
+
+  it.each([
+    ["no link at all", "old/index.html", "The old page has the word old in it, and /old too."],
+    ["the same path on another site", "old/index.html", "- [Old](https://other.example.net/old)"],
+    ["the same path on a host that starts the same", "old/index.html", "Read site.example.com.evil.example.net/old and https://site.example.com.evil.example.net/old."],
+    ["the same path on the app", "old/index.html", "- [Old](https://app.example.com/old)"],
+    ["this address inside the query of another site", "old/index.html", "- [Add](https://other.example.net/add?url=https%3A%2F%2Fsite.example.com%2Fold)"],
+    ["an email address", "old/index.html", `- [Mail](mailto:old${"@"}site.example.com)`],
+    ["another page with a longer name", "old/index.html", `- [Older](${site}/older) and [Old plans](/old/plans)`],
+    ["the short address of a folder with a dot, which is not that page", "v1.2/index.html", `- [Old](${site}/v1.2)`],
+  ])("removes the page, for %s", (_, key, text) => removes(key, `# Papa.\n\n${text}\n`));
+
+  it("removes the page after an llms.txt without the link is published", async () => {
+    await refuses("old/index.html", `- [Old](${site}/old)`);
+    build("marketing", { ...marketing("AAAAAAA1"), "llms.txt": "# Papa. new" });
+    await deploy();
+    expect(serve(dir, stack, `${site}/old`).status).toBe(200);
+    forgetCalls();
+    await release(["retire", "PapaDevStack", "--apply"]);
+    expect(calls(dir).filter(({ action }) => action === "delete-object").map(({ key }) => key)).toEqual(["old/index.html"]);
+    expect(serve(dir, stack, `${site}/old`).status).toBe(404);
+  });
+
+  it("does not stop a publish for a link in llms.txt to a page that is not there", async () => {
+    build("marketing", { ...marketing("AAAAAAA1"), "llms.txt": `- [Soon](${site}/soon)` });
+    await deploy();
+    expect(contents("marketing")["llms.txt"].text).toContain("/soon");
+  });
+
+  it("finds the links of the real llms.txt", () => {
+    const text = readFileSync(path.join(HERE, "../apps/marketing/src/pages/llms.txt.ts"), "utf8").replaceAll("${SITE}", "https://heypapa.pro");
+    const { may, needs } = references("marketing", "llms.txt", text, ["heypapa.pro"]);
+    expect(needs).toEqual([]);
+    const pages = ["product", "examples", "agencies", "in-house", "mcp", "pricing", "docs", "about"].map((name) => `${name}/index.html`);
+    expect(may).toEqual(expect.arrayContaining(pages));
+  });
+});
+
 describe("the copy before a release", () => {
   it("saves commit, time, stage, files, checksums and headers", async () => {
     await deploy();
