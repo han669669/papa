@@ -2214,6 +2214,202 @@ describe("a removed page is gone at every public address (sixth review, finding 
   });
 });
 
+describe("the text of a damage never decides about a deletion (seventh review)", () => {
+  const A = "samples/a.webp";
+  const B = "samples/b.webp";
+  const OLD_ID = "20261226T230000Z-0123abcd";
+  const pages = { web, marketing };
+  const url = { web: "https://app.example.com", marketing: "https://site.example.com" };
+  const FALLBACK = "its list of files is missing or damaged";
+  const publicText = (site, key) => serve(dir, stack, `${url[site]}/${key}`).bytes.toString();
+  const retireNow = (given, ...more) => release(["retire", "PapaDevStack", "--apply", ...more], given);
+  const clears = () => calls(dir).filter(({ action }) => action === "create-invalidation");
+  const last = (site) => lockState(site).last;
+  const open = { release: OLD_ID, commit: COMMIT, result: "incomplete", unfinished: "retire", was: "published", removal: OLD_ID, goBack: OLD_ID };
+  const states = {
+    "a freed lock": (site, record) => ({ ...lockState(site), last: record }),
+    "a held lock that ran out": (site, record) => ({ state: "held", action: "retire", release: OLD_ID, expiresAt: Date.parse("2026-12-26T23:59:00Z"), changed: true, last: record }),
+  };
+  const store = (site, state) => putObject(dir, bucket(site), LOCK_KEY, JSON.stringify(state), {});
+  const cases = ["marketing", "web"].flatMap((site) => Object.keys(states).map((state) => [site, state]));
+  let first;
+  /** A and B are live, the reviewed list has only A, and the tool itself has refused [B, 7] and saved what it found. */
+  async function refusedOnce(site, retiring = [B, 7]) {
+    build(site, { ...pages[site]("AAAAAAA1"), [A]: "picture a", [B]: "picture b" });
+    await deploy();
+    first = (await deploy()).releaseId;
+    build(site, pages[site]("AAAAAAA1"));
+    store(site, { state: "free", last: { ...open, retiring } });
+    retire({ [site]: [A] });
+    await expect(retireNow()).rejects.toThrow("Nothing was changed");
+    expect(last(site)).toMatchObject({ noList: OLD_ID, damage: expect.stringMatching(/\S/), retiring });
+    logs = [];
+    forgetCalls();
+  }
+  /** Changes the record that the tool saved, as a second fault would. */
+  function change(site, state, edit) {
+    const record = JSON.parse(JSON.stringify(last(site)));
+    edit(record);
+    store(site, states[state](site, record));
+    forgetCalls();
+  }
+  async function refuses(site, given, ...more) {
+    const { message } = await retireNow(given, ...more).then(() => ({ message: "it did not stop" }), (error) => error);
+    expect([...deletions(), ...clears(), ...puts()]).toEqual([]);
+    for (const [key, text] of [[A, "picture a"], [B, "picture b"]]) {
+      expect(contents(site)[key].text).toBe(text);
+      expect(publicText(site, key)).toBe(text);
+    }
+    expect(message).toContain("Nothing was changed");
+    expect(message).toContain(`still names ${B}`);
+    expect(message).toContain("That does not allow a deletion");
+    expect(message).toContain(`--keep ${site}/${B}`);
+    expect(message).toMatch(/Its record cannot be used: [^\s.,]/);
+    expect(last(site)).toMatchObject({ result: "incomplete", unfinished: "retire", noList: expect.stringMatching(/^(\d{8}T\d{6}Z-[0-9a-f]{8}|unknown)$/), damage: expect.stringMatching(/\S/) });
+    expect(last(site).retiring).toContain(B);
+    return message;
+  }
+  const set = (fields) => (record) => Object.assign(record, fields);
+  const drop = (...names) => (record) => { for (const name of names) delete record[name]; };
+  const texts = [
+    ["empty", set({ damage: "" })],
+    ["one space", set({ damage: " " })],
+    ["tabs and new lines", set({ damage: "\t\r\n \n" })],
+    ["only invisible characters", set({ damage: "\u200b\u0000\ufeff" })],
+    ["missing", drop("damage")],
+    ["null", set({ damage: null })],
+    ["true", set({ damage: true })],
+    ["false", set({ damage: false })],
+    ["0", set({ damage: 0 })],
+    ["7", set({ damage: 7 })],
+    ["an object", set({ damage: {} })],
+    ["an empty list", set({ damage: [] })],
+    ["a list with text", set({ damage: ["none"] })],
+  ];
+  const markers = [
+    ["noList is empty text, and so is the damage", set({ noList: "", damage: "" })],
+    ["noList is null, and the damage is empty", set({ noList: null, damage: "" })],
+    ["noList is false, and the damage is false", set({ noList: false, damage: false })],
+    ["noList is 0, and the damage is missing", (record) => { record.noList = 0; delete record.damage; }],
+    ["noList is a list, and the damage is empty", set({ noList: [], damage: "" })],
+    ["noList is not a release id, and the damage is empty", set({ noList: "latest", damage: "" })],
+    ["noList is missing, and the damage is empty", (record) => { record.damage = ""; delete record.noList; }],
+    ["noList is missing, and the damage is null", (record) => { record.damage = null; delete record.noList; }],
+    ["the entry that cannot be read is gone too", set({ damage: "", retiring: [B] })],
+    ["the list has the same file twice now", set({ damage: "", retiring: [B, B] })],
+    ["the list is text now", set({ damage: "", retiring: B })],
+    ["\"unfinished\" is gone too", (record) => { record.damage = ""; delete record.unfinished; }],
+    ["\"was\" is gone too", (record) => { record.damage = ""; delete record.was; }],
+    ["the state says published", set({ damage: "", result: "published", unfinished: null })],
+    ["every other id is gone", (record) => { record.damage = ""; for (const name of ["release", "commit", "removal", "goBack"]) delete record[name]; }],
+    ["both marks are gone, but the entry that cannot be read is still there", drop("noList", "damage")],
+  ];
+
+  describe.each(cases)("%s, %s", (site, state) => {
+    it.each(texts)("the text is %s: stops each time and says why in other words", async (_name, edit) => {
+      await refusedOnce(site);
+      change(site, state, edit);
+      for (const more of [0, 1, 2]) expect(await refuses(site, { time: hour(more) })).toContain(`cannot be used: ${FALLBACK}`);
+      // What the tool saved is as safe as before: the same fault again gives the same answer.
+      expect(last(site).damage).toContain(FALLBACK);
+      change(site, state, edit);
+      await refuses(site, { time: hour(3) });
+    });
+
+    it.each(markers)("%s: stops each time", async (_name, edit) => {
+      await refusedOnce(site);
+      change(site, state, edit);
+      for (const more of [0, 1, 2]) await refuses(site, { time: hour(more) });
+    });
+
+    it("control: a normal text stays as it is", async () => {
+      await refusedOnce(site);
+      change(site, state, set({ damage: "a person wrote this" }));
+      for (const more of [0, 1, 2]) expect(await refuses(site, { time: hour(more) })).toContain("cannot be used: a person wrote this");
+      expect(last(site).damage).toBe("a person wrote this");
+    });
+
+    it("a preview gives the same answer and changes nothing, then --apply stops too", async () => {
+      await refusedOnce(site);
+      change(site, state, set({ damage: "" }));
+      const before = lockState(site);
+      await expect(release(["retire", "PapaDevStack"], { time: hour(0) })).rejects.toThrow(`still names ${B}`);
+      expect(lockState(site)).toEqual(before);
+      await refuses(site, { time: hour(0) });
+    });
+
+    it("a rollback in an emergency keeps the mark, also when the text is emptied again after it", async () => {
+      await refusedOnce(site);
+      change(site, state, set({ damage: "" }));
+      await rollback(first, site, { time: hour(0) }, "--retired", "skip");
+      expect(deletions()).toEqual([]);
+      expect(last(site)).toMatchObject({ unfinished: "retire", noList: OLD_ID, damage: FALLBACK, retiring: [B, 7] });
+      forgetCalls();
+      await refuses(site, { time: hour(1) });
+      change(site, state, set({ damage: "" }));
+      await refuses(site, { time: hour(2) });
+    });
+
+    it("a publish stops and does not lose the mark", async () => {
+      await refusedOnce(site);
+      change(site, state, set({ damage: "" }));
+      await expect(deploy({ time: hour(0) })).rejects.toThrow(FALLBACK);
+      expect(last(site)).toMatchObject({ noList: OLD_ID, damage: FALLBACK });
+      forgetCalls();
+      await refuses(site, { time: hour(1) });
+    });
+
+    it("a recovery that is killed, an empty text in its lock, then --keep", async () => {
+      await refusedOnce(site);
+      change(site, state, set({ damage: "" }));
+      await expect(retireNow({ ...vanishing(({ command }) => command?.[1] === "create-invalidation"), time: hour(0) }, "--keep", `${site}/${B}`)).rejects.toThrow();
+      expect(deletions()).toEqual([A]);
+      expect(lockState(site)).toMatchObject({ state: "held", changed: true, last: { noList: OLD_ID, damage: FALLBACK } });
+      // The lock of the killed run, as it wrote it, with a second fault in it.
+      store(site, { ...lockState(site), last: { ...last(site), damage: "" } });
+      forgetCalls();
+      await expect(retireNow({ time: hour(1) })).rejects.toThrow(`${B} is not in`);
+      expect([...deletions(), ...clears()]).toEqual([]);
+      expect(last(site).retiring).toContain(B);
+      await retireNow({ time: hour(2) }, "--keep", `${site}/${B}`);
+      expect(deletions()).toEqual([]);
+      expect(publicText(site, B)).toBe("picture b");
+      expect(last(site)).toEqual({ release: expect.any(String), commit: COMMIT, result: "published" });
+    });
+
+    it("--keep solves it: only A goes, and the record closes", async () => {
+      await refusedOnce(site);
+      change(site, state, set({ damage: "" }));
+      await retireNow({ time: hour(0) }, "--keep", `${site}/${B}`);
+      expect(deletions()).toEqual([A]);
+      expect(publicText(site, A)).not.toBe("picture a");
+      expect(publicText(site, B)).toBe("picture b");
+      expect(last(site)).toEqual({ release: expect.any(String), commit: COMMIT, result: "published" });
+    });
+
+    it("the reviewed list solves it: B goes only when a person lists it", async () => {
+      await refusedOnce(site);
+      change(site, state, set({ damage: "" }));
+      await refuses(site, { time: hour(0) });
+      retire({ [site]: [A, B] });
+      await retireNow({ time: hour(1) });
+      expect(deletions().sort()).toEqual([A, B]);
+      expect(last(site)).toEqual({ release: expect.any(String), commit: COMMIT, result: "published" });
+    });
+
+    it("control: a whole record still finishes its own removal", async () => {
+      await refusedOnce(site);
+      store(site, states[state](site, { ...open, retiring: [B] }));
+      retire({});
+      forgetCalls();
+      await retireNow({ time: hour(0) });
+      expect(deletions()).toEqual([B]);
+      expect(contents(site)[A].text).toBe("picture a");
+      expect(last(site)).toMatchObject({ result: "published" });
+    });
+  });
+});
+
 describe("the way back after a release that finished on one website only (fourth review, finding 2)", () => {
   const change = (version, title) => { build("web", web(version)); build("marketing", marketing(version, title)); };
   const run2 = async (work) => { logs = []; await work(); const lines = logs; logs = []; return lines; };
