@@ -33,14 +33,18 @@ The tool works in this order. A fault at any step stops it.
 
 1. Check the build: main pages, sitemap pages, links to scripts, styles, fonts and images, file types, empty files, and the addresses of this stack. For production also check the approved commit and a clean checkout.
 2. Take the lock on both sites. A second release stops here.
-3. Copy all live files with their headers. Check size, checksum and ETag, and that nothing changed during the copy. Read the saved release back with the code that a rollback uses.
+3. Copy all live files with their headers. Check size, checksum and ETag. Then ask S3 for the date and headers of every file again, and list the files again. If a file, its date or a header changed during the copy, stop: the copy gets no manifest, so no rollback can use it. Nothing was published. Run the command again. Read the saved release back with the code that a rollback uses.
 4. Compare contents and headers with the build. Size and date play no part.
 5. Send new and changed assets for both sites, then check that they are in storage.
 6. Send the pages of each site in this order: new pages, changed pages, the sitemap and text files, then the home page. So a link does not go out before its new page.
 7. Clear both CloudFront caches (`/*`) and wait.
 8. Read every file from the public address. Compare contents, type and cache header with the build, and check the security headers.
 
-Each upload states which version it replaces. If something else changed the file, S3 refuses the upload and the release stops.
+Each upload states which version it replaces. If something else changed the content, S3 refuses the upload and the release stops.
+
+**A change of only the headers.** The ETag does not show it, because the ETag belongs to the content. S3 gives the file a new date. So the tool compares the date and all headers that a rollback restores: content type, cache, encoding, disposition, language, redirect and own metadata. It does this at the end of the copy, and again just before it replaces or deletes a file.
+
+**What S3 cannot promise.** S3 has no lock and no copy of a whole website at one moment. An upload or a deletion can depend on the ETag, not on the headers ([S3 guide](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html)). If another tool changes only the headers in the short time between the last look and the write, the release replaces or deletes that file and the saved copy has the older headers. A change of the content in that time is still refused. The release lock stops only this tool, so do not change these buckets by hand during a release.
 
 After a production release also check the main addresses and `aws cloudwatch describe-alarms --state-value ALARM --region ap-southeast-2`.
 
@@ -50,7 +54,7 @@ After a production release also check the main addresses and `aws cloudwatch des
 
 | Part | Content |
 |---|---|
-| `manifest.json` | Format, release id, time, stack, stage, action, commit. For each site: storage name, number of files, the release that was live (`release`), all live files (`before`) and the build (`wanted`). For each file: path, size, SHA-256, ETag, headers |
+| `manifest.json` | Format, release id, time, stack, stage, action, commit. For each site: storage name, number of files, the release that was live (`release`), all live files (`before`) and the build (`wanted`). For each file: path, size, SHA-256, ETag, date, headers. Older copies have no date, and still work |
 | `manifest.sha256` | Checksum of the manifest. It finds damage. It is not a signature |
 | `files/` | The old contents, named by SHA-256 |
 | `journal.jsonl` | Each upload, removal, cache clear and fault, in order |

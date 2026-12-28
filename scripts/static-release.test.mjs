@@ -873,6 +873,175 @@ describe("the copy before a release", () => {
   });
 });
 
+describe("a change of only the headers during a release", () => {
+  const ALL = { ContentType: "text/plain", CacheControl: "max-age=60", ContentLanguage: "en", ContentDisposition: "inline", WebsiteRedirectLocation: "/there", Metadata: { note: "kept" } };
+  const KEY = "robots.txt";
+  const files = (site, version, title) => ({ ...(site === "web" ? web(version) : marketing(version, title)), [KEY]: `User-agent: ${site}` });
+  /** Both sites live, with one file whose headers another tool has set. */
+  const publish = async (site) => {
+    for (const each of ["web", "marketing"]) build(each, files(each, "AAAAAAA1"));
+    await deploy();
+    putObject(dir, bucket(site), KEY, `User-agent: ${site}`, ALL);
+    clearCache(dir, bucket(site));
+    for (const each of ["web", "marketing"]) build(each, files(each, "BBBBBBB2", "two"));
+    forgetCalls();
+  };
+  /** Writes the same content again with other headers. "sameDate" stands for two writes within one second. */
+  const reheader = (site, headers, { key = KEY, sameDate = false } = {}) => {
+    const { bytes, etag, modified } = readObject(dir, bucket(site), key);
+    putObject(dir, bucket(site), key, bytes, headers);
+    const when = sameDate ? new Date(modified) : new Date(Date.parse(modified) + 5000);
+    utimesSync(objectFile(dir, bucket(site), key), when, when);
+    expect(readObject(dir, bucket(site), key).etag).toBe(etag);
+  };
+  /** Does "work" once, just before or just after the first call that fits. */
+  const around = (site, action, key, when, work) => {
+    let done = false;
+    return async (command) => {
+      const fits = !done && command[1] === action && command.includes(bucket(site)) && (!key || command.includes(key));
+      if (fits) done = true;
+      if (fits && when === "before") work();
+      const answer = fakeAws(dir, command);
+      if (fits && when === "after") work();
+      return answer;
+    };
+  };
+  const written = () => calls(dir).filter(({ action, key }) => ["put-object", "delete-object", "create-invalidation"].includes(action) && key !== LOCK_KEY);
+  const savedIds = () => readdirSync(releases()).sort();
+
+  const variants = [
+    ["Content-Type", { ...ALL, ContentType: "text/markdown" }],
+    ["Cache-Control", { ...ALL, CacheControl: "no-store" }],
+    ["Cache-Control, removed", { ...ALL, CacheControl: undefined }],
+    ["Content-Encoding", { ...ALL, ContentEncoding: "identity" }],
+    ["Content-Language", { ...ALL, ContentLanguage: "ms" }],
+    ["Content-Disposition", { ...ALL, ContentDisposition: "attachment" }],
+    ["the redirect", { ...ALL, WebsiteRedirectLocation: "/elsewhere" }],
+    ["own metadata, added", { ...ALL, Metadata: { note: "kept", more: "new" } }],
+    ["own metadata, changed", { ...ALL, Metadata: { note: "other" } }],
+    ["own metadata, removed", { ...ALL, Metadata: {} }],
+  ];
+  const moments = [
+    ["before the file is copied", "get-object", "before", false],
+    ["after the file is copied", "get-object", "after", false],
+    ["after the file is copied, within the same second", "get-object", "after", true],
+  ];
+  const cases = ["web", "marketing"].flatMap((site) => variants.flatMap(([what, headers]) => moments.map(([moment, action, when, sameDate]) => [site, what, moment, { headers, action, when, sameDate }])));
+
+  it.each(cases)("%s: refuses the copy when %s changes %s", async (site, what, moment, { headers, action, when, sameDate }) => {
+    await publish(site);
+    const before = { web: lockState("web").last, marketing: lockState("marketing").last };
+    const known = savedIds();
+    const aws = around(site, action, KEY, when, () => reheader(site, headers, { sameDate }));
+    await expect(deploy({ aws })).rejects.toThrow(`${site}: ${KEY} or its headers changed during the copy. Nothing was published or deleted.`);
+    expect(written()).toEqual([]);
+    expect(readObject(dir, bucket(site), KEY).headers).toEqual(JSON.parse(JSON.stringify(headers)));
+    for (const each of ["web", "marketing"]) expect(lockState(each)).toMatchObject({ state: "free", last: before[each] });
+    const [rejected] = savedIds().filter((id) => !known.includes(id));
+    expect(existsSync(path.join(releases(), rejected, "manifest.json"))).toBe(false);
+    await expect(rollback(rejected, site)).rejects.toThrow("the manifest is missing or changed");
+    expect(written()).toEqual([]);
+  });
+
+  it.each(["web", "marketing"])("%s: finds a change that comes after the last look at the headers", async (site) => {
+    await publish(site);
+    const last = keysOf(dir, bucket(site)).filter((key) => key !== LOCK_KEY).at(-1);
+    let looks = 0;
+    const total = keysOf(dir, bucket(site)).length - 1;
+    const aws = async (command) => {
+      const answer = fakeAws(dir, command);
+      if (command[1] === "head-object" && command.includes(bucket(site)) && (looks += 1) === total) reheader(site, { ContentType: "text/markdown" }, { key: last });
+      return answer;
+    };
+    await expect(deploy({ aws })).rejects.toThrow(`${site}: the live files changed during the copy`);
+    expect(written()).toEqual([]);
+  });
+
+  it.each(["web", "marketing"])("%s: goes on when nothing changes, and brings back the exact old headers", async (site) => {
+    await publish(site);
+    const before = contents(site);
+    const { releaseId } = await deploy();
+    expect(readObject(dir, bucket(site), KEY).headers).toEqual({ ContentType: "text/plain", Metadata: {} });
+    expect(loadRelease(path.join(releases(), releaseId), { stack: stack.name, buckets: { web: bucket("web"), marketing: bucket("marketing") } }).sites[site].before[KEY].headers).toEqual(ALL);
+    await rollback(releaseId, site);
+    expect(contents(site)).toMatchObject(before);
+    expect(readObject(dir, bucket(site), KEY).headers).toEqual(ALL);
+  });
+
+  it("works again after a refused copy, with the new headers in the next copy", async () => {
+    await publish("marketing");
+    const headers = { ...ALL, CacheControl: "no-store" };
+    await expect(deploy({ aws: around("marketing", "get-object", KEY, "after", () => reheader("marketing", headers)) })).rejects.toThrow("changed during the copy");
+    const { releaseId } = await deploy();
+    await rollback(releaseId, "marketing");
+    expect(readObject(dir, bucket("marketing"), KEY).headers).toEqual(headers);
+  });
+
+  it("cannot use a copy that stopped halfway", async () => {
+    await publish("marketing");
+    const known = savedIds();
+    const aws = async (command) => {
+      if (command[1] === "head-object") throw Object.assign(new Error("gone"), { stderr: "An error occurred (InternalError)" });
+      return fakeAws(dir, command);
+    };
+    await expect(deploy({ aws })).rejects.toThrow("InternalError");
+    const [stopped] = savedIds().filter((id) => !known.includes(id));
+    await expect(rollback(stopped, "all")).rejects.toThrow("the manifest is missing or changed");
+    expect(written()).toEqual([]);
+  });
+
+  it("refuses it in a rollback and in a removal too", async () => {
+    await publish("marketing");
+    const { releaseId } = await deploy();
+    putObject(dir, bucket("marketing"), KEY, "User-agent: marketing", ALL);
+    forgetCalls();
+    const aws = () => around("marketing", "get-object", KEY, "after", () => reheader("marketing", { ...ALL, CacheControl: `max-age=${Math.random()}` }));
+    await expect(rollback(releaseId, "marketing", { aws: aws() })).rejects.toThrow("changed during the copy");
+    retire({ marketing: ["samples/ad.webp"] });
+    await expect(release(["retire", "PapaDevStack", "--apply"], { aws: aws() })).rejects.toThrow("changed during the copy");
+    expect(written()).toEqual([]);
+  });
+
+  it.each([true, false])("does not replace a file whose headers changed after the copy (same second: %s)", async (sameDate) => {
+    await publish("marketing");
+    const headers = { ...ALL, CacheControl: "no-store" };
+    await expect(deploy({ afterBackup: () => reheader("marketing", headers, { sameDate }) })).rejects.toThrow(`${KEY} or its headers are not as in the copy. Something else changed it`);
+    expect(readObject(dir, bucket("marketing"), KEY).headers).toEqual(headers);
+    const sent = calls(dir).filter(({ action, bucket: name }) => action === "put-object" && name === bucket("marketing")).map(({ key }) => key);
+    expect(sent).not.toContain(KEY);
+    expect(sent).not.toContain("index.html");
+  });
+
+  it("publishes no page when the headers of an unchanged picture changed after the copy", async () => {
+    await publish("marketing");
+    await expect(deploy({ afterBackup: () => reheader("marketing", { ContentType: "image/png" }, { key: "samples/ad.webp" }) })).rejects.toThrow("samples/ad.webp is not in storage as expected. No page was published.");
+    expect(puts().filter(isEntry)).toEqual([]);
+  });
+
+  it("does not delete a file whose headers changed after the copy", async () => {
+    build("marketing", { ...marketing("AAAAAAA1"), "samples/old.webp": "old" });
+    await deploy();
+    retire({ marketing: ["samples/old.webp"] });
+    forgetCalls();
+    await expect(release(["retire", "PapaDevStack", "--apply"], { afterBackup: () => reheader("marketing", { ContentType: "image/png" }, { key: "samples/old.webp" }) })).rejects.toThrow("samples/old.webp or its headers are not as in the copy");
+    expect(written()).toEqual([]);
+    expect(keysOf(dir, bucket("marketing"))).toContain("samples/old.webp");
+    // The next run makes a new copy and finishes.
+    await release(["retire", "PapaDevStack", "--apply"]);
+    expect(keysOf(dir, bucket("marketing"))).not.toContain("samples/old.webp");
+  });
+
+  it("asks S3 once more for each live file, and once more for each file that it replaces", async () => {
+    await publish("marketing");
+    const live = keysOf(dir, bucket("marketing")).filter((key) => key !== LOCK_KEY);
+    await deploy();
+    const mine = calls(dir).filter(({ bucket: name, key }) => name === bucket("marketing") && key !== LOCK_KEY);
+    const heads = mine.filter(({ action }) => action === "head-object").length;
+    const sent = mine.filter(({ action }) => action === "put-object").map(({ key }) => key);
+    expect(heads).toBe(live.length + sent.length + sent.filter((key) => live.includes(key)).length);
+  });
+});
+
 describe("going back", () => {
   let id;
   let first;
