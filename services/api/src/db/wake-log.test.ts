@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiApp } from "../app.js";
 import { PgPapaStore } from "../store/repository.js";
 import { createDataApiDb } from "./rls.js";
+import { withWakeSource } from "./wake-log.js";
 import { createTestEnvelopeVault } from "../security/kms-vault.js";
 
 const ORIGIN = "https://api.example.test";
@@ -89,6 +90,12 @@ describe("the log of what wakes the database", () => {
     asleep = 5;
     await mcp({ jsonrpc: "2.0", id: 1, method: "tools/list" });
     expect(lines).toEqual([["db_wake source=mcp_tools_list"]]);
+    lines = [];
+    // One request can also start several reads at once, and each of them meets the sleeping database.
+    asleep = 3;
+    const read = async () => void (await database().execute(sql`SELECT 1`));
+    await settle(withWakeSource("web_app", () => Promise.all([read(), read(), read()])));
+    expect(lines).toEqual([["db_wake source=web_app"]]);
   });
 
   it("never writes text a caller sent, whatever they put in the request", async () => {
@@ -166,6 +173,8 @@ describe("the log of what wakes the database", () => {
     await settle(Promise.all([query(), query(), query()]).then(query));
     expect(lines).toEqual([["db_wake source=background"]]);
     lines = [];
+    // Past the limit of one line a minute, so that the limit cannot hide a line for another fault.
+    vi.setSystemTime(Date.now() + 300_000);
     vi.spyOn(RDSDataClient.prototype, "send").mockRejectedValue(Object.assign(new Error("secret"), { name: "BadRequestException" }));
     await expect(database().execute(sql`SELECT 1`)).rejects.toThrow();
     expect(lines).toEqual([]);
