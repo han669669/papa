@@ -1,6 +1,6 @@
 # Progress and scope
 
-Last update: 27-12-2026. Read `AGENTS.md` first. Any agent can take open work. Finish work in flight first. Check `main`, open PRs and the last deploy before starting.
+Last update: 28-12-2026. Read `AGENTS.md` first. Any agent can take open work. Finish work in flight first. Check `main`, open PRs and the last deploy before starting.
 
 **Goal.** Agencies and in-house teams make truthful, on-brand 4:5 ads for paid social. Han uses Papa. first and decides when to launch. Build what the site promises or correct the claim.
 
@@ -27,6 +27,7 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 | Work | On a11-dev | Still to prove or do |
 |---|---|---|
 | Post-cost-cut spend check (`41359dd` → `d3bda71`) | Live on `PapaDevStack` and `PapaProdStack` (PRs #255–#261, migrations `0048` and `0049` applied; all Stripe/billing, SSM gate, RLS, and `PACK_COLOUR_SHIFT` checks verified). | Re-check AWS Cost Explorer on 28-12-2026 (7 days after the 21-12-2026 prod deploy) to confirm daily AWS spend dropped from ~US$6.50/day to ~US$0.50–0.60/day. |
+| Log of what wakes the database (Han, 28-12-2026) | In review, not live. One fixed word per request, such as `db_wake source=mcp_tools_list`, only when a request finds the database asleep. No path, app, person, workspace or caller text. | Merge, then a production release, each with Han's yes. Then repeat the cost check. It does not change how AI apps connect. |
 
 ## Next, in this order
 

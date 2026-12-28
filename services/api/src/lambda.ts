@@ -25,6 +25,7 @@ import { isTrialMailEvent, sendFirstDraftsMails } from "./billing/trial-mail.js"
 import { isReadOnlyKeepEvent, keepReadOnlyWorkspaces } from "./billing/keep.js";
 import { isPlanMailEvent, runGatedPlanMail, sendPlanMails } from "./billing/plan-mail.js";
 import { createDataApiDb } from "./db/rls.js";
+import { withWakeSource } from "./db/wake-log.js";
 import { createAwsKmsVault } from "./security/kms-vault.js";
 import { PgPapaStore } from "./store/repository.js";
 
@@ -286,7 +287,10 @@ const config: Parameters<typeof createApiApp>[0] = {
 const app = createApiApp(config);
 const http = handle(app);
 
-export const handler: typeof http = async (event, context) => {
+// A scheduled run that reads the database twice at once still logs one wake. A web request names its own kind.
+export const handler: typeof http = (event, context) => withWakeSource("background", () => run(event, context));
+
+const run: typeof http = async (event, context) => {
   const review = reviewMailEvent(event);
   if (review) {
     if (store && reviewMailer && webAppUrl) {
