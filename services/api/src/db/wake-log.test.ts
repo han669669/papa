@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiApp } from "../app.js";
 import { PgPapaStore } from "../store/repository.js";
 import { createDataApiDb } from "./rls.js";
-import { withWakeSource } from "./wake-log.js";
 import { createTestEnvelopeVault } from "../security/kms-vault.js";
 
 const ORIGIN = "https://api.example.test";
@@ -155,14 +154,16 @@ describe("the log of what wakes the database", () => {
     expect(lines.flat().sort()).toEqual(["db_wake source=mcp_connect", "db_wake source=mcp_tools_list"]);
   });
 
-  it("names work outside a request as background, once a run, and leaves other database faults alone", async () => {
+  it("names work outside a request as background, once a wake, and leaves other database faults alone", async () => {
     // Drizzle starts a query only when something waits for it.
     const query = async () => void (await database().execute(sql`SELECT 1`));
     await settle(query());
     expect(lines).toEqual([["db_wake source=background"]]);
     lines = [];
-    asleep = 2;
-    await settle(withWakeSource("background", () => Promise.all([query(), query()])));
+    // A queue worker can handle many records while the database still wakes. The next wake is at least 5 minutes later.
+    vi.setSystemTime(Date.now() + 300_000);
+    asleep = 4;
+    await settle(Promise.all([query(), query(), query()]).then(query));
     expect(lines).toEqual([["db_wake source=background"]]);
     lines = [];
     vi.spyOn(RDSDataClient.prototype, "send").mockRejectedValue(Object.assign(new Error("secret"), { name: "BadRequestException" }));

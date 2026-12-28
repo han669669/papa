@@ -39,11 +39,21 @@ export function setMcpWakeSource(payload: unknown): void {
   else if (method === "initialize" || method === "notifications/initialized" || method === "ping") state.source = "mcp_connect";
 }
 
-/** At most one line for a request. A fault of the log never reaches the request. */
+let lastBackground = 0;
+
+/**
+ * At most one line for a request, and one a minute for work outside a request: the database sleeps only after five
+ * idle minutes, so that misses no wake. A fault of the log never reaches the request.
+ */
 export function logDatabaseWake(): void {
   const state = current.getStore();
-  if (state?.logged) return;
-  if (state) state.logged = true;
+  if (state) {
+    if (state.logged) return;
+    state.logged = true;
+  } else {
+    if (Date.now() - lastBackground < 60_000) return;
+    lastBackground = Date.now();
+  }
   try {
     console.log(`db_wake source=${state?.source ?? "background"}`);
   } catch {
