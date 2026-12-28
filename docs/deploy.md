@@ -6,7 +6,7 @@ A merge to `main` deploys a11-dev. The workflow `.github/workflows/deploy.yml` s
 
 1. GitHub proves its identity to AWS (OIDC). There is no stored AWS key.
 2. AWS gives a 1-hour session for the dev deploy role. Only the `main` branch of this repository can use the role.
-3. The workflow deploys `PapaDevStack`, then publishes the workspace and the marketing site.
+3. The workflow deploys `PapaDevStack`, then publishes the workspace and the marketing site. [Release the two websites](static-releases.md) describes the publish, the rollback and page removal. Old versioned files stay.
 
 The role cannot read customer media and cannot deploy production.
 
@@ -77,10 +77,13 @@ Production needs the owner's approval each time. It is deployed manually from `i
 ```bash
 cd infra && npx cdk deploy PapaProdStack
 cd .. && node scripts/prod-db-init.mjs --apply
-PAPA_ALLOW_PROD=yes scripts/deploy-static.sh PapaProdStack
+# PAPA_RELEASE_DIR must be set. Without --apply this is a preview. See docs/static-releases.md.
+PAPA_ALLOW_PROD=yes scripts/deploy-static.sh PapaProdStack --commit <approved commit> --apply
 ```
 
-Repeat `PAPA_ALLOW_PROD=yes scripts/deploy-static.sh PapaProdStack` after changing `domainStage` to `prod` so both static sites carry the `heypapa.pro` URLs.
+For a release of the websites only, run the last command alone. Follow [Release the two websites](static-releases.md) for the preview, the saved copy and the rollback.
+
+Repeat the website release after changing `domainStage` to `prod` so both static sites carry the `heypapa.pro` URLs.
 
 ### Owner-only house plans (`org_house_plan`)
 
