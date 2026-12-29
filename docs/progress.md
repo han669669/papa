@@ -1,6 +1,6 @@
 # Progress and scope
 
-Last update: 28-12-2026. Read `AGENTS.md` first. Any agent can take open work. Finish work in flight first. Check `main`, open PRs and the last deploy before starting.
+Last update: 29-12-2026. Read `AGENTS.md` first. Any agent can take open work. Finish work in flight first. Check `main`, open PRs and the last deploy before starting.
 
 **Goal.** Agencies and in-house teams make truthful, on-brand 4:5 ads for paid social. Han uses Papa. first and decides when to launch. Build what the site promises or correct the claim.
 
@@ -27,7 +27,7 @@ The launch checks verified live Stripe with a real card and confirmed 8% Malaysi
 | Work | On a11-dev | Still to prove or do |
 |---|---|---|
 | Post-cost-cut spend check (`41359dd` → `d3bda71`) | Live on `PapaDevStack` and `PapaProdStack` (PRs #255–#261, migrations `0048` and `0049` applied; all Stripe/billing, SSM gate, RLS, and `PACK_COLOUR_SHIFT` checks verified). | Re-check AWS Cost Explorer on 28-12-2026 (7 days after the 21-12-2026 prod deploy) to confirm daily AWS spend dropped from ~US$6.50/day to ~US$0.50–0.60/day. |
-| Log of what wakes the database (Han, 28-12-2026) | In review, not live. One fixed word per request, such as `db_wake source=mcp_tools_list`, only when a request finds the database asleep. No path, app, person, workspace or caller text. | Merge, then a production release, each with Han's yes. Then repeat the cost check. It does not change how AI apps connect. |
+| Log of what wakes the database (Han, 28-12-2026) | Live on `a11-dev` since 29-12-2026 (PR #277), checked there. Not on production. One fixed word per request, such as `db_wake source=mcp_tools_list`, only when a request finds the database asleep. No path, app, person, workspace or caller text. | A production release, with Han's yes. Then repeat the cost check. It does not change how AI apps connect. |
 
 ## Next, in this order
 
@@ -43,6 +43,7 @@ The spend cap and usage ledger remain in the backlog.
 
 ## Known gaps
 
+- **`refine` step of the live test (29-12-2026).** It failed with `LOGO_NOT_PLACED` after three images. The logo in the test is near-white, and the step asks for a scene on pale stone with a pale, empty top. Papa. blocks a logo with too little contrast, so the block was correct. It is luck when this step passes. It also failed on 21-12-2026. Smallest correction, not made yet: ask for a plain dark top in that scene. A full pass needs one more image run, with Han's yes. The later checks of this step did not run on 29-12-2026, such as two finals at once. They last passed on 28-12-2026.
 - **Claude button, Team and Enterprise (27-12-2026).** The Owner link and Owner steps are not checked in a real Claude account. The personal route is: Han did the screens after Continue and `workspace_ping` twice on production (see Production verification).
 - **Reload during loading (27-12-2026).** In WebKit and Firefox a reload while the workspace still loads signs the person out. The browser stops the open request, and `App.tsx` treats that as a failed sign-in. Chromium keeps the sign-in. Seen in a local build with a held answer, on `main` too. Not fixed.
 - **a11-dev deploy limit (27-12-2026).** The workflow job stops after 30 minutes. Two very slow public checks of the websites can pass that limit. Then the job fails and the release lock ends after an hour. A longer limit is a separate follow-up.
@@ -123,11 +124,17 @@ The spend cap and usage ledger remain in the backlog.
 
 ## Done and live on a11-dev
 
+**29-12-2026, PR #280 (`13588cd`) and PR #277 (`bf919b9`), with images.** Not on production. Han approved both merges after an independent review.
+
+- **Client approval in the live test, PR #280.** The corrected step passed. The API answered the tap with 200 after 2.0s, so the old wait of 1.5s was too short. The final was saved as approved, Activity named the review link, the mail came, and after the link was revoked both the link and a late decision gave 404.
+- **Log of what wakes the database, PR #277.** The database woke three times in the tests. The API and one other function wrote six lines, all with one of the fixed words and nothing else. An AI app that only lists the tools can wake the database: after a natural pause, one signed-in `tools/list` was the only request that reads the database, the wake began 2.5s later, and the log said `mcp_tools_list`. It answered 200 with 41 tools after 19.6s. This shows that it can happen. It does not show how often it happens on production.
+- **Live tests.** At `bf919b9`, the sleeping-database test passed with exit code 0. The workspace opened after 36.5s in Chromium, 35.5s in WebKit and 34.4s in Firefox, still signed in. Marketing checks 346 of 346, billing 8 of 8 (Stripe sandbox), Claude connection 13 of 13. `PAPA_E2E_IMAGES=yes npm run test:e2e:live` passed 75 of 76 with no skipped step and 15 of 15 real AgentMail mails. The `refine` step failed, see Known gaps. Both deploys published 0 website files and deleted 0.
+
 **28-12-2026, PR #273 (`465e5a5`) and PR #275 (`f87ddd8`), with images.** Not on production. Han approved both merges after independent reviews.
 
 - **Safe website releases, PR #273.** `scripts/deploy-static.sh` now publishes without deletion. It saves and checks a copy of the live files first, holds a lock, clears the cache and compares the public site with the build. Either site can be put back alone. A page is removed only by a reviewed list and a separate command. See [Release the two websites](static-releases.md). It ran live twice through `Deploy a11-dev`. Each time all 24 app files and 147 marketing files stayed as they were and the public sites were correct.
 - **Sleeping-database test, PR #275.** `scripts/cold-start.mjs` judges the evidence and `scripts/e2e-cold-start.mjs` collects it. A run ends as passed, failed, not_cold or insufficient_evidence. AWS files the pause and wake messages under the cluster, not the instance. A pass needs a pause before the first request, a wake and capacity within two minutes after it, and Chromium, WebKit and Firefox once each, still signed in. The first live run passed with exit code 0. The database paused by itself at 02:32:03 UTC, the first request came at 02:34:21 and the wake began at 02:34:25. The workspace opened after 28.5s in Chromium, 27.2s in WebKit and 26.8s in Firefox. The test account and workspace were removed.
-- **Live tests.** On `a11-dev` at `f87ddd8`, marketing checks 346 of 346, billing 8 of 8 (Stripe sandbox), and the Claude connection, Settings, loading page and retry checks 12 of 12. `PAPA_E2E_IMAGES=yes npm run test:e2e:live` passed 75 of 76 with no skipped step, three browsers and 15 of 15 real AgentMail mails. The failed step was a client's approval on the review link. Papa. had saved it: the API answered and the "A client approved an ad" mail came. The test read the ad while the save still ran, because it waited 1.5s and "2 of 2 decided" shows before the tap too. The test now waits for the answer of the API. The old and the new wait were compared offline with held answers. The corrected step has not run live yet, because it needs a bought image.
+- **Live tests.** On `a11-dev` at `f87ddd8`, marketing checks 346 of 346, billing 8 of 8 (Stripe sandbox), and the Claude connection, Settings, loading page and retry checks 12 of 12. `PAPA_E2E_IMAGES=yes npm run test:e2e:live` passed 75 of 76 with no skipped step, three browsers and 15 of 15 real AgentMail mails. The failed step was a client's approval on the review link. Papa. had saved it: the API answered and the "A client approved an ad" mail came. The test read the ad while the save still ran, because it waited 1.5s and "2 of 2 decided" shows before the tap too. The test now waits for the answer of the API. The old and the new wait were compared offline with held answers. The corrected step passed live on 29-12-2026 (PR #280, see above).
 - **Not proven live.** No website file had changed, so no page or file was uploaded by the new script yet. No rollback and no removal was run on AWS. A rollback preview is not possible on `a11-dev`, because the saved copy lives only as long as the workflow job. Two AWS changes and a clean-up of old files are proposed in [Release the two websites](static-releases.md) and need Han.
 
 **27-12-2026, PR #272 (`0a159ff`), with images.** Not on production. Han approved the merge after two independent reviews.
