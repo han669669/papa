@@ -209,6 +209,29 @@ describe("publishing", () => {
     expect(changes()).toEqual([]);
   });
 
+  // The page shows url(/gone.webp) as words. Nothing loads it, so it cannot stop a publish.
+  it.each([
+    ["words on a page", "help/index.html", "<p>Write url&lpar;/gone.webp&rpar; here</p>"],
+    ["a quoted example on a page", "help/index.html", "<code>background: url&#40;&quot;/gone.webp&quot;&#41;</code>"],
+    ["an import example on a page", "help/index.html", "<code>&commat;import &quot;/gone.css&quot;</code>"],
+    ["a comment in a stylesheet", "_astro/extra.AAAAAAA1.css", "/* url&lpar;/gone.webp&rpar; */ body { color: red }"],
+  ])("publishes a build where a file name is only an example in HTML codes: %s", async (_name, file, text) => {
+    build("marketing", { ...marketing("AAAAAAA1"), "help/index.html": '<link rel="stylesheet" href="/_astro/extra.AAAAAAA1.css">', "_astro/extra.AAAAAAA1.css": "body { color: red }", [file]: text });
+    await deploy();
+    expect(contents("marketing")[file].text).toBe(text);
+  });
+
+  it.each([
+    ["a style with coded quotes", "help/index.html", '<p style="background:url(&quot;/gone.webp&quot;)">Help</p>'],
+    ["a style with a coded slash", "help/index.html", '<p style="background:url(&sol;gone.webp)">Help</p>'],
+    ["a stylesheet", "_astro/extra.AAAAAAA1.css", 'body { background: url("/gone.webp") }'],
+    ["an import in a stylesheet", "_astro/extra.AAAAAAA1.css", '@import "/gone.css";'],
+  ])("refuses a build where a real address has no file: %s", async (_name, file, text) => {
+    build("marketing", { ...marketing("AAAAAAA1"), "help/index.html": '<link rel="stylesheet" href="/_astro/extra.AAAAAAA1.css">', "_astro/extra.AAAAAAA1.css": "body { color: red }", [file]: text });
+    await expect(deploy()).rejects.toThrow("which is not there");
+    expect(changes()).toEqual([]);
+  });
+
   it("refuses a link in the build", () => {
     symlinkSync("/etc/hostname", path.join(root(), "apps/web/dist/link.txt"));
     expect(() => readBuild("web", path.join(root(), "apps/web/dist"), stack.outputs)).toThrow("not a file");
@@ -995,6 +1018,13 @@ describe("links in llms.txt protect a page from removal", () => {
     const before = contents("marketing");
     await expect(release(["retire", "PapaDevStack", "--apply"])).rejects.toThrow(`help/index.html needs ${key}`);
     expect(contents("marketing")).toEqual(before);
+    expect(calls(dir).filter(({ action }) => ["delete-object", "create-invalidation"].includes(action))).toEqual([]);
+  });
+
+  it("refuses, for a style whose bracket is written as a code", async () => {
+    await publish("samples/old.webp", '<p style="background:url&lpar;/samples/old.webp&rpar;">Help</p>', { file: "help/index.html" });
+    await expect(release(["retire", "PapaDevStack", "--apply"])).rejects.toThrow("help/index.html can need samples/old.webp");
+    expect(Object.keys(contents("marketing"))).toContain("samples/old.webp");
     expect(calls(dir).filter(({ action }) => ["delete-object", "create-invalidation"].includes(action))).toEqual([]);
   });
 

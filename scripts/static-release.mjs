@@ -297,11 +297,12 @@ export function references(site, key, text, hosts = []) {
     if (site === "marketing" && name === "meta" && attribute === "content" && /^https:\/\/[^/]+\/.+\.(?:png|jpg|webp)$/.test(value)) add(new URL(value).pathname);
   }
   if (markup || kind === "css") {
-    for (const source of new Set([plain(text), unescaped(plain(text), true)])) for (const [, , value] of source.matchAll(/url\(\s*(["']?)([^"')]+)\1\s*\)|@import\s*(["'])(.*?)\3/gi).map((m) => [m[0], m[1], m[2] ?? m[4]])) {
-      if (value.includes("${")) continue;
-      if (new RegExp(`\\.${ASSET}(?:[?#]|$)`, "i").test(value.trim())) add(value, !value.includes("\\") && source === plain(text));
-      else add(value, false);
+    const inCss = (source) => [...source.matchAll(/url\(\s*(["']?)([^"')]+)\1\s*\)|@import\s*(["'])(.*?)\3/gi)].map((m) => m[2] ?? m[4]).filter((value) => !value.includes("${"));
+    // Only a "url(" that is written as such must have its file. "url&lpar;/old.js&rpar;" is text on a page.
+    for (const [written] of text.matchAll(/url\([^)]*\)|@import\s*(["']).*?\1/gi)) for (const value of inCss(plain(written))) {
+      add(value, !value.includes("\\") && new RegExp(`\\.${ASSET}(?:[?#]|$)`, "i").test(value.trim()));
     }
+    for (const source of new Set([plain(text), unescaped(plain(text), true)])) for (const value of inCss(source)) add(value, false);
   }
   if (kind === "css") for (const [, , value] of text.matchAll(new RegExp(`(["'])([^"'\\s]+\\.${ANY}(?:[?#][^"']*)?)\\1`, "g"))) add(value, false);
   if (kind === "js" || kind === "html") {
