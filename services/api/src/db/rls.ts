@@ -2,6 +2,7 @@ import { RDSDataClient } from "@aws-sdk/client-rds-data";
 import { drizzle } from "drizzle-orm/aws-data-api/pg";
 import { sql } from "drizzle-orm";
 import * as schema from "./schema.js";
+import { logDatabaseWake } from "./wake-log.js";
 
 export interface DataApiConfig {
   database: string;
@@ -22,6 +23,7 @@ export function createDataApiDb(config: DataApiConfig) {
         return await send(...args);
       } catch (err) {
         const resuming = (err as { name?: string }).name === "DatabaseResumingException";
+        if (resuming && attempt === 0) logDatabaseWake();
         if (!resuming || attempt >= 9) throw err;
         await new Promise((resolve) => setTimeout(resolve, 2000));
       }
