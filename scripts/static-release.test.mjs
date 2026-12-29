@@ -209,6 +209,29 @@ describe("publishing", () => {
     expect(changes()).toEqual([]);
   });
 
+  // The page shows url(/gone.webp) as words. Nothing loads it, so it cannot stop a publish.
+  it.each([
+    ["words on a page", "help/index.html", "<p>Write url&lpar;/gone.webp&rpar; here</p>"],
+    ["a quoted example on a page", "help/index.html", "<code>background: url&#40;&quot;/gone.webp&quot;&#41;</code>"],
+    ["an import example on a page", "help/index.html", "<code>&commat;import &quot;/gone.css&quot;</code>"],
+    ["a comment in a stylesheet", "_astro/extra.AAAAAAA1.css", "/* url&lpar;/gone.webp&rpar; */ body { color: red }"],
+  ])("publishes a build where a file name is only an example in HTML codes: %s", async (_name, file, text) => {
+    build("marketing", { ...marketing("AAAAAAA1"), "help/index.html": '<link rel="stylesheet" href="/_astro/extra.AAAAAAA1.css">', "_astro/extra.AAAAAAA1.css": "body { color: red }", [file]: text });
+    await deploy();
+    expect(contents("marketing")[file].text).toBe(text);
+  });
+
+  it.each([
+    ["a style with coded quotes", "help/index.html", '<p style="background:url(&quot;/gone.webp&quot;)">Help</p>'],
+    ["a style with a coded slash", "help/index.html", '<p style="background:url(&sol;gone.webp)">Help</p>'],
+    ["a stylesheet", "_astro/extra.AAAAAAA1.css", 'body { background: url("/gone.webp") }'],
+    ["an import in a stylesheet", "_astro/extra.AAAAAAA1.css", '@import "/gone.css";'],
+  ])("refuses a build where a real address has no file: %s", async (_name, file, text) => {
+    build("marketing", { ...marketing("AAAAAAA1"), "help/index.html": '<link rel="stylesheet" href="/_astro/extra.AAAAAAA1.css">', "_astro/extra.AAAAAAA1.css": "body { color: red }", [file]: text });
+    await expect(deploy()).rejects.toThrow("which is not there");
+    expect(changes()).toEqual([]);
+  });
+
   it("refuses a link in the build", () => {
     symlinkSync("/etc/hostname", path.join(root(), "apps/web/dist/link.txt"));
     expect(() => readBuild("web", path.join(root(), "apps/web/dist"), stack.outputs)).toThrow("not a file");
@@ -827,6 +850,296 @@ describe("links that the second review found (finding 5)", () => {
     ["nothing", "let a = 1", {}],
   ])("D: removes an unused JSON file beside %s", async (_, code, extra) => {
     for (const [, hold] of holders) await removes("marketing", "data.json", { "loader.js": " ", ...hold(code), ...extra });
+  });
+});
+
+describe("links in llms.txt protect a page from removal", () => {
+  const site = "https://site.example.com";
+  /** A live page that only llms.txt names, listed for removal. */
+  const publish = async (key, text, { file = "llms.txt", where = "marketing", encoding } = {}) => {
+    retire({});
+    const files = where === "web" ? { ...web("AAAAAAA1"), [key]: "old" } : { ...marketing("AAAAAAA1"), [key]: "<h1>Old</h1>" };
+    build(where, { ...files, [file]: text });
+    await deploy();
+    if (encoding) putObject(dir, bucket(where), file, encoding(text), { ContentType: "text/plain", ContentEncoding: "gzip" });
+    retire({ [where]: [key] });
+    forgetCalls();
+    logs = [];
+  };
+  const refuses = async (key, text, given = {}) => {
+    const { file = "llms.txt", where = "marketing" } = given;
+    await publish(key, text, given);
+    const before = contents(where);
+    const { last } = lockState(where);
+    for (const mode of [[], ["--apply"]]) {
+      await expect(release(["retire", "PapaDevStack", ...mode])).rejects.toThrow(`${where}: a file on the list can still be in use: ${file} can need ${key}. Nothing was deleted.`);
+    }
+    expect(contents(where)).toEqual(before);
+    expect(calls(dir).filter(({ action }) => ["delete-object", "create-invalidation"].includes(action))).toEqual([]);
+    expect(lockState(where).last).toEqual(last);
+    expect(logs.join("\n")).not.toContain("gone from the public site");
+  };
+  const removes = async (key, text, given = {}) => {
+    const { where = "marketing" } = given;
+    await publish(key, text, given);
+    await release(["retire", "PapaDevStack", "--apply"]);
+    expect(calls(dir).filter(({ action }) => action === "delete-object").map(({ key: gone }) => gone)).toEqual([key]);
+    expect(lockState(where).last.retiring ?? []).toEqual([]);
+  };
+
+  it.each([
+    ["a full Markdown link", "old/index.html", `See [Old](${site}/old) for the status.`],
+    ["a full Markdown link with a slash", "old/index.html", `See [Old](${site}/old/).`],
+    ["a full Markdown link to the file", "old/index.html", `See [Old](${site}/old/index.html).`],
+    ["the www. address", "old/index.html", "See [Old](https://www.site.example.com/old)."],
+    ["capitals in the host", "old/index.html", "See [Old](HTTPS://Site.Example.com/old)."],
+    ["a link from the root", "old/index.html", "- [Old](/old): the old page"],
+    ["a link from the folder", "old/index.html", "- [Old](old)"],
+    ["a link with a dot", "old/index.html", "- [Old](./old/)"],
+    ["a link with two dots", "old/index.html", "- [Old](../old)"],
+    ["a link with a title", "old/index.html", `- [Old](/old "The old page")`],
+    ["a link in angle brackets", "old/index.html", "- [Old](</old>)"],
+    ["a link with a part", "old/index.html", `- [Old](${site}/old#plans)`],
+    ["a link with a query", "old/index.html", `- [Old](${site}/old?from=ai&amp;x=1)`],
+    ["a relative link with both", "old/index.html", "- [Old](/old/?a=1#b)"],
+    ["a link in a list of links", "old/index.html", "Read [the old page][1].\n\n[1]: /old"],
+    ["an address in angle brackets", "old/index.html", `Read <${site}/old>.`],
+    ["a plain address at the end of a sentence", "old/index.html", `Read ${site}/old. Then sign in.`],
+    ["a plain address without https", "old/index.html", "Read site.example.com/old, then sign in."],
+    ["an address in bold", "old/index.html", `Read **${site}/old**.`],
+    ["an HTML link", "old/index.html", `<a href="/old">Old</a>`],
+    ["an escaped name", "old_page/index.html", "- [Old](/old\\_page)"],
+    ["a percent code", "old+page/index.html", "- [Old](/old%2Bpage)"],
+    ["a folder with a dot", "v1.2/index.html", `- [Old](${site}/v1.2/)`],
+    ["a folder with a dot, to the file", "v1.2/index.html", `- [Old](${site}/v1.2/index.html)`],
+    ["a page deep in folders", "guides/2026/old/index.html", `- [Old](${site}/guides/2026/old)`],
+    ["a page deep in a folder with a dot", "docs/v1.2/setup/index.html", "- [Old](/docs/v1.2/setup/?a#b)"],
+    ["a picture", "samples/old.webp", `![Old](${site}/samples/old.webp)`],
+    ["a file with no page", "guide.txt", `Read ${site}/guide.txt.`],
+    ["an href with no quotes", "old/index.html", "<a href=/old>Old</a>"],
+    ["an address that ends in an underscore", "old_/index.html", `See ${site}/old_`],
+    ["an underscore that is only for the text", "old/index.html", `See _${site}/old_`],
+    ["a broken character code in the same file", "old/index.html", "&#99999999999; &#xffffffff; [Old](/old)"],
+  ])("refuses, for %s", (_, key, text) => refuses(key, `# Papa.\n\n${text}\n`));
+
+  const DOTTED = "docs/v1.2/index.html";
+  it.each([
+    ["a link over three lines", "old/index.html", "[Old](\n  /old\n)"],
+    ["a link over three lines in a quote", "old/index.html", "> [Old](\n>   /old\n> )"],
+    ["a link over three lines in a quote in a quote", "old/index.html", "> > [Old](\n> >   /old\n> > )"],
+    ["a link over three lines in a quote in a list", "old/index.html", "- > [Old](\n  >   /old\n  > )"],
+    ["a link in a quote whose next line has no mark", "old/index.html", "> [Old](\n/old\n)"],
+    ["a link in a quote with Windows line ends", "old/index.html", "> [Old](\r\n>   /old\r\n> )"],
+    ["a link in angle brackets in a quote", "old/index.html", "> [Old](\n> </old>\n> )"],
+    ["a link with a title on the next line in a quote", "old/index.html", '> [Old](\n> /old\n> "The old page")'],
+    ["a picture link in a quote", "samples/old.webp", "> ![Old](\n>   /samples/old.webp\n> )"],
+    ["a definition over two lines", "old/index.html", "Read [it][old].\n\n[old]:\n  /old"],
+    ["a definition over two lines in a quote", "old/index.html", "> Read [it][old].\n>\n> [old]:\n>   /old"],
+    ["a definition whose name has two lines, in a quote", "old/index.html", "> [the old\n> page]:\n> /old"],
+    ["a definition in a list", "old/index.html", "- [old]: /old"],
+    ["an HTML link over two lines", "old/index.html", '<a\n  href="/old">Old</a>'],
+    ["an HTML link whose value is on the next line", "old/index.html", '<a href=\n  "/old">Old</a>'],
+    ["an HTML link with a line end in its value", "old/index.html", '<a href="\n  /old\n">Old</a>'],
+    ["an HTML link over two lines in a quote", "old/index.html", '> See <a\n>   href="/old">Old</a>.'],
+    ["an HTML link with no quotes over two lines in a quote", "old/index.html", "> See <a class=x\n>   href=/old>Old</a>."],
+    ["an HTML link with a line end in its value in a quote", "old/index.html", '> See <a href="\n>   /old\n> ">Old</a>.'],
+    ["an HTML block over two lines in a quote", "old/index.html", '> <div>\n> <a\n>   href="/old">Old</a>\n> </div>'],
+    ["an HTML picture over two lines in a quote", "samples/old.webp", '> <img alt="Old"\n>   src="/samples/old.webp">'],
+    ["a relative link in a quote", "old/index.html", "> [Old](\n>   ./old/\n> )"],
+    ["a full address in a quote", "old/index.html", `> [Old](\n>   ${site}/old\n> )`],
+    ["a page deep in a folder with a dot, in a quote", DOTTED, "> [Old](\n>   /docs/v1.2/\n> )"],
+    ["a dotted page as a definition in a quote", DOTTED, `> [old]:\n>   ${site}/docs/v1.2/index.html`],
+    ["a query and a part in a quote", "old/index.html", "> [Old](\n>   /old?from=ai&amp;x=1#plans\n> )"],
+    ["an HTML link with a query over two lines in a quote", DOTTED, '> See <a\n>   href="../docs/v1.2/?a=1#b">Old</a>.'],
+    ["an HTML link whose value is on the next line in a quote", "old/index.html", '> See <a href=\n>   "/old">Old</a>.'],
+  ])("refuses, for %s (lines and quotes)", (_, key, text) => refuses(key, `# Papa.\n\n${text}\n`));
+
+  const OTHER = "https://other.example.net/view";
+  const outside = [
+    ["src in the query of another site", `[External](${OTHER}?src=/old#section)`],
+    ["href in the query of another site", `[External](${OTHER}?href=/old#section)`],
+    ["a second value in the query", `[External](${OTHER}?a=1&src=/old&href=/old)`],
+    ["a coded & in the query", `[External](${OTHER}?a=1&amp;href=/old)`],
+    ["the query of a plain address", `Read ${OTHER}?src=/old.`],
+    ["the query of an address in angle brackets", `Read <${OTHER}?a=1;src=/old>.`],
+    ["the path of an address in angle brackets", `Read <https://other.example.net/href=/old>.`],
+    ["the query of a definition", `Read [it][1].\n\n[1]: ${OTHER}?src=/old`],
+    ["the query of an HTML link", `<a href="${OTHER}?src=/old">External</a>`],
+    ["the query of an HTML link with no quotes", `<a href=${OTHER}?href=/old>External</a>`],
+    ["the query over several lines in a quote", `> [External](\n>   ${OTHER}?src=/old\n> )`],
+    ["an address of this site in a list in the query", `[External](${OTHER}?pages=/a,site.example.com/old)`],
+    ["the part after #", `[External](${OTHER}#src=/old)`],
+  ];
+  it.each(outside)("removes the page, for %s", (_, text) => removes("old/index.html", `# Papa.\n\n${text}\n`));
+  it.each(outside)("refuses, for %s beside a real link", (_, text) => refuses("old/index.html", `# Papa.\n\n${text}\n\n> [Old](\n>   /old\n> )\n`));
+  it.each([
+    ["in the same line", `[External](${OTHER}?src=/x) and [Old](/old?src=/x)`],
+    ["in one HTML tag", `<a data-from="${OTHER}?src=/x" href="/old">Old</a>`],
+    ["after a comma", `${OTHER}?src=/x,${site}/old`],
+    ["in a table with no spaces", `|${OTHER}?src=/x|site.example.com/old|`],
+  ])("refuses, for a real link next to another site %s", (_, text) => refuses("old/index.html", `# Papa.\n\n${text}\n`));
+
+  it.each([
+    ["&num; before a part", "old/index.html", '<a href="/old&num;section">Old</a>'],
+    ["&quest; before a query", "old/index.html", '<a href="/old&quest;ref=guide">Old</a>'],
+    ["a decimal code before a part", "old/index.html", '<a href="/old&#35;section">Old</a>'],
+    ["a decimal code with no semicolon", "old/index.html", '<a href="/old&#35section">Old</a>'],
+    ["a hexadecimal code before a query", "old/index.html", '<a href="/old&#x3F;ref=guide">Old</a>'],
+    ["a hexadecimal code in capitals", "old/index.html", '<a href="/old&#X23;section">Old</a>'],
+    ["&sol; in the path", "old/index.html", '<a href="&sol;old&sol;">Old</a>'],
+    ["&colon; in a full address", "old/index.html", '<a href="https&colon;//site.example.com/old">Old</a>'],
+    ["&lowbar; in a name", "old_page/index.html", '<a href="/old&lowbar;page">Old</a>'],
+    ["a hyphen as a code", "old-page/index.html", '<a href="/old&#45;page">Old</a>'],
+    ["&plus; in a name", "old+page/index.html", '<a href="/old&plus;page">Old</a>'],
+    ["a letter as a code", "old/index.html", '<a href="/&#111;&#x6c;d">Old</a>'],
+    ["&NewLine; and &Tab;, which an address leaves out", "old/index.html", '<a href="&NewLine;/o&Tab;ld">Old</a>'],
+    ["a relative link", "old/index.html", '<a href="&period;/old&num;a">Old</a>'],
+    ["a full address", "old/index.html", `<a href="${site}/old&quest;a=1&amp;b=2&num;c">Old</a>`],
+    ["a folder with a dot", "docs/v1.2/index.html", '<a href="/docs/v1&period;2/&num;a">Old</a>'],
+    ["a page deep in folders", "guides/2026/old/index.html", '<a href="/guides&sol;2026&sol;old&quest;a">Old</a>'],
+    ["a picture", "samples/old.webp", '<img alt="Old" src="/samples/old&period;webp&quest;v=2">'],
+    ["single quotes", "old/index.html", "<a href='/old&num;section'>Old</a>"],
+    ["no quotes", "old/index.html", "<a href=/old&num;section>Old</a>"],
+    ["a tag over two lines in a quote", "old/index.html", '> See <a\n>   href="/old&num;section">Old</a>.'],
+    ["a value over two lines in a quote", "old/index.html", '> See <a href="\n>   /old&quest;a&num;b">Old</a>.'],
+    ["a Markdown link", "old/index.html", "[Old](/old&num;section)"],
+    ["a Markdown link in a quote", "old/index.html", "> [Old](\n>   /old&quest;ref=guide\n> )"],
+    ["a definition", "old/index.html", "Read [it][1].\n\n[1]: /old&num;section"],
+    ["a broken code after the part", "old/index.html", '<a href="/old#&bogus;&#;&#x;">Old</a>'],
+    ["a number that is no character, beside a real link", "old/index.html", '<a href="/x&#1114112;&#xD800;&#0;">X</a> <a href="/old&num;a">Old</a>'],
+    ["another site with codes beside it", "old/index.html", '<a href="https&colon;//other.example.net/&quest;a">X</a> <a href="/old&num;a">Old</a>'],
+  ])("refuses, for an HTML code: %s", (_, key, text) => refuses(key, `# Papa.\n\n${text}\n`));
+
+  it.each([
+    ["a link", "old/index.html", '<a href="/old&num;section">Old</a>'],
+    ["a list of pictures", "samples/old.webp", '<img srcset="/samples/old&period;webp&quest;v=1 2x">'],
+  ])("refuses, for an HTML code in a page: %s", async (_, key, text) => {
+    await publish(key, `<h1>Help</h1>${text}`, { file: "help/index.html" });
+    const before = contents("marketing");
+    await expect(release(["retire", "PapaDevStack", "--apply"])).rejects.toThrow(`help/index.html needs ${key}`);
+    expect(contents("marketing")).toEqual(before);
+    expect(calls(dir).filter(({ action }) => ["delete-object", "create-invalidation"].includes(action))).toEqual([]);
+  });
+
+  it("refuses, for a style whose bracket is written as a code", async () => {
+    await publish("samples/old.webp", '<p style="background:url&lpar;/samples/old.webp&rpar;">Help</p>', { file: "help/index.html" });
+    await expect(release(["retire", "PapaDevStack", "--apply"])).rejects.toThrow("help/index.html can need samples/old.webp");
+    expect(Object.keys(contents("marketing"))).toContain("samples/old.webp");
+    expect(calls(dir).filter(({ action }) => ["delete-object", "create-invalidation"].includes(action))).toEqual([]);
+  });
+
+  it.each([
+    ["a name that does not exist", '<a href="/old&bogus;section">Other</a>'],
+    ["a name with no semicolon that needs one", '<a href="/old&numsection">Other</a>'],
+    ["a code with no digits", '<a href="/old&#;section">Other</a>'],
+    ["a number that is no character", '<a href="/old&#1114112;">Other</a>'],
+    ["a code that is itself written as a code", '<a href="/old&amp;num;section">Other</a>'],
+    ["another site", '<a href="https&colon;&sol;&sol;other.example.net&sol;old&num;section">Other</a>'],
+    ["this address in the query of another site", `<a href="https://other.example.net/view&quest;u=${site}/old&num;a">Other</a>`],
+  ])("removes the page, for an HTML code: %s", (_, text) => removes("old/index.html", `# Papa.\n\n${text}\n`));
+
+  const LIST = `${OTHER}?links=https://a.example,${site}/old`;
+  const lists = [
+    ["commas", `[Resources](${LIST})`],
+    ["commas and more after it", `[Resources](${LIST},https://b.example)`],
+    ["semicolons", `[Resources](${OTHER}?links=https://a.example;${site}/old)`],
+    ["coded commas and &", `[Resources](${OTHER}?a=1&amp;links=https://a.example&comma;${site}/old)`],
+    ["percent codes and commas", `[Resources](${OTHER}?a=%20x&links=https%3A%2F%2Fa.example,${site}/old)`],
+    ["an escaped sign", `[Resources](${OTHER}?a\\_b=https://a.example,${site}/old)`],
+    ["the part after #", `[Resources](${OTHER}#https://a.example,${site}/old)`],
+    ["the path", `[Resources](https://other.example.net/https://a.example,${site}/old)`],
+    ["an address with no https:", `[Resources](//other.example.net/view?links=https://a.example,${site}/old)`],
+    ["an address with no https:, in HTML", `<a href="//other.example.net/view?links=https://a.example,${site}/old">Resources</a>`],
+    ["a mail link", `[Mail](mailto:x?body=https://a.example,${site}/old)`],
+    ["round brackets in it", `[Resources](${OTHER}?a=(1)&links=https://a.example,${site}/old)`],
+    ["angle brackets around it", `[Resources](<${LIST}>)`],
+    ["a title after it", `[Resources](${LIST} "All of them")`],
+    ["a quote over several lines", `> [Resources](\n>   ${LIST}\n> )`],
+    ["a picture", `![Resources](${LIST})`],
+    ["a definition", `Read [it][1].\n\n[1]: ${LIST}`],
+    ["a definition over two lines in a quote", `> [the list]:\n>   ${LIST}`],
+    ["an address in angle brackets", `Read <${LIST}>.`],
+    ["an HTML link", `<a href="${LIST}">Resources</a>`],
+    ["an HTML link in single quotes", `<a href='${LIST}'>Resources</a>`],
+    ["an HTML link with no quotes", `<a href=${LIST}>Resources</a>`],
+    ["an HTML picture", `<img src="${LIST}">`],
+    ["an HTML link over two lines in a quote", `> See <a\n>   href="${LIST}">Resources</a>.`],
+  ];
+  it.each(lists)("removes the page, for a list of addresses in another site's link: %s", (_, text) => removes("old/index.html", `# Papa.\n\n${text}\n`));
+  it.each(lists)("refuses, for a list in another site's link beside a real link: %s", (_, text) => refuses("old/index.html", `# Papa.\n\n${text}\n\nRead ${site}/old.\n`));
+  it.each([
+    ["a Markdown link in the same line", `[Resources](${LIST}) and [Old](/old)`],
+    ["a plain address in the same line", `[Resources](${LIST}) and ${site}/old`],
+    ["a plain address with a comma right after it", `[Resources](${LIST}),${site}/old`],
+    ["the text of the link", `[${site}/old](${LIST})`],
+    ["the title of the link", `[Resources](${LIST} "${site}/old")`],
+    ["a picture of another site in a real link", `[![Resources](${LIST})](/old)`],
+    ["a real picture in a link to another site", `[![Old](/old)](${LIST})`],
+    ["two HTML links in one line", `<a href="${LIST}">Resources</a><a href="/old">Old</a>`],
+    ["two links in one HTML tag", `<img src="${LIST}" href="/old">`],
+    ["the text between two HTML tags", `<a href="${LIST}">${site}/old</a>`],
+    ["the line after an empty definition", `[1]: ${LIST}\n[2]: /old`],
+    ["a plain list with commas", `https://a.example,${site}/old`],
+    ["a plain list with semicolons", `https://a.example;${site}/old`],
+  ])("refuses, for a list in another site's link and %s", (_, text) => refuses("old/index.html", `# Papa.\n\n${text}\n`));
+
+  it("refuses for another text file, and for a text file of the app", async () => {
+    await refuses("old/index.html", `Read [Old](/old).`, { file: "docs/llms-full.txt" });
+    await refuses("old.webp", "See https://app.example.com/old.webp.", { where: "web" });
+  });
+
+  it("reads a compressed llms.txt, and refuses one that it cannot read", async () => {
+    await refuses("old/index.html", "- [Old](/old)", { encoding: gzipSync });
+    await publish("old/index.html", "- [Old](/old)", { encoding: (text) => Buffer.from(text) });
+    await expect(release(["retire", "PapaDevStack", "--apply"])).rejects.toThrow("llms.txt cannot be read, so its links are not known");
+    expect(calls(dir).filter(({ action }) => ["delete-object", "create-invalidation"].includes(action))).toEqual([]);
+  });
+
+  it("publishes a text file that it cannot read, and only stops a removal", async () => {
+    retire({});
+    build("marketing", { ...marketing("AAAAAAA1"), "old/index.html": "<h1>Old</h1>", "llms.txt": Buffer.from([0x23, 0xff, 0xfe]) });
+    await deploy();
+    expect(readObject(dir, bucket("marketing"), "llms.txt").bytes).toEqual(Buffer.from([0x23, 0xff, 0xfe]));
+    retire({ marketing: ["old/index.html"] });
+    forgetCalls();
+    await expect(release(["retire", "PapaDevStack", "--apply"])).rejects.toThrow("llms.txt cannot be read, so its links are not known");
+    expect(calls(dir).filter(({ action }) => ["delete-object", "create-invalidation"].includes(action))).toEqual([]);
+  });
+
+  it.each([
+    ["no link at all", "old/index.html", "The old page has the word old in it, and /old too."],
+    ["the same path on another site", "old/index.html", "- [Old](https://other.example.net/old)"],
+    ["the same path on a host that starts the same", "old/index.html", "Read site.example.com.evil.example.net/old and https://site.example.com.evil.example.net/old."],
+    ["the same path on the app", "old/index.html", "- [Old](https://app.example.com/old)"],
+    ["this address inside the query of another site", "old/index.html", "- [Add](https://other.example.net/add?url=https%3A%2F%2Fsite.example.com%2Fold)"],
+    ["an email address", "old/index.html", `- [Mail](mailto:old${"@"}site.example.com)`],
+    ["another page with a longer name", "old/index.html", `- [Older](${site}/older) and [Old plans](/old/plans)`],
+    ["the short address of a folder with a dot, which is not that page", "v1.2/index.html", `- [Old](${site}/v1.2)`],
+  ])("removes the page, for %s", (_, key, text) => removes(key, `# Papa.\n\n${text}\n`));
+
+  it("removes the page after an llms.txt without the link is published", async () => {
+    await refuses("old/index.html", `- [Old](${site}/old)`);
+    build("marketing", { ...marketing("AAAAAAA1"), "llms.txt": "# Papa. new" });
+    await deploy();
+    expect(serve(dir, stack, `${site}/old`).status).toBe(200);
+    forgetCalls();
+    await release(["retire", "PapaDevStack", "--apply"]);
+    expect(calls(dir).filter(({ action }) => action === "delete-object").map(({ key }) => key)).toEqual(["old/index.html"]);
+    expect(serve(dir, stack, `${site}/old`).status).toBe(404);
+  });
+
+  it("does not stop a publish for a link in llms.txt to a page that is not there", async () => {
+    build("marketing", { ...marketing("AAAAAAA1"), "llms.txt": `- [Soon](${site}/soon)` });
+    await deploy();
+    expect(contents("marketing")["llms.txt"].text).toContain("/soon");
+  });
+
+  it("finds the links of the real llms.txt", () => {
+    const text = readFileSync(path.join(HERE, "../apps/marketing/src/pages/llms.txt.ts"), "utf8").replaceAll("${SITE}", "https://heypapa.pro");
+    const { may, needs } = references("marketing", "llms.txt", text, ["heypapa.pro"]);
+    expect(needs).toEqual([]);
+    const pages = ["product", "examples", "agencies", "in-house", "mcp", "pricing", "docs", "about"].map((name) => `${name}/index.html`);
+    expect(may).toEqual(expect.arrayContaining(pages));
   });
 });
 
@@ -3034,6 +3347,23 @@ describe("scripts/deploy-static.sh", () => {
     const shell = (line) => promisify(execFile)("bash", ["-c", line], { cwd: root(), env: { ...process.env, NODE_USE_ENV_PROXY: "", PATH: `${path.join(dir, "bin")}:${process.env.PATH}`, FAKE_AWS_DIR: dir, PAPA_RELEASE_DIR: path.join(dir, "releases") } });
     expect((await shell(command)).stdout).toContain("Preview only");
     await shell(`${command} --apply`);
+    expect(contents("marketing")).toMatchObject(before);
+  }, 60_000);
+
+  // This folder has no installed packages, as a checkout before "npm ci".
+  it("without npm ci, refuses a removal before any request to AWS, and still goes back", async () => {
+    await script(["PapaDevStack", "--apply"]);
+    const before = contents("marketing");
+    const [id] = readdirSync(releases());
+    build("marketing", { ...marketing("BBBBBBB2", "two"), "pricing/index.html": stack.outputs.WebPublicUrl });
+    await script(["PapaDevStack", "--apply"]);
+    const back = readdirSync(releases()).find((name) => name !== id);
+    retire({ marketing: ["samples/ad.webp"] });
+    const tool = (...args) => promisify(execFile)(process.execPath, ["scripts/static-release.mjs", ...args], { cwd: root(), env: { ...process.env, NODE_USE_ENV_PROXY: "", PATH: `${path.join(dir, "bin")}:${process.env.PATH}`, FAKE_AWS_DIR: dir, PAPA_RELEASE_DIR: path.join(dir, "releases") } });
+    forgetCalls();
+    await expect(tool("retire", "PapaDevStack", "--apply")).rejects.toMatchObject({ stderr: expect.stringContaining("Nothing was changed. Run npm ci") });
+    expect(calls(dir)).toEqual([]);
+    await tool("rollback", "PapaDevStack", "--release", back, "--site", "marketing", "--retired", "restore", "--apply");
     expect(contents("marketing")).toMatchObject(before);
   }, 60_000);
 

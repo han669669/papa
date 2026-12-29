@@ -15,6 +15,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 
+// Only "retire" needs these packages. A rollback in an emergency must also work before "npm ci".
+const { fromMarkdown } = await import("mdast-util-from-markdown").catch(() => ({}));
+const { decodeHTML, decodeHTMLAttribute, decodeHTMLStrict } = await import("entities/decode").catch(() => ({}));
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const STACKS = { PapaDevStack: "dev", PapaProdStack: "prod" };
 // "fallback" is what CloudFront answers for an address with no file (errorResponses in infra/lib/papa-stack.ts).
@@ -118,8 +121,12 @@ const ASSET = "(?:js|css|webp|png|svg|jpg|ico|woff2)";
 // Any file type. It is only used for "may" and "loose", so a wide match cannot stop a publish.
 const ANY = "[A-Za-z0-9]{1,12}";
 const HERE = "https://here.invalid";
-const plain = (text) => text.replace(/&(?:amp|quot|apos|lt|gt|sol|period|#(\d+)|#x([0-9a-f]+));/gi, (all, ten, hex) =>
-  ten ? String.fromCodePoint(Number(ten)) : hex ? String.fromCodePoint(parseInt(hex, 16)) : { "&amp;": "&", "&quot;": '"', "&apos;": "'", "&lt;": "<", "&gt;": ">", "&sol;": "/", "&period;": "." }[all.toLowerCase()]);
+/** Text with its HTML character codes read by the HTML standard. Before "npm ci" only the usual ones are known; "retire" does not run then. */
+const plain = (text, decode = decodeHTML) => (decode ? decode(text) : text.replace(/&(?:amp|quot|apos|lt|gt|sol|period|#(\d+)|#x([0-9a-f]+));/gi, (all, ten, hex) => {
+  const code = ten ? Number(ten) : hex ? parseInt(hex, 16) : null;
+  if (code !== null) return code <= 0x10ffff ? String.fromCodePoint(code) : all;
+  return { "&amp;": "&", "&quot;": '"', "&apos;": "'", "&lt;": "<", "&gt;": ">", "&sol;": "/", "&period;": "." }[all.toLowerCase()];
+}));
 
 /** Text with its escapes undone: "\/old.webp" and "\u002fold.webp" in a script or JSON, "old\.webp" in CSS. */
 const unescaped = (given, css) => {
@@ -158,6 +165,93 @@ function linkedFile(site, value, base, hosts) {
   }
 }
 
+/** The tags of an HTML text with their attributes: name, value and the value as written. An address in angle brackets, such as <https://…>, is not a tag. */
+const tagsOf = (html) => [...html.matchAll(/<\??([a-z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^"'>])*)>/gi)].map(({ 1: name, 2: rest, index }) => ({
+  name: name.toLowerCase(),
+  index,
+  attributes: [...rest.matchAll(/([^\s"'=/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)].map(([, attribute, a, b, c]) => [attribute.toLowerCase(), plain(a ?? b ?? c, decodeHTMLAttribute), a ?? b ?? c]),
+})).filter(({ name }) => !name.endsWith(":"));
+
+/** A Markdown or plain text file where each link to another site has a short address, so that nothing in its query looks like a link here. */
+function withoutOtherTargets(text, tree, hosts) {
+  const elsewhere = (value) => URL.canParse(value, HERE) && ![HERE, ...hosts.flatMap((host) => [`https://${host}`, `http://${host}`])].includes(new URL(value, HERE).origin);
+  const other = "https://other.invalid/";
+  const changes = [];
+  const visit = (node) => {
+    const from = node.position.start.offset;
+    const source = text.slice(from, node.position.end.offset);
+    if (node.type === "html") {
+      let changed = source;
+      for (const { attributes } of tagsOf(node.value)) for (const [name, value, written] of attributes) {
+        if (!["href", "src"].includes(name) || !elsewhere(value)) continue;
+        // In a quote the source has a ">" at the start of each line, also inside a value.
+        const pattern = written.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\r?\n/g, "\\r?\\n[ \\t>]*");
+        changed = changed.replace(new RegExp(`(=[\\s>]*)(?:"${pattern}"|'${pattern}'|${pattern}(?=[\\s>]))`, "g"), `$1"${other}"`);
+      }
+      if (changed !== source) changes.push([from, source.length, changed]);
+    } else if (node.url && elsewhere(node.url)) {
+      if (source.startsWith("<")) changes.push([from, source.length, `<${other}>`]);
+      // The address is after the last "](" or "]:" that gives what the parser read. If none does, the text stays as it is.
+      else for (const { index } of [...source.matchAll(/\][(:]/g)].reverse()) {
+        const [, space, written] = /^([\s>]*)(<(?:\\.|[^<>\n\\])*>|\S+)/.exec(source.slice(index + 2, node.type === "definition" ? undefined : -1)) ?? [];
+        if (written === undefined) continue;
+        const value = written.replace(/^<(.*)>$/, "$1").replace(/\\([!-/:-@[-`{-~])/g, "$1");
+        if (plain(value, decodeHTMLStrict) !== node.url) continue;
+        changes.push([from + index + 2 + space.length, written.length, other]);
+        break;
+      }
+    }
+    node.children?.forEach(visit);
+  };
+  visit(tree);
+  return changes.sort(([a], [b]) => b - a).reduce((all, [from, length, value]) => all.slice(0, from) + value + all.slice(from + length), text);
+}
+
+/**
+ * The links in a Markdown or plain text file: Markdown links, pictures and link definitions, "href" and "src" of HTML tags,
+ * and full addresses of this site. A Markdown parser finds them where the rules of Markdown decide, for example in a quote
+ * over several lines. The patterns after it also find what is no link for Markdown, such as a link in a code block.
+ */
+function textLinks(text, hosts) {
+  const found = new Set();
+  // In text whose codes were read already, the value as written is the right one: "&amp;num;" is a plain "&num;".
+  const fromTags = (html, read = false) => {
+    for (const { attributes } of tagsOf(html)) for (const [name, value, written] of attributes) if (["href", "src"].includes(name)) found.add(read ? written : value);
+  };
+  const visit = (node) => {
+    if (node.url) found.add(node.url);
+    // The parser has taken out the ">" of a quote, so a tag over several lines is whole here.
+    if (node.type === "html") fromTags(node.value);
+    node.children?.forEach(visit);
+  };
+  if (fromMarkdown) {
+    const tree = fromMarkdown(text);
+    visit(tree);
+    text = withoutOtherTargets(text, tree, hosts);
+  }
+  // "\_" is a plain "_" in Markdown, and "&amp;" a plain "&".
+  for (const source of new Set([text, plain(text.replace(/\\([!-/:-@[-`{-~])/g, "$1"))])) {
+    for (const [, value] of source.matchAll(/\]\(\s*<([^<>\n]*)>/g)) found.add(value);
+    for (const [, value] of source.matchAll(/\]\(\s*((?:[^\s()<>]|\([^\s()]*\))+)/g)) found.add(value);
+    for (const [, value] of source.matchAll(/^[ \t>]*\[[^\]\n]+\]:\s*<?([^\s<>]+)/gm)) found.add(value);
+    fromTags(source, source !== text);
+    // Full addresses, also without "https://". A sentence can end right after one.
+    for (const [word] of withoutOtherSites(source, hosts).matchAll(/[^\s<>()[\]"'`,;|*]+/g)) {
+      const start = word.replace(/^[_~]+/, "");
+      // "_" and "~" at the end can belong to the address or to the text around it, so both meanings count.
+      for (const value of [start.replace(/[.:!?]+$/, ""), start.replace(/[.:!?_~]+$/, "")]) {
+        if (/^(?:https?:)?\/\//i.test(value)) found.add(value);
+        else if (hosts.some((host) => value.toLowerCase().startsWith(`${host}/`))) found.add(`https://${value}`);
+      }
+    }
+  }
+  return found;
+}
+
+/** Text without the addresses of other sites: "x,site.example.com/old" in the query of one is not a link here. "https://" after a comma starts a new address. */
+const withoutOtherSites = (text, hosts) => text.replace(/https?:\/\/[^\s<>()[\]"'`|*]+/gi, (all) =>
+  all.split(/[,;]+(?=https?:\/\/)/i).filter((part) => !URL.canParse(part) || hosts.includes(new URL(part).host)).join(" "));
+
 /**
  * What a file names, as keys. "needs" must exist. "may" has a second possible meaning, so it only stops a removal.
  * "loose" holds addresses in a script or JSON file that count from the page that uses it. An import counts from the script itself,
@@ -172,11 +266,7 @@ export function references(site, key, text, hosts = []) {
   const markup = kind === "html" || kind === "svg";
   const page = text.replace(/(<(script|style)\b[^>]*>)[\s\S]*?<\/\2>/gi, "$1");
   const comments = [...page.matchAll(/<!--[\s\S]*?-->/g)].map((found) => [found.index, found.index + found[0].length]);
-  const tags = markup ? [...page.matchAll(/<\??([a-z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^"'>])*)>/gi)].map(({ 1: name, 2: rest, index }) => ({
-    name: name.toLowerCase(),
-    live: !comments.some(([from, to]) => index > from && index < to),
-    attributes: [...rest.matchAll(/([^\s"'=/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)].map(([, attribute, a, b, c]) => [attribute.toLowerCase(), plain(a ?? b ?? c)]),
-  })) : [];
+  const tags = markup ? tagsOf(page).map((tag) => ({ ...tag, live: !comments.some(([from, to]) => tag.index > from && tag.index < to) })) : [];
   // The first <base> with an address counts. One in a comment, or with an address that is not http, does not.
   const start = tags.filter(({ name, live }) => name === "base" && live).map(({ attributes }) => attributes.find(([name]) => name === "href")?.[1]).find((value) => value !== undefined);
   const bases = publicPaths(site, key).map((name) => {
@@ -207,11 +297,12 @@ export function references(site, key, text, hosts = []) {
     if (site === "marketing" && name === "meta" && attribute === "content" && /^https:\/\/[^/]+\/.+\.(?:png|jpg|webp)$/.test(value)) add(new URL(value).pathname);
   }
   if (markup || kind === "css") {
-    for (const source of new Set([plain(text), unescaped(plain(text), true)])) for (const [, , value] of source.matchAll(/url\(\s*(["']?)([^"')]+)\1\s*\)|@import\s*(["'])(.*?)\3/gi).map((m) => [m[0], m[1], m[2] ?? m[4]])) {
-      if (value.includes("${")) continue;
-      if (new RegExp(`\\.${ASSET}(?:[?#]|$)`, "i").test(value.trim())) add(value, !value.includes("\\") && source === plain(text));
-      else add(value, false);
+    const inCss = (source) => [...source.matchAll(/url\(\s*(["']?)([^"')]+)\1\s*\)|@import\s*(["'])(.*?)\3/gi)].map((m) => m[2] ?? m[4]).filter((value) => !value.includes("${"));
+    // Only a "url(" that is written as such must have its file. "url&lpar;/old.js&rpar;" is text on a page.
+    for (const [written] of text.matchAll(/url\([^)]*\)|@import\s*(["']).*?\1/gi)) for (const value of inCss(plain(written))) {
+      add(value, !value.includes("\\") && new RegExp(`\\.${ASSET}(?:[?#]|$)`, "i").test(value.trim()));
     }
+    for (const source of new Set([plain(text), unescaped(plain(text), true)])) for (const value of inCss(source)) add(value, false);
   }
   if (kind === "css") for (const [, , value] of text.matchAll(new RegExp(`(["'])([^"'\\s]+\\.${ANY}(?:[?#][^"']*)?)\\1`, "g"))) add(value, false);
   if (kind === "js" || kind === "html") {
@@ -239,6 +330,8 @@ export function references(site, key, text, hosts = []) {
       if (kind === "js") loose.add(value);
     }
   }
+  // Text for AI readers, such as llms.txt. A link here never stops a publish, only the removal of its page.
+  if (kind === "txt") for (const value of textLinks(text, hosts)) add(value, false);
   if (key === "sitemap.xml") for (const [, value] of text.matchAll(/<loc>([^<]+)<\/loc>/g)) add(new URL(value).pathname);
   return { needs: [...needs], may: [...may], loose: [...loose], stems: [...stems], bases };
 }
@@ -293,7 +386,9 @@ function siteFaults(site, address, keys, read, gone = []) {
   const followed = new Set();
   const follow = (key) => {
     followed.add(key);
-    if (!["html", "css", "js", "xml", "svg", "json", "webmanifest"].includes(extension(key))) return;
+    if (!["html", "css", "js", "xml", "svg", "json", "webmanifest", "txt"].includes(extension(key))) return;
+    // A text file only matters for a removal, so one that cannot be read does not stop a publish.
+    if (extension(key) === "txt" && !removed.size) return;
     const found = references(site, key, text(key), hosts);
     for (const target of found.needs) {
       if (keys.has(target)) inUse.add(target);
@@ -532,6 +627,8 @@ export async function run(argv, given = {}) {
     if (options.commit !== commit) throw new Error("This checkout is not at the approved commit.");
     if (git("status", "--porcelain")) throw new Error("This checkout has changes that are not in the approved commit.");
   }
+
+  if (command === "retire" && !(fromMarkdown && decodeHTML)) throw new Error("The Markdown and HTML readers are not installed, so links in text files cannot be checked. Nothing was changed. Run npm ci, then run the command again.");
 
   const folderSetting = env.PAPA_RELEASE_DIR;
   if ((apply || command === "rollback") && !folderSetting) throw new Error("Set PAPA_RELEASE_DIR to a private folder outside the repository. Saved releases go there.");
