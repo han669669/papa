@@ -13,7 +13,7 @@ Keep it current without being asked. Update it in the same pull request as your 
 - **Launch treatments:** `WILD` and `HEADLINE` only. Concept Lab is deferred.
 - **AWS Region:** `ap-southeast-2` (Sydney) only, inside AWS project `a11 Startup`.
 - **AWS account plan:** paid since 04-12-2026 (owner). AWS credits still pay the bill first. The Free plan limits (for example the 1-day backup cap) no longer apply. Ask the owner before a change that adds a fixed monthly cost.
-- **Environments:** `a11-dev` (auto-deploy after CI passes on `main`, see `docs/deploy.md`) and `a11-prod` (manual, owner approval each time). Never deploy `a11-prod` without explicit owner approval.
+- **Environments:** `a11-dev` (auto-deploy after CI passes on `main`, see `docs/deploy.md`) and `a11-prod` (only by its two workflows, with owner approval each time, see `docs/production-releases.md`). Never deploy `a11-prod` by hand and never without explicit owner approval (owner, 29-12-2026).
 
 ## 2. Hard security and hygiene rules
 
@@ -32,7 +32,8 @@ Keep it current without being asked. Update it in the same pull request as your 
 2. Run `npm run check` before pushing.
 3. All AWS infrastructure lives in `infra/` via AWS CDK. Do not create production resources manually in the console.
    - Never run `cdk deploy` against `a11-dev` from a branch or your own machine. Only the Deploy a11-dev workflow deploys, from `main`. The next deploy from `main` deletes anything that `main` does not have (this deleted the mail records on 04-12-2026). Merge a stack change first, then let the workflow deploy it (owner, 05-12-2026).
-   - Publish or restore the two websites only with the scripts and steps in `docs/static-releases.md`. Never use a local copy of a release script, `aws s3 sync` or `--delete`. A production release, a rollback and a removal each need the owner's yes.
+   - Production changes only through the workflows Release production and Roll back production (`docs/production-releases.md`). Never run `cdk deploy`, a migration, a website publish or a repair against production from your own machine. An agent may start a run and read its preview. It never approves one, and never works round the approval.
+   - Publish or restore the two websites only with the reviewed tool (`docs/static-releases.md`). Never use a local copy of a release script, `aws s3 sync` or `--delete`. A production release, a rollback and a removal each need the owner's yes.
    - When you remove or rename a page or a public image, list the old path in `scripts/retired-pages.json` in the same pull request. The publish stops without it.
 4. Keep `a11-wild` and `a11-adgen` untouched. To read a11-wild showcase assets, use the active `a11-wild` MCP server, never the legacy `a11-adgen` one.
 5. No Parallel or fal spend without the owner's yes. The live E2E (`npm run test:e2e:live`) is exempt (owner, 04-12-2026), with one limit (owner, 09-12-2026): its steps that buy an image at fal.ai are off by default. Set `PAPA_E2E_IMAGES=yes` only for a pull request that touches the image code, the checks or the export, and once before each production deploy. No other run buys an image.

@@ -206,15 +206,16 @@ test("DevCfnExecPolicy omits prod-only services (aoss, ec2) while ProdCfnExecPol
   assert.ok(toArray(prodAllow.Action).includes("ec2:*"));
 });
 
-test("DevDeployRole and ProdDeployRole can assume only the 4 CDK CLI bootstrap roles and never cfn-exec-role", () => {
+test("DevDeployRole and ProdDeployRole can assume only the CDK CLI bootstrap roles that they need and never cfn-exec-role", () => {
   const grantsAssumeRole = (action) => {
     const a = String(action).toLowerCase();
     return a === "*" || a === "*:*" || a === "sts:*" || a.startsWith("sts:assume");
   };
 
-  for (const [rolePrefix, qualifier] of [
-    ["DevDeployRole", "papadev"],
-    ["ProdDeployRole", "papaprod"],
+  const publishing = ["file-publishing-role", "image-publishing-role", "lookup-role"];
+  for (const [rolePrefix, qualifier, suffixes] of [
+    ["DevDeployRole", "papadev", ["deploy-role", ...publishing]],
+    ["ProdDeployRole", "papaprod", publishing],
   ]) {
     const { managedPolicyArns, statements } = findRoleAndStatements(rolePrefix);
     assert.equal(managedPolicyArns.length, 0, `${rolePrefix} must not attach ManagedPolicyArns`);
@@ -226,8 +227,8 @@ test("DevDeployRole and ProdDeployRole can assume only the 4 CDK CLI bootstrap r
     assert.deepEqual(toArray(assumeStmts[0].Action), ["sts:AssumeRole"]);
 
     const resources = stringifyResources(assumeStmts[0].Resource);
-    assert.equal(resources.length, 4, `${rolePrefix} should allow exactly 4 bootstrap roles`);
-    for (const suffix of ["deploy-role", "file-publishing-role", "image-publishing-role", "lookup-role"]) {
+    assert.equal(resources.length, suffixes.length, `${rolePrefix} should allow exactly ${suffixes.length} bootstrap roles`);
+    for (const suffix of suffixes) {
       assert.ok(
         resources.some((r) => r.includes(`role/cdk-${qualifier}-${suffix}-*`)),
         `${rolePrefix} must allow cdk-${qualifier}-${suffix}-*`,

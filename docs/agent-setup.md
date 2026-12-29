@@ -73,7 +73,7 @@ Use [the blank template](../.env.example) as a checklist. The scripts read the p
 | `PAPA_E2E_REPORT` | Override the local report path. Keep it outside Git. | Shell |
 | `PAPA_E2E_WEB_URL` | Override the web address for a trusted test build | Shell |
 | `PAPA_E2E_ALLOW_PROD` | Production guard for the live test only | One approved command |
-| `PAPA_ALLOW_PROD` | Production guard for static publishing and orphan checks | One approved command |
+| `PAPA_ALLOW_PROD` | Production guard for orphan checks. The production workflow sets it for the websites | One approved command |
 | `PAPA_RELEASE_DIR` | Private folder outside Git for saved website releases. Required to publish or go back. | Shell |
 | `PAPA_PROD_STACK` | Select the stack for database initialisation. Writes require `--apply`. | Shell |
 | `DEBUG`, `PWDEBUG`, `NODE_DEBUG` | Unset all three for billing tests | Shell |
@@ -97,7 +97,7 @@ aws cloudwatch describe-alarms --state-value ALARM --region ap-southeast-2
 
 `npm run test:e2e:cold-start` opens the workspace while the dev database sleeps. A live run needs `PAPA_E2E_COLD_START=yes` and Han's yes, takes up to about 35 minutes and needs the dev site left alone. With `-- --replay <report>` it judges a saved report again, offline. Only `passed` (exit 0) is a pass. It needs all three browsers, and the first request, the wake, the answers and the open workspace in that order within two minutes. AWS can show its records later than that. Only the time in the record counts. AWS files the pause and wake messages of the database under the cluster: ask `describe-events` with `--source-type db-cluster`.
 
-The alarm command covers all stacks in Sydney. Check the `PapaProdStack` entries and keep raw output private. For production, get Han's approval first. Set `PAPA_E2E_ALLOW_PROD=yes` for a live test or `PAPA_ALLOW_PROD=yes` for a static publish or orphan check. Scope each guard to that command.
+The alarm command covers all stacks in Sydney. Check the `PapaProdStack` entries and keep raw output private. For production, get Han's approval first. Set `PAPA_E2E_ALLOW_PROD=yes` for a live test or `PAPA_ALLOW_PROD=yes` for an orphan check. Scope each guard to that command. Release production only with its workflows, see [production-releases.md](production-releases.md).
 
 ## Image repair
 

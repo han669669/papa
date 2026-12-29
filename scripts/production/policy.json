@@ -1,0 +1,18 @@
+{
+  "repository": "han669669/papa",
+  "stack": "PapaProdStack",
+  "region": "ap-southeast-2",
+  "websites": { "marketing": "https://heypapa.pro", "app": "https://app.heypapa.pro" },
+  "approverIds": [],
+  "agentAccountIds": [167999031],
+  "previewHours": 24,
+  "liveTestStatus": "papa/live-test-images",
+  "liveTestsNeeded": 76,
+  "monitor": { "minutes": 15, "everySeconds": 60, "apiFaults": 5, "functionFaults": 3 },
+  "firstBaseline": {
+    "source": "docs/progress.md, 21-12-2026 and 26-12-2026. Not read from AWS",
+    "websites": "6a2dfb2",
+    "stack": "d3bda71",
+    "migration": "0049_billing_gate_summary_scope.sql"
+  }
+}

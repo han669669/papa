@@ -3,7 +3,7 @@
 // Creates the NOBYPASSRLS `papa_app` login using ProdAppDbSecret, applies rls-init.sql on a fresh DB,
 // applies every unrecorded file in services/api/src/db/migrations/ in order, and verifies papa_app has NOBYPASSRLS.
 //
-// Usage (requires AWS CLI credentials with Secrets Manager + RDS Data API access on PapaProdStack):
+// The production workflow runs it after the owner's approval (docs/production-releases.md). Never run --apply by hand.
 //   node scripts/prod-db-init.mjs            (dry run: shows pending work)
 //   node scripts/prod-db-init.mjs --apply    (applies role, base schema, and pending migrations)
 import { execFileSync } from "node:child_process";
