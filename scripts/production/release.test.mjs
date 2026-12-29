@@ -205,6 +205,7 @@ describe("the approval", () => {
     ["another environment", { environments: [{ name: "production-preview" }] }, /no single approval/],
   ])("is refused with %s", (_, change, reason) => refused((job) => job.approve(change), reason));
   it("is refused when the approver started the run", () => refused((job) => { world.github[`/actions/runs/${job.run}`] = { head_sha: COMMIT, event: "workflow_dispatch", head_branch: "main", run_attempt: 1, actor: { id: APPROVER }, triggering_actor: { id: APPROVER } }; }, /cannot approve/));
+  it("is refused when main went on during the wait", () => refused(() => { world.newest = "d".repeat(40); }, /another newest commit/));
   it("is refused after a day", () => refused(() => { world.time += 25 * 3_600_000; }, /older than 24 hours/));
   it("is refused when the preview was changed", () => refused((job) => { const key = `previews/${job.run}/manifest.json`; world.records.set(key, Buffer.from(`${world.records.get(key)} `)); }, /not the one that was approved/));
   it("is refused when the build was changed", () => refused((job) => { world.records.set(`previews/${job.run}/bundle.tar`, Buffer.from("other")); }, /stored build/));
@@ -368,6 +369,11 @@ describe("a rollback", () => {
     const { result } = await start("rollback", { INPUT_RELEASE: back.run, INPUT_SCOPE: "stack" }).all();
     expect(result.ok).toBe(true);
     expect(world.stack.template).toEqual(template("two"));
+  });
+  it("works while main goes on", async () => {
+    const run = await released();
+    world.newest = "d".repeat(40);
+    expect((await start("rollback", { INPUT_RELEASE: run }).all()).result.ok).toBe(true);
   });
   it("needs its own approval", async () => {
     const run = await released();

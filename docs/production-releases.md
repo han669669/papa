@@ -65,7 +65,7 @@ flowchart TD
    | `everything` | Migrations, the stack, then the websites |
 
 3. Read the preview in the run summary. It shows what is live for each part and how that is known, the commits in the release, what is left out, each AWS change, replaced resources, access changes, fixed cost, migrations and website files.
-4. Approve with the printed sentence, or reject. An approval ends after 24 hours, and also when `main` or production changes.
+4. Approve with the printed sentence, or reject. An approval ends after 24 hours, and also when `main` or production changes. **Reject or cancel a run that you do not want.** It holds the queue while it waits, for up to 30 days.
 
 **The preview refuses** a removed or replaced database, user pool, storage, key, domain or public address, a migration that can lose data, a database with no backups, and a change of launch settings (public sign-up, paid plans, billing) without the choice "allow launch change". That choice needs Han's own yes.
 
@@ -90,6 +90,8 @@ flowchart TD
 ```
 
 In GitHub open Actions, **Roll back production**. Give the newest commit of `main` (the version of the tool), the run number of the release to undo, and a scope: `web`, `marketing`, `websites`, `stack` or `everything`. The summary of each release prints these values.
+
+**First cancel a release that still waits for its approval**, because only one production run works at a time. Do not start a third run: GitHub then cancels the one that waits.
 
 A rollback works also while alarms are open. A rollback of the websites works also while the stack is in trouble.
 
@@ -163,7 +165,7 @@ The run watches for 15 minutes, one round each minute. **Roll back** when custom
 **Known limits**
 
 - A person who can change `main` can change these files. So `main` needs its own protection (see below).
-- The record of the live test is as trustworthy as the accounts that can write to the repository.
+- The record of the live test is as trustworthy as the accounts that can write to the repository. The live test runs outside GitHub, so nothing there can prove it. The preview names the account and the report, and Han compares it with the test report.
 - The container image is built again from the same source for production. It is not the same file as the one tested on `a11-dev`.
 - The versions in `policy.json` before the first recorded release come from the documents, not from AWS. The first preview shows this. Compare it before the first approval.
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { assetsOf } from "../../scripts/production/changes.mjs";
 
 // The production roles and the release storage, read from the synthesised template. Nothing here is applied to AWS.
 const { Resources } = JSON.parse(readFileSync(new URL("../cdk.out/PapaGithubDeployStack.template.json", import.meta.url), "utf8"));
@@ -82,4 +83,12 @@ test("release records are private, kept and written once", () => {
   assert.deepEqual(bySid.WriteOnce.Condition, { Null: { "s3:if-none-match": "true" }, Bool: { "s3:ObjectCreationOperation": "true" } });
   assert.match(JSON.stringify(bySid.NoOtherDeployRole), /DevDeployRole/);
   assert.equal(bySid.NoDeletionByAWorkflow.Condition.ArnLike["aws:PrincipalArn"].length, 3);
+});
+
+test("the release finds the code of every function in the real template, the container image too", () => {
+  const template = JSON.parse(readFileSync(new URL("../cdk.out/PapaProdStack.template.json", import.meta.url), "utf8"));
+  const images = Object.values(template.Resources).filter(({ Type, Properties }) => Type === "AWS::Lambda::Function" && Properties.PackageType === "Image");
+  assert.equal(images.length, 1);
+  assert.equal(assetsOf(template).images.length, 1);
+  assert.ok(assetsOf(template).files.length > 0);
 });

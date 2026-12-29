@@ -173,6 +173,7 @@ export function production(dir, { migrations = { "0050_new_column.sql": "BEGIN;\
     if (name === "/actions/workflows/ci.yml/runs") return run(11, "push", world.ci);
     if (name === "/actions/workflows/deploy.yml/runs") return run(12, "workflow_run", "success");
     if (name === "/actions/runs/12/jobs") return { jobs: [{ name: "gate", conclusion: "success" }, { name: "deploy", conclusion: world.dev, completed_at: "2026-12-29T10:00:00Z" }] };
+    if (name === "/branches/main") return { commit: { sha: world.newest ?? COMMIT } };
     if (/^\/commits\/\w+\/statuses$/.test(name)) return world.statuses[name.split("/")[2]] ?? [];
     if (/^\/actions\/runs\/\d+$/.test(name)) return { head_sha: COMMIT, event: "workflow_dispatch", head_branch: "main", run_attempt: 1, actor: { id: STARTER }, triggering_actor: { id: STARTER } };
     if (/^\/actions\/runs\/\d+\/approvals$/.test(name)) return world.approvals;

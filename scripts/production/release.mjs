@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { LOCK_KEY, run as websiteTool } from "../static-release.mjs";
 import { assetsOf, changesDigest, judge, judgeMigration, launchChanges, launchSettings, partsOf, summarise } from "./changes.mjs";
-import { approvalWords, checkApproval, checkCi, checkDevDeploy, checkEnvironments, checkLiveTest, githubReader, readRequest, sha256 } from "./guards.mjs";
+import { approvalWords, checkApproval, checkCi, checkDevDeploy, checkEnvironments, checkLiveTest, checkNewest, githubReader, readRequest, sha256 } from "./guards.mjs";
 import { awsCaller, recordStore, redact, withoutAccess } from "./store.mjs";
 import { browserFaults, functionFaults, publicChecks, publicRound, readAlarms, readTarget, watch } from "./verify.mjs";
 
@@ -292,6 +292,8 @@ export async function phase(name, given = {}) {
     if (!/^[0-9a-f]{64}$/.test(digest ?? "")) throw new Error("The preview has no checksum.");
     await checkEnvironments(github, policy);
     const approval = await checkApproval(github, env, policy, request, digest);
+    // A rollback does not wait for this: it must work while main goes on.
+    if (request.kind === "release") await checkNewest(github, request.commit);
     const text = store.getText(`previews/${request.run}/manifest.json`);
     if (text === null || sha256(text) !== digest) throw new Error("The stored preview is not the one that was approved.");
     const manifest = JSON.parse(text);
@@ -468,7 +470,7 @@ export function describeManifest(manifest, stops = []) {
     ...["marketing", "web"].map((site) => `| Website ${site} | ${short(base.websites[site].commit)} | ${cell(base.websites[site].source)} |`),
     `| API and infrastructure | ${short(base.stack.commit)}, ${base.stack.status} | ${cell(base.stack.source)} |`,
     `| Database | ${base.database.migration}, ${base.database.status}, backups ${base.database.backupDays} days | ${cell(base.database.source)} |`,
-    ...(manifest.evidence ? ["", `Live test with images: ${manifest.evidence.passed} of ${manifest.evidence.total} at ${short(manifest.evidence.commit)}.`] : []),
+    ...(manifest.evidence ? ["", `Live test with images: ${manifest.evidence.passed} of ${manifest.evidence.total} at ${short(manifest.evidence.commit)}, recorded by ${cell(manifest.evidence.by)}, report ${manifest.evidence.reportSha256.slice(0, 12)}. This is a record, not a proof: compare it with the test report before you approve.`] : []),
     ...(manifest.commits ? ["", "### Commits in this release", ...Object.entries(manifest.commits).flatMap(([part, rows]) => ["", `**${part}**`, "", list(rows)]), "", `Not in this release: ${Object.entries(manifest.leftOut).filter(([part]) => !manifest.commits[part]).map(([part, count]) => `${count} commits for ${part}`).join(", ") || "nothing"}.`] : []),
     ...(manifest.warnings.length ? ["", "### Warnings", "", list(manifest.warnings)] : []),
     ...(manifest.launch ? ["", "### Launch settings that change", "", list(manifest.launch)] : []),

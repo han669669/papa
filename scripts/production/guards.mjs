@@ -100,7 +100,7 @@ export const changesApp = (file) => !NO_APP.some((pattern) => pattern.test(file)
 export function readEvidence(status, policy) {
   const [, passed, total, digest] = /^(\d+)\/(\d+) images=yes skipped=0 sha256=([0-9a-f]{64})$/.exec(status?.description ?? "") ?? [];
   if (status?.state !== "success" || !passed || passed !== total || Number(total) < policy.liveTestsNeeded) return null;
-  return { passed: Number(passed), total: Number(total), reportSha256: digest, at: status.created_at };
+  return { passed: Number(passed), total: Number(total), reportSha256: digest, at: status.created_at, by: status.creator?.login ?? "unknown" };
 }
 /** The full live test with images: on this commit, or on an earlier one when nothing in the app changed since. */
 export async function checkLiveTest(github, git, commit, policy) {
@@ -117,6 +117,12 @@ export async function checkLiveTest(github, git, commit, policy) {
     return { ...evidence, commit: tested };
   }
   throw new Error("No full live test with images is on record for this commit.");
+}
+
+/** A release is for the newest commit of main. One that waited for its approval while main went on is too old. */
+export async function checkNewest(github, commit) {
+  const branch = await github("/branches/main");
+  if (branch?.commit?.sha !== commit) throw new Error("main has another newest commit now. Start a new run.");
 }
 
 /** The words that the approver types. They tie the approval to one commit, one scope and one preview. */
