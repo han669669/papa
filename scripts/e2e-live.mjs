@@ -2620,9 +2620,13 @@ try {
         await page.getByRole("button", { name: "Next ad" }).click();
         await page.waitForTimeout(700);
       }
-      await page.getByRole("button", { name: "Approve", exact: true }).click();
-      await page.getByText(/Final · Approved|decided/).first().waitFor({ timeout: 10000 });
-      await page.waitForTimeout(1500);
+      // "2 of 2 decided" shows before the tap too, so only the answer of the API proves that the tap is saved.
+      const [saved] = await Promise.all([
+        page.waitForResponse((r) => r.request().method() === "POST" && r.url().endsWith(`/creatives/${finalId}/decision`), { timeout: 45000 }),
+        page.getByRole("button", { name: "Approve", exact: true }).click(),
+      ]);
+      expect(saved.status() === 200, `client approval on the page -> ${saved.status()}`);
+      await page.getByText(/Final · Approved/).first().waitFor({ timeout: 10000 });
       expect(errors.length === 0, `review page console errors: ${errors.join(" | ").slice(0, 300)}`);
       await phone.close();
       const after = (await get(`/creatives?batchId=${batchId}`)).json.creatives.find((c) => c.id === finalId);
