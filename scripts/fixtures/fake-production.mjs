@@ -123,6 +123,8 @@ export function production(dir, { migrations = { "0050_new_column.sql": "BEGIN;\
       return { State: world.functionState, LastUpdateStatus: "Successful", CodeSha256: hash(JSON.stringify(given.Code)), LastModified: world.stack.updated, PackageType: "Zip", Environment: given.Environment };
     }
     if (call === "cloudwatch describe-alarms") return { MetricAlarms: world.alarms };
+    // Like the real service, which reads whole seconds here.
+    if (call === "cloudwatch get-metric-data" && option("--start-time").slice(0, 19) >= option("--end-time").slice(0, 19)) throw new Error("The parameter StartTime must not equal parameter EndTime.");
     if (call === "cloudwatch get-metric-data") return { MetricDataResults: JSON.parse(option("--metric-data-queries")).map(({ Id }, i) => ({ Id, StatusCode: "Complete", Values: Id === "api" ? [world.counts.api] : i === 1 ? [world.counts.functions] : [] })) };
     if (call === "ecr describe-images") { if (!world.assets.has(option("--image-ids").split("=")[1])) refuse("ImageNotFoundException"); return {}; }
     if (service === "s3api" && bucket?.startsWith("cdk-papaprod-assets-")) { if (!world.assets.has(option("--key"))) refuse("404"); return {}; }

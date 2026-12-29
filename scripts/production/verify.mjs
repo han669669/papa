@@ -107,6 +107,8 @@ export async function browserFaults(app, launch) {
  */
 export async function watch({ aws, target, policy, before, checks, log, now = Date.now, sleep = (ms) => new Promise((done) => setTimeout(done, ms)) }) {
   const started = now();
+  // CloudWatch counts per minute and refuses an empty period, so the count starts a minute early.
+  const from = started - 60_000;
   const until = started + policy.monitor.minutes * 60_000;
   let last = new Set();
   let rounds = 0;
@@ -119,7 +121,7 @@ export async function watch({ aws, target, policy, before, checks, log, now = Da
     const old = new Set(before.alarms.filter(({ state }) => state === "ALARM").map(({ name }) => name));
     const lost = before.alarms.filter(({ name, on }) => on && !alarms.some((alarm) => alarm.name === name && alarm.on));
     const loud = alarms.filter(({ name, state }) => state === "ALARM" && !old.has(name));
-    const count = countFaults(aws, target, started, now());
+    const count = countFaults(aws, target, from, now());
     const bad = [
       ...loud.map(({ name }) => `new alarm: ${name}`), ...lost.map(({ name }) => `an alarm is missing or off: ${name}`),
       ...(count.api >= policy.monitor.apiFaults ? [`${count.api} server faults of the API`] : []),
