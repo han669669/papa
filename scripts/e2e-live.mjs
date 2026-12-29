@@ -2787,7 +2787,8 @@ try {
       const asked = await post(`/creatives/${draftId}/approval`, { approvalState: "changes_requested", reviewedMediaKey: before, changes: [{ category: "lighting", note: "E2E: softer light." }] });
       expect(asked.status === 200, `ask for changes -> ${asked.status}`);
       const point = (await get(`/change-requests?creativeId=${draftId}`)).json.changeRequests.find((r) => r.status === "open");
-      const round = { scene: "A dark glass bottle of cold brew coffee on pale stone in soft morning light, product centred in the lower half, empty pale space at the top.", changeRequestIds: [point.id] };
+      // The test logo is near-white, so the top must be dark (services/pixels/tests/test_e2e_refine_scene.py).
+      const round = { scene: "A dark glass bottle of cold brew coffee on dark stone in soft morning light, against a plain matt charcoal backdrop, HEX #1E1E1C, product centred in the lower half, empty dark space at the top.", changeRequestIds: [point.id] };
       expect((await post(`/creatives/${draftId}/refine`, { scene: "short" })).status === 400, "a scene of 5 letters was taken");
       const refined = await post(`/creatives/${draftId}/refine`, round);
       expect(refined.status === 202 && refined.json.creative?.refinementRound === 1 && refined.json.creative.previousMediaKey === before, `refine -> ${refined.status} ${JSON.stringify(refined.json).slice(0, 300)}`);
