@@ -125,9 +125,12 @@ export async function checkNewest(github, commit) {
   if (branch?.commit?.sha !== commit) throw new Error("main has another newest commit now. Start a new run.");
 }
 
-/** The words that the approver types. They tie the approval to one commit, one scope and one preview. */
+/**
+ * The words that the approver types. They tie the approval to one commit, one scope and one preview.
+ * 16 characters, because the output hides 12 digits in a row as an AWS account.
+ */
 export const approvalWords = ({ kind, scope, commit, undo }, digest) =>
-  `${kind === "release" ? "release" : "roll back"} ${scope} ${kind === "release" ? commit.slice(0, 12) : `run ${undo}`} preview ${digest.slice(0, 12)}`;
+  `${kind === "release" ? "release" : "roll back"} ${scope} ${kind === "release" ? commit.slice(0, 16) : `run ${undo}`} preview ${digest.slice(0, 16)}`;
 
 export async function checkApproval(github, env, policy, request, digest) {
   const run = await github(`/actions/runs/${request.run}`);

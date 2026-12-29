@@ -210,7 +210,11 @@ export async function phase(name, given = {}) {
         showStack(key("template.json"), template, manifest, stops);
       }
       const paid = (commit) => /PAID_PLANS_OPEN = (true|false)/.exec(git("show", `${commit}:apps/marketing/src/data/launch.ts`))?.[1];
-      if (request.parts.includes("websites") && paid(value.websites.marketing.commit) !== paid(request.commit)) (manifest.launch ??= []).push("PAID_PLANS_OPEN on the website");
+      if (request.parts.includes("websites")) {
+        const [old, next] = [paid(value.websites.marketing.commit), paid(request.commit)];
+        if (!old || !next) stops.push("PAID_PLANS_OPEN of the website cannot be read, so nobody can say if paid plans change");
+        else if (old !== next) (manifest.launch ??= []).push("PAID_PLANS_OPEN on the website");
+      }
       if (request.parts.includes("websites")) {
         const tool = await websites(["deploy", policy.stack, "--commit", request.commit]);
         manifest.websites = tool.lines;
@@ -402,7 +406,7 @@ export async function phase(name, given = {}) {
         },
       });
       if (!answer.applied || !copy) throw new Error("The website tool did not publish.");
-      doneWith("websites", { ok: true, copy: copy.id, commit: request.kind === "release" ? request.commit : null });
+      doneWith("websites", { ok: true, changes: answer.lines.some((line) => line.includes("this run changed nothing")) ? 0 : null, copy: copy.id, commit: request.kind === "release" ? request.commit : null });
       save({ wayBack: answer.back });
     } catch (error) {
       if (!copy) doneWith("websites", { untouched: true });

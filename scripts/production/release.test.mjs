@@ -8,7 +8,7 @@ import { keysOf, readObject } from "../fixtures/fake-aws.mjs";
 import { APPROVER, COMMIT, OLD, STARTER, production, template } from "../fixtures/fake-production.mjs";
 import { assetsOf, judge, judgeMigration, launchChanges, launchSettings, partsOf } from "./changes.mjs";
 import { checkTime, describeReport } from "./evidence.mjs";
-import { changesApp, readRequest } from "./guards.mjs";
+import { approvalWords, changesApp, readRequest } from "./guards.mjs";
 import { phase } from "./release.mjs";
 import { redact, withoutAccess } from "./store.mjs";
 
@@ -39,7 +39,7 @@ function start(kind, inputs = {}) {
   const job = { env, run, go, digest: null };
   job.preview = async () => { const { digest, manifest } = await go("preview"); env.PAPA_PREVIEW_DIGEST = digest; return manifest; };
   job.approve = (change = {}) => {
-    const words = `${kind === "release" ? `release ${env.INPUT_SCOPE} ${COMMIT.slice(0, 12)}` : `roll back ${env.INPUT_SCOPE} run ${env.INPUT_RELEASE}`} preview ${env.PAPA_PREVIEW_DIGEST.slice(0, 12)}`;
+    const words = `${kind === "release" ? `release ${env.INPUT_SCOPE} ${COMMIT.slice(0, 16)}` : `roll back ${env.INPUT_SCOPE} run ${env.INPUT_RELEASE}`} preview ${env.PAPA_PREVIEW_DIGEST.slice(0, 16)}`;
     world.approvals = [{ state: "approved", comment: words, user: { id: APPROVER }, environments: [{ name: "production" }], ...change }];
   };
   /** Runs the steps as the workflow does: a fault stops the next ones, and "finish" always runs once "begin" was good. */
@@ -160,6 +160,7 @@ describe("the preview", () => {
   });
   it("stops when billing settings change without a choice for it", async () => { world.next = template("two", {}, "off"); await stops({}, /BILLING_CHECKOUT/); });
   it("allows it with that choice", async () => { world.next = template("two", {}, "off"); expect((await start("release", { INPUT_ALLOW_LAUNCH_CHANGE: "true" }).preview()).launch).toEqual(["ApiFunction: BILLING_CHECKOUT"]); });
+  it("stops when the switch for paid plans cannot be read", () => { world.paid = { old: "maybe", now: "maybe" }; return stops({ INPUT_SCOPE: "websites" }, /cannot be read/); });
   it("stops when paid plans change on the website", () => { world.paid.now = "false"; return stops({ INPUT_SCOPE: "websites" }, /PAID_PLANS_OPEN/); });
   it("stops for new migrations in a scope without the database", () => stops({ INPUT_SCOPE: "stack" }, /scope with the database/));
   it("stops when the database has no good backups", () => { world.database.BackupRetentionPeriod = 1; return stops({}, /no backups/); });
@@ -195,13 +196,17 @@ describe("the approval", () => {
     // Without a good "begin" no later phase does anything.
     for (const name of ["database", "stack", "websites", "verify", "finish"]) await expect(job.go(name)).rejects.toThrow(/no checked approval/);
   };
+  it("has words that the output never hides, also when a checksum is all digits", () => {
+    const words = approvalWords({ kind: "release", scope: "websites", commit: "1".repeat(40) }, "2".repeat(64));
+    expect(redact(words)).toBe(words);
+  });
   it("is needed", () => refused(() => { world.approvals = []; }, /no single approval/));
   it.each([
     ["a rejection", { state: "rejected" }, /no single approval/],
     ["another person", { user: { id: 7 } }, /not from the approver/],
     ["the account of the agents", { user: { id: STARTER } }, /not from the approver/],
     ["no words", { comment: "" }, /not exactly/],
-    ["words for another scope", { comment: `release websites ${COMMIT.slice(0, 12)} preview 000000000000` }, /not exactly/],
+    ["words for another scope", { comment: `release websites ${COMMIT.slice(0, 16)} preview 0000000000000000` }, /not exactly/],
     ["another environment", { environments: [{ name: "production-preview" }] }, /no single approval/],
   ])("is refused with %s", (_, change, reason) => refused((job) => job.approve(change), reason));
   it("is refused when the approver started the run", () => refused((job) => { world.github[`/actions/runs/${job.run}`] = { head_sha: COMMIT, event: "workflow_dispatch", head_branch: "main", run_attempt: 1, actor: { id: APPROVER }, triggering_actor: { id: APPROVER } }; }, /cannot approve/));
@@ -246,6 +251,10 @@ describe("a release", () => {
     world.next = template("one");
     const { result } = await start("release", { INPUT_SCOPE: "stack-and-database" }).all();
     expect(result).toMatchObject({ ok: true, changed: [], parts: { stack: { commit: COMMIT }, database: { ran: [] } } });
+  });
+  it("of websites that are already live is not called a change", async () => {
+    expect((await start("release", { INPUT_SCOPE: "websites" }).all()).result.changed).toEqual(["websites"]);
+    expect((await start("release", { INPUT_SCOPE: "websites" }).all()).result).toMatchObject({ ok: true, changed: [] });
   });
   it("of the websites alone touches nothing else", async () => {
     const { result } = await start("release", { INPUT_SCOPE: "websites" }).all();
