@@ -899,6 +899,63 @@ describe("links in llms.txt protect a page from removal", () => {
     ["a broken character code in the same file", "old/index.html", "&#99999999999; &#xffffffff; [Old](/old)"],
   ])("refuses, for %s", (_, key, text) => refuses(key, `# Papa.\n\n${text}\n`));
 
+  const DOTTED = "docs/v1.2/index.html";
+  it.each([
+    ["a link over three lines", "old/index.html", "[Old](\n  /old\n)"],
+    ["a link over three lines in a quote", "old/index.html", "> [Old](\n>   /old\n> )"],
+    ["a link over three lines in a quote in a quote", "old/index.html", "> > [Old](\n> >   /old\n> > )"],
+    ["a link over three lines in a quote in a list", "old/index.html", "- > [Old](\n  >   /old\n  > )"],
+    ["a link in a quote whose next line has no mark", "old/index.html", "> [Old](\n/old\n)"],
+    ["a link in a quote with Windows line ends", "old/index.html", "> [Old](\r\n>   /old\r\n> )"],
+    ["a link in angle brackets in a quote", "old/index.html", "> [Old](\n> </old>\n> )"],
+    ["a link with a title on the next line in a quote", "old/index.html", '> [Old](\n> /old\n> "The old page")'],
+    ["a picture link in a quote", "samples/old.webp", "> ![Old](\n>   /samples/old.webp\n> )"],
+    ["a definition over two lines", "old/index.html", "Read [it][old].\n\n[old]:\n  /old"],
+    ["a definition over two lines in a quote", "old/index.html", "> Read [it][old].\n>\n> [old]:\n>   /old"],
+    ["a definition whose name has two lines, in a quote", "old/index.html", "> [the old\n> page]:\n> /old"],
+    ["a definition in a list", "old/index.html", "- [old]: /old"],
+    ["an HTML link over two lines", "old/index.html", '<a\n  href="/old">Old</a>'],
+    ["an HTML link whose value is on the next line", "old/index.html", '<a href=\n  "/old">Old</a>'],
+    ["an HTML link with a line end in its value", "old/index.html", '<a href="\n  /old\n">Old</a>'],
+    ["an HTML link over two lines in a quote", "old/index.html", '> See <a\n>   href="/old">Old</a>.'],
+    ["an HTML link with no quotes over two lines in a quote", "old/index.html", "> See <a class=x\n>   href=/old>Old</a>."],
+    ["an HTML link with a line end in its value in a quote", "old/index.html", '> See <a href="\n>   /old\n> ">Old</a>.'],
+    ["an HTML block over two lines in a quote", "old/index.html", '> <div>\n> <a\n>   href="/old">Old</a>\n> </div>'],
+    ["an HTML picture over two lines in a quote", "samples/old.webp", '> <img alt="Old"\n>   src="/samples/old.webp">'],
+    ["a relative link in a quote", "old/index.html", "> [Old](\n>   ./old/\n> )"],
+    ["a full address in a quote", "old/index.html", `> [Old](\n>   ${site}/old\n> )`],
+    ["a page deep in a folder with a dot, in a quote", DOTTED, "> [Old](\n>   /docs/v1.2/\n> )"],
+    ["a dotted page as a definition in a quote", DOTTED, `> [old]:\n>   ${site}/docs/v1.2/index.html`],
+    ["a query and a part in a quote", "old/index.html", "> [Old](\n>   /old?from=ai&amp;x=1#plans\n> )"],
+    ["an HTML link with a query over two lines in a quote", DOTTED, '> See <a\n>   href="../docs/v1.2/?a=1#b">Old</a>.'],
+    ["an HTML link whose value is on the next line in a quote", "old/index.html", '> See <a href=\n>   "/old">Old</a>.'],
+  ])("refuses, for %s (lines and quotes)", (_, key, text) => refuses(key, `# Papa.\n\n${text}\n`));
+
+  const OTHER = "https://other.example.net/view";
+  const outside = [
+    ["src in the query of another site", `[External](${OTHER}?src=/old#section)`],
+    ["href in the query of another site", `[External](${OTHER}?href=/old#section)`],
+    ["a second value in the query", `[External](${OTHER}?a=1&src=/old&href=/old)`],
+    ["a coded & in the query", `[External](${OTHER}?a=1&amp;href=/old)`],
+    ["the query of a plain address", `Read ${OTHER}?src=/old.`],
+    ["the query of an address in angle brackets", `Read <${OTHER}?a=1;src=/old>.`],
+    ["the path of an address in angle brackets", `Read <https://other.example.net/href=/old>.`],
+    ["the query of a definition", `Read [it][1].\n\n[1]: ${OTHER}?src=/old`],
+    ["the query of an HTML link", `<a href="${OTHER}?src=/old">External</a>`],
+    ["the query of an HTML link with no quotes", `<a href=${OTHER}?href=/old>External</a>`],
+    ["the query over several lines in a quote", `> [External](\n>   ${OTHER}?src=/old\n> )`],
+    ["an address of this site in a list in the query", `[External](${OTHER}?pages=/a,site.example.com/old)`],
+    ["the part after #", `[External](${OTHER}#src=/old)`],
+  ];
+  it.each(outside)("removes the page, for %s", (_, text) => removes("old/index.html", `# Papa.\n\n${text}\n`));
+  it.each(outside)("refuses, for %s beside a real link", (_, text) => refuses("old/index.html", `# Papa.\n\n${text}\n\n> [Old](\n>   /old\n> )\n`));
+  it.each([
+    ["in the same line", `[External](${OTHER}?src=/x) and [Old](/old?src=/x)`],
+    ["in one HTML tag", `<a data-from="${OTHER}?src=/x" href="/old">Old</a>`],
+    ["after a comma", `${OTHER}?src=/x,${site}/old`],
+    ["in a table with no spaces", `|${OTHER}?src=/x|site.example.com/old|`],
+  ])("refuses, for a real link next to another site %s", (_, text) => refuses("old/index.html", `# Papa.\n\n${text}\n`));
+
   it("refuses for another text file, and for a text file of the app", async () => {
     await refuses("old/index.html", `Read [Old](/old).`, { file: "docs/llms-full.txt" });
     await refuses("old.webp", "See https://app.example.com/old.webp.", { where: "web" });
@@ -2874,6 +2931,23 @@ describe("scripts/deploy-static.sh", () => {
     const shell = (line) => promisify(execFile)("bash", ["-c", line], { cwd: root(), env: { ...process.env, NODE_USE_ENV_PROXY: "", PATH: `${path.join(dir, "bin")}:${process.env.PATH}`, FAKE_AWS_DIR: dir, PAPA_RELEASE_DIR: path.join(dir, "releases") } });
     expect((await shell(command)).stdout).toContain("Preview only");
     await shell(`${command} --apply`);
+    expect(contents("marketing")).toMatchObject(before);
+  }, 60_000);
+
+  // This folder has no installed packages, as a checkout before "npm ci".
+  it("without npm ci, refuses a removal before any request to AWS, and still goes back", async () => {
+    await script(["PapaDevStack", "--apply"]);
+    const before = contents("marketing");
+    const [id] = readdirSync(releases());
+    build("marketing", { ...marketing("BBBBBBB2", "two"), "pricing/index.html": stack.outputs.WebPublicUrl });
+    await script(["PapaDevStack", "--apply"]);
+    const back = readdirSync(releases()).find((name) => name !== id);
+    retire({ marketing: ["samples/ad.webp"] });
+    const tool = (...args) => promisify(execFile)(process.execPath, ["scripts/static-release.mjs", ...args], { cwd: root(), env: { ...process.env, NODE_USE_ENV_PROXY: "", PATH: `${path.join(dir, "bin")}:${process.env.PATH}`, FAKE_AWS_DIR: dir, PAPA_RELEASE_DIR: path.join(dir, "releases") } });
+    forgetCalls();
+    await expect(tool("retire", "PapaDevStack", "--apply")).rejects.toMatchObject({ stderr: expect.stringContaining("Nothing was changed. Run npm ci") });
+    expect(calls(dir)).toEqual([]);
+    await tool("rollback", "PapaDevStack", "--release", back, "--site", "marketing", "--retired", "restore", "--apply");
     expect(contents("marketing")).toMatchObject(before);
   }, 60_000);
 

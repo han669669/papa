@@ -15,6 +15,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 
+// Only "retire" needs this package. A rollback in an emergency must also work before "npm ci".
+const { fromMarkdown } = await import("mdast-util-from-markdown").catch(() => ({}));
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const STACKS = { PapaDevStack: "dev", PapaProdStack: "prod" };
 // "fallback" is what CloudFront answers for an address with no file (errorResponses in infra/lib/papa-stack.ts).
@@ -161,17 +163,38 @@ function linkedFile(site, value, base, hosts) {
   }
 }
 
-/** The links in a Markdown or plain text file: [text](link), [name]: link, <link>, href="link", and full addresses of this site. */
+/** The tags of an HTML text with their attributes. An address in angle brackets, such as <https://…>, is not a tag. */
+const tagsOf = (html) => [...html.matchAll(/<\??([a-z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^"'>])*)>/gi)].map(({ 1: name, 2: rest, index }) => ({
+  name: name.toLowerCase(),
+  index,
+  attributes: [...rest.matchAll(/([^\s"'=/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)].map(([, attribute, a, b, c]) => [attribute.toLowerCase(), plain(a ?? b ?? c)]),
+})).filter(({ name }) => !name.endsWith(":"));
+
+/**
+ * The links in a Markdown or plain text file: Markdown links, pictures and link definitions, "href" and "src" of HTML tags,
+ * and full addresses of this site. A Markdown parser finds them where the rules of Markdown decide, for example in a quote
+ * over several lines. The patterns after it also find what is no link for Markdown, such as a link in a code block.
+ */
 function textLinks(text, hosts) {
   const found = new Set();
+  const fromTags = (html) => {
+    for (const { attributes } of tagsOf(html)) for (const [name, value] of attributes) if (["href", "src"].includes(name)) found.add(value);
+  };
+  const visit = (node) => {
+    if (node.url) found.add(node.url);
+    // The parser has taken out the ">" of a quote, so a tag over several lines is whole here.
+    if (node.type === "html") fromTags(node.value);
+    node.children?.forEach(visit);
+  };
+  if (fromMarkdown) visit(fromMarkdown(text));
   // "\_" is a plain "_" in Markdown, and "&amp;" a plain "&".
   for (const source of new Set([text, plain(text.replace(/\\([!-/:-@[-`{-~])/g, "$1"))])) {
     for (const [, value] of source.matchAll(/\]\(\s*<([^<>\n]*)>/g)) found.add(value);
     for (const [, value] of source.matchAll(/\]\(\s*((?:[^\s()<>]|\([^\s()]*\))+)/g)) found.add(value);
     for (const [, value] of source.matchAll(/^[ \t>]*\[[^\]\n]+\]:\s*<?([^\s<>]+)/gm)) found.add(value);
-    for (const [, , quoted, bare] of source.matchAll(/\b(?:href|src)\s*=\s*(?:(["'])(.*?)\1|([^\s"'<>]+))/gi)) found.add(quoted ?? bare);
+    fromTags(source);
     // Full addresses, also without "https://". A sentence can end right after one.
-    for (const [word] of source.matchAll(/[^\s<>()[\]"'`,;|*]+/g)) {
+    for (const [word] of withoutOtherSites(source, hosts).matchAll(/[^\s<>()[\]"'`,;|*]+/g)) {
       const start = word.replace(/^[_~]+/, "");
       // "_" and "~" at the end can belong to the address or to the text around it, so both meanings count.
       for (const value of [start.replace(/[.:!?]+$/, ""), start.replace(/[.:!?_~]+$/, "")]) {
@@ -182,6 +205,10 @@ function textLinks(text, hosts) {
   }
   return found;
 }
+
+/** Text without the addresses of other sites: "x,site.example.com/old" in the query of one is not a link here. "https://" after a comma starts a new address. */
+const withoutOtherSites = (text, hosts) => text.replace(/https?:\/\/[^\s<>()[\]"'`|*]+/gi, (all) =>
+  all.split(/[,;]+(?=https?:\/\/)/i).filter((part) => !URL.canParse(part) || hosts.includes(new URL(part).host)).join(" "));
 
 /**
  * What a file names, as keys. "needs" must exist. "may" has a second possible meaning, so it only stops a removal.
@@ -197,11 +224,7 @@ export function references(site, key, text, hosts = []) {
   const markup = kind === "html" || kind === "svg";
   const page = text.replace(/(<(script|style)\b[^>]*>)[\s\S]*?<\/\2>/gi, "$1");
   const comments = [...page.matchAll(/<!--[\s\S]*?-->/g)].map((found) => [found.index, found.index + found[0].length]);
-  const tags = markup ? [...page.matchAll(/<\??([a-z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^"'>])*)>/gi)].map(({ 1: name, 2: rest, index }) => ({
-    name: name.toLowerCase(),
-    live: !comments.some(([from, to]) => index > from && index < to),
-    attributes: [...rest.matchAll(/([^\s"'=/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)].map(([, attribute, a, b, c]) => [attribute.toLowerCase(), plain(a ?? b ?? c)]),
-  })) : [];
+  const tags = markup ? tagsOf(page).map((tag) => ({ ...tag, live: !comments.some(([from, to]) => tag.index > from && tag.index < to) })) : [];
   // The first <base> with an address counts. One in a comment, or with an address that is not http, does not.
   const start = tags.filter(({ name, live }) => name === "base" && live).map(({ attributes }) => attributes.find(([name]) => name === "href")?.[1]).find((value) => value !== undefined);
   const bases = publicPaths(site, key).map((name) => {
@@ -561,6 +584,8 @@ export async function run(argv, given = {}) {
     if (options.commit !== commit) throw new Error("This checkout is not at the approved commit.");
     if (git("status", "--porcelain")) throw new Error("This checkout has changes that are not in the approved commit.");
   }
+
+  if (command === "retire" && !fromMarkdown) throw new Error("The Markdown reader is not installed, so links in text files cannot be checked. Nothing was changed. Run npm ci, then run the command again.");
 
   const folderSetting = env.PAPA_RELEASE_DIR;
   if ((apply || command === "rollback") && !folderSetting) throw new Error("Set PAPA_RELEASE_DIR to a private folder outside the repository. Saved releases go there.");
