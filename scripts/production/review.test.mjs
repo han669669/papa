@@ -46,6 +46,13 @@ describe("blocker 1: a rollback preview has the rights that it needs, and no mor
     // The migration role keeps to the database.
     expect(access.allows("ProdMigrateRole", ["s3:GetObject", `arn:aws:s3:::cdk-papaprod-assets-${account}-ap-southeast-2/x.zip`])).toBe(false);
   });
+  it.each([["ProdMigrateRole", "Prod"], ["DevLiveTestRole", "Dev"]])("%s reads its database secret in both name forms of CloudFormation, and no other one", (role, stage) => {
+    const secret = (name) => ["secretsmanager:GetSecretValue", `arn:aws:secretsmanager:ap-southeast-2:${"1".repeat(12)}:secret:${name}`];
+    const name = `${stage}AppDbSecretA72C75BC-abcdef-x1Y2z3`;
+    expect([name, `Papa${stage}Stack-${name}`].every((one) => access.allows(role, secret(one)))).toBe(true);
+    const other = stage === "Prod" ? "Dev" : "Prod";
+    for (const one of [`${other}AppDbSecretA72C75BC-abcdef-x1Y2z3`, `Papa${other}Stack-${other}AppDbSecretA72C75BC-abcdef-x1Y2z3`, "STRIPE_PAPA_LIVE_SECRET_KEY-x1Y2z3"]) expect(access.allows(role, secret(one)), one).toBe(false);
+  });
   it.each([
     ["the zip file is gone", () => { for (const one of world.assets) if (one.endsWith(".zip")) world.assets.delete(one); }, /404/],
     ["the image is gone", () => { for (const one of world.assets) if (!one.endsWith(".zip")) world.assets.delete(one); }, /ImageNotFound|describe-images|refuse/],
@@ -57,6 +64,11 @@ describe("blocker 1: a rollback preview has the rights that it needs, and no mor
     const run = await released();
     damage();
     await expect(sim.start("rollback", { INPUT_RELEASE: run }).preview()).rejects.toThrow(reason);
+    expect(sim.changed()).toEqual([]);
+  });
+  it("stops when the checksum of the running code is not known", async () => {
+    world.functionCode.PixelFunction = "";
+    await expect(sim.start("release").preview()).rejects.toThrow(/old code of PixelFunction is not known/);
     expect(sim.changed()).toEqual([]);
   });
   it("stops the rollback itself when the old code was damaged after the approval", async () => {
@@ -320,6 +332,10 @@ describe("blocker 5: no numbers is not zero faults", () => {
     expect(result).toMatchObject({ ok: true, verified: { count: { api: 0, functions: 0 } } });
     expect(result.verified.count.requests).toBeGreaterThan(0);
   });
+  it("stops at the third incomplete answer in a row, not at the end of the watch", async () => {
+    const result = await watch(always((rows) => rows.map((row) => ({ ...row, StatusCode: "PartialData" }))));
+    expect(result.verified).toMatchObject({ ok: false, rounds: 3 });
+  });
   it("needs a complete last count, and tries it again for a short time", async () => {
     const late = 17 * 60_000;
     expect((await watch((option, since) => ({ MetricDataResults: rowsOf(option).map((row) => (since > late && since < late + 90_000 ? { ...row, StatusCode: "PartialData" } : row)), Messages: [] }))).ok).toBe(true);
@@ -333,6 +349,11 @@ describe("blocker 5: no numbers is not zero faults", () => {
   it("counts a fault also in an incomplete answer", async () => {
     const result = await watch(always((rows) => rows.map((row) => ({ ...row, StatusCode: "PartialData", Values: [row.Id === "api" ? 5 : 0] }))));
     expect(result.verified.faults).toEqual(["5 server faults of the API"]);
+  });
+  it("counts from one minute before the watch, because CloudWatch counts whole minutes", async () => {
+    let gap = null;
+    await watch((option) => { gap ??= world.time - Date.parse(option("--start-time")); return { MetricDataResults: rowsOf(option), Messages: [] }; });
+    expect(gap).toBeGreaterThanOrEqual(60_000);
   });
   it("keeps the watch of 15 minutes and waits for late counts after it", async () => {
     const began = world.time;
@@ -361,6 +382,7 @@ describe("blocker 5: no numbers is not zero faults", () => {
       expect(readCounts(aws, target, from, to).why).toEqual(["AWS/ApiGateway/5xx/api1: PartialData"]);
     });
     it("takes a complete row without a value as a real zero", () => expect(readCounts(() => ({ MetricDataResults: queries.map((query) => row(query)) }), target, from, to)).toEqual({ why: [], api: 0, requests: 0, functions: 0 }));
+    it("refuses a row twice, also when it is empty", () => expect(readCounts(() => ({ MetricDataResults: [...queries, queries[0]].map((query) => row(query)) }), target, from, to).why).toEqual(["AWS/ApiGateway/5xx/api1 twice"]));
     it("refuses the same minute on two pages", () => {
       let page = 0;
       const aws = () => ({ MetricDataResults: queries.map((query) => row(query, { 1: 1 })), ...((page += 1) === 1 ? { NextToken: "p" } : {}) });

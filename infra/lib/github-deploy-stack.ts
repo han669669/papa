@@ -474,7 +474,7 @@ export class PapaGithubDeployStack extends Stack {
     migrateRole.addToPolicy(
       new iam.PolicyStatement({
         actions: ["secretsmanager:GetSecretValue"],
-        resources: ["/papa/prod/db-admin-*", "ProdAppDbSecret*"].map((resourceName) =>
+        resources: ["/papa/prod/db-admin-*", "ProdAppDbSecret*", "PapaProdStack-ProdAppDbSecret*"].map((resourceName) =>
           this.formatArn({ service: "secretsmanager", resource: "secret", resourceName, arnFormat: ArnFormat.COLON_RESOURCE_NAME })),
       }),
     );
@@ -495,7 +495,8 @@ export class PapaGithubDeployStack extends Stack {
     // This read has no resource scope in IAM.
     testAllow(["events:ListRuleNamesByTarget"], ["*"]);
     testAllow(["rds-data:BeginTransaction", "rds-data:CommitTransaction", "rds-data:ExecuteStatement", "rds-data:RollbackTransaction"], [colon("rds", "cluster", "papa-dev-db")]);
-    testAllow(["secretsmanager:GetSecretValue"], ["DevAppDbSecret*", "STRIPE_PAPA_SANDBOX_SECRET_KEY-*", "STRIPE_PAPA_SANDBOX_WEBHOOK_SECRET-*"].map((name) => colon("secretsmanager", "secret", name)));
+    // CloudFormation chooses the name of the database secret. AWS shows names with and without the stack name, so both forms of this one secret fit.
+    testAllow(["secretsmanager:GetSecretValue"], ["DevAppDbSecret*", "PapaDevStack-DevAppDbSecret*", "STRIPE_PAPA_SANDBOX_SECRET_KEY-*", "STRIPE_PAPA_SANDBOX_WEBHOOK_SECRET-*"].map((name) => colon("secretsmanager", "secret", name)));
     testAllow(
       ["cognito-idp:AdminCreateUser", "cognito-idp:AdminDeleteUser", "cognito-idp:AdminGetUser", "cognito-idp:AdminSetUserMFAPreference", "cognito-idp:AdminSetUserPassword", "cognito-idp:CreateUserPoolClient", "cognito-idp:DeleteUserPoolClient", "cognito-idp:DescribeUserPool"],
       [this.formatArn({ service: "cognito-idp", resource: "userpool", resourceName: "*" })],
