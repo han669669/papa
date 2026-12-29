@@ -127,7 +127,7 @@ The spend cap and usage ledger remain in the backlog.
 
 ## Done and live on a11-dev
 
-**29-12-2026, 10:50 to 11:22 UTC, app and test both at `f327a0f`, with images.** Not on production. Han approved one paid run. `PAPA_E2E_IMAGES=yes npm run test:e2e:live` passed 76 of 76 with exit code 0, no skipped step and 15 of 15 real AgentMail mails. The `PixelFunction` image that the deploy of PR #282 built made and checked the pictures. Two finals at once answered 201 and 409, and the earlier final stayed protected. Three images were bought, an estimated US$0.20 to US$0.21. This result does not cover a different build. Production runs another `PixelFunction` image.
+**29-12-2026, 10:48 to 11:22 UTC, app and test both at `f327a0f`, with images.** Not on production. Han approved one paid run. `PAPA_E2E_IMAGES=yes npm run test:e2e:live` passed 76 of 76 with exit code 0, no skipped step and 15 of 15 real AgentMail mails. The `PixelFunction` image that the deploy of PR #282 built made and checked the pictures. Two finals at once answered 201 and 409, and the earlier final stayed protected. Three images were bought, an estimated US$0.20 to US$0.21. This result does not cover a different build. Production runs another `PixelFunction` image.
 
 **29-12-2026, PR #281 (`94df238`), PR #282 (`b1acb2a`) and PR #278 (`f327a0f`), without images.** Not on production. Han approved the three merges, in this order, after an independent review.
 
