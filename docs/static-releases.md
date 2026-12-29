@@ -1,6 +1,6 @@
 # Release the two websites, and go back
 
-This is the only procedure for the marketing site and the workspace app. Never make a local copy of a release script. If the script does not fit, change it in a pull request first.
+This is how the release tool for the marketing site and the workspace app works. **Production uses it only through the workflows in [production-releases.md](production-releases.md)**, never by hand. Never make a local copy of a release script. If the script does not fit, change it in a pull request first.
 
 | File | Work |
 |---|---|
@@ -14,19 +14,19 @@ This is the only procedure for the marketing site and the workspace app. Never m
 - **Nothing is deleted by a publish or a rollback.** Old versioned files (`assets/`, `_astro/`) stay, so an open browser tab keeps working.
 - **A preview is the default.** Without `--apply` nothing remote changes. A preview reads the live files into a temporary folder and removes it.
 - **a11-dev** publishes from the Deploy a11-dev workflow, after a merge to `main`. Nobody publishes there by hand from a branch.
-- **Production** needs the owner's yes for that commit, each time. A rollback and a removal need their own yes. `PAPA_ALLOW_PROD=yes` is necessary even for a preview. Set it for one command only.
+- **Production** publishes and goes back only from its two workflows, with the owner's approval each time. They set `PAPA_ALLOW_PROD=yes` themselves. Never set it by hand. A removal needs its own yes.
 - **No automatic rollback.** The tool stops and says how to go on. A person decides.
 
 ## Publish
 
-Set `PAPA_RELEASE_DIR` to a private folder outside the repository. The tool saves each release there. For production use a lasting folder (in a project thread, one under `/mnt/project-files/`). The tool refuses a temporary folder for production.
+Set `PAPA_RELEASE_DIR` to a private folder outside the repository. The tool saves each release there. The production workflow also stores each copy in the private release storage. The commands below are the ones that a workflow runs, here for `a11-dev`. Without `--apply` they change nothing.
 
 ```bash
 export PAPA_RELEASE_DIR=/full/path/to/papa-releases
-commit="$(git rev-parse HEAD)"   # must be the commit that the owner approved
+commit="$(git rev-parse HEAD)"
 npm ci   # the build tools of this commit, not older local ones: the tool cannot see those
-PAPA_ALLOW_PROD=yes scripts/deploy-static.sh PapaProdStack --commit "$commit"           # preview
-PAPA_ALLOW_PROD=yes scripts/deploy-static.sh PapaProdStack --commit "$commit" --apply   # after the owner's yes
+scripts/deploy-static.sh PapaDevStack --commit "$commit"           # preview
+scripts/deploy-static.sh PapaDevStack --commit "$commit" --apply   # only in the Deploy a11-dev workflow
 ```
 
 The tool works in this order. A fault at any step stops it.
@@ -46,7 +46,7 @@ Each upload states which version it replaces. If something else changed the cont
 
 **What S3 cannot promise.** S3 has no lock and no copy of a whole website at one moment. An upload or a deletion can depend on the ETag, not on the headers ([S3 guide](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html)). If another tool changes only the headers in the short time between the last look and the write, the release replaces or deletes that file and the saved copy has the older headers. A change of the content in that time is still refused. A change after the copy, to a file that is replaced later, stops the release when its turn comes: new assets can already be in storage then, and the pages wait or stop halfway. The saved copy is right for its own time, and the next run makes a new one. The release lock stops only this tool, so do not change these buckets by hand during a release.
 
-After a production release also check the main addresses and `aws cloudwatch describe-alarms --state-value ALARM --region ap-southeast-2`.
+After a production release the workflow also checks the main addresses, the alarms and the functions.
 
 ## Saved release
 
@@ -65,7 +65,7 @@ The manifest holds storage names. Keep the folder private and out of Git. The to
 
 Use this when a release broke a page, a script or sign-in, and a fix would take longer. A rollback changes website files only. It does not change the API, the database or settings. Check that the old site works with the API that is live now.
 
-The release prints the whole command, without `--apply`. Use that command. The tool names a copy only after it passed the same checks as a rollback:
+The release prints the whole command, without `--apply`. In production the workflow prints the values for **Roll back production** instead. Use that. The tool names a copy only after it passed the same checks as a rollback:
 
 - After a normal release it is the copy taken **before** that release.
 - After a release that stopped and a good second run it is the older copy, from before the first run. The copy of the second run holds the mixed state, and the tool refuses it.
@@ -76,8 +76,8 @@ The release prints the whole command, without `--apply`. Use that command. The t
 - If no copy can be used, it says why and what to do. It then prints no command.
 
 ```bash
-PAPA_ALLOW_PROD=yes node scripts/static-release.mjs rollback PapaProdStack --release <id> --site marketing           # preview
-PAPA_ALLOW_PROD=yes node scripts/static-release.mjs rollback PapaProdStack --release <id> --site marketing --apply   # after the owner's yes
+node scripts/static-release.mjs rollback PapaDevStack --release <id> --site marketing           # preview
+node scripts/static-release.mjs rollback PapaDevStack --release <id> --site marketing --apply
 ```
 
 - `--site` is `web`, `marketing` or `all`. No build or older checkout is necessary.
@@ -94,7 +94,7 @@ PAPA_ALLOW_PROD=yes node scripts/static-release.mjs rollback PapaProdStack --rel
 1. Read the message and `journal.jsonl`. If the fault came before the pages, the old site is still complete.
 2. Run the same command again. It sends only what is missing and always clears the cache.
 3. If that does not work, go back with the command in the message. It stays correct after more stops and in a new process, because the lock file keeps the id of the last complete copy (`goBack`). A website that finished while the other did not keeps the same id as `before`, until a release finishes on both. A rollback of one website alone does not clear it for the other.
-4. If the message says that the copy cannot be used, look for it in the `PAPA_RELEASE_DIR` of the first run. If it is lost, publish the last approved commit again (production) or revert on `main` (a11-dev).
+4. If the message says that the copy cannot be used, look for it in the `PAPA_RELEASE_DIR` of the first run. If it is lost, release a good commit again with the workflow (production) or revert on `main` (a11-dev).
 
 For a removal, see "A removal that stopped" below.
 
@@ -105,7 +105,7 @@ If the process disappeared, its lock ends after one hour. The holder stops chang
 An old page would stay public, so a publish stops when a live file without a version in its name is not in the build. This includes images, for example after a takedown request.
 
 1. List the path in `scripts/retired-pages.json` in the pull request that removes it. For a takedown also list any versioned copy (`assets/...`). Change every page that uses the file in the same pull request, also on a11-dev. `og.png` counts as used while a page names its production address.
-2. After the merge and the publish, preview and then remove. Production needs the owner's yes for this step.
+2. After the merge and the publish, preview and then remove. **Production has no removal step yet:** its roles cannot delete a file. A removal there needs the owner's yes and a separate reviewed workflow first.
 
 ```bash
 npm ci
@@ -222,5 +222,5 @@ Measured on 27-12-2026: both sites are 171 files and about 6.7 MB. A release tha
 
 **Proposed AWS changes, not made:**
 
-1. One private, versioned bucket for each stage, with public access blocked and no CloudFront. The a11-dev role may write and read there, not delete. Then a11-dev copies last longer than the job, and production copies do not depend on one folder. Expected cost: below US$0.20 a month for each stage.
+1. One private, versioned bucket for each stage (the production one is defined in `infra/lib/github-deploy-stack.ts`, not applied), with public access blocked and no CloudFront. The a11-dev role may write and read there, not delete. Then a11-dev copies last longer than the job, and production copies do not depend on one folder. Expected cost: below US$0.20 a month for each stage.
 2. `cloudfront:GetInvalidation` for the a11-dev role, with the same stack tag condition as today. Without it the tool cannot see the cache clear finish on a11-dev, so it reads the public site again until it is correct, for up to 10 minutes.

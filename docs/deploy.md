@@ -18,7 +18,7 @@ One repository variable is necessary (Settings, Secrets and variables, Actions, 
 |---|---|
 | `PAPA_DEV_DEPLOY_ROLE_ARN` | Output `DevDeployRoleArn` of `PapaGithubDeployStack` |
 
-After a deploy, run the live test: `PAPA_E2E_STACK=PapaDevStack npm run test:e2e:live`. It buys no image at fal.ai unless `PAPA_E2E_IMAGES=yes` is set; set that only for a change to the image code, the checks or the export, and once before a production deploy. With `PAPA_AGENTMAIL_API_KEY` set it reads codes and links from a real test mailbox where it can; with no key, a mailbox that does not answer, or a mail that does not come in 90 seconds, it puts its own code or link in the database for that item. The report's `mail` field says which it was, item by item. The day-3 email of the trial is the one exception: nothing in the database can stand in for it, so with a mailbox the step waits 180 seconds and fails if the mail does not come. One step opens the main screens in WebKit and Firefox as well as Chromium; install them once with `npx playwright install --with-deps webkit firefox`, or the step is left out.
+After a deploy, run the live test: `PAPA_E2E_STACK=PapaDevStack npm run test:e2e:live`. It buys no image at fal.ai unless `PAPA_E2E_IMAGES=yes` is set; set that only for a change to the image code, the checks or the export, and once before a production deploy, which only the workflow [Live test on a11-dev](production-releases.md#the-proof-of-the-live-test) can prove. With `PAPA_AGENTMAIL_API_KEY` set it reads codes and links from a real test mailbox where it can; with no key, a mailbox that does not answer, or a mail that does not come in 90 seconds, it puts its own code or link in the database for that item. The report's `mail` field says which it was, item by item. The day-3 email of the trial is the one exception: nothing in the database can stand in for it, so with a mailbox the step waits 180 seconds and fails if the mail does not come. One step opens the main screens in WebKit and Firefox as well as Chromium; install them once with `npx playwright install --with-deps webkit firefox`, or the step is left out.
 
 ### Stripe sandbox and hosted Portal
 
@@ -53,11 +53,11 @@ Cleanup runs even on failure. It deletes the temporary Owner's empty workspaces,
 - **The free plan from Papa.:** `scripts/house-plan.mjs` has the same limit, so it calls `HousePlanFunction`, which signs in as the owner the same way (`services/api/src/db/owner.ts`). a11-dev only.
 - **Activity clean-up.** Migration 0043 creates the `papa_audit_prune` login and grants Aurora's `rds_iam` role. Only `ActivityRetentionFunction` gets permission to connect as that user. It uses a short-lived IAM token and needs no stored secret. EventBridge calls it daily. It removes up to 40 batches of 500 expired entries per run. Failed calls go to the alarm topic after retries. The live test checks the schedule and invokes the function using `ActivityRetentionFunctionName`.
 - **Baseline:** files up to `0005_share_view_only.sql` were applied by hand before the function existed. Its first run records them without running them.
-- **Production: manual.** After deploying `PapaProdStack`, run `node scripts/prod-db-init.mjs` (dry run) and then `node scripts/prod-db-init.mjs --apply` with the owner's approval. It uses `DbAdminSecretArn` via RDS Data API to create the `NOBYPASSRLS` `papa_app` login (password from `ProdAppDbSecret`), apply `rls-init.sql` on a fresh database, apply every unrecorded file in `services/api/src/db/migrations/` in order, and verify runtime access as `papa_app`. Each migration file is additive and safe to run again.
+- **Production: by the workflow only.** The database step of [Release production](production-releases.md) runs `scripts/prod-db-init.mjs` after Han's approval, before the stack changes. It uses `DbAdminSecretArn` via RDS Data API to create the `NOBYPASSRLS` `papa_app` login (password from `ProdAppDbSecret`), apply `rls-init.sql` on a fresh database, apply every unrecorded file in `services/api/src/db/migrations/` in order, and verify runtime access as `papa_app`. Write each migration so that the old API still works with it, because a migration is never taken back.
 
 ## Bootstrap and deploy permissions
 
-`PapaGithubDeployStack` defines two least-privilege CloudFormation execution policies (`DevCfnExecPolicy` and `ProdCfnExecPolicy`) and narrows `DevDeployRole` and `ProdDeployRole` to assume only the four CDK CLI bootstrap roles (`deploy-role`, `file-publishing-role`, `image-publishing-role`, `lookup-role`), never `cfn-exec-role`.
+`PapaGithubDeployStack` defines two least-privilege CloudFormation execution policies (`DevCfnExecPolicy` and `ProdCfnExecPolicy`) and narrows `DevDeployRole` to assume only the four CDK CLI bootstrap roles (`deploy-role`, `file-publishing-role`, `image-publishing-role`, `lookup-role`), never `cfn-exec-role`. `ProdDeployRole` gets the last three only: it changes the stack with an approved change set. The production roles are described in [production-releases.md](production-releases.md). These definitions are not applied to AWS yet (29-12-2026).
 
 Both execution policies allow only the AWS services the stacks deploy and explicitly deny account, billing, and IAM user/access-key escalation, modification of `PapaGithubDeployStack` or `AccountFullAccessRole`, and cross-stage access (`papadev` cannot touch `PapaProdStack` or `/papa/prod/*`; `papaprod` cannot touch `PapaDevStack` or `/papa/dev/*`).
 
@@ -70,20 +70,11 @@ npx cdk bootstrap aws://<account>/ap-southeast-2 --qualifier papadev --toolkit-s
 npx cdk bootstrap aws://<account>/ap-southeast-2 --qualifier papaprod --toolkit-stack-name CDKToolkit-PapaProd --cloudformation-execution-policies <ProdCfnExecPolicyArn>
 ```
 
-## Production: manual
+## Production
 
-Production needs the owner's approval each time. It is deployed manually from `infra/` (not from a workflow, so `ProdDeployRole` carries no static-site sync permissions), followed by database init/migration and publishing both static sites:
+Production changes only through the workflows **Release production** and **Roll back production**, with Han's approval each time. Never run `cdk deploy PapaProdStack`, `prod-db-init.mjs --apply` or a production website publish by hand. The steps, the one-time set-up and the recovery are in [production-releases.md](production-releases.md).
 
-```bash
-cd infra && npx cdk deploy PapaProdStack
-cd .. && node scripts/prod-db-init.mjs --apply
-# PAPA_RELEASE_DIR must be set. Without --apply this is a preview. See docs/static-releases.md.
-PAPA_ALLOW_PROD=yes scripts/deploy-static.sh PapaProdStack --commit <approved commit> --apply
-```
-
-For a release of the websites only, run the last command alone. Follow [Release the two websites](static-releases.md) for the preview, the saved copy and the rollback.
-
-Repeat the website release after changing `domainStage` to `prod` so both static sites carry the `heypapa.pro` URLs.
+Release the websites again after changing `domainStage` to `prod` so both static sites carry the `heypapa.pro` URLs.
 
 ### Owner-only house plans (`org_house_plan`)
 

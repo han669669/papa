@@ -1,6 +1,7 @@
-import { ArnFormat, CfnOutput, CfnParameter, Duration, Stack, type StackProps } from "aws-cdk-lib";
+import { ArnFormat, CfnOutput, CfnParameter, Duration, RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
 import * as budgets from "aws-cdk-lib/aws-budgets";
 import * as iam from "aws-cdk-lib/aws-iam";
+import * as s3 from "aws-cdk-lib/aws-s3";
 import * as ssm from "aws-cdk-lib/aws-ssm";
 import type { Construct } from "constructs";
 
@@ -10,6 +11,11 @@ export const ALARM_EMAIL_PARAMETER = "/papa/alarm-email";
 export const contactTableName = (stage: "dev" | "prod") => `papa-${stage}-contact-rate-limit`;
 
 const GITHUB_ISSUER = "token.actions.githubusercontent.com";
+
+/** GitHub documents "job_workflow_ref" for a job of a reusable workflow only, so every job that signs in is in one of these files. */
+const RELEASE_RUN = "production-release-run.yml";
+const ROLLBACK_RUN = "production-rollback-run.yml";
+const LIVE_TEST_RUN = "live-test-run.yml";
 
 const CDK_CLI_BOOTSTRAP_ROLES = [
   "deploy-role",
@@ -337,22 +343,164 @@ export class PapaGithubDeployStack extends Stack {
       }),
     );
 
-    // Production deploys are manual (docs/deploy.md); keep ProdDeployRole minimal without static-site sync rights.
-    const prodRole = new iam.Role(this, "ProdDeployRole", {
-      description: "GitHub Actions deploy role for Papa a11-prod (production environment only).",
-      maxSessionDuration: Duration.hours(1),
-      assumedBy: new iam.WebIdentityPrincipal(provider.oidcProviderArn, {
+    // --- Production (docs/production-releases.md). Only the files that run a production release or rollback can use these roles. ---
+    // A role trusts the workflow file, the branch and the environment together. A missing claim is refused.
+    const trust = (environment: string, files: string[]) =>
+      new iam.WebIdentityPrincipal(provider.oidcProviderArn, {
         StringEquals: {
           [`${GITHUB_ISSUER}:aud`]: "sts.amazonaws.com",
-          [`${GITHUB_ISSUER}:sub`]: immutableSubject(props.repository, "environment:production"),
+          [`${GITHUB_ISSUER}:sub`]: immutableSubject(props.repository, `environment:${environment}`),
+          [`${GITHUB_ISSUER}:repository_id`]: String(props.repository.id),
+          [`${GITHUB_ISSUER}:repository_owner_id`]: String(props.repository.ownerId),
+          [`${GITHUB_ISSUER}:ref`]: "refs/heads/main",
+          [`${GITHUB_ISSUER}:job_workflow_ref`]: files.map(
+            (file) => `${props.repository.owner}/${props.repository.name}/.github/workflows/${file}@refs/heads/main`,
+          ),
         },
-      }),
+      });
+    const prodRole = new iam.Role(this, "ProdDeployRole", {
+      description: "GitHub Actions deploy role for Papa a11-prod (approved production workflows on main only).",
+      maxSessionDuration: Duration.hours(1),
+      assumedBy: trust("production", [RELEASE_RUN, ROLLBACK_RUN]),
+    });
+    const previewRole = new iam.Role(this, "ProdPreviewRole", {
+      description: "GitHub Actions role that shows what a Papa a11-prod release would change. It cannot release.",
+      maxSessionDuration: Duration.hours(1),
+      assumedBy: trust("production-preview", [RELEASE_RUN, ROLLBACK_RUN]),
+    });
+    const migrateRole = new iam.Role(this, "ProdMigrateRole", {
+      description: "GitHub Actions role for approved Papa a11-prod database migrations. It has no other rights.",
+      maxSessionDuration: Duration.hours(1),
+      assumedBy: trust("production", [RELEASE_RUN]),
     });
     prodRole.addToPolicy(
       new iam.PolicyStatement({
         actions: ["sts:AssumeRole"],
-        resources: bootstrapRoleArns("papaprod"),
+        // Only to store the code. Without the CDK deploy role, a change set is the only way to change the stack.
+        resources: bootstrapRoleArns("papaprod").filter((arn) => !arn.includes("-deploy-role-")),
       }),
+    );
+
+    // Release records and saved website copies. Nobody in GitHub can delete or replace them.
+    const releases = new s3.Bucket(this, "ProdReleases", {
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      encryption: s3.BucketEncryption.S3_MANAGED,
+      enforceSSL: true,
+      versioned: true,
+      removalPolicy: RemovalPolicy.RETAIN,
+    });
+    // S3 takes a new object only when the request says "only if there is none yet".
+    releases.addToResourcePolicy(
+      new iam.PolicyStatement({
+        sid: "WriteOnce",
+        effect: iam.Effect.DENY,
+        principals: [new iam.AnyPrincipal()],
+        actions: ["s3:PutObject"],
+        resources: [releases.arnForObjects("*")],
+        conditions: { Null: { "s3:if-none-match": "true" }, Bool: { "s3:ObjectCreationOperation": "true" } },
+      }),
+    );
+    releases.addToResourcePolicy(
+      new iam.PolicyStatement({
+        sid: "NoOtherDeployRole",
+        effect: iam.Effect.DENY,
+        principals: [new iam.AnyPrincipal()],
+        actions: ["s3:*"],
+        resources: [releases.bucketArn, releases.arnForObjects("*")],
+        conditions: { ArnLike: { "aws:PrincipalArn": [devRole.roleArn, `arn:${this.partition}:iam::${this.account}:role/cdk-papa*`] } },
+      }),
+    );
+    releases.addToResourcePolicy(
+      new iam.PolicyStatement({
+        sid: "NoDeletionByAWorkflow",
+        effect: iam.Effect.DENY,
+        principals: [new iam.AnyPrincipal()],
+        actions: ["s3:DeleteObject", "s3:DeleteObjectVersion"],
+        resources: [releases.arnForObjects("*")],
+        conditions: { ArnLike: { "aws:PrincipalArn": [prodRole.roleArn, previewRole.roleArn, migrateRole.roleArn] } },
+      }),
+    );
+
+    const prodStack = this.formatArn({ service: "cloudformation", resource: "stack", resourceName: "PapaProdStack/*" });
+    const websiteBuckets = ["webbucket", "marketingbucket"].map((name) => `arn:${this.partition}:s3:::papaprodstack-${name}*`);
+    const prodFunctions = this.formatArn({ service: "lambda", resource: "function", resourceName: "PapaProdStack-*", arnFormat: ArnFormat.COLON_RESOURCE_NAME });
+    const cfnExecRole = this.formatArn({ service: "iam", region: "", resource: "role", resourceName: "cdk-papaprod-cfn-exec-role-*" });
+    const changeSets = { StringLike: { "cloudformation:ChangeSetName": "papa-*" } };
+    for (const role of [previewRole, prodRole]) {
+      const allow = (actions: string[], resources: string[], conditions?: Record<string, Record<string, string>>) =>
+        role.addToPolicy(new iam.PolicyStatement({ actions, resources, ...(conditions ? { conditions } : {}) }));
+      allow(["cloudformation:DescribeStacks", "cloudformation:DescribeStackEvents", "cloudformation:GetTemplate", "cloudformation:DescribeChangeSet", "cloudformation:ListStackResources"], [prodStack]);
+      allow(["cloudformation:CreateChangeSet"], [prodStack], changeSets);
+      // CloudFormation needs a role to work out a change set. It runs with that role only when somebody executes the change set.
+      allow(["iam:PassRole"], [cfnExecRole], { StringEquals: { "iam:PassedToService": "cloudformation.amazonaws.com" } });
+      // CloudFormation reads these parameters as the caller: the alarm address and the CDK version.
+      allow(["ssm:GetParameters"], ["papa/alarm-email", "cdk-bootstrap/papaprod/version"].map((resourceName) => this.formatArn({ service: "ssm", resource: "parameter", resourceName })));
+      allow(["s3:ListBucket", "s3:GetObject"], websiteBuckets.flatMap((arn) => [arn, `${arn}/*`]));
+      allow(["lambda:GetFunctionConfiguration"], [prodFunctions]);
+      allow(["rds:DescribeDBClusters"], [this.formatArn({ service: "rds", resource: "cluster", resourceName: "papa-prod-db", arnFormat: ArnFormat.COLON_RESOURCE_NAME })]);
+      // These two reads have no resource scope in IAM.
+      allow(["cloudwatch:DescribeAlarms", "cloudwatch:GetMetricData"], ["*"]);
+      allow(["s3:ListBucket"], [releases.bucketArn]);
+      allow(["s3:GetObject"], [releases.arnForObjects("*")]);
+      // The old code must still be in storage, whole and the same, before anybody relies on a way back.
+      allow(["s3:GetObject", "s3:ListBucket"], [`arn:${this.partition}:s3:::cdk-papaprod-assets-*`, `arn:${this.partition}:s3:::cdk-papaprod-assets-*/*`]);
+      allow(["ecr:DescribeImages"], [this.formatArn({ service: "ecr", resource: "repository", resourceName: "cdk-papaprod-container-assets-*" })]);
+    }
+    previewRole.addToPolicy(new iam.PolicyStatement({ actions: ["s3:PutObject"], resources: [releases.arnForObjects("previews/*")] }));
+
+    const prodAllow = (actions: string[], resources: string[], conditions?: Record<string, Record<string, string>>) =>
+      prodRole.addToPolicy(new iam.PolicyStatement({ actions, resources, ...(conditions ? { conditions } : {}) }));
+    prodAllow(["s3:PutObject"], [releases.arnForObjects("releases/*"), releases.arnForObjects("website-copies/*")]);
+    prodAllow(["cloudformation:ExecuteChangeSet"], [prodStack], changeSets);
+    // No s3:DeleteObject: a production release and a rollback never delete a website file.
+    prodAllow(["s3:PutObject"], websiteBuckets.map((arn) => `${arn}/*`));
+    prodAllow(
+      ["cloudfront:CreateInvalidation", "cloudfront:GetInvalidation"],
+      [this.formatArn({ service: "cloudfront", region: "", resource: "distribution", resourceName: "*" })],
+      { StringEquals: { "aws:ResourceTag/papa:stack": "PapaProdStack" } },
+    );
+
+    migrateRole.addToPolicy(new iam.PolicyStatement({ actions: ["cloudformation:DescribeStacks"], resources: [prodStack] }));
+    // It reads the backup settings again just before a migration.
+    migrateRole.addToPolicy(
+      new iam.PolicyStatement({ actions: ["rds:DescribeDBClusters"], resources: [this.formatArn({ service: "rds", resource: "cluster", resourceName: "papa-prod-db", arnFormat: ArnFormat.COLON_RESOURCE_NAME })] }),
+    );
+    migrateRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ["rds-data:BeginTransaction", "rds-data:CommitTransaction", "rds-data:ExecuteStatement", "rds-data:RollbackTransaction"],
+        resources: [this.formatArn({ service: "rds", resource: "cluster", resourceName: "papa-prod-db", arnFormat: ArnFormat.COLON_RESOURCE_NAME })],
+      }),
+    );
+    migrateRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ["secretsmanager:GetSecretValue"],
+        resources: ["/papa/prod/db-admin-*", "ProdAppDbSecret*", "PapaProdStack-ProdAppDbSecret*"].map((resourceName) =>
+          this.formatArn({ service: "secretsmanager", resource: "secret", resourceName, arnFormat: ArnFormat.COLON_RESOURCE_NAME })),
+      }),
+    );
+
+    // --- The live test with images on a11-dev, whose signed result a production release needs. It has only what scripts/e2e-live.mjs uses. ---
+    const liveTestRole = new iam.Role(this, "DevLiveTestRole", {
+      description: "GitHub Actions role for the approved live test on Papa a11-dev. It has no right on production.",
+      maxSessionDuration: Duration.hours(1),
+      assumedBy: trust("live-test", [LIVE_TEST_RUN]),
+    });
+    const testAllow = (actions: string[], resources: string[], conditions?: Record<string, Record<string, string>>) =>
+      liveTestRole.addToPolicy(new iam.PolicyStatement({ actions, resources, ...(conditions ? { conditions } : {}) }));
+    const colon = (service: string, resource: string, resourceName: string) => this.formatArn({ service, resource, resourceName, arnFormat: ArnFormat.COLON_RESOURCE_NAME });
+    testAllow(["cloudformation:DescribeStacks", "cloudformation:GetTemplate", "cloudformation:ListStackResources"], [this.formatArn({ service: "cloudformation", resource: "stack", resourceName: "PapaDevStack/*" })]);
+    testAllow(["s3:GetObject"], ["webbucket", "marketingbucket"].map((name) => `arn:${this.partition}:s3:::papadevstack-${name}*/.papa-release/lock.json`));
+    testAllow(["lambda:GetFunctionConfiguration", "lambda:InvokeFunction"], [colon("lambda", "function", "PapaDevStack-*")]);
+    testAllow(["events:DescribeRule", "events:ListTargetsByRule"], [this.formatArn({ service: "events", resource: "rule", resourceName: "PapaDevStack-*" })]);
+    // This read has no resource scope in IAM.
+    testAllow(["events:ListRuleNamesByTarget"], ["*"]);
+    testAllow(["rds-data:BeginTransaction", "rds-data:CommitTransaction", "rds-data:ExecuteStatement", "rds-data:RollbackTransaction"], [colon("rds", "cluster", "papa-dev-db")]);
+    // CloudFormation chooses the name of the database secret. AWS shows names with and without the stack name, so both forms of this one secret fit.
+    testAllow(["secretsmanager:GetSecretValue"], ["DevAppDbSecret*", "PapaDevStack-DevAppDbSecret*", "STRIPE_PAPA_SANDBOX_SECRET_KEY-*", "STRIPE_PAPA_SANDBOX_WEBHOOK_SECRET-*"].map((name) => colon("secretsmanager", "secret", name)));
+    testAllow(
+      ["cognito-idp:AdminCreateUser", "cognito-idp:AdminDeleteUser", "cognito-idp:AdminGetUser", "cognito-idp:AdminSetUserMFAPreference", "cognito-idp:AdminSetUserPassword", "cognito-idp:CreateUserPoolClient", "cognito-idp:DeleteUserPoolClient", "cognito-idp:DescribeUserPool"],
+      [this.formatArn({ service: "cognito-idp", resource: "userpool", resourceName: "*" })],
+      { StringEquals: { "aws:ResourceTag/papa:stack": "PapaDevStack" } },
     );
 
     // The operator address is a stack parameter. The first deploy sets it by hand; a later deploy keeps the
@@ -382,6 +530,10 @@ export class PapaGithubDeployStack extends Stack {
 
     new CfnOutput(this, "DevDeployRoleArn", { value: devRole.roleArn });
     new CfnOutput(this, "ProdDeployRoleArn", { value: prodRole.roleArn });
+    new CfnOutput(this, "ProdPreviewRoleArn", { value: previewRole.roleArn });
+    new CfnOutput(this, "ProdMigrateRoleArn", { value: migrateRole.roleArn });
+    new CfnOutput(this, "DevLiveTestRoleArn", { value: liveTestRole.roleArn });
+    new CfnOutput(this, "ProdReleaseBucketName", { value: releases.bucketName });
     new CfnOutput(this, "DevCfnExecPolicyArn", { value: devCfnExecPolicy.managedPolicyArn });
     new CfnOutput(this, "ProdCfnExecPolicyArn", { value: prodCfnExecPolicy.managedPolicyArn });
   }

@@ -1,0 +1,47 @@
+name: Release production
+
+# Starts only by hand, and only calls the file with the jobs. The change waits there until the approver has read the preview.
+# Without the one-time set-up it does nothing: the first job stops when PAPA_PROD_RELEASES is not "on" (docs/production-releases.md).
+# There is no "concurrency" here on purpose. GitHub keeps one waiting run and drops the older one without a word, so a release that
+# waits for its approval could block or drop an urgent rollback. The run takes a sign in AWS after its approval instead.
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full id of the newest commit on main
+        required: true
+        type: string
+      scope:
+        description: What to release
+        required: true
+        type: choice
+        options: [websites, stack, stack-and-database, everything]
+      allow_launch_change:
+        description: Allow a change of sign-up, plans or payment settings
+        required: true
+        default: false
+        type: boolean
+
+run-name: Release ${{ inputs.scope }} at ${{ inputs.commit }}
+
+permissions: {}
+
+jobs:
+  run:
+    name: Production
+    uses: ./.github/workflows/production-release-run.yml
+    # The most that a job there can ask for. Each job takes less.
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+      id-token: write
+    with:
+      commit: ${{ inputs.commit }}
+      scope: ${{ inputs.scope }}
+      allow_launch_change: ${{ inputs.allow_launch_change }}
+    secrets:
+      PAPA_PROD_PREVIEW_ROLE_ARN: ${{ secrets.PAPA_PROD_PREVIEW_ROLE_ARN }}
+      PAPA_PROD_DEPLOY_ROLE_ARN: ${{ secrets.PAPA_PROD_DEPLOY_ROLE_ARN }}
+      PAPA_PROD_MIGRATE_ROLE_ARN: ${{ secrets.PAPA_PROD_MIGRATE_ROLE_ARN }}
+      PAPA_PROD_RELEASE_BUCKET: ${{ secrets.PAPA_PROD_RELEASE_BUCKET }}
