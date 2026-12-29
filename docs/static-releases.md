@@ -104,6 +104,7 @@ An old page would stay public, so a publish stops when a live file without a ver
 2. After the merge and the publish, preview and then remove. Production needs the owner's yes for this step.
 
 ```bash
+npm ci
 node scripts/static-release.mjs retire PapaDevStack
 node scripts/static-release.mjs retire PapaDevStack --apply
 ```
