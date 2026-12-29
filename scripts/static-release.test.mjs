@@ -1002,6 +1002,126 @@ describe("a change of only the headers during a release", () => {
     expect(written()).toEqual([]);
   });
 
+  // A release of both websites copies "web" first, so "web" can change while "marketing" is copied.
+  const later = [
+    ["web", "while the first marketing file is copied", "get-object", "404.html", "before"],
+    ["web", "after the last marketing file is copied", "get-object", "sitemap.xml", "after"],
+    ["marketing", "while its own files are copied", "get-object", KEY, "after"],
+  ];
+  const both = later.flatMap(([site, moment, action, key, when]) => variants.flatMap(([what, headers]) => [true, false].map((sameDate) => [site, what, moment, sameDate ? "within the same second" : "five seconds later", { headers, action, key, when, sameDate }])));
+  const plain = async (command) => fakeAws(dir, command);
+  const operations = {
+    deploy: (aws = plain) => deploy({ aws }),
+    rollback: (aws = plain, id) => rollback(id, "all", { aws }),
+    "rollback without retired files": (aws = plain, id) => rollback(id, "all", { aws }, "--retired", "skip"),
+    retire: (aws = plain) => { retire({ web: ["old.webp"], marketing: ["samples/old.webp"] }); return release(["retire", "PapaDevStack", "--apply"], { aws }); },
+  };
+  /** Both sites with a file that can be removed, one saved release to go back to, and other headers on KEY since then. */
+  const publishBoth = async () => {
+    for (const each of ["web", "marketing"]) build(each, { ...files(each, "AAAAAAA1"), [each === "web" ? "old.webp" : "samples/old.webp"]: "old" });
+    await deploy();
+    for (const each of ["web", "marketing"]) build(each, { ...files(each, "BBBBBBB2", "two"), [each === "web" ? "old.webp" : "samples/old.webp"]: "old" });
+    const { releaseId } = await deploy();
+    for (const each of ["web", "marketing"]) {
+      putObject(dir, bucket(each), KEY, `User-agent: ${each}`, ALL);
+      build(each, { ...files(each, "CCCCCCC3", "six"), [each === "web" ? "old.webp" : "samples/old.webp"]: "old" });
+    }
+    forgetCalls();
+    return releaseId;
+  };
+  const refusesBoth = async (work, id, { site, key = KEY, headers }, message) => {
+    const last = { web: lockState("web").last, marketing: lockState("marketing").last };
+    const known = savedIds();
+    await expect(work()).rejects.toThrow(message);
+    expect(written()).toEqual([]);
+    expect(readObject(dir, bucket(site), key)?.headers).toEqual(headers && JSON.parse(JSON.stringify(headers)));
+    for (const each of ["web", "marketing"]) expect(lockState(each)).toMatchObject({ state: "free", last: last[each] });
+    const [rejected] = savedIds().filter((name) => !known.includes(name));
+    expect(existsSync(path.join(releases(), rejected, "manifest.json"))).toBe(false);
+    expect(logs.join("\n")).not.toContain(rejected);
+    for (const each of ["web", "marketing", "all"]) await expect(rollback(rejected, each)).rejects.toThrow("the manifest is missing or changed");
+    expect(written()).toEqual([]);
+  };
+
+  it.each(both)("both sites: refuses the copy when %s changes %s %s, %s", async (site, what, moment, _, { headers, action, key, when, sameDate }) => {
+    const id = await publishBoth();
+    const aws = around("marketing", action, key, when, () => reheader(site, headers, { sameDate }));
+    await refusesBoth(() => deploy({ aws }), id, { site, headers }, `${site}: ${KEY} or its headers changed during the copy. Nothing was published or deleted.`);
+  });
+
+  const changesOfHome = [
+    ["Cache-Control", { ContentType: "text/html", CacheControl: "no-store" }],
+    ["own metadata", { ContentType: "text/html", CacheControl: "max-age=0", Metadata: { note: "new" } }],
+  ];
+  it.each(Object.keys(operations).flatMap((name) => changesOfHome.flatMap(([what, headers]) => later.slice(0, 2).map(([, moment, action, key, when]) => [name, what, moment, { headers, action, key, when }]))))("%s: refuses when %s of the app home page changes %s", async (name, _, __, { headers, action, key, when }) => {
+    const id = await publishBoth();
+    const aws = around("marketing", action, key, when, () => reheader("web", headers, { key: "index.html" }));
+    await refusesBoth(() => operations[name](aws, id), id, { site: "web", key: "index.html", headers: { Metadata: {}, ...headers } }, "web: index.html or its headers changed during the copy");
+    // The next clean run has the new headers in its copy, and finishes.
+    logs = [];
+    const { releaseId } = await operations[name](undefined, id);
+    const { sites } = loadRelease(path.join(releases(), releaseId), { stack: stack.name, buckets: { web: bucket("web"), marketing: bucket("marketing") } });
+    expect(sites.web.before["index.html"].headers).toEqual({ Metadata: {}, ...headers });
+    if (name === "deploy") {
+      await rollback(releaseId, "web");
+      expect(readObject(dir, bucket("web"), "index.html").headers).toEqual({ Metadata: {}, ...headers });
+    }
+  });
+
+  it.each([
+    ["new content", () => putObject(dir, bucket("web"), "index.html", "other", { ContentType: "text/html" }), { key: "index.html", headers: { ContentType: "text/html", Metadata: {} } }, "web: index.html or its headers changed during the copy"],
+    ["a new file", () => putObject(dir, bucket("web"), "new.txt", "new", { ContentType: "text/plain" }), { key: "new.txt", headers: { ContentType: "text/plain", Metadata: {} } }, "web: the live files changed during the copy"],
+    ["a removed file", () => { rmSync(objectFile(dir, bucket("web"), "old.webp")); rmSync(`${objectFile(dir, bucket("web"), "old.webp")}.headers`); }, { key: "old.webp", headers: undefined }, "during the copy"],
+  ])("both sites: refuses %s on the app while marketing is copied", async (_, change, after, message) => {
+    const id = await publishBoth();
+    const missing = after.headers === undefined ? /NoSuchKey|404|Not Found|during the copy/ : message;
+    await refusesBoth(() => deploy({ aws: around("marketing", "get-object", "404.html", "before", change) }), id, { site: "web", ...after }, missing);
+  });
+
+  it("both sites: finds a change of the first site that comes after its last look at the headers", async () => {
+    const id = await publishBoth();
+    const total = ["web", "marketing"].reduce((sum, site) => sum + keysOf(dir, bucket(site)).filter((key) => key !== LOCK_KEY).length, 0);
+    const headers = { ContentType: "text/html", CacheControl: "no-store" };
+    let looks = 0;
+    const aws = async (command) => {
+      const answer = fakeAws(dir, command);
+      if (command[1] === "head-object" && !command.includes(LOCK_KEY) && (looks += 1) === total) reheader("web", headers, { key: "index.html" });
+      return answer;
+    };
+    await refusesBoth(() => deploy({ aws }), id, { site: "web", key: "index.html", headers: { ...headers, Metadata: {} } }, "web: the live files changed during the copy");
+  });
+
+  it("both sites: copies everything first, then looks at everything, then lists both, and only then writes", async () => {
+    await publishBoth();
+    await deploy();
+    const all = calls(dir).filter(({ service, key }) => service === "s3api" && key !== LOCK_KEY);
+    const first = all.slice(0, all.findIndex(({ action }) => action === "put-object"));
+    const looks = first.map(({ action }) => action);
+    const lastCopy = looks.lastIndexOf("get-object");
+    expect(looks.indexOf("head-object")).toBeGreaterThan(lastCopy);
+    const live = looks.filter((action) => action === "get-object").length;
+    expect(looks.slice(lastCopy + 1, lastCopy + 1 + live)).toEqual(Array(live).fill("head-object"));
+    expect(first.slice(lastCopy + 1 + live, lastCopy + 3 + live).map(({ action, bucket: name }) => [action, name]).sort()).toEqual([["list-objects-v2", bucket("marketing")], ["list-objects-v2", bucket("web")]]);
+  });
+
+  it("both sites: goes on when nothing changes, for a release, a rollback and a removal", async () => {
+    const id = await publishBoth();
+    for (const work of Object.values(operations)) await work(undefined, id);
+    expect(lockState("web").state).toBe("free");
+    expect(JSON.stringify([lockState("web"), lockState("marketing")])).not.toContain("incomplete");
+    expect(keysOf(dir, bucket("web"))).not.toContain("old.webp");
+    expect(keysOf(dir, bucket("marketing"))).not.toContain("samples/old.webp");
+  });
+
+  it("a preview refuses it too, and one website alone is not stopped by the other", async () => {
+    const id = await publishBoth();
+    const change = () => around("marketing", "get-object", "404.html", "before", () => reheader("web", { ContentType: "text/html", CacheControl: `max-age=${savedIds().length}` }, { key: "index.html" }));
+    await expect(release(["deploy", "PapaDevStack"], { aws: change() })).rejects.toThrow("web: index.html or its headers changed during the copy");
+    expect(calls(dir).filter(({ action }) => /put|delete|create/.test(action))).toEqual([]);
+    await rollback(id, "marketing", { aws: change() });
+    expect(contents("marketing")["about/index.html"]).toBeDefined();
+  });
+
   it.each([true, false])("does not replace a file whose headers changed after the copy (same second: %s)", async (sameDate) => {
     await publish("marketing");
     const headers = { ...ALL, CacheControl: "no-store" };

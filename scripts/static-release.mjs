@@ -735,12 +735,19 @@ export async function run(argv, given = {}) {
       renameSync(temporary, fileOf(folder, digest));
       before[key] = { sha256: digest, size, etag, modified, headers: headersFrom(answer) };
     });
-    // Read again after the last copy: the headers of a file can change while its content, size and ETag stay the same.
-    await eachOf(rows, async ([key]) => {
-      if (!sameFile(await headOf(site, key), before[key])) throw new Error(`${site}: ${key} or its headers changed during the copy. Nothing was published or deleted. Run the command again.`);
+    return { site, rows, before: Object.fromEntries(Object.entries(before).sort(([a], [b]) => (a < b ? -1 : 1))) };
+  }
+  /**
+   * Looks at every website again after the last copy of all of them, because the first site can change while the second is
+   * copied. The headers of a file can change while its content, size and ETag stay the same. The lists come last, together.
+   */
+  async function confirmCopies(copies) {
+    await eachOf(copies.flatMap(({ site, before }) => Object.entries(before).map(([key, file]) => ({ site, key, file }))), async ({ site, key, file }) => {
+      if (!sameFile(await headOf(site, key), file)) throw new Error(`${site}: ${key} or its headers changed during the copy. Nothing was published or deleted. Run the command again.`);
     });
-    if (JSON.stringify(await list(site)) !== JSON.stringify(rows)) throw new Error(`${site}: the live files changed during the copy`);
-    return Object.fromEntries(Object.entries(before).sort(([a], [b]) => (a < b ? -1 : 1)));
+    await eachOf(copies, async ({ site, rows }) => {
+      if (JSON.stringify(await list(site)) !== JSON.stringify(rows)) throw new Error(`${site}: the live files changed during the copy. Nothing was published or deleted. Run the command again.`);
+    });
   }
 
   // --- Uploads. ---
@@ -953,8 +960,10 @@ export async function run(argv, given = {}) {
       format: FORMAT, releaseId, createdAt: new Date(started).toISOString(), stack, stage, action: command,
       commit: saved ? null : commit, restores: saved ? saved.releaseId : null, sites: {},
     };
-    for (const site of sites) {
-      const before = await snapshot(site, folder);
+    const copies = [];
+    for (const site of sites) copies.push(await snapshot(site, folder));
+    await confirmCopies(copies);
+    for (const { site, before } of copies) {
       const wanted = builds[site] ? Object.fromEntries([...builds[site]].map(([key, { sha256: digest, size, headers }]) => [key, { sha256: digest, size, headers }])) : undefined;
       manifest.sites[site] = { bucket: buckets[site], release: recordTo(previous[site]), count: Object.keys(before).length, before, wanted };
     }
