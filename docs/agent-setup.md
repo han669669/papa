@@ -49,7 +49,7 @@ PYTHONPATH=services/pixels python3 -m unittest discover -s services/pixels/tests
 | --- | --- | --- |
 | **AWS Secrets Manager (`ap-southeast-2`)** | Database admin & app credentials, Stripe sandbox/live keys & webhook secrets | Runtime Lambdas, `prod-db-init.mjs`, `e2e-billing.mjs` |
 | **AWS SSM Parameter Store** | `/papa/alarm-email`, `/papa/*/billing-gate/*` | CloudWatch alarms, `PlanCheck` & `PlanMail` zero-wake gate |
-| **GitHub Actions (OIDC + Variables)** | `PAPA_DEV_DEPLOY_ROLE_ARN` | Automatic `Deploy a11-dev` workflow on `main` |
+| **GitHub Actions (OIDC + Variables)** | `PAPA_DEV_DEPLOY_ROLE_ARN`. After the [set-up](production-releases.md#one-time-set-up) also the names of the production roles and the test keys, in protected environments | `Deploy a11-dev`, and the production and live test workflows |
 | **Agent harness / local secret store** | GitHub token (`han669669`), `PAPA_E2E_FAL_KEY`, `PAPA_AGENTMAIL_API_KEY`, optional `PAPA_E2E_PARALLEL_KEY` | Opening/merging PRs, `npm run test:e2e:live`, `npm run test:e2e:billing` |
 
 ## Environment

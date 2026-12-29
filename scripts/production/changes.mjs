@@ -79,19 +79,22 @@ export function judgeMigration(sql) {
   return other ? { verdict: "check", reason: `it has "${other.slice(0, 60)}"` } : { verdict: "additive", reason: "it only adds tables, indexes or empty columns" };
 }
 
-/** Where the code of a template is stored: zip files in S3 and images in ECR. A rollback needs every one of them. */
-export function assetsOf(template) {
-  const files = new Set();
-  const images = new Set();
+/** Where the code of each function in a template is stored: a zip file in S3, an image in ECR, or null for code inside the template. */
+export function codeOf(template) {
   const flat = (value) => (typeof value === "string" ? value : (value?.["Fn::Sub"] ?? ""));
-  for (const { Type: type, Properties: given } of Object.values(template.Resources ?? {})) {
-    if (type !== "AWS::Lambda::Function") continue;
+  return Object.entries(template.Resources ?? {}).filter(([, { Type }]) => Type === "AWS::Lambda::Function").map(([id, { Properties: given }]) => {
     const { S3Key: key, ImageUri: image, ZipFile: inline } = given.Code ?? {};
-    if (typeof key === "string") files.add(key);
-    else if (/:[0-9a-f]{64}$/.test(flat(image))) images.add(flat(image).split(":").at(-1));
-    else if (typeof inline !== "string") throw new Error("A function in the saved stack has code that cannot be found.");
-  }
-  return { files: [...files].sort(), images: [...images].sort() };
+    if (typeof key === "string") return { id, file: key };
+    if (/:[0-9a-f]{64}$/.test(flat(image))) return { id, image: flat(image).split(":").at(-1) };
+    if (typeof inline === "string") return { id };
+    throw new Error("A function in the saved stack has code that cannot be found.");
+  });
+}
+/** The stored code of a template. A rollback needs every one of them. */
+export function assetsOf(template) {
+  const code = codeOf(template);
+  const all = (kind) => [...new Set(code.map((one) => one[kind]).filter(Boolean))].sort();
+  return { files: all("file"), images: all("image") };
 }
 
 /** Which commits a release contains, and which it leaves out because of its scope. */

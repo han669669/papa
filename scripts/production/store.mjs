@@ -74,6 +74,27 @@ export function recordStore(aws, bucket) {
       return [...new Set(rows.map(([, run]) => run))].sort().reverse().map((run) => ({ run: run.replace(/^0+/, ""), names: rows.filter(([, other]) => other === run).map(([, , name]) => name) })).filter(({ run }) => isRun(run));
     },
 
+    /**
+     * Only one production run at a time may change something. The sign is an object that S3 writes once, so two runs can never both have it.
+     * "alive" says if the run that has the sign still works on GitHub. A run that waits for its approval has no sign and stops nobody.
+     */
+    async take(run, alive) {
+      const signs = store.keys("releases/lease-").map((key) => /^releases\/lease-(\d{6})(\.done)?\.json$/.exec(key)).filter(Boolean);
+      const newest = signs.map(([, number]) => Number(number)).reduce((a, b) => Math.max(a, b), 0);
+      const name = (number) => `releases/lease-${String(number).padStart(6, "0")}`;
+      let after = null;
+      if (newest && !signs.some(([, number, done]) => done && Number(number) === newest)) {
+        const holder = JSON.parse(store.getText(`${name(newest)}.json`)).run;
+        if (!isRun(holder)) throw new Error("The sign of the running release is damaged.");
+        if (await alive(holder)) throw new Error(`Run ${holder} is changing production now. Wait until it ends. Do not cancel it.`);
+        after = holder;
+      }
+      const key = `${name(newest + 1)}.json`;
+      try { store.putText(key, JSON.stringify({ run, after })); } catch (error) { if (/already exists/.test(error.message)) throw new Error("Another run began to change production at the same moment. Start a new run."); throw error; }
+      return { key, after };
+    },
+    free(key, run) { store.putText(key.replace(/\.json$/, ".done.json"), JSON.stringify({ run })); },
+
     /** One saved copy of both websites, as the release tool wrote it, in one file with its checksum. */
     putCopy(folder) {
       const id = path.basename(folder);
@@ -86,14 +107,18 @@ export function recordStore(aws, bucket) {
         return { id, sha256: digest };
       });
     },
+    copyDigest(id) {
+      const digest = store.getText(`website-copies/${id}.sha256`);
+      if (digest === null) throw new Error(`The website copy ${id} is not in the release storage.`);
+      return digest.trim();
+    },
     /** Puts a saved copy into the folder where the release tool looks for it. The tool checks every file again. */
     getCopy(id, parent) {
       if (!isCopy(id)) throw new Error("The website copy has no valid id.");
-      const digest = store.getText(`website-copies/${id}.sha256`);
-      if (digest === null) throw new Error(`The website copy ${id} is not in the release storage.`);
+      const digest = store.copyDigest(id);
       return inFolder((work) => {
         const file = store.getFile(`website-copies/${id}.tar`, path.join(work, "copy.tar"));
-        if (sha256(readFileSync(file)) !== digest.trim()) throw new Error(`The website copy ${id} is damaged.`);
+        if (sha256(readFileSync(file)) !== digest) throw new Error(`The website copy ${id} is damaged.`);
         const names = execFileSync("tar", ["-tf", file], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }).split("\n").filter(Boolean);
         if (names.some((name) => (name !== `${id}/` && !name.startsWith(`${id}/`)) || name.split("/").includes(".."))) throw new Error(`The website copy ${id} holds a file outside its folder.`);
         mkdirSync(parent, { recursive: true, mode: 0o700 });

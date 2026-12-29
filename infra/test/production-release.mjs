@@ -18,8 +18,8 @@ const statements = (name) => {
 };
 const actions = (name) => statements(name).flatMap(({ Action }) => list(Action));
 
-test("each production role trusts only its environment, main and the two production workflows", () => {
-  for (const [name, environment] of [["ProdDeployRole", "production"], ["ProdPreviewRole", "production-preview"], ["ProdMigrateRole", "production"]]) {
+test("each production role trusts only its environment, main and the files that run production", () => {
+  for (const [name, environment, runs] of [["ProdDeployRole", "production", ["release", "rollback"]], ["ProdPreviewRole", "production-preview", ["release", "rollback"]], ["ProdMigrateRole", "production", ["release"]]]) {
     const trust = find("AWS::IAM::Role", name)[1].Properties.AssumeRolePolicyDocument.Statement;
     assert.equal(trust.length, 1);
     assert.equal(trust[0].Action, "sts:AssumeRoleWithWebIdentity");
@@ -27,8 +27,9 @@ test("each production role trusts only its environment, main and the two product
     const issuer = "token.actions.githubusercontent.com";
     const { [`${issuer}:sub`]: subject, [`${issuer}:job_workflow_ref`]: files, ...rest } = trust[0].Condition.StringEquals;
     assert.match(subject, new RegExp(`^repo:.+:environment:${environment}$`));
-    assert.deepEqual(files, ["release", "rollback"].map((kind) => `han669669/papa/.github/workflows/production-${kind}.yml@refs/heads/main`));
-    assert.deepEqual(Object.keys(rest).sort(), [`${issuer}:aud`, `${issuer}:ref`, `${issuer}:repository_id`]);
+    // GitHub gives this claim for a job in a reusable workflow, so the files must be the called ones.
+    assert.deepEqual(files, runs.map((kind) => `han669669/papa/.github/workflows/production-${kind}-run.yml@refs/heads/main`));
+    assert.deepEqual(Object.keys(rest).sort(), [`${issuer}:aud`, `${issuer}:ref`, `${issuer}:repository_id`, `${issuer}:repository_owner_id`]);
     assert.equal(rest[`${issuer}:ref`], "refs/heads/main");
     assert.doesNotMatch(JSON.stringify(trust), /\*/);
   }
@@ -58,7 +59,8 @@ test("the preview role writes previews only", () => {
 
 test("the database and its secrets are for the migration role alone", () => {
   for (const name of ["ProdDeployRole", "ProdPreviewRole"]) assert.ok(!actions(name).some((action) => /^(?:secretsmanager|rds-data):/.test(action)), name);
-  assert.deepEqual([...new Set(actions("ProdMigrateRole").map((action) => action.split(":")[0]))].sort(), ["cloudformation", "rds-data", "secretsmanager"]);
+  assert.deepEqual([...new Set(actions("ProdMigrateRole").map((action) => action.split(":")[0]))].sort(), ["cloudformation", "rds", "rds-data", "secretsmanager"]);
+  assert.deepEqual(actions("ProdMigrateRole").filter((action) => action.startsWith("rds:")), ["rds:DescribeDBClusters"]);
   assert.match(JSON.stringify(statements("ProdMigrateRole")), /cluster:papa-prod-db/);
 });
 
@@ -91,4 +93,27 @@ test("the release finds the code of every function in the real template, the con
   assert.equal(images.length, 1);
   assert.equal(assetsOf(template).images.length, 1);
   assert.ok(assetsOf(template).files.length > 0);
+});
+
+test("the preview role and the deploy role can read the old code, and neither can change it", () => {
+  for (const name of ["ProdPreviewRole", "ProdDeployRole"]) {
+    const reads = statements(name).filter(({ Resource }) => /cdk-papaprod-(?:container-)?assets-/.test(JSON.stringify(Resource)));
+    assert.deepEqual(reads.flatMap(({ Action }) => list(Action)).sort(), ["ecr:DescribeImages", "s3:GetObject", "s3:ListBucket"], name);
+  }
+});
+
+test("the live test role trusts only the live test file, and has no right on production", () => {
+  const issuer = "token.actions.githubusercontent.com";
+  const [trust, ...more] = find("AWS::IAM::Role", "DevLiveTestRole")[1].Properties.AssumeRolePolicyDocument.Statement;
+  assert.equal(more.length, 0);
+  assert.deepEqual(Object.keys(trust.Condition), ["StringEquals"]);
+  assert.match(trust.Condition.StringEquals[`${issuer}:sub`], /:environment:live-test$/);
+  assert.deepEqual(trust.Condition.StringEquals[`${issuer}:job_workflow_ref`], ["han669669/papa/.github/workflows/live-test-run.yml@refs/heads/main"]);
+  for (const { Action, Resource, Condition } of statements("DevLiveTestRole")) {
+    const text = JSON.stringify(Resource);
+    assert.doesNotMatch(text, /papaprod|PapaProdStack|papa-prod|LIVE/, String(Action));
+    for (const action of list(Action)) assert.doesNotMatch(action, /\*|^iam:|^sts:|PutObject|DeleteObject|ChangeSet/);
+    if (Resource === "*") assert.deepEqual(list(Action), ["events:ListRuleNamesByTarget"]);
+    if (/userpool\/\*/.test(text)) assert.deepEqual(Condition, { StringEquals: { "aws:ResourceTag/papa:stack": "PapaDevStack" } });
+  }
 });

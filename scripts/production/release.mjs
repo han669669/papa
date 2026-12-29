@@ -1,15 +1,17 @@
 #!/usr/bin/env node
-/* global setTimeout */
+/* global Buffer, setTimeout */
 // Runs one phase of a production release or rollback. Only the two production workflows call it (docs/production-releases.md).
 //   node scripts/production/release.mjs <check|preview|begin|database|stack|websites|verify|finish>
 // The approver sees the output of "preview". Everything after that must match it exactly, or it stops.
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { LOCK_KEY, run as websiteTool } from "../static-release.mjs";
-import { assetsOf, changesDigest, judge, judgeMigration, launchChanges, launchSettings, partsOf, summarise } from "./changes.mjs";
-import { approvalWords, checkApproval, checkCi, checkDevDeploy, checkEnvironments, checkLiveTest, checkNewest, githubReader, readRequest, sha256 } from "./guards.mjs";
+import { assetsOf, changesDigest, codeOf, judge, judgeMigration, launchChanges, launchSettings, partsOf, summarise } from "./changes.mjs";
+import { checkLiveTest } from "./evidence.mjs";
+import { approvalWords, checkApproval, checkCi, checkDevDeploy, checkEnvironments, checkNewest, githubReader, readRequest, sha256 } from "./guards.mjs";
+import { databaseFacts, databaseFaults, differences, only, stackHead, websiteFacts } from "./state.mjs";
 import { awsCaller, recordStore, redact, withoutAccess } from "./store.mjs";
 import { browserFaults, functionFaults, publicChecks, publicRound, readAlarms, readTarget, watch } from "./verify.mjs";
 
@@ -34,20 +36,25 @@ export async function phase(name, given = {}) {
   if (git("status", "--porcelain")) throw new Error("This checkout has changes that are not in the approved commit.");
   const github = given.github ?? githubReader(env, get);
 
+  const work = path.join(env.RUNNER_TEMP ?? "", "papa-production");
+  if (!path.isAbsolute(work)) throw new Error("RUNNER_TEMP is missing.");
+  mkdirSync(work, { recursive: true, mode: 0o700 });
+  /** What GitHub proves about the commit of a release at this moment: CI, the deployment on a11-dev and the live test with images. */
+  const readProofs = async () => ({
+    ci: await checkCi(github, request.commit),
+    deploy: await checkDevDeploy(github, request.commit),
+    liveTest: await checkLiveTest({ github, git, command, commit: request.commit, policy, now: now(), work }),
+  });
+
   // --- Before any AWS session. ---
   if (name === "check") {
     await checkEnvironments(github, policy);
     if (request.kind === "rollback") return log("The request and the protection of production are correct.");
-    const ci = await checkCi(github, request.commit);
-    const dev = await checkDevDeploy(github, request.commit);
-    const live = await checkLiveTest(github, git, request.commit, policy);
-    log(`CI ${ci} passed, a11-dev has this commit (run ${dev.run}), and the live test with images passed ${live.passed} of ${live.total} at ${short(live.commit)}.`);
-    return live;
+    const { ci, deploy, liveTest } = await readProofs();
+    log(`CI ${ci.run} passed, a11-dev has this commit (run ${deploy.run}), and the signed live test with images (run ${liveTest.run}) passed all ${liveTest.passed} steps at ${short(liveTest.commit)}.`);
+    return liveTest;
   }
 
-  const work = path.join(env.RUNNER_TEMP ?? "", "papa-production");
-  if (!path.isAbsolute(work)) throw new Error("RUNNER_TEMP is missing.");
-  mkdirSync(work, { recursive: true, mode: 0o700 });
   const stateFile = path.join(work, "state.json");
   const state = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, "utf8")) : {};
   const save = (value) => { Object.assign(state, value); writeFileSync(stateFile, JSON.stringify(state), { mode: 0o600 }); };
@@ -102,11 +109,8 @@ export async function phase(name, given = {}) {
       try { last = JSON.parse(text)?.last ?? null; } catch { throw new Error(`The release lock of the ${site} website is damaged. See "A damaged lock" in docs/static-releases.md.`); }
       return [site, last?.commit ? { commit: last.commit, result: last.result, source: "the release lock of the website" } : { commit: policy.firstBaseline.websites, source: policy.firstBaseline.source }];
     }));
-    const cluster = aws("rds", "describe-db-clusters", "--db-cluster-identifier", "papa-prod-db").DBClusters[0];
-    const functions = readTarget(aws, policy).functions.map(({ id, name: physical }) => {
-      const found = aws("lambda", "get-function-configuration", "--function-name", physical);
-      return { id, codeSha256: found.CodeSha256, updated: found.LastModified, package: found.PackageType };
-    });
+    const { cluster, facts: databaseNow } = readDatabase();
+    const functions = readFunctions();
     return {
       template,
       value: {
@@ -114,9 +118,51 @@ export async function phase(name, given = {}) {
         stack: { ...(stack?.templateSha256 === templateSha256 ? { commit: stack.commit, source: `release run ${stack.run}, proved by the template` } : { commit: policy.firstBaseline.stack, source: stack ? "NOT PROVED: the live template is not the one of the last recorded release" : policy.firstBaseline.source }), status: live.StackStatus, templateSha256, functions, images: assetsOf(template).images },
         database: { ...(data ? { migration: data.migration, source: `release run ${data.run}` } : { migration: policy.firstBaseline.migration, source: policy.firstBaseline.source }), status: cluster.Status, backupDays: cluster.BackupRetentionPeriod, restorableTo: cluster.LatestRestorableTime },
       },
-      // Only facts that a change by somebody else would change. A backup time moves by itself.
-      mark: sha256(JSON.stringify([templateSha256, live.LastUpdatedTime ?? null, live.StackStatus, functions, locks, data?.migration ?? null])),
+      // Everything that must stay as the approver saw it. What moves by itself is not in it, such as the time of the last backup.
+      facts: { stack: stackHead(live), code: { templateSha256, functions }, database: databaseNow, alarms: alarmFacts(), locks, records: { database: data?.migration ?? null, stack: stack?.run ?? null } },
     };
+  }
+  function readDatabase() {
+    const cluster = aws("rds", "describe-db-clusters", "--db-cluster-identifier", "papa-prod-db")?.DBClusters?.[0];
+    if (!cluster) throw new Error("The production database cannot be read.");
+    return { cluster, facts: databaseFacts(cluster), faults: databaseFaults(cluster, policy, now()) };
+  }
+  function readFunctions() {
+    return readTarget(aws, policy).functions.map(({ id, name: physical }) => {
+      const found = aws("lambda", "get-function-configuration", "--function-name", physical);
+      return { id, codeSha256: found.CodeSha256, updated: found.LastModified, package: found.PackageType, settings: sha256(JSON.stringify(Object.entries(found.Environment?.Variables ?? {}).sort())) };
+    }).sort((a, b) => (a.id < b.id ? -1 : 1));
+  }
+  const alarmFacts = () => readAlarms(aws, policy).map(({ name: alarm, on, settings }) => ({ alarm, on, settings })).sort((a, b) => (a.alarm < b.alarm ? -1 : 1));
+  /** Reads one part of production again, for a comparison just before an operation. */
+  const READ = {
+    stack: () => stackHead(describe().found), code: () => ({ templateSha256: readTemplate().sha256, functions: readFunctions() }), database: () => readDatabase().facts, alarms: alarmFacts, locks: readLocks,
+  };
+  /** Stops when a part is not as this run left it. "state.expected" starts as the approved preview and follows only this run's own approved changes. */
+  function unchanged(parts) {
+    const changed = differences(only(parts, state.expected), Object.fromEntries(parts.map((part) => [part, READ[part]()])));
+    if (changed.length) throw new Error(`Production changed after the preview, and not by this run: ${changed.join(", ")}. Nothing more is changed. Start a new run.`);
+  }
+  const follow = (parts) => save({ expected: { ...state.expected, ...Object.fromEntries(parts.map((part) => [part, READ[part]()])) } });
+  /** A rollback needs only the parts that it changes to be as approved: it must work when the rest of production is in trouble. */
+  const factsToCompare = () => (request.kind === "release" ? ["stack", "code", "database", "alarms", "locks", "records"] : [...(request.parts.includes("stack") ? ["stack", "code", "database", "records"] : []), ...(request.parts.includes("websites") ? ["locks"] : [])]);
+  /**
+   * Asks GitHub again if this run may go on: the protection, the approval, and for a release every proof of the commit, each
+   * still the one that the approver saw. A rollback needs no healthy commit. "main" and the age count until the first change:
+   * after it, a stop would leave production half done.
+   */
+  async function stillAllowed(manifest, digest) {
+    await checkEnvironments(github, policy);
+    const approval = await checkApproval(github, env, policy, request, digest);
+    if (!Object.keys(state.done ?? {}).length) {
+      if (now() - Date.parse(manifest.createdAt) > policy.previewHours * 3_600_000) throw new Error(`The preview is older than ${policy.previewHours} hours. Start a new run.`);
+      if (request.kind === "release") await checkNewest(github, request.commit);
+    }
+    if (request.kind === "release") {
+      const other = differences(manifest.proofs, await readProofs());
+      if (other.length) throw new Error(`The proof of this commit is another one than in the preview: ${other.join(", ")}. Start a new run.`);
+    }
+    return approval;
   }
   /** A stack in trouble must not stop a rollback of the websites alone. */
   function checkSettled() {
@@ -153,11 +199,26 @@ export async function phase(name, given = {}) {
     if (text === null) throw new Error("The template is not in the release storage.");
     return { text, template: JSON.parse(text) };
   }
-  /** The code of a saved stack must still be in storage, or CloudFormation would fail halfway through a rollback. */
-  function checkAssets(template) {
+  /**
+   * The code of a saved stack must still be in storage, whole and the same, or CloudFormation would fail halfway through a rollback.
+   * "functions" holds what Lambda said about the running code: the checksum of a zip file, or the digest of an image.
+   */
+  function checkAssets(template, functions) {
+    const code = codeOf(template);
+    for (const { id, file, image } of code) {
+      if (!file && !image) continue;
+      const wanted = functions.find((one) => one.id === id)?.codeSha256;
+      if (!wanted) throw new Error(`The checksum of the old code of ${id} is not known, so there is no way back.`);
+      let found;
+      if (file) {
+        const copy = path.join(work, "asset.zip");
+        aws("s3api", "get-object", "--bucket", `cdk-papaprod-assets-${identity.Account}-${policy.region}`, "--key", file, copy);
+        found = Buffer.from(sha256(readFileSync(copy)), "hex").toString("base64");
+        rmSync(copy);
+      } else found = aws("ecr", "describe-images", "--repository-name", `cdk-papaprod-container-assets-${identity.Account}-${policy.region}`, "--image-ids", `imageTag=${image}`)?.imageDetails?.[0]?.imageDigest?.replace(/^sha256:/, "");
+      if (found !== wanted) throw new Error(`The stored code of ${id} is damaged or is not the code that ran, so there is no way back.`);
+    }
     const { files, images } = assetsOf(template);
-    for (const key of files) aws("s3api", "head-object", "--bucket", `cdk-papaprod-assets-${identity.Account}-${policy.region}`, "--key", key);
-    for (const tag of images) aws("ecr", "describe-images", "--repository-name", `cdk-papaprod-container-assets-${identity.Account}-${policy.region}`, "--image-ids", `imageTag=${tag}`);
     return { files: files.length, images: images.length };
   }
   function hydrate(wanted) {
@@ -188,12 +249,12 @@ export async function phase(name, given = {}) {
   // --- 1. Preview: works out everything and changes nothing in production. ---
   async function preview() {
     checkSettled();
-    const { template, value } = baseline();
-    const manifest = { format: 1, ...request, createdAt: new Date(now()).toISOString(), baseline: value, warnings: [] };
+    const { template, value, facts } = baseline();
+    const manifest = { format: 2, ...request, createdAt: new Date(now()).toISOString(), baseline: value, warnings: [] };
     const stops = [];
     const key = (file) => `previews/${request.run}/${file}`;
     if (request.kind === "release") {
-      manifest.evidence = await checkLiveTest(github, git, request.commit, policy);
+      manifest.proofs = await readProofs();
       sayCommits(manifest, value);
       if (request.scope === "websites" && manifest.leftOut.stack + manifest.leftOut.database > 0) manifest.warnings.push("The API, the stack and the database stay as they are. Check that the new websites work with the older API.");
       const pending = readdirSync(path.join(root, MIGRATIONS)).filter((file) => /^\d{4}_[a-z0-9_]+\.sql$/.test(file) && file > value.database.migration).sort();
@@ -201,11 +262,17 @@ export async function phase(name, given = {}) {
       if (request.parts.includes("database")) {
         manifest.database = pending.map((file) => { const sql = readFileSync(path.join(root, MIGRATIONS, file), "utf8"); return { file, sha256: sha256(sql), ...judgeMigration(sql) }; });
         for (const { file, verdict, reason } of manifest.database) if (verdict === "stop") stops.push(`The migration ${file} can lose data: ${reason}`);
-        if (value.database.status !== "available" || !(value.database.backupDays >= 7)) stops.push("The database is not available or has no backups for seven days.");
       }
+      if (request.parts.some((part) => part !== "websites")) stops.push(...readDatabase().faults);
       build(manifest);
       const text = readFileSync(path.join(root, "infra/cdk.out/PapaProdStack.template.json"), "utf8");
       if (request.parts.includes("stack")) {
+        checkAssets(template, value.stack.functions);
+        // The live test ran one build of PixelFunction. Another one is not tested, whatever the commit says.
+        const next = assetsOf(JSON.parse(text));
+        if (next.images.some((tag) => !manifest.proofs.liveTest.images.includes(tag))) stops.push("The image of PixelFunction is not the one that the live test used");
+        const other = next.files.filter((file) => !manifest.proofs.liveTest.files.includes(file)).length;
+        if (other) manifest.warnings.push(`${other} of ${next.files.length} code files have another checksum than on a11-dev. The place of the build can cause this. The commit is the same.`);
         store.putText(key("template.json"), text);
         showStack(key("template.json"), template, manifest, stops);
       }
@@ -216,14 +283,15 @@ export async function phase(name, given = {}) {
         else if (old !== next) (manifest.launch ??= []).push("PAID_PLANS_OPEN on the website");
       }
       if (request.parts.includes("websites")) {
-        const tool = await websites(["deploy", policy.stack, "--commit", request.commit]);
-        manifest.websites = tool.lines;
+        await previewWebsites(manifest, ["deploy", policy.stack, "--commit", request.commit]);
       }
       if (manifest.launch?.length && !request.allowLaunchChange) stops.push(`Launch settings would change: ${manifest.launch.join(", ")}. This needs Han's own yes and the choice "allow launch change".`);
     } else {
       await showRollback(template, manifest, stops, key);
     }
-    manifest.mark = baseline().mark;
+    const moved = differences(facts, baseline().facts);
+    if (moved.length) throw new Error(`Production changed during the preview: ${moved.join(", ")}. Start a new run.`);
+    manifest.facts = facts;
     const text = JSON.stringify(manifest, null, 2);
     if (stops.length) { summary(describeManifest(manifest, stops)); for (const stop of stops) log(`STOP: ${stop}`); throw new Error("This preview has a stop, so it cannot be approved."); }
     const digest = store.putText(key("manifest.json"), text);
@@ -231,6 +299,13 @@ export async function phase(name, given = {}) {
     log(`Preview ${digest.slice(0, 12)} is ready. Nothing was changed.`);
     if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `digest=${digest}\n`);
     return { digest, manifest };
+  }
+  /** Runs the website tool without a change, and keeps what it found and what it would do. */
+  async function previewWebsites(manifest, call) {
+    let found = null;
+    const { lines } = await websites(call, { afterBackup: (folder) => { found = websiteFacts(folder); } });
+    if (!found) throw new Error("The website tool made no list of the live files.");
+    Object.assign(manifest, { websites: lines, websiteCall: call, websiteFacts: found });
   }
   function sayCommits(manifest, value) {
     manifest.commits = {};
@@ -269,7 +344,10 @@ export async function phase(name, given = {}) {
     if (request.parts.includes("stack")) {
       const saved = store.getText(`releases/${request.undo.padStart(19, "0")}/template.json`);
       if (saved === null || sha256(saved) !== before.templateFileSha256) throw new Error("The saved template is missing or damaged.");
-      manifest.assets = checkAssets(JSON.parse(saved));
+      manifest.oldCode = before.baseline.stack.functions;
+      manifest.assets = checkAssets(JSON.parse(saved), manifest.oldCode);
+      // The way back from this rollback is the code that runs now.
+      checkAssets(template, manifest.baseline.stack.functions);
       // Every migration since that state counts, also one of a release that failed later. The database itself never goes back.
       const newer = store.runs().filter(({ run }) => BigInt(run) >= BigInt(request.undo)).flatMap(({ run }) => store.get(run, "approved")?.manifest.database ?? []);
       manifest.migrationsThatStay = newer.map(({ file, verdict }) => ({ file, verdict }));
@@ -285,8 +363,8 @@ export async function phase(name, given = {}) {
       const copy = request.copy ?? back?.copy ?? store.get(request.undo, "website-copy")?.id;
       if (!copy) throw new Error(`Run ${request.undo} saved no website copy. Give the website copy yourself.`);
       hydrate(copy);
-      manifest.websiteCall = ["rollback", policy.stack, "--release", copy, "--site", site, ...(request.retired === "stop" ? [] : ["--retired", request.retired])];
-      manifest.websites = (await websites(manifest.websiteCall)).lines;
+      manifest.websiteCopy = { id: copy, sha256: store.copyDigest(copy) };
+      await previewWebsites(manifest, ["rollback", policy.stack, "--release", copy, "--site", site, ...(request.retired === "stop" ? [] : ["--retired", request.retired])]);
     }
   }
 
@@ -294,45 +372,58 @@ export async function phase(name, given = {}) {
   async function begin() {
     const digest = env.PAPA_PREVIEW_DIGEST;
     if (!/^[0-9a-f]{64}$/.test(digest ?? "")) throw new Error("The preview has no checksum.");
-    await checkEnvironments(github, policy);
-    const approval = await checkApproval(github, env, policy, request, digest);
-    // A rollback does not wait for this: it must work while main goes on.
-    if (request.kind === "release") await checkNewest(github, request.commit);
     const text = store.getText(`previews/${request.run}/manifest.json`);
     if (text === null || sha256(text) !== digest) throw new Error("The stored preview is not the one that was approved.");
     const manifest = JSON.parse(text);
     for (const key of Object.keys(request)) if (JSON.stringify(manifest[key]) !== JSON.stringify(request[key])) throw new Error("The preview is for another request.");
-    if (now() - Date.parse(manifest.createdAt) > policy.previewHours * 3_600_000) throw new Error(`The preview is older than ${policy.previewHours} hours. Start a new run.`);
+    const approval = await stillAllowed(manifest, digest);
+    const lease = await store.take(request.run, async (run) => (await github(`/actions/runs/${run}`)).status !== "completed");
+    if (lease.after) log(`Run ${lease.after} ended without its last step. This run goes on after it.`);
+    try { await start(manifest, digest, approval, lease.key); } catch (error) { store.free(lease.key, request.run); throw error; }
+  }
+  async function start(manifest, digest, approval, lease) {
     checkSettled();
-    const { template, value, mark } = baseline();
-    if (mark !== manifest.mark) throw new Error("Production changed after the preview. Start a new run.");
+    const { template, value, facts } = baseline();
+    const changed = differences(only(factsToCompare(), manifest.facts), only(factsToCompare(), facts));
+    if (changed.length) throw new Error(`Production changed after the preview: ${changed.join(", ")}. Start a new run.`);
     if (request.kind === "release") {
       const open = store.runs().find(({ run, names }) => run !== request.run && names.includes("approved"));
       const result = open && store.get(open.run, "result");
       const parts = open ? store.get(open.run, "approved").manifest.parts : [];
       if (open && (!result || (!result.ok && result.changed.length)) && !parts.every((part) => request.parts.includes(part))) throw new Error(`Run ${open.run} did not finish. Roll it back, or release at least the same parts.`);
+      if (request.parts.some((part) => part !== "websites")) { const { faults } = readDatabase(); if (faults.length) throw new Error(faults.join(" ")); }
       const file = path.join(work, "bundle.tar");
       store.getFile(manifest.bundle.key, file);
       if (sha256(readFileSync(file)) !== manifest.bundle.sha256) throw new Error("The stored build is not the one that was approved.");
       execFileSync("tar", ["-xf", file, "--no-same-owner", "-C", root]);
     }
-    // Without the old code there is no way back, so no release starts. A rollback must also work when production is not healthy.
-    const assets = request.kind === "release" && request.parts.includes("stack") ? checkAssets(template) : null;
+    // Without the old code there is no way back, so nothing starts.
+    const assets = request.parts.includes("stack") ? checkAssets(template, value.stack.functions) : null;
     const target = readTarget(aws, policy);
+    // A rollback must also work when production is not healthy.
     const functions = functionFaults(aws, target.functions);
     const alarms = readAlarms(aws, policy);
     if (functions.faults.length && request.kind === "release") throw new Error(`Production is not healthy before the release: ${functions.faults.join("; ")}`);
     if (!alarms.length) throw new Error("The alarms of production cannot be read.");
     const loud = alarms.filter(({ state: now }) => now === "ALARM").map(({ name: alarm }) => alarm);
     if (loud.length && request.kind === "release") throw new Error(`Production has an open alarm: ${loud.join(", ")}`);
+    if (request.parts.includes("websites")) {
+      if (manifest.websiteCopy && store.copyDigest(manifest.websiteCopy.id) !== manifest.websiteCopy.sha256) throw new Error("The website copy is not the one in the preview.");
+      hydrate(manifest.websiteCopy?.id);
+      await websites(manifest.websiteCall, { afterBackup: (folder) => sameWebsites(manifest, folder) });
+    }
     const saved = JSON.stringify(template);
     const folder = `releases/${request.run.padStart(19, "0")}`;
     store.putText(`${folder}/template.json`, saved);
     store.put(request.run, "before", { baseline: value, templateFileSha256: sha256(saved), assets, alarms, settings: functions.settings });
     store.put(request.run, "approved", { digest, approval, at: new Date(now()).toISOString(), manifest });
-    if (request.parts.includes("websites")) hydrate(manifest.websiteCall?.[3]);
-    save({ digest, begun: true, manifest, alarms, settings: functions.settings, done: {} });
+    save({ digest, begun: true, lease, manifest, alarms, settings: functions.settings, expected: facts, done: {} });
     log(`Approved: ${approval.words}. The state before is saved and was read back.`);
+  }
+  /** The live files, their headers and the files to publish must be the ones in the preview. */
+  function sameWebsites(manifest, folder) {
+    const changed = differences(manifest.websiteFacts, websiteFacts(folder));
+    if (changed.length) throw new Error(`The websites or the files to publish are not as in the preview: ${changed.join(", ")}. No website file was changed. Start a new run.`);
   }
   function approved() {
     if (!state.begun || state.digest !== env.PAPA_PREVIEW_DIGEST) throw new Error("This run has no checked approval.");
@@ -341,10 +432,13 @@ export async function phase(name, given = {}) {
   const doneWith = (part, value) => save({ done: { ...state.done, [part]: value } });
 
   // --- 3. Database, before the new API. It is never taken back. ---
-  function database() {
+  async function database() {
     const manifest = approved();
+    await stillAllowed(manifest, state.digest);
+    const safe = () => { unchanged(["stack", "database"]); const { faults } = readDatabase(); if (faults.length) throw new Error(`${faults.join(" ")} No migration ran.`); };
+    safe();
     const tool = (...args) => {
-      const text = String((given.command ?? ((file, list, options) => execFileSync(file, list, { cwd: root, encoding: "utf8", ...options })))("node", ["scripts/prod-db-init.mjs", ...args], { env: { ...env, PAPA_PROD_STACK: policy.stack }, stdio: ["ignore", "pipe", "pipe"] }));
+      const text = String((given.command ?? ((file, list, options) => execFileSync(file, list, { cwd: root, encoding: "utf8", ...options })))("node", ["scripts/prod-db-init.mjs", ...args], { env: { ...env, GH_TOKEN: "", PAPA_PROD_STACK: policy.stack }, stdio: ["ignore", "pipe", "pipe"] }));
       if (!/^Base schema \(rls-init\.sql\): present$/m.test(text)) throw new Error("The production database does not look like Papa.'s database.");
       return [...text.matchAll(/^ {2}- (\S+\.sql)$/gm)].map(([, file]) => file);
     };
@@ -355,6 +449,8 @@ export async function phase(name, given = {}) {
     const extra = pending.filter((file) => !wanted.includes(file));
     if (extra.length) throw new Error(`The database also misses ${extra.join(", ")}, which the preview did not name. No migration ran.`);
     if (pending.length) {
+      // The list can take a minute, because the database wakes up. Nothing may change in that time either.
+      safe();
       // From here on the record says "started", so an interrupted run never looks like one that did nothing.
       doneWith("database", { started: true });
       tool("--apply");
@@ -365,15 +461,18 @@ export async function phase(name, given = {}) {
   }
 
   // --- 4. Stack: exactly the approved changes, or none. ---
-  function updateStack() {
+  async function updateStack() {
     const manifest = approved();
+    await stillAllowed(manifest, state.digest);
+    unchanged(["stack", "code", "database", ...(request.kind === "release" ? ["alarms"] : [])]);
     if (request.kind === "release") command("npx", ["cdk", "publish-assets", policy.stack, "--app", "cdk.out", "--exclusively", "--unstable=publish-assets"], { cwd: path.join(root, "infra"), env: { ...env, GH_TOKEN: "" } });
-    else checkAssets(templateFrom(manifest.stack.templateKey).template);
+    else checkAssets(templateFrom(manifest.stack.templateKey).template, manifest.oldCode);
     if (sha256(JSON.stringify(templateFrom(manifest.stack.templateKey).template)) !== manifest.stack.templateSha256) throw new Error("The stored template is not the approved one.");
-    if (readTemplate().sha256 !== manifest.baseline.stack.templateSha256) throw new Error("The production stack changed after the approval.");
     const { title, rows } = changeSet("release", manifest.stack.templateKey);
     if (changesDigest(rows) !== manifest.stack.digest) throw new Error("AWS would now make other changes than the approved ones. Nothing was changed. Start a new run.");
     if (rows.length) {
+      // AWS needs up to ten minutes to prepare the changes, so look again just before they run.
+      unchanged(["stack", "code", "database"]);
       doneWith("stack", { started: true });
       aws("cloudformation", "execute-change-set", "--stack-name", policy.stack, "--change-set-name", title);
       let fault = null;
@@ -386,19 +485,33 @@ export async function phase(name, given = {}) {
     }
     const { sha256: digest } = readTemplate();
     if (digest !== manifest.stack.templateSha256) throw new Error("The live stack is not the approved one.");
+    followStack(rows);
     doneWith("stack", { ok: true, commit: manifest.stackCommit ?? request.commit, templateSha256: digest, changes: rows.length });
     log(`Stack: ${rows.length} approved changes are live.`);
+  }
+
+  /** The approved changes are now the expected state. Everything that they did not name must still be as before. */
+  function followStack(rows) {
+    const named = new Set(rows.map(({ id }) => id));
+    const quiet = (functions) => functions.filter(({ id }) => !named.has(id));
+    if (differences({ functions: quiet(state.expected.code.functions) }, { functions: quiet(readFunctions()) }).length) throw new Error("A function changed that the approved changes did not name.");
+    unchanged([...(rows.some(({ type }) => type.startsWith("AWS::RDS::")) ? [] : ["database"]), ...(request.kind === "rollback" || rows.some(({ type }) => type.startsWith("AWS::CloudWatch::")) ? [] : ["alarms"])]);
+    follow(["stack", "code", "database", "alarms"]);
   }
 
   // --- 5. Websites, with the reviewed release tool. The copy of both is stored and read back before the first upload. ---
   async function publish() {
     const manifest = approved();
-    const call = request.kind === "release" ? ["deploy", policy.stack, "--commit", request.commit] : manifest.websiteCall;
+    await stillAllowed(manifest, state.digest);
+    unchanged(["locks", ...(request.kind === "release" ? ["stack", "database"] : [])]);
+    const call = manifest.websiteCall;
     let copy = null;
     doneWith("websites", { started: true });
     try {
       const answer = await websites([...call, "--apply"], {
         afterBackup: (folder) => {
+          // The tool holds its lock now and has read every live file. Compare before the first upload.
+          sameWebsites(manifest, folder);
           copy = store.putCopy(folder);
           store.put(request.run, "website-copy", copy);
           store.getCopy(copy.id, path.join(work, "copy-check"));
@@ -408,6 +521,7 @@ export async function phase(name, given = {}) {
       if (!answer.applied || !copy) throw new Error("The website tool did not publish.");
       doneWith("websites", { ok: true, changes: answer.lines.some((line) => line.includes("this run changed nothing")) ? 0 : null, copy: copy.id, commit: request.kind === "release" ? request.commit : null });
       save({ wayBack: answer.back });
+      follow(["locks"]);
     } catch (error) {
       if (!copy) doneWith("websites", { untouched: true });
       throw error;
@@ -420,6 +534,8 @@ export async function phase(name, given = {}) {
   // --- 6. Checks and the watch after the release. ---
   async function verify() {
     approved();
+    const same = () => unchanged(["stack", "code", "locks", ...(request.kind === "release" ? ["database"] : [])]);
+    same();
     const target = readTarget(aws, policy);
     const billing = Object.entries(state.settings).find(([key]) => key.endsWith("BILLING_CHECKOUT"))?.[1];
     const checks = publicChecks({ outputs: target.outputs, billing }, get);
@@ -431,6 +547,7 @@ export async function phase(name, given = {}) {
     if (first.length) { await (given.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))))(30_000); first = await publicRound(checks); }
     faults.push(...first);
     const watched = faults.length ? { ok: false, rounds: 0, faults } : await watch({ aws, target, policy, before: state, checks, log, now, ...(given.sleep ? { sleep: given.sleep } : {}) });
+    if (watched.ok) same();
     save({ verified: watched });
     if (!watched.ok) throw new Error(`Production is not as it must be: ${watched.faults.join("; ")}. Decide now: roll back, or correct with a new release.`);
     log(`Production is good after ${watched.rounds} rounds.`);
@@ -445,8 +562,9 @@ export async function phase(name, given = {}) {
     const ok = !failed.length && request.parts.every((part) => parts[part]) && state.verified?.ok === true;
     // A part that had nothing to do is not a change: no migration to run, or no AWS change.
     const changed = Object.keys(state.done).filter((part) => { const one = state.done[part]; return !one.untouched && !one.undone && one.ran?.length !== 0 && one.changes !== 0; });
-    const result = { ok, at: new Date(now()).toISOString(), kind: request.kind, scope: request.scope, commit: request.commit, changed, parts, progress: state.done, failed, verified: state.verified ?? null, wayBack: state.wayBack ?? [] };
+    const result = { ok, lease: state.lease, at: new Date(now()).toISOString(), kind: request.kind, scope: request.scope, commit: request.commit, changed, parts, progress: state.done, failed, verified: state.verified ?? null, wayBack: state.wayBack ?? [] };
     store.put(request.run, "result", result);
+    store.free(state.lease, request.run);
     const scope = changed.includes("stack") ? (changed.includes("websites") ? "everything" : "stack") : "websites";
     const lines = [
       `## ${request.kind === "release" ? "Release" : "Rollback"} ${ok ? "finished and verified" : "NOT finished"}`, "",
@@ -474,7 +592,7 @@ export function describeManifest(manifest, stops = []) {
     ...["marketing", "web"].map((site) => `| Website ${site} | ${short(base.websites[site].commit)} | ${cell(base.websites[site].source)} |`),
     `| API and infrastructure | ${short(base.stack.commit)}, ${base.stack.status} | ${cell(base.stack.source)} |`,
     `| Database | ${base.database.migration}, ${base.database.status}, backups ${base.database.backupDays} days | ${cell(base.database.source)} |`,
-    ...(manifest.evidence ? ["", `Live test with images: ${manifest.evidence.passed} of ${manifest.evidence.total} at ${short(manifest.evidence.commit)}, recorded by ${cell(manifest.evidence.by)}, report ${manifest.evidence.reportSha256.slice(0, 12)}. This is a record, not a proof: compare it with the test report before you approve.`] : []),
+    ...(manifest.proofs ? ["", "### Proof of the commit", "", `- CI: run ${manifest.proofs.ci.run}`, `- Deploy a11-dev: run ${manifest.proofs.deploy.run}`, `- Live test with images: run ${manifest.proofs.liveTest.run} at ${short(manifest.proofs.liveTest.commit)}, ended ${manifest.proofs.liveTest.endedAt}. All ${manifest.proofs.liveTest.passed} steps and ${manifest.proofs.liveTest.mails} real mails. GitHub signed the file, checksum ${manifest.proofs.liveTest.evidenceSha256.slice(0, 16)}.`, ...manifest.proofs.liveTest.leftOut.map((one) => `- Known part that this test does not cover: ${cell(one)}`)] : []),
     ...(manifest.commits ? ["", "### Commits in this release", ...Object.entries(manifest.commits).flatMap(([part, rows]) => ["", `**${part}**`, "", list(rows)]), "", `Not in this release: ${Object.entries(manifest.leftOut).filter(([part]) => !manifest.commits[part]).map(([part, count]) => `${count} commits for ${part}`).join(", ") || "nothing"}.`] : []),
     ...(manifest.warnings.length ? ["", "### Warnings", "", list(manifest.warnings)] : []),
     ...(manifest.launch ? ["", "### Launch settings that change", "", list(manifest.launch)] : []),

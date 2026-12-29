@@ -1,0 +1,81 @@
+name: Run the live test on a11-dev
+
+# Only "Live test on a11-dev" calls it. The AWS role and the signature name this exact file on main.
+on:
+  workflow_call:
+    inputs:
+      commit:
+        required: true
+        type: string
+    # The environment "live-test" holds these values. The caller has none, and GitHub needs the names only.
+    secrets:
+      PAPA_DEV_LIVE_TEST_ROLE_ARN:
+        required: true
+      PAPA_E2E_FAL_KEY:
+        required: true
+      PAPA_AGENTMAIL_API_KEY:
+        required: true
+
+permissions: {}
+
+# Two tests on a11-dev at the same time disturb each other.
+concurrency:
+  group: papa-live-test
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Test after the approval
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    environment: live-test
+    permissions:
+      contents: read # the commit
+      actions: read # CI and the deployment on a11-dev
+      id-token: write # a short AWS session for a11-dev, and the signature
+      attestations: write # the signature of the result
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # No cache: another workflow could have filled it.
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      # Before the sign-in, and without the install scripts of packages.
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Install the browsers
+        run: npx playwright install --with-deps chromium webkit firefox
+      - name: Sign in to AWS for a11-dev only
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.PAPA_DEV_LIVE_TEST_ROLE_ARN }}
+          aws-region: ap-southeast-2
+          mask-aws-account-id: true
+          unset-current-credentials: true
+      - name: Run the test and write the evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAPA_LIVE_TEST: ${{ vars.PAPA_LIVE_TEST }}
+          INPUT_COMMIT: ${{ inputs.commit }}
+          EVIDENCE: ${{ runner.temp }}/live-test
+          PAPA_E2E_FAL_KEY: ${{ secrets.PAPA_E2E_FAL_KEY }}
+          PAPA_AGENTMAIL_API_KEY: ${{ secrets.PAPA_AGENTMAIL_API_KEY }}
+        run: node scripts/production/live-test.mjs "$EVIDENCE"
+      # A test that failed has no signature, and its run is not a success. It takes the place of an older good one.
+      - name: Sign the evidence
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/live-test/evidence.json
+      - name: Keep the evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: live-test-evidence
+          path: ${{ runner.temp }}/live-test/*.json
+          if-no-files-found: error
+          retention-days: 90

@@ -1,4 +1,4 @@
-/* global fetch */
+/* global Buffer, fetch, setTimeout */
 // Who may start and approve a production release, and what GitHub must prove first. Every doubt is a refusal.
 import { createHash } from "node:crypto";
 
@@ -43,14 +43,21 @@ export function readRequest(env, kind) {
   };
 }
 
-/** Reads GitHub with the token of the job. An answer that is not good is a fault. */
-export const githubReader = (env, get = fetch) => async (path) => {
-  const answer = await get(`https://api.github.com/repos/${env.GITHUB_REPOSITORY}${path}`, {
-    headers: { authorization: `Bearer ${env.GH_TOKEN}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" },
-  });
-  if (!answer.ok) throw new Error(`GitHub answered ${answer.status} for ${path.split("?")[0]}`);
-  return answer.json();
-};
+/** Reads GitHub with the token of the job. An answer that is not good is a fault. A short fault of the network gets two more tries. */
+export function githubReader(env, get = fetch, sleep = (ms) => new Promise((done) => setTimeout(done, ms))) {
+  const ask = async (path) => {
+    for (let left = 2; ; left -= 1) {
+      const answer = await get(`https://api.github.com/repos/${env.GITHUB_REPOSITORY}${path}`, {
+        headers: { authorization: `Bearer ${env.GH_TOKEN}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" },
+      }).catch((error) => ({ ok: false, status: `nothing (${error.name})`, retry: true }));
+      if (answer.ok) return answer;
+      if (!left || !(answer.retry || answer.status === 429 || answer.status >= 500)) throw new Error(`GitHub answered ${answer.status} for ${path.split("?")[0]}`);
+      await sleep(3000);
+    }
+  };
+  // "fetch" drops the token when GitHub sends it to another host for the file.
+  return Object.assign(async (path) => (await ask(path)).json(), { file: async (path) => Buffer.from(await (await ask(path)).arrayBuffer()) });
+}
 
 /** GitHub makes an environment with no protection when a workflow names a missing one, so the protection is checked first. */
 export async function checkEnvironments(github, policy) {
@@ -74,49 +81,23 @@ export async function checkEnvironments(github, policy) {
   }
 }
 
-async function newestRun(github, file, commit, event) {
+export async function runsOf(github, file, commit, event) {
   const { workflow_runs: runs = [] } = await github(`/actions/workflows/${file}/runs?head_sha=${commit}&event=${event}&branch=main&per_page=100`);
-  return runs.filter((run) => run.head_sha === commit && run.event === event && run.head_branch === "main").sort((a, b) => b.run_number - a.run_number)[0];
+  return runs.filter((run) => run.head_sha === commit && run.event === event && run.head_branch === "main").sort((a, b) => b.run_number - a.run_number);
 }
 export async function checkCi(github, commit) {
-  const run = await newestRun(github, "ci.yml", commit, "push");
+  const [run] = await runsOf(github, "ci.yml", commit, "push");
   if (run?.status !== "completed" || run.conclusion !== "success") throw new Error(`CI did not pass on main for ${commit.slice(0, 12)}.`);
-  return run.id;
+  return { run: run.id, attempt: run.run_attempt };
 }
 /** The workflow also ends well when it skips its deploy job, so the job itself is checked. */
 export async function checkDevDeploy(github, commit) {
-  const run = await newestRun(github, "deploy.yml", commit, "workflow_run");
+  const [run] = await runsOf(github, "deploy.yml", commit, "workflow_run");
   if (run?.status !== "completed" || run.conclusion !== "success") throw new Error(`Deploy a11-dev did not pass for ${commit.slice(0, 12)}.`);
   const { jobs = [] } = await github(`/actions/runs/${run.id}/jobs?per_page=100`);
   const job = jobs.find(({ name }) => name === "deploy");
   if (job?.conclusion !== "success") throw new Error(`Deploy a11-dev did not deploy ${commit.slice(0, 12)}.`);
-  return { run: run.id, completedAt: job.completed_at };
-}
-
-/** Files that change neither the app nor what a test of the app proves. Everything else needs a new live test. */
-const NO_APP = [/^docs\//, /^[^/]+\.md$/, /^\.github\//, /^scripts\//, /^infra\/test\//, /^infra\/lib\/github-deploy-stack\.ts$/, /^\.env\.example$/, /\.test\.(?:ts|tsx|mjs)$/];
-export const changesApp = (file) => !NO_APP.some((pattern) => pattern.test(file));
-
-export function readEvidence(status, policy) {
-  const [, passed, total, digest] = /^(\d+)\/(\d+) images=yes skipped=0 sha256=([0-9a-f]{64})$/.exec(status?.description ?? "") ?? [];
-  if (status?.state !== "success" || !passed || passed !== total || Number(total) < policy.liveTestsNeeded) return null;
-  return { passed: Number(passed), total: Number(total), reportSha256: digest, at: status.created_at, by: status.creator?.login ?? "unknown" };
-}
-/** The full live test with images: on this commit, or on an earlier one when nothing in the app changed since. */
-export async function checkLiveTest(github, git, commit, policy) {
-  for (const tested of git("rev-list", "--first-parent", "-n", "50", commit).split("\n")) {
-    const changed = tested === commit ? [] : git("diff", "--name-only", "--no-renames", tested, commit).split("\n").filter(Boolean).filter(changesApp);
-    if (changed.length) throw new Error(`No full live test with images covers this commit. Since the last commit that could count, these files changed: ${changed.slice(0, 5).join(", ")}.`);
-    const statuses = await github(`/commits/${tested}/statuses?per_page=100`);
-    // GitHub gives the newest first. A newer failed test takes the place of an older good one.
-    const status = statuses.find(({ context }) => context === policy.liveTestStatus);
-    if (!status) continue;
-    const evidence = readEvidence(status, policy);
-    if (!evidence) throw new Error(`The newest live test with images on ${tested.slice(0, 12)} did not pass in full.`);
-    await checkDevDeploy(github, tested);
-    return { ...evidence, commit: tested };
-  }
-  throw new Error("No full live test with images is on record for this commit.");
+  return { run: run.id, attempt: run.run_attempt, completedAt: job.completed_at };
 }
 
 /** A release is for the newest commit of main. One that waited for its approval while main went on is too old. */
@@ -134,7 +115,7 @@ export const approvalWords = ({ kind, scope, commit, undo }, digest) =>
 
 export async function checkApproval(github, env, policy, request, digest) {
   const run = await github(`/actions/runs/${request.run}`);
-  if (run.head_sha !== request.commit || run.event !== "workflow_dispatch" || run.head_branch !== "main" || run.run_attempt !== 1) throw new Error("GitHub's record of this run does not match the request.");
+  if (run.path?.split("@")[0] !== `.github/workflows/production-${request.kind}.yml` || run.head_sha !== request.commit || run.event !== "workflow_dispatch" || run.head_branch !== "main" || run.run_attempt !== 1) throw new Error("GitHub's record of this run does not match the request.");
   const reviews = (await github(`/actions/runs/${request.run}/approvals`)).filter(({ environments }) => environments?.some(({ name }) => name === "production"));
   if (reviews.length !== 1 || reviews[0].state !== "approved") throw new Error("There is no single approval for this run.");
   const [{ user, comment }] = reviews;

@@ -6,15 +6,15 @@ import { PARTS, ROLLBACK_PARTS } from "./guards.mjs";
 
 const folder = new URL("../../.github/workflows/", import.meta.url);
 const text = (file) => readFileSync(new URL(file, folder), "utf8");
-const FILES = { "production-release.yml": "release", "production-rollback.yml": "rollback" };
+const FILES = { "production-release-run.yml": "release", "production-rollback-run.yml": "rollback" };
+const CALLERS = { "production-release.yml": "production-release-run.yml", "production-rollback.yml": "production-rollback-run.yml", "live-test.yml": "live-test-run.yml" };
 
 describe.each(Object.entries(FILES))("%s", (file, last) => {
   const flow = load(text(file));
   const jobs = Object.entries(flow.jobs);
   const step = (job, id) => flow.jobs[job].steps.find((one) => one.id === id);
 
-  it("starts only by hand", () => expect(Object.keys(flow.on)).toEqual(["workflow_dispatch"]));
-  it("never runs beside another production run", () => expect(flow.concurrency).toEqual({ group: "papa-production", "cancel-in-progress": false }));
+  it("cannot start by itself", () => expect(Object.keys(flow.on)).toEqual(["workflow_call"]));
   it("goes check, preview, approval, in that order", () => {
     expect(jobs.map(([name, { needs, environment }]) => [name, needs, environment])).toEqual([["check", undefined, undefined], ["preview", "check", "production-preview"], [last, "preview", "production"]]);
     // A job that ignores a failed job before it would pass the gate.
@@ -54,7 +54,7 @@ describe.each(Object.entries(FILES))("%s", (file, last) => {
   });
   it("offers the scopes that the command knows, and runs the right parts for each", () => {
     const known = last === "release" ? PARTS : ROLLBACK_PARTS;
-    const { options } = flow.on.workflow_dispatch.inputs.scope;
+    const { options } = load(text(`production-${last}.yml`)).on.workflow_dispatch.inputs.scope;
     expect([...options].sort()).toEqual(Object.keys(known).sort());
     const runs = (condition, scope) => condition.split(" || ").some((part) => {
       const [, inside] = /^contains\(inputs\.scope, '(.+)'\)$/.exec(part) ?? [];
@@ -69,8 +69,60 @@ describe.each(Object.entries(FILES))("%s", (file, last) => {
   });
 });
 
+describe.each(Object.entries(CALLERS))("%s", (file, called) => {
+  const flow = load(text(file));
+  const other = load(text(called));
+  it("starts only by hand", () => expect(Object.keys(flow.on)).toEqual(["workflow_dispatch"]));
+  // GitHub drops the older of two waiting runs. A release that waits for its approval must never hold or drop a rollback.
+  it("puts no production run in a queue", () => { for (const one of [flow, other]) expect(JSON.stringify(one).includes('"concurrency"')).toBe(called === "live-test-run.yml" && one === other); });
+  it("has one job, which calls the file that the AWS roles trust and does nothing else", () => {
+    expect(Object.keys(flow.jobs)).toEqual(["run"]);
+    expect(flow.jobs.run.uses).toBe(`./.github/workflows/${called}`);
+    expect(Object.keys(flow.jobs.run).sort()).toEqual(["name", "permissions", "secrets", "uses", "with"]);
+  });
+  it("passes every input and every secret by name, and no other", () => {
+    const same = (kind, given) => {
+      const names = Object.keys(other.on.workflow_call[kind]).sort();
+      expect(Object.keys(given).sort()).toEqual(names);
+      for (const name of names) expect(given[name]).toBe(`\${{ ${kind}.${name} }}`);
+    };
+    same("inputs", flow.jobs.run.with);
+    same("secrets", flow.jobs.run.secrets);
+    expect(Object.keys(flow.on.workflow_dispatch.inputs).sort()).toEqual(Object.keys(other.on.workflow_call.inputs).sort());
+    for (const [, name] of text(called).matchAll(/secrets\.(\w+)/g)) expect(Object.keys(other.on.workflow_call.secrets)).toContain(name);
+  });
+  it("allows exactly what the jobs ask for", () => {
+    const most = {};
+    for (const { permissions } of Object.values(other.jobs)) for (const [right, level] of Object.entries(permissions)) if (most[right] !== "write") most[right] = level;
+    expect(flow.jobs.run.permissions).toEqual(most);
+    expect(flow.permissions).toEqual({});
+  });
+});
+
+describe("live-test-run.yml", () => {
+  const flow = load(text("live-test-run.yml"));
+  const { test: job } = flow.jobs;
+  it("cannot start by itself, and waits for its own environment", () => {
+    expect(Object.keys(flow.on)).toEqual(["workflow_call"]);
+    expect(Object.keys(flow.jobs)).toEqual(["test"]);
+    expect(job.environment).toBe("live-test");
+  });
+  it("signs only after a good test, and never goes on after a fault", () => {
+    const order = job.steps.map(({ uses, run }) => (run ?? uses).split("@")[0]);
+    expect(order.slice(-3)).toEqual(['node scripts/production/live-test.mjs "$EVIDENCE"', "actions/attest", "actions/upload-artifact"]);
+    expect(job.steps.every((one) => one.if === undefined && one["continue-on-error"] === undefined)).toBe(true);
+  });
+  it("has fixed actions, no input in a command, and no name of production", () => {
+    for (const { uses, run } of job.steps) { if (uses) expect(uses).toMatch(/@[0-9a-f]{40}$/); expect(run ?? "").not.toContain("${{"); }
+    expect(text("live-test-run.yml")).not.toMatch(/PAPA_PROD_|PapaProdStack|environment: production/);
+  });
+});
+
+it("nothing starts the live test or a production run by itself", () => {
+  for (const file of readdirSync(folder).filter((name) => !Object.hasOwn(CALLERS, name))) expect(text(file), file).not.toMatch(/(?:live-test|production-\w+)(?:-run)?\.yml|PAPA_E2E_IMAGES/);
+});
 it("no other workflow names a production environment, role or bucket", () => {
-  for (const file of readdirSync(folder).filter((name) => !Object.hasOwn(FILES, name))) expect(text(file), file).not.toMatch(/environment:\s*production|PAPA_PROD_|PapaProdStack|papa-production/);
+  for (const file of readdirSync(folder).filter((name) => !Object.hasOwn(FILES, name) && !Object.hasOwn(CALLERS, name))) expect(text(file), file).not.toMatch(/environment:\s*production|PAPA_PROD_|PapaProdStack|papa-production/);
 });
 it("a pull request from outside starts nothing with rights", () => {
   for (const file of readdirSync(folder)) expect(text(file), file).not.toMatch(/pull_request_target/);

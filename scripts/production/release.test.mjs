@@ -1,71 +1,24 @@
 /* global Buffer */
 // Offline tests of the production release and rollback. AWS and GitHub are simulated (scripts/fixtures/fake-production.mjs).
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { keysOf, readObject } from "../fixtures/fake-aws.mjs";
-import { APPROVER, COMMIT, OLD, STARTER, production, template } from "../fixtures/fake-production.mjs";
+import { keysOf } from "../fixtures/fake-aws.mjs";
+import { APPROVER, COMMIT, OLD, STARTER, liveTest, template } from "../fixtures/fake-production.mjs";
+import { POLICY, openWorld } from "../fixtures/production-run.mjs";
 import { assetsOf, judge, judgeMigration, launchChanges, launchSettings, partsOf } from "./changes.mjs";
-import { checkTime, describeReport } from "./evidence.mjs";
-import { approvalWords, changesApp, readRequest } from "./guards.mjs";
-import { phase } from "./release.mjs";
+import { isDocument } from "./evidence.mjs";
+import { approvalWords, readRequest } from "./guards.mjs";
 import { redact, withoutAccess } from "./store.mjs";
 
-const POLICY = { ...JSON.parse(readFileSync(new URL("policy.json", import.meta.url), "utf8")), approverIds: [APPROVER] };
-const ORDER = { release: ["database", "stack", "websites", "verify"], rollback: ["websites", "stack", "verify"] };
-const ROLE = { preview: "ProdPreviewRole", database: "ProdMigrateRole" };
+let sim;
 let dir;
 let world;
-let nextRun;
-
-beforeEach(() => { dir = mkdtempSync(path.join(tmpdir(), "papa-prod-test-")); world = production(dir); nextRun = 9001; });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
-
-function start(kind, inputs = {}) {
-  const run = String((nextRun += 1));
-  const env = {
-    PAPA_RELEASE_KIND: kind, PAPA_PROD_RELEASES: "on", GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF: "refs/heads/main", GITHUB_RUN_ATTEMPT: "1", GITHUB_RUN_ID: run, GITHUB_SHA: COMMIT,
-    GITHUB_REPOSITORY: "han669669/papa", GH_TOKEN: "t", AWS_REGION: "ap-southeast-2", RUNNER_TEMP: path.join(dir, `runner-${run}`), PAPA_PROD_RELEASE_BUCKET: "release-records", GITHUB_ACTIONS: "true",
-    INPUT_COMMIT: COMMIT, INPUT_SCOPE: "everything", ...(kind === "release" ? { INPUT_ALLOW_LAUNCH_CHANGE: "false" } : { INPUT_RETIRED: "stop", INPUT_OLD_API_WORKS_WITH_NEW_DATABASE: "false" }), ...inputs,
-  };
-  const go = (name, given = {}) => {
-    world.role = ROLE[name] ?? "ProdDeployRole";
-    return phase(name, {
-      env, root: world.root, policy: POLICY, aws: world.aws, git: world.git, github: world.githubRead, command: world.command, fetch: world.fetch, now: () => world.time, sleep: async (ms) => { world.time += ms; }, pause: () => {},
-      allowTemporary: true, log: (line) => world.logs.push(line), browser: async () => ({ newPage: async () => ({ on: () => {}, goto: async () => {}, getByRole: () => ({ or: () => ({ first: () => ({ waitFor: async () => { if (world.browserFails) throw new Error("no"); } }) }) }) }), close: async () => {} }), ...given,
-    });
-  };
-  const job = { env, run, go, digest: null };
-  job.preview = async () => { const { digest, manifest } = await go("preview"); env.PAPA_PREVIEW_DIGEST = digest; return manifest; };
-  job.approve = (change = {}) => {
-    const words = `${kind === "release" ? `release ${env.INPUT_SCOPE} ${COMMIT.slice(0, 16)}` : `roll back ${env.INPUT_SCOPE} run ${env.INPUT_RELEASE}`} preview ${env.PAPA_PREVIEW_DIGEST.slice(0, 16)}`;
-    world.approvals = [{ state: "approved", comment: words, user: { id: APPROVER }, environments: [{ name: "production" }], ...change }];
-  };
-  /** Runs the steps as the workflow does: a fault stops the next ones, and "finish" always runs once "begin" was good. */
-  job.release = async (hooks = {}) => {
-    const steps = {};
-    let fault = null;
-    await go("begin");
-    steps.begin = { outcome: "success" };
-    const parts = { websites: ["websites"], web: ["websites"], marketing: ["websites"], stack: ["stack"], "stack-and-database": ["database", "stack"], everything: ["database", "stack", "websites"] }[env.INPUT_SCOPE];
-    for (const name of ORDER[kind]) {
-      if (fault || (name !== "verify" && !parts.includes(name))) { steps[name] = { outcome: "skipped" }; continue; }
-      try { hooks[name]?.(); await go(name); steps[name] = { outcome: "success" }; } catch (error) { fault = error; steps[name] = { outcome: "failure" }; }
-      if (hooks.vanish === name) return { vanished: true };
-    }
-    env.PAPA_STEPS = JSON.stringify(steps);
-    let end = null;
-    try { await go("finish"); } catch (error) { end = error; }
-    return { fault, end, steps, result: record(run, "result") };
-  };
-  job.all = async (hooks) => { await go("check"); await job.preview(); job.approve(); return job.release(hooks); };
-  return job;
-}
-const record = (run, name) => JSON.parse(world.records.get(`releases/${run.padStart(19, "0")}/${name}.json`) ?? "null");
-const CHANGES = ["cloudformation execute-change-set", "cloudfront create-invalidation", "s3api delete-object"];
-const changed = () => world.calls.filter(({ call, bucket }) => CHANGES.includes(call) || call.includes("--apply") || call.includes("publish-assets") || (call === "s3api put-object" && bucket !== "release-records"));
-const homePage = () => readObject(dir, "papaprodstack-marketingbucket-test", "index.html").bytes.toString();
+const open = (options) => { sim?.close(); sim = openWorld(options); ({ dir, world } = sim); };
+beforeEach(() => open());
+afterEach(() => { sim.close(); sim = null; });
+const start = (...args) => sim.start(...args);
+const record = (...args) => sim.record(...args);
+const changed = () => sim.changed();
+const homePage = () => sim.homePage();
 
 describe("who can start a production run", () => {
   const good = () => start("release").env;
@@ -103,19 +56,19 @@ describe("the check before any AWS session", () => {
   it("stops for a failed CI", () => { world.ci = "failure"; return fails(/CI did not pass/); });
   it("stops when CI never ran", () => { world.github["/actions/workflows/ci.yml/runs"] = { workflow_runs: [] }; return fails(/CI did not pass/); });
   it("stops when the dev workflow skipped its deploy", () => { world.dev = "skipped"; return fails(/did not deploy/); });
-  it("stops with no live test", () => { world.statuses = {}; world.changedFiles = ["docs/a.md"]; return fails(/No full live test/); });
-  it("stops for a live test without images", () => { world.statuses[COMMIT][0].description = `65/65 images=no skipped=11 sha256=${"e".repeat(64)}`; return fails(/did not pass in full/); });
-  it("stops for a live test with too few steps", () => { world.statuses[COMMIT][0].description = `12/12 images=yes skipped=0 sha256=${"e".repeat(64)}`; return fails(/did not pass in full/); });
-  it("lets a newer failed test win", () => { world.statuses[COMMIT].unshift({ context: "papa/live-test-images", state: "failure", description: "" }); return fails(/did not pass in full/); });
+  it("stops with no live test", () => { world.tests = {}; world.changedFiles = ["docs/a.md"]; return fails(/No full live test/); });
+  it("stops for a live test without images", () => { world.changeTest = ({ report }) => { report.images = false; report.passed = 65; report.steps.splice(65); report.skipped = ["render"]; }; return fails(/the images were off/); });
+  it("stops for a live test with too few steps", () => { world.changeTest = ({ report }) => { report.passed = 12; report.steps.splice(12); }; return fails(/these steps are missing/); });
+  it("lets a newer failed test win", () => { world.newerTests = [{ id: 14, run_number: 14, status: "completed", conclusion: "failure" }]; world.github["/actions/runs/14/approvals"] = [{ state: "approved", user: { id: APPROVER }, environments: [{ name: "live-test" }] }]; return fails(/did not pass at its first attempt/); });
   it("accepts an older test when only documents changed", async () => {
-    world.statuses = { [OLD]: world.statuses[COMMIT] };
-    world.changedFiles = ["docs/progress.md", "scripts/production/release.mjs"];
+    world.tests = { [OLD]: liveTest(OLD, { runner: world.runner, next: world.next }) };
+    world.changedFiles = ["docs/progress.md", "README.md"];
     expect(await start("release").go("check")).toMatchObject({ commit: OLD });
   });
-  it.each(["services/pixels/handler.py", "package-lock.json", "infra/lib/papa-stack.ts", "apps/web/src/App.tsx"])("wants a new test after a change of %s", (file) => {
-    world.statuses = { [OLD]: world.statuses[COMMIT] };
+  it.each(["services/pixels/handler.py", "package-lock.json", "infra/lib/papa-stack.ts", "apps/web/src/App.tsx", "scripts/e2e-live.mjs", "scripts/production/release.mjs", ".github/workflows/deploy.yml"])("wants a new test after a change of %s", (file) => {
+    world.tests = { [OLD]: liveTest(OLD, { runner: world.runner, next: world.next }) };
     world.changedFiles = [file];
-    expect(changesApp(file)).toBe(true);
+    expect(isDocument(file)).toBe(false);
     return fails(/these files changed/);
   });
   it("stops when the checkout is another commit or is changed", async () => {
@@ -164,7 +117,7 @@ describe("the preview", () => {
   it("stops when paid plans change on the website", () => { world.paid.now = "false"; return stops({ INPUT_SCOPE: "websites" }, /PAID_PLANS_OPEN/); });
   it("stops for new migrations in a scope without the database", () => stops({ INPUT_SCOPE: "stack" }, /scope with the database/));
   it("stops when the database has no good backups", () => { world.database.BackupRetentionPeriod = 1; return stops({}, /no backups/); });
-  it("stops for a migration that can lose data", () => { rmSync(dir, { recursive: true }); world = production(dir, { migrations: { "0050_x.sql": "ALTER TABLE brands DROP COLUMN name;" } }); return stops({}, /lose data/); });
+  it("stops for a migration that can lose data", () => { open({ migrations: { "0050_x.sql": "ALTER TABLE brands DROP COLUMN name;" } }); return stops({}, /lose data/); });
   it("says what a release of only the websites leaves out", async () => {
     const manifest = await start("release", { INPUT_SCOPE: "websites" }).preview();
     expect(manifest.leftOut).toMatchObject({ stack: 1, database: 1 });
@@ -209,7 +162,7 @@ describe("the approval", () => {
     ["words for another scope", { comment: `release websites ${COMMIT.slice(0, 16)} preview 0000000000000000` }, /not exactly/],
     ["another environment", { environments: [{ name: "production-preview" }] }, /no single approval/],
   ])("is refused with %s", (_, change, reason) => refused((job) => job.approve(change), reason));
-  it("is refused when the approver started the run", () => refused((job) => { world.github[`/actions/runs/${job.run}`] = { head_sha: COMMIT, event: "workflow_dispatch", head_branch: "main", run_attempt: 1, actor: { id: APPROVER }, triggering_actor: { id: APPROVER } }; }, /cannot approve/));
+  it("is refused when the approver started the run", () => refused((job) => { world.github[`/actions/runs/${job.run}`] = { path: ".github/workflows/production-release.yml", head_sha: COMMIT, event: "workflow_dispatch", head_branch: "main", run_attempt: 1, actor: { id: APPROVER }, triggering_actor: { id: APPROVER } }; }, /cannot approve/));
   it("is refused when main went on during the wait", () => refused(() => { world.newest = "d".repeat(40); }, /another newest commit/));
   it("is refused after a day", () => refused(() => { world.time += 25 * 3_600_000; }, /older than 24 hours/));
   it("is refused when the preview was changed", () => refused((job) => { const key = `previews/${job.run}/manifest.json`; world.records.set(key, Buffer.from(`${world.records.get(key)} `)); }, /not the one that was approved/));
@@ -403,7 +356,7 @@ describe("a rollback", () => {
     expect((await start("rollback", { INPUT_RELEASE: run, INPUT_SCOPE: "websites" }).all()).result.ok).toBe(true);
   });
   it("stops when nobody checked the old API with a newer policy", async () => {
-    rmSync(dir, { recursive: true }); world = production(dir, { migrations: { "0050_x.sql": "DROP POLICY IF EXISTS a ON b;\nCREATE POLICY a ON b USING (true);" } });
+    open({ migrations: { "0050_x.sql": "DROP POLICY IF EXISTS a ON b;\nCREATE POLICY a ON b USING (true);" } });
     const run = await released();
     await expect(start("rollback", { INPUT_RELEASE: run }).preview()).rejects.toThrow(/cannot be approved/);
     expect(world.logs.join("\n")).toMatch(/must work with these newer migrations: 0050_x\.sql/);
@@ -467,16 +420,3 @@ describe("how changes are judged", () => {
     expect(text).toBe("arn:aws:iam::<account>:role/x <bucket> <address> <mail address> <user pool>");
   });
 });
-
-describe("the record of the live test", () => {
-  const report = (change = {}) => JSON.stringify({ stack: "PapaDevStack", ranAt: "2026-12-29T12:00:00Z", mail: { mode: "agentmail" }, passed: 76, failed: 0, images: true, skipped: [], results: Array.from({ length: 76 }, () => ({ ok: true })), ...change });
-  it("accepts a full run", () => expect(describeReport(report()).description).toMatch(/^76\/76 images=yes skipped=0 sha256=[0-9a-f]{64}$/));
-  it.each([[{ images: false }, /images were off/], [{ failed: 1 }, /failed/], [{ skipped: ["x"] }, /left out/], [{ stack: "PapaProdStack" }, /a11-dev/], [{ passed: 65, results: Array(65).fill({ ok: true }) }, /fewer/], [{ mail: { mode: "database" } }, /inbox/]])("refuses %j", (change, reason) => expect(() => describeReport(report(change))).toThrow(reason));
-  it("wants the test after the deploy of that commit, with no other deploy between", async () => {
-    await checkTime(world.githubRead, COMMIT, "2026-12-29T12:00:00Z");
-    await expect(checkTime(world.githubRead, COMMIT, "2026-12-29T09:00:00Z")).rejects.toThrow(/before this commit/);
-    const mixed = async (url) => { const answer = await world.githubRead(url); return url.includes("head_sha") || !url.includes("deploy.yml") ? answer : { workflow_runs: [{ head_sha: OLD, created_at: "2026-12-29T11:00:00Z" }] }; };
-    await expect(checkTime(mixed, COMMIT, "2026-12-29T12:00:00Z")).rejects.toThrow(/Another commit/);
-  });
-});
-

@@ -1,0 +1,32 @@
+name: Live test on a11-dev
+
+# Starts only by hand and buys images, so each run needs the owner's yes (AGENTS.md, section 3, rule 5).
+# A production release needs its signed result (docs/production-releases.md). Without the one-time set-up it does nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full id of the newest commit on main
+        required: true
+        type: string
+
+run-name: Live test with images at ${{ inputs.commit }}
+
+permissions: {}
+
+jobs:
+  run:
+    name: Live test
+    uses: ./.github/workflows/live-test-run.yml
+    # The most that a job there can ask for.
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    with:
+      commit: ${{ inputs.commit }}
+    secrets:
+      PAPA_DEV_LIVE_TEST_ROLE_ARN: ${{ secrets.PAPA_DEV_LIVE_TEST_ROLE_ARN }}
+      PAPA_E2E_FAL_KEY: ${{ secrets.PAPA_E2E_FAL_KEY }}
+      PAPA_AGENTMAIL_API_KEY: ${{ secrets.PAPA_AGENTMAIL_API_KEY }}
