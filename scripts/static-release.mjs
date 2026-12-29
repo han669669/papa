@@ -15,8 +15,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 
-// Only "retire" needs this package. A rollback in an emergency must also work before "npm ci".
+// Only "retire" needs these packages. A rollback in an emergency must also work before "npm ci".
 const { fromMarkdown } = await import("mdast-util-from-markdown").catch(() => ({}));
+const { decodeHTML, decodeHTMLAttribute, decodeHTMLStrict } = await import("entities/decode").catch(() => ({}));
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const STACKS = { PapaDevStack: "dev", PapaProdStack: "prod" };
 // "fallback" is what CloudFront answers for an address with no file (errorResponses in infra/lib/papa-stack.ts).
@@ -120,11 +121,12 @@ const ASSET = "(?:js|css|webp|png|svg|jpg|ico|woff2)";
 // Any file type. It is only used for "may" and "loose", so a wide match cannot stop a publish.
 const ANY = "[A-Za-z0-9]{1,12}";
 const HERE = "https://here.invalid";
-const plain = (text) => text.replace(/&(?:amp|quot|apos|lt|gt|sol|period|#(\d+)|#x([0-9a-f]+));/gi, (all, ten, hex) => {
+/** Text with its HTML character codes read by the HTML standard. Before "npm ci" only the usual ones are known; "retire" does not run then. */
+const plain = (text, decode = decodeHTML) => (decode ? decode(text) : text.replace(/&(?:amp|quot|apos|lt|gt|sol|period|#(\d+)|#x([0-9a-f]+));/gi, (all, ten, hex) => {
   const code = ten ? Number(ten) : hex ? parseInt(hex, 16) : null;
   if (code !== null) return code <= 0x10ffff ? String.fromCodePoint(code) : all;
   return { "&amp;": "&", "&quot;": '"', "&apos;": "'", "&lt;": "<", "&gt;": ">", "&sol;": "/", "&period;": "." }[all.toLowerCase()];
-});
+}));
 
 /** Text with its escapes undone: "\/old.webp" and "\u002fold.webp" in a script or JSON, "old\.webp" in CSS. */
 const unescaped = (given, css) => {
@@ -163,12 +165,47 @@ function linkedFile(site, value, base, hosts) {
   }
 }
 
-/** The tags of an HTML text with their attributes. An address in angle brackets, such as <https://…>, is not a tag. */
+/** The tags of an HTML text with their attributes: name, value and the value as written. An address in angle brackets, such as <https://…>, is not a tag. */
 const tagsOf = (html) => [...html.matchAll(/<\??([a-z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^"'>])*)>/gi)].map(({ 1: name, 2: rest, index }) => ({
   name: name.toLowerCase(),
   index,
-  attributes: [...rest.matchAll(/([^\s"'=/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)].map(([, attribute, a, b, c]) => [attribute.toLowerCase(), plain(a ?? b ?? c)]),
+  attributes: [...rest.matchAll(/([^\s"'=/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)].map(([, attribute, a, b, c]) => [attribute.toLowerCase(), plain(a ?? b ?? c, decodeHTMLAttribute), a ?? b ?? c]),
 })).filter(({ name }) => !name.endsWith(":"));
+
+/** A Markdown or plain text file where each link to another site has a short address, so that nothing in its query looks like a link here. */
+function withoutOtherTargets(text, tree, hosts) {
+  const elsewhere = (value) => URL.canParse(value, HERE) && ![HERE, ...hosts.flatMap((host) => [`https://${host}`, `http://${host}`])].includes(new URL(value, HERE).origin);
+  const other = "https://other.invalid/";
+  const changes = [];
+  const visit = (node) => {
+    const from = node.position.start.offset;
+    const source = text.slice(from, node.position.end.offset);
+    if (node.type === "html") {
+      let changed = source;
+      for (const { attributes } of tagsOf(node.value)) for (const [name, value, written] of attributes) {
+        if (!["href", "src"].includes(name) || !elsewhere(value)) continue;
+        // In a quote the source has a ">" at the start of each line, also inside a value.
+        const pattern = written.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\r?\n/g, "\\r?\\n[ \\t>]*");
+        changed = changed.replace(new RegExp(`(=[\\s>]*)(?:"${pattern}"|'${pattern}'|${pattern}(?=[\\s>]))`, "g"), `$1"${other}"`);
+      }
+      if (changed !== source) changes.push([from, source.length, changed]);
+    } else if (node.url && elsewhere(node.url)) {
+      if (source.startsWith("<")) changes.push([from, source.length, `<${other}>`]);
+      // The address is after the last "](" or "]:" that gives what the parser read. If none does, the text stays as it is.
+      else for (const { index } of [...source.matchAll(/\][(:]/g)].reverse()) {
+        const [, space, written] = /^([\s>]*)(<(?:\\.|[^<>\n\\])*>|\S+)/.exec(source.slice(index + 2, node.type === "definition" ? undefined : -1)) ?? [];
+        if (written === undefined) continue;
+        const value = written.replace(/^<(.*)>$/, "$1").replace(/\\([!-/:-@[-`{-~])/g, "$1");
+        if (plain(value, decodeHTMLStrict) !== node.url) continue;
+        changes.push([from + index + 2 + space.length, written.length, other]);
+        break;
+      }
+    }
+    node.children?.forEach(visit);
+  };
+  visit(tree);
+  return changes.sort(([a], [b]) => b - a).reduce((all, [from, length, value]) => all.slice(0, from) + value + all.slice(from + length), text);
+}
 
 /**
  * The links in a Markdown or plain text file: Markdown links, pictures and link definitions, "href" and "src" of HTML tags,
@@ -177,8 +214,9 @@ const tagsOf = (html) => [...html.matchAll(/<\??([a-z][^\s/>]*)((?:"[^"]*"|'[^']
  */
 function textLinks(text, hosts) {
   const found = new Set();
-  const fromTags = (html) => {
-    for (const { attributes } of tagsOf(html)) for (const [name, value] of attributes) if (["href", "src"].includes(name)) found.add(value);
+  // In text whose codes were read already, the value as written is the right one: "&amp;num;" is a plain "&num;".
+  const fromTags = (html, read = false) => {
+    for (const { attributes } of tagsOf(html)) for (const [name, value, written] of attributes) if (["href", "src"].includes(name)) found.add(read ? written : value);
   };
   const visit = (node) => {
     if (node.url) found.add(node.url);
@@ -186,13 +224,17 @@ function textLinks(text, hosts) {
     if (node.type === "html") fromTags(node.value);
     node.children?.forEach(visit);
   };
-  if (fromMarkdown) visit(fromMarkdown(text));
+  if (fromMarkdown) {
+    const tree = fromMarkdown(text);
+    visit(tree);
+    text = withoutOtherTargets(text, tree, hosts);
+  }
   // "\_" is a plain "_" in Markdown, and "&amp;" a plain "&".
   for (const source of new Set([text, plain(text.replace(/\\([!-/:-@[-`{-~])/g, "$1"))])) {
     for (const [, value] of source.matchAll(/\]\(\s*<([^<>\n]*)>/g)) found.add(value);
     for (const [, value] of source.matchAll(/\]\(\s*((?:[^\s()<>]|\([^\s()]*\))+)/g)) found.add(value);
     for (const [, value] of source.matchAll(/^[ \t>]*\[[^\]\n]+\]:\s*<?([^\s<>]+)/gm)) found.add(value);
-    fromTags(source);
+    fromTags(source, source !== text);
     // Full addresses, also without "https://". A sentence can end right after one.
     for (const [word] of withoutOtherSites(source, hosts).matchAll(/[^\s<>()[\]"'`,;|*]+/g)) {
       const start = word.replace(/^[_~]+/, "");
@@ -585,7 +627,7 @@ export async function run(argv, given = {}) {
     if (git("status", "--porcelain")) throw new Error("This checkout has changes that are not in the approved commit.");
   }
 
-  if (command === "retire" && !fromMarkdown) throw new Error("The Markdown reader is not installed, so links in text files cannot be checked. Nothing was changed. Run npm ci, then run the command again.");
+  if (command === "retire" && !(fromMarkdown && decodeHTML)) throw new Error("The Markdown and HTML readers are not installed, so links in text files cannot be checked. Nothing was changed. Run npm ci, then run the command again.");
 
   const folderSetting = env.PAPA_RELEASE_DIR;
   if ((apply || command === "rollback") && !folderSetting) throw new Error("Set PAPA_RELEASE_DIR to a private folder outside the repository. Saved releases go there.");

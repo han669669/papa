@@ -956,6 +956,103 @@ describe("links in llms.txt protect a page from removal", () => {
     ["in a table with no spaces", `|${OTHER}?src=/x|site.example.com/old|`],
   ])("refuses, for a real link next to another site %s", (_, text) => refuses("old/index.html", `# Papa.\n\n${text}\n`));
 
+  it.each([
+    ["&num; before a part", "old/index.html", '<a href="/old&num;section">Old</a>'],
+    ["&quest; before a query", "old/index.html", '<a href="/old&quest;ref=guide">Old</a>'],
+    ["a decimal code before a part", "old/index.html", '<a href="/old&#35;section">Old</a>'],
+    ["a decimal code with no semicolon", "old/index.html", '<a href="/old&#35section">Old</a>'],
+    ["a hexadecimal code before a query", "old/index.html", '<a href="/old&#x3F;ref=guide">Old</a>'],
+    ["a hexadecimal code in capitals", "old/index.html", '<a href="/old&#X23;section">Old</a>'],
+    ["&sol; in the path", "old/index.html", '<a href="&sol;old&sol;">Old</a>'],
+    ["&colon; in a full address", "old/index.html", '<a href="https&colon;//site.example.com/old">Old</a>'],
+    ["&lowbar; in a name", "old_page/index.html", '<a href="/old&lowbar;page">Old</a>'],
+    ["a hyphen as a code", "old-page/index.html", '<a href="/old&#45;page">Old</a>'],
+    ["&plus; in a name", "old+page/index.html", '<a href="/old&plus;page">Old</a>'],
+    ["a letter as a code", "old/index.html", '<a href="/&#111;&#x6c;d">Old</a>'],
+    ["&NewLine; and &Tab;, which an address leaves out", "old/index.html", '<a href="&NewLine;/o&Tab;ld">Old</a>'],
+    ["a relative link", "old/index.html", '<a href="&period;/old&num;a">Old</a>'],
+    ["a full address", "old/index.html", `<a href="${site}/old&quest;a=1&amp;b=2&num;c">Old</a>`],
+    ["a folder with a dot", "docs/v1.2/index.html", '<a href="/docs/v1&period;2/&num;a">Old</a>'],
+    ["a page deep in folders", "guides/2026/old/index.html", '<a href="/guides&sol;2026&sol;old&quest;a">Old</a>'],
+    ["a picture", "samples/old.webp", '<img alt="Old" src="/samples/old&period;webp&quest;v=2">'],
+    ["single quotes", "old/index.html", "<a href='/old&num;section'>Old</a>"],
+    ["no quotes", "old/index.html", "<a href=/old&num;section>Old</a>"],
+    ["a tag over two lines in a quote", "old/index.html", '> See <a\n>   href="/old&num;section">Old</a>.'],
+    ["a value over two lines in a quote", "old/index.html", '> See <a href="\n>   /old&quest;a&num;b">Old</a>.'],
+    ["a Markdown link", "old/index.html", "[Old](/old&num;section)"],
+    ["a Markdown link in a quote", "old/index.html", "> [Old](\n>   /old&quest;ref=guide\n> )"],
+    ["a definition", "old/index.html", "Read [it][1].\n\n[1]: /old&num;section"],
+    ["a broken code after the part", "old/index.html", '<a href="/old#&bogus;&#;&#x;">Old</a>'],
+    ["a number that is no character, beside a real link", "old/index.html", '<a href="/x&#1114112;&#xD800;&#0;">X</a> <a href="/old&num;a">Old</a>'],
+    ["another site with codes beside it", "old/index.html", '<a href="https&colon;//other.example.net/&quest;a">X</a> <a href="/old&num;a">Old</a>'],
+  ])("refuses, for an HTML code: %s", (_, key, text) => refuses(key, `# Papa.\n\n${text}\n`));
+
+  it.each([
+    ["a link", "old/index.html", '<a href="/old&num;section">Old</a>'],
+    ["a list of pictures", "samples/old.webp", '<img srcset="/samples/old&period;webp&quest;v=1 2x">'],
+  ])("refuses, for an HTML code in a page: %s", async (_, key, text) => {
+    await publish(key, `<h1>Help</h1>${text}`, { file: "help/index.html" });
+    const before = contents("marketing");
+    await expect(release(["retire", "PapaDevStack", "--apply"])).rejects.toThrow(`help/index.html needs ${key}`);
+    expect(contents("marketing")).toEqual(before);
+    expect(calls(dir).filter(({ action }) => ["delete-object", "create-invalidation"].includes(action))).toEqual([]);
+  });
+
+  it.each([
+    ["a name that does not exist", '<a href="/old&bogus;section">Other</a>'],
+    ["a name with no semicolon that needs one", '<a href="/old&numsection">Other</a>'],
+    ["a code with no digits", '<a href="/old&#;section">Other</a>'],
+    ["a number that is no character", '<a href="/old&#1114112;">Other</a>'],
+    ["a code that is itself written as a code", '<a href="/old&amp;num;section">Other</a>'],
+    ["another site", '<a href="https&colon;&sol;&sol;other.example.net&sol;old&num;section">Other</a>'],
+    ["this address in the query of another site", `<a href="https://other.example.net/view&quest;u=${site}/old&num;a">Other</a>`],
+  ])("removes the page, for an HTML code: %s", (_, text) => removes("old/index.html", `# Papa.\n\n${text}\n`));
+
+  const LIST = `${OTHER}?links=https://a.example,${site}/old`;
+  const lists = [
+    ["commas", `[Resources](${LIST})`],
+    ["commas and more after it", `[Resources](${LIST},https://b.example)`],
+    ["semicolons", `[Resources](${OTHER}?links=https://a.example;${site}/old)`],
+    ["coded commas and &", `[Resources](${OTHER}?a=1&amp;links=https://a.example&comma;${site}/old)`],
+    ["percent codes and commas", `[Resources](${OTHER}?a=%20x&links=https%3A%2F%2Fa.example,${site}/old)`],
+    ["an escaped sign", `[Resources](${OTHER}?a\\_b=https://a.example,${site}/old)`],
+    ["the part after #", `[Resources](${OTHER}#https://a.example,${site}/old)`],
+    ["the path", `[Resources](https://other.example.net/https://a.example,${site}/old)`],
+    ["an address with no https:", `[Resources](//other.example.net/view?links=https://a.example,${site}/old)`],
+    ["an address with no https:, in HTML", `<a href="//other.example.net/view?links=https://a.example,${site}/old">Resources</a>`],
+    ["a mail link", `[Mail](mailto:x?body=https://a.example,${site}/old)`],
+    ["round brackets in it", `[Resources](${OTHER}?a=(1)&links=https://a.example,${site}/old)`],
+    ["angle brackets around it", `[Resources](<${LIST}>)`],
+    ["a title after it", `[Resources](${LIST} "All of them")`],
+    ["a quote over several lines", `> [Resources](\n>   ${LIST}\n> )`],
+    ["a picture", `![Resources](${LIST})`],
+    ["a definition", `Read [it][1].\n\n[1]: ${LIST}`],
+    ["a definition over two lines in a quote", `> [the list]:\n>   ${LIST}`],
+    ["an address in angle brackets", `Read <${LIST}>.`],
+    ["an HTML link", `<a href="${LIST}">Resources</a>`],
+    ["an HTML link in single quotes", `<a href='${LIST}'>Resources</a>`],
+    ["an HTML link with no quotes", `<a href=${LIST}>Resources</a>`],
+    ["an HTML picture", `<img src="${LIST}">`],
+    ["an HTML link over two lines in a quote", `> See <a\n>   href="${LIST}">Resources</a>.`],
+  ];
+  it.each(lists)("removes the page, for a list of addresses in another site's link: %s", (_, text) => removes("old/index.html", `# Papa.\n\n${text}\n`));
+  it.each(lists)("refuses, for a list in another site's link beside a real link: %s", (_, text) => refuses("old/index.html", `# Papa.\n\n${text}\n\nRead ${site}/old.\n`));
+  it.each([
+    ["a Markdown link in the same line", `[Resources](${LIST}) and [Old](/old)`],
+    ["a plain address in the same line", `[Resources](${LIST}) and ${site}/old`],
+    ["a plain address with a comma right after it", `[Resources](${LIST}),${site}/old`],
+    ["the text of the link", `[${site}/old](${LIST})`],
+    ["the title of the link", `[Resources](${LIST} "${site}/old")`],
+    ["a picture of another site in a real link", `[![Resources](${LIST})](/old)`],
+    ["a real picture in a link to another site", `[![Old](/old)](${LIST})`],
+    ["two HTML links in one line", `<a href="${LIST}">Resources</a><a href="/old">Old</a>`],
+    ["two links in one HTML tag", `<img src="${LIST}" href="/old">`],
+    ["the text between two HTML tags", `<a href="${LIST}">${site}/old</a>`],
+    ["the line after an empty definition", `[1]: ${LIST}\n[2]: /old`],
+    ["a plain list with commas", `https://a.example,${site}/old`],
+    ["a plain list with semicolons", `https://a.example;${site}/old`],
+  ])("refuses, for a list in another site's link and %s", (_, text) => refuses("old/index.html", `# Papa.\n\n${text}\n`));
+
   it("refuses for another text file, and for a text file of the app", async () => {
     await refuses("old/index.html", `Read [Old](/old).`, { file: "docs/llms-full.txt" });
     await refuses("old.webp", "See https://app.example.com/old.webp.", { where: "web" });
