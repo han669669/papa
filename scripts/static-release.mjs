@@ -704,13 +704,27 @@ export async function run(argv, given = {}) {
 
   // --- The copy of what is live now. ---
   const list = async (site) => {
-    const rows = (await aws("s3api", "list-objects-v2", "--bucket", buckets[site], "--query", "Contents[].[Key,Size,ETag]")) ?? [];
+    const rows = (await aws("s3api", "list-objects-v2", "--bucket", buckets[site], "--query", "Contents[].[Key,Size,ETag,LastModified]")) ?? [];
     return rows.filter(([key]) => key !== LOCK_KEY).sort(([a], [b]) => (a < b ? -1 : 1));
   };
+  /**
+   * True when a live file is still the one that was copied. The ETag knows only the content, so the date and every header
+   * that a rollback restores are compared too: S3 gives a file a new date when only its headers change.
+   */
+  const sameFile = (answer, { etag, modified, headers }) =>
+    answer.ETag === etag && Date.parse(answer.LastModified) === Date.parse(modified) && sameHeaders(headersFrom(answer), headers);
+  const headOf = (site, key) => aws("s3api", "head-object", "--bucket", buckets[site], "--key", key);
+  /**
+   * The last look before a file is replaced or deleted. S3 can make a write depend on the ETag, but not on the headers, so a
+   * change of only the headers between this look and the write is not seen.
+   */
+  async function sameAsCopy(site, key, live) {
+    if (!sameFile(await headOf(site, key), live)) throw new Error(`${site}: ${key} or its headers are not as in the copy. Something else changed it, so it was left as it is. Run the command again.`);
+  }
   async function snapshot(site, folder) {
     const rows = await list(site);
     const before = {};
-    await eachOf(rows, async ([key, size, etag]) => {
+    await eachOf(rows, async ([key, size, etag, modified]) => {
       if (!SAFE_KEY.test(key)) throw new Error(`${site}: a live file has a name this tool cannot save: ${JSON.stringify(key)}`);
       const temporary = path.join(folder, "files", `.part-${hash("sha256", `${site}/${key}`)}`);
       const answer = await aws("s3api", "get-object", "--bucket", buckets[site], "--key", key, "--if-match", etag, temporary);
@@ -719,15 +733,27 @@ export async function run(argv, given = {}) {
       if (bytes.length !== size || (!etag.includes("-") && etagOf(bytes) !== etag)) throw new Error(`${site}: the copy of ${key} is not the same as the live file`);
       const digest = sha256(bytes);
       renameSync(temporary, fileOf(folder, digest));
-      before[key] = { sha256: digest, size, etag, headers: headersFrom(answer) };
+      before[key] = { sha256: digest, size, etag, modified, headers: headersFrom(answer) };
     });
-    if (JSON.stringify(await list(site)) !== JSON.stringify(rows)) throw new Error(`${site}: the live files changed during the copy`);
-    return Object.fromEntries(Object.entries(before).sort(([a], [b]) => (a < b ? -1 : 1)));
+    return { site, rows, before: Object.fromEntries(Object.entries(before).sort(([a], [b]) => (a < b ? -1 : 1))) };
+  }
+  /**
+   * Looks at every website again after the last copy of all of them, because the first site can change while the second is
+   * copied. The headers of a file can change while its content, size and ETag stay the same. The lists come last, together.
+   */
+  async function confirmCopies(copies) {
+    await eachOf(copies.flatMap(({ site, before }) => Object.entries(before).map(([key, file]) => ({ site, key, file }))), async ({ site, key, file }) => {
+      if (!sameFile(await headOf(site, key), file)) throw new Error(`${site}: ${key} or its headers changed during the copy. Nothing was published or deleted. Run the command again.`);
+    });
+    await eachOf(copies, async ({ site, rows }) => {
+      if (JSON.stringify(await list(site)) !== JSON.stringify(rows)) throw new Error(`${site}: the live files changed during the copy. Nothing was published or deleted. Run the command again.`);
+    });
   }
 
   // --- Uploads. ---
   async function put(site, key, file, live) {
     mayChange();
+    if (live) await sameAsCopy(site, key, live);
     await mark(site);
     const source = path.join(work, `put-${hash("sha256", `${site}/${key}`)}`);
     writeFileSync(source, file.bytes);
@@ -738,7 +764,7 @@ export async function run(argv, given = {}) {
       // A repeated request after a lost answer finds our own file. The check that follows reads it back.
       if (!lostRace(error)) throw error;
     }
-    const answer = await aws("s3api", "head-object", "--bucket", buckets[site], "--key", key);
+    const answer = await headOf(site, key);
     if (answer.ETag !== etagOf(file.bytes) || answer.ContentLength !== file.bytes.length || !sameHeaders(headersFrom(answer), file.headers)) {
       throw new Error(`${site}: ${key} in storage is not the file that was sent. Something else changed it.`);
     }
@@ -934,8 +960,10 @@ export async function run(argv, given = {}) {
       format: FORMAT, releaseId, createdAt: new Date(started).toISOString(), stack, stage, action: command,
       commit: saved ? null : commit, restores: saved ? saved.releaseId : null, sites: {},
     };
-    for (const site of sites) {
-      const before = await snapshot(site, folder);
+    const copies = [];
+    for (const site of sites) copies.push(await snapshot(site, folder));
+    await confirmCopies(copies);
+    for (const { site, before } of copies) {
       const wanted = builds[site] ? Object.fromEntries([...builds[site]].map(([key, { sha256: digest, size, headers }]) => [key, { sha256: digest, size, headers }])) : undefined;
       manifest.sites[site] = { bucket: buckets[site], release: recordTo(previous[site]), count: Object.keys(before).length, before, wanted };
     }
@@ -1005,11 +1033,12 @@ export async function run(argv, given = {}) {
     for (const { site, assets, wanted, live } of jobs) await eachOf(assets, (key) => put(site, key, wanted.get(key), live.get(key)));
     // No page goes out on either site until every file that a page can need is in storage.
     for (const { site, wanted, live, assets } of jobs) {
-      const present = new Map((await list(site)).map(([key, , etag]) => [key, etag]));
+      const present = new Map((await list(site)).map(([key, , etag, modified]) => [key, { etag, modified }]));
       for (const [key, file] of wanted) {
         if (isEntry(key)) continue;
-        const expected = assets.includes(key) ? etagOf(file.bytes) : live.get(key).etag;
-        if (present.get(key) !== expected) throw new Error(`${site}: ${key} is not in storage as expected. No page was published.`);
+        const now = present.get(key);
+        const same = assets.includes(key) ? now?.etag === etagOf(file.bytes) : now?.etag === live.get(key).etag && now.modified === live.get(key).modified;
+        if (!same) throw new Error(`${site}: ${key} is not in storage as expected. No page was published.`);
       }
     }
     for (const { site, entryTurns, wanted, live } of jobs) {
@@ -1025,6 +1054,7 @@ export async function run(argv, given = {}) {
     for (const { site, remove, live } of jobs) {
       await eachOf(remove, async (key) => {
         mayChange();
+        await sameAsCopy(site, key, live.get(key));
         journal({ event: "remove", site, key });
         await aws("s3api", "delete-object", "--bucket", buckets[site], "--key", key, "--if-match", live.get(key).etag);
       });

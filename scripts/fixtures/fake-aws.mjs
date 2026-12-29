@@ -32,7 +32,8 @@ export function readObject(dir, bucket, key) {
   const file = objectFile(dir, bucket, key);
   if (!existsSync(file)) return null;
   const bytes = readFileSync(file);
-  return { bytes, headers: read(`${file}.headers`), etag: `"${createHash("md5").update(bytes).digest("hex")}"` };
+  // S3 gives an object a new date for every write, also when only its headers change.
+  return { bytes, headers: read(`${file}.headers`), modified: statSync(file).mtime.toISOString(), etag: `"${createHash("md5").update(bytes).digest("hex")}"` };
 }
 
 export function keysOf(dir, bucket) {
@@ -77,7 +78,8 @@ export function fakeAws(dir, args) {
   const bucket = option("--bucket");
   if (!Object.values(stack.distributions).includes(bucket)) refuse("NoSuchBucket");
   if (command === "s3api list-objects-v2") {
-    const rows = keysOf(dir, bucket).map((name) => { const { bytes, etag } = readObject(dir, bucket, name); return [name, bytes.length, etag]; });
+    const rows = keysOf(dir, bucket).map((name) => { const { bytes, etag, modified } = readObject(dir, bucket, name); return { Key: name, Size: bytes.length, ETag: etag, LastModified: modified }; })
+      .map((row) => (option("--query")?.match(/\[([\w,]+)\]$/)?.[1].split(",") ?? Object.keys(row)).map((name) => row[name]));
     return JSON.stringify(rows.length ? rows : null);
   }
   const current = readObject(dir, bucket, key);
@@ -94,7 +96,7 @@ export function fakeAws(dir, args) {
     return JSON.stringify({ ETag: readObject(dir, bucket, key).etag });
   }
   if (!current) refuse(action === "head-object" ? "404" : "NoSuchKey", "Not Found");
-  const answer = JSON.stringify({ ContentLength: current.bytes.length, ETag: current.etag, ...current.headers });
+  const answer = JSON.stringify({ ContentLength: current.bytes.length, ETag: current.etag, LastModified: current.modified, ...current.headers });
   if (command === "s3api head-object") return answer;
   if (command === "s3api get-object") {
     writeFileSync(args.at(args.findIndex((arg, i) => i > 1 && !arg.startsWith("--") && !args[i - 1].startsWith("--"))), current.bytes);
