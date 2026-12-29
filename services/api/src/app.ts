@@ -74,6 +74,7 @@ import { openPortal, PLANS, publicBilling, startCheckout, type BillingConfig, ty
 import { DISPUTE_MESSAGE, NO_PLAN_MESSAGE, VIEW_ONLY_MESSAGE, hasNoPlanYet, hasOpenDispute, planHasEnded, hasTrialLeft } from "./billing/lock.js";
 import { BRAND_HOLD_MESSAGE, BRIEFS_AT_A_TIME, BrandLimitError, brandLimitMessage, brandLimitOf, brandRefOf } from "./billing/limits.js";
 import { handleStripeWebhook, type StripeWebhookConfig } from "./billing/stripe.js";
+import { setMcpWakeSource } from "./db/wake-log.js";
 import { handleMcpMessage, mcpTarget } from "./mcp/server.js";
 import { reviewMailFailure, type ReviewNotice } from "./review-mail.js";
 import type { InviteMailer, MfaMailer } from "./providers/mail.js";
@@ -365,6 +366,7 @@ function buildApi(config: ApiConfig) {
       );
     }
 
+    setMcpWakeSource(payload);
     const target = mcpTarget(payload, c.req.header("x-papa-org-id"));
     const grants = target && clientId
       ? await authorizeOrgGrant({ ...verified, clientId }, target.discovery ? undefined : target.orgId)

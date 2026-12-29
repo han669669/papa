@@ -2,6 +2,7 @@ import { CognitoJwtVerifier } from "aws-jwt-verify";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { canEditWorkspaceEntities } from "@papa/domain";
+import { httpWakeSource, withWakeSource } from "../db/wake-log.js";
 import { AccountDeletedError, type PapaStore } from "../store/repository.js";
 import { DISPUTE_MESSAGE, VIEW_ONLY_MESSAGE, hasNoPlanYet, hasOpenDispute, planHasEnded, NO_PLAN_MESSAGE } from "../billing/lock.js";
 import { EmailCodeRequiredError, RecoveryCodesRequiredError, type MfaChecker } from "./mfa.js";
@@ -82,7 +83,7 @@ export function createHttpApp(config: HttpConfig) {
 
   // Use CloudFront's HSTS, framing and content type values on both HTTP Lambdas.
   app.use("*", async (c, next) => {
-    await next();
+    await withWakeSource(httpWakeSource(c.req.path), next);
     c.header("Strict-Transport-Security", "max-age=31536000");
     c.header("X-Frame-Options", "SAMEORIGIN");
     c.header("X-Content-Type-Options", "nosniff");
